@@ -1,10 +1,13 @@
 # callchecks -- calls and constructions: arguments, labels, inference,
 # projections. An implementation subunit of ztypecheck.
 
-# refuseBorrowedBareType -- a construction with no argument of a borrowed view
-# -- a typedef class over one included (PathView) -- or a native iterator: each
-# binds to what it reads, and cannot be made from nothing. true when it refused.
-refuseBorrowedBareType: function {
+# refuseBorrowedConstruction -- a construction of a borrowed view or a native
+# iterator: each binds to what it reads. With no argument neither is made from
+# nothing -- a typedef over a view (PathView) included. Given arguments, a
+# typedef over a view is built from the view it wraps (`(PathView
+# u.stringView)`), but a native view or iterator has no constructor to take
+# them. true when it refused.
+refuseBorrowedConstruction: function {
     ast: Ast
     st: zenv.ZSymbolTable
     nodeid: zast.nodeid
@@ -14,14 +17,14 @@ refuseBorrowedBareType: function {
     tid: ztypes.tid
     # the construction is the bare type name (refuseNameConstruction)
     bare: bool
+    # the construction is given arguments
+    withArgs: bool
 } out bool is {
-    # borrowed views -- including a typedef class over a view (PathView) --
-    # bind from an owner and cannot be constructed
-    isVw: valuechecks.isViewFamilyTid :ast :st :tid
-    if isVw.not then {
-        tdb: typedefBaseOf :st :tid
-        if tdb.notZero when (valuechecks.isViewFamilyTid :ast :st tid: tdb) then isVw = true
-    }
+    viaTypedef: false
+    tdb: st.typing.typedefBaseTidOf :tid
+    if tdb.notZero when (valuechecks.isViewFamilyTid :ast :st tid: tdb) then viaTypedef = true
+    isVw: viaTypedef or (valuechecks.isViewFamilyTid :ast :st :tid)
+    if withArgs when viaTypedef then isVw = false
     if isVw then {
         (
             nameCtorError
@@ -3365,7 +3368,9 @@ checkTypeConstruction: function {
 # when the type has no `create` to find) -- so a rule cannot hold for one and
 # not another. The rules, and where the spellings differ:
 #   rule                    bare   args   .create args  .create
-#   borrowed view/iterator  no     yes    yes           no     given its source it binds to it
+#   borrowed view/iterator  no     no     no            no     it binds to what it reads; a
+#                                                              typedef over a view is built,
+#                                                              given args, from the view it wraps
 #   generic template        no     yes    no            no     arguments infer the type's;
 #                                                              `create` is the instance's
 #   union / variant         no     no     no            no     a sum is built through an arm
@@ -3406,9 +3411,18 @@ refuseNameConstruction: function {
         )
         return true
     }
-    # no argument: nothing to bind a view to or to project
     zeroArg: bare or spelling.createBare
-    if zeroArg when (refuseBorrowedBareType :ast :st :nodeid :lineno :colno :width :tid :bare
+    if (
+        refuseBorrowedConstruction
+        :ast
+        :st
+        :nodeid
+        :lineno
+        :colno
+        :width
+        :tid
+        :bare
+        withArgs: zeroArg.not
     ) then return true
     if spelling.withArgs.not when (st.reg.isGenericOf :tid) then {
         hg: "apply type arguments first, e.g. '(ListVal t: u8)'".string
