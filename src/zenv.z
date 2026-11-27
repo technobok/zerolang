@@ -3482,9 +3482,11 @@ ZSymbolTable: class {
 
     # Exclude `subtypeName` from `name`'s type. The new row says what the
     # place can still hold: the one arm left as a narrowing, else no arm,
-    # with the exclusion set beside it. When no arm remains the scope is
-    # also unreachable; the row still replaces the one before it, so an arm
-    # just excluded is never read back as the one that remains.
+    # with the exclusion set beside it. When this exclusion takes the last
+    # arm away the scope is also unreachable; the row still replaces the one
+    # before it, so an arm just excluded is never read back as the one that
+    # remains. A place that held no arm already is in code an earlier guard
+    # proved unreachable, and a guard there decides nothing more.
     exclude: function {
         t: this nameId: zast.nameid subtypeName: zast.nameid fullTypeId: ztypes.tid
     } is {
@@ -3494,6 +3496,7 @@ ZSymbolTable: class {
         sumArmNameIds ty: t.typing reg: t.reg tid: fullTypeId ids: allSubs
         e: t.reg.newEntry ztypeId: fullTypeId
         t.collectExcluded :nameId into: e.excludedSubtypes
+        wasLeft: (e.excludedSubtypes.has item: subtypeName).not
         e.excludedSubtypes.add item: subtypeName
         remaining: u64
         for each nm: allSubs loop {
@@ -3502,7 +3505,7 @@ ZSymbolTable: class {
                 e.narrowedSubtype = nm
             }
         }
-        if remaining == 0 then t.markUnreachable kind: divkind.exit
+        if remaining == 0 when wasLeft then t.markUnreachable kind: divkind.exit
         if remaining != 1 then e.narrowedSubtype = zast.nameid
         t.appendRow row: e declId: d
     }
@@ -3511,7 +3514,9 @@ ZSymbolTable: class {
     # carries nothing (`b.true`, `o.none`): there is no payload to narrow to,
     # so one row records the arm exactly and every other arm as excluded, the
     # row the exclusions of all the others would leave. When the arm was
-    # excluded already nothing remains, and the scope is unreachable.
+    # excluded already nothing remains, and the scope is unreachable -- unless
+    # no arm remained before either: that place is in code an earlier guard
+    # proved unreachable, and a guard there decides nothing more.
     holdArm: function {t: this nameId: zast.nameid armName: zast.nameid fullTypeId: ztypes.tid} is {
         d: t.subjectDecl :nameId
         if d.isZero then return
@@ -3520,7 +3525,11 @@ ZSymbolTable: class {
         e: t.reg.newEntry ztypeId: fullTypeId
         t.collectExcluded :nameId into: e.excludedSubtypes
         if (e.excludedSubtypes.has item: armName) then {
-            t.markUnreachable kind: divkind.exit
+            anyLeft: false
+            for each nm: allSubs loop {
+                if (e.excludedSubtypes.has item: nm).not then anyLeft = true
+            }
+            if anyLeft then t.markUnreachable kind: divkind.exit
         } else {
             e.narrowedSubtype = armName
         }
