@@ -1253,14 +1253,40 @@ srcFiniteC: "(((@V@) - (@V@)) == 0)"
 # value unequal to itself
 srcNumberC: "((@V@) == (@V@))"
 
-# convFloatToFloat -- a float -> float conversion. Overflowing to infinity when
-# the source was finite is out of range; a number that does not survive the
-# round trip back to the source type lost precision. A NaN converts to a NaN,
-# as an infinity converts to an infinity: every float type holds both, and the
-# round trip, which no NaN survives, tests numbers only.
-convFloatToFloat: function {scT: StringView tcT: StringView} out String is {
+# srcOverflowsC -- the C test that a finite float source lies beyond what the
+# destination float `dstK` holds: at or past its greatest finite value plus
+# half a unit in the last place, where rounding to nearest gives an infinity.
+# The test reads the source, before anything converts it: a conversion of a
+# value outside the destination's range is undefined in C, and an optimiser
+# may give it any value (clang -O1 made `(_Float16)3221225472.0` a finite one,
+# so a test of the converted value for an infinity found none). The bound's two
+# parts are exact in a double, and their sum is exact in the wider source type
+# `scT`.
+srcOverflowsC: function {dstK: ztypes.numkind scT: StringView} out String is {
+    if dstK == ztypes.numkind.f16Type then return (srcBeyondC :scT top: "0x1.ffcp15" half: "0x1p4")
+    if dstK == ztypes.numkind.f32Type then {
+        return (srcBeyondC :scT top: "0x1.fffffep127" half: "0x1p103")
+    }
+    return (srcBeyondC :scT top: "0x1.fffffffffffffp1023" half: "0x1p970")
+}
+
+# srcBeyondC -- the C test that a finite source is at or past `top` + `half`,
+# either sign, the sum computed in the source type `scT`
+srcBeyondC: function {scT: StringView top: StringView half: StringView} out String is {
+    lim: "((\{scT}) \{top} + (\{scT}) \{half})"
+    t: "(\{srcFiniteC} && ((@V@) >= \{lim} || (@V@) <= -\{lim}))"
+    return t
+}
+
+# convFloatToFloat -- a float -> float conversion. A finite source beyond the
+# destination's range is out of range (srcOverflowsC, tested before the
+# conversion runs); a number that does not survive the round trip back to the
+# source type lost precision. A NaN converts to a NaN, as an infinity converts
+# to an infinity: every float type holds both, and the round trip, which no NaN
+# survives, tests numbers only.
+convFloatToFloat: function {dstK: ztypes.numkind scT: StringView tcT: StringView} out String is {
     f: "(\{tcT})(@V@)"
-    b: "((isinf(\{f}) && \{srcFiniteC}) ? \{convErr arm: "outOfRange"} : (\{srcNumberC} && (\{scT}) \{f} != (@V@)) ? \{(convErr
+    b: "(\{(srcOverflowsC :dstK :scT)} ? \{convErr arm: "outOfRange"} : (\{srcNumberC} && (\{scT}) \{f} != (@V@)) ? \{(convErr
         arm: "precisionLoss"
     )} : \{convOk value: f.stringView})"
     return b
@@ -1539,9 +1565,10 @@ convHalfCast: function {
 }
 
 # convFloatToHalf -- a float -> f16 conversion, convFloatToFloat's test through
-# the f16 helpers: rounded once from the source, out of range when that made an
-# infinity of a finite value, precision lost when a number does not read back,
-# and a NaN a NaN. `scT` is the type the source is read as.
+# the f16 helpers: out of range when a finite source is beyond f16's range
+# (srcOverflowsC), rounded once from the source otherwise, precision lost when
+# a number does not read back, and a NaN a NaN. `scT` is the type the source is
+# read as.
 convFloatToHalf: function {srcK: ztypes.numkind scT: StringView needs: List String} out String is {
     from: "z_f16_from_f64"
     if (ztypes.mantissaOf k: srcK) == 24 then from = "z_f16_from_f32"
@@ -1549,7 +1576,7 @@ convFloatToHalf: function {srcK: ztypes.numkind scT: StringView needs: List Stri
     h: "\{from}(@V@)"
     convNeedCall :needs call: h.stringView
     convNeed :needs piece: "@f16_to_f32"
-    b: "((isinf(z_f16_to_f32(\{h})) && \{srcFiniteC}) ? \{(convErr
+    b: "(\{(srcOverflowsC dstK: ztypes.numkind.f16Type :scT)} ? \{(convErr
         arm: "outOfRange"
     )} : (\{srcNumberC} && (\{scT})z_f16_to_f32(\{h}) != (@V@)) ? \{(convErr
         arm: "precisionLoss"
@@ -1632,7 +1659,7 @@ convBodyOf: function {
         if dstK == ztypes.numkind.f16Type then {
             body = convFloatToHalf :srcK scT: vT.stringView :needs
         } else {
-            body = convFloatToFloat :scT :tcT
+            body = convFloatToFloat :dstK :scT :tcT
         }
     } else {
         body = convCornerBody :srcK :dstK vT: vT.stringView :tcT :needs

@@ -1,0 +1,68 @@
+# float_narrow_range_first -- a float narrowed to a narrower float is out of
+# range when its source is beyond what the destination holds: at or past the
+# destination's largest value plus half a unit in its last place, where
+# rounding gives an infinity. The test reads the source before anything
+# converts it, since a C conversion of a value outside the range is undefined
+# and an optimiser may make it anything: through `shifted`, clang -O2 folded
+# 3 << 30 narrowed to f16 to a finite value. Just below the bound the value
+# rounds to the largest one and loses precision; an infinity converts to an
+# infinity.
+
+# kindOf -- the name of a conversion's error
+kindOf: function {e: converror} out String is {
+    k: "outOfRange".string
+    match e case outOfRange then null case precisionLoss then k = "precisionLoss".string
+    return k
+}
+
+# half -- an f64 narrowed to f16: its value, or the error
+half: function {x: f64} out String is {
+    r: x.f16
+    s: String
+    match r case ok then s = "\{r}" case err then s = kindOf e: r
+    return s
+}
+
+# single -- an f64 narrowed to f32: its value, or the error
+single: function {x: f64} out String is {
+    r: x.f32
+    s: String
+    match r case ok then s = "\{r}" case err then s = kindOf e: r
+    return s
+}
+
+# halfOf32 -- an f32 narrowed to f16: its value, or the error
+halfOf32: function {x: f32} out String is {
+    r: x.f16
+    s: String
+    match r case ok then s = "\{r}" case err then s = kindOf e: r
+    return s
+}
+
+# shifted -- a u32 shifted into a large f64, a value C can fold
+shifted: function {a: u32} out f64 is {
+    return (a << 30.u32).f64
+}
+
+# halfOrZero -- `a` << 30 narrowed to f16, zero when it does not fit: from a
+# constant argument a C optimiser folds it
+halfOrZero: function {a: u32} out f16 is {
+    return ((a << 30.u32).f64.f16.or d: 0.0.f16)
+}
+
+main: function is {
+    z: 0.0
+    inf: 1.0 / z
+    print "\{half x: (shifted a: 3)} \{half x: 65520.0} \{half x: -65520.0} \{half x: 65519.0} \{(
+        half
+        x: 65504.0
+    )} \{half x: inf}"
+    print "\{single x: 1e300} \{single x: 3.4028235677973366e38} \{single x: 3.4028234663852886e38} \{(
+        single
+        x: 1.5
+    )}"
+    print "\{halfOf32 x: 70000.0.f32} \{halfOf32 x: 0.25.f32}"
+    if (
+        (halfOrZero a: 3) < 0.5.f16
+    ) then print "3 << 30 is out of f16's range" else print "3 << 30 fits f16"
+}
