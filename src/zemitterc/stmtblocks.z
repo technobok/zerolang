@@ -4245,7 +4245,9 @@ appendCondText: function {
     # the chain so far; a `&&` is inserted when it is not empty
     cond: String.borrow
 } is {
-    opId: condOperationOf :prog :kId
+    k: prog.ast.nodes.getView i: kId
+    opId: kId
+    if k.namedoperation then opId = k.operation
     # a conjunct past the first runs only when the ones before it held
     guarded: cond.length > 0
     mk: openInPlace stmt: ctx.stmt :guarded
@@ -4304,10 +4306,9 @@ condMovesLocal: function {
 }
 
 # condsNeedSteps -- these conditions cannot stay in their header: one
-# suspends, one moves an owned local, one holds a control value that runs as
-# statements, or one never finishes. Each of those has to land on a statement,
-# so they are written as statements first and the header tests the guard they
-# leave.
+# suspends, one moves an owned local, or one holds a control value that runs
+# as statements. Each of those has to land on a statement, so they are written
+# as statements first and the header tests the guard they leave.
 condsNeedSteps: function {
     prog: Program.view
     ctx: Ctx
@@ -4318,34 +4319,7 @@ condsNeedSteps: function {
 } out bool is {
     if suspends then return true
     if (values.condHoldsControlValue :prog pieces: ctx.pieces :conds) then return true
-    if (condDiverges :prog :conds) then return true
     return (condMovesLocal :prog :ctx :conds)
-}
-
-# condDiverges -- one of these conditions never finishes: a `return`, `break`,
-# `continue` or `panic` written where a test is, which the checker types
-# `never`. It runs as the jump it is.
-condDiverges: function {prog: Program.view conds: zast.kidspan} out bool is {
-    for each kId: (zast.kidsOf ast: prog.ast span: conds) loop {
-        if (conjunctDiverges :prog :kId) then return true
-    }
-    return false
-}
-
-# conjunctDiverges -- the condition `kId` is an expression stamped `never`,
-# or a bare `return`, which parses as a name and carries no stamp
-conjunctDiverges: function {prog: Program.view kId: zast.nodeid} out bool is {
-    opId: condOperationOf :prog :kId
-    if (matchDiverges :prog nid: opId) then return true
-    return (isBareReturn n: (prog.ast.nodes.getView i: opId))
-}
-
-# condOperationOf -- the expression of the condition `kId`: the operation of a
-# labelled one, else the node itself
-condOperationOf: function {prog: Program.view kId: zast.nodeid} out zast.nodeid is {
-    k: prog.ast.nodes.getView i: kId
-    if k.namedoperation then return k.operation
-    return kId
 }
 
 # emitSteppedConjunct -- one condition of a stepped clause: its text computed
@@ -4367,20 +4341,6 @@ emitSteppedConjunct: function {
     # the statements append here
     buf: String.borrow
 } is {
-    # a conjunct that never finishes is the statement it is; the guard it
-    # would have set is never tested
-    if (conjunctDiverges :prog :kId) then {
-        (
-            emitStmt
-            :prog
-            :ctx
-            n: (prog.ast.nodes.getView i: (condOperationOf :prog :kId))
-            :ind
-            :tmp
-            :buf
-        )
-        return
-    }
     ct: String
     appendCondText :prog :ctx :kId cond: ct
     if ct.length == 0 then ct.append "1"
