@@ -46,6 +46,40 @@ recordNodeNameId: function {
     st.walk.resolve.pendingTyperefScope.set key: kc3 value: scope
 }
 
+# recordLiteralTyperef -- a numeric literal written where a declaration names
+# its type -- a field's or a parameter's default: its spelling decides the
+# default scalar it records (f64 for a float, else i64). One that is no number
+# is refused where it is written, as a value would be
+# (statics.refuseMalformedLiteral), so its spelling never reaches the C.
+recordLiteralTyperef: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    nid: zast.nodeid
+    nameId: zast.nameid
+    recScope: ztypes.declid
+} is {
+    ln: ast.nodes.getView i: nid
+    if (
+        statics.refuseMalformedLiteral
+        :st
+        :nid
+        lineno: (nodeLine n: ln)
+        colno: (nodeCol n: ln)
+        lex: (zast.nameTextAt :ast ref: nameId).stringView
+    ) then {
+        st.typing.refusedValues.add item: nid
+        return
+    }
+    isFloat: false
+    nT: zast.nameTextAt :ast ref: nameId
+    if (ztypes.isFloatLexeme numstr: nT.stringView) then isFloat = true
+    if isFloat then {
+        recordNodeName :ast :st name: "f64" :nid scope: recScope
+    } else {
+        recordNodeName :ast :st name: "i64" :nid scope: recScope
+    }
+}
+
 # recordResolvedName -- record (nid -> name) for post-demand resolution; the `this` and
 # `type` self-keywords record as the enclosing type (thisName).
 recordResolvedName: function {
@@ -66,15 +100,7 @@ recordResolvedName: function {
             recordNodeNameId :st nameId: thisName :nid scope: recScope
         } else {
             if (isNumericLiteralNameAt :ast ref: nameId) then {
-                # the literal's spelling decides its default
-                isFloat: false
-                nT: zast.nameTextAt :ast ref: nameId
-                if (ztypes.isFloatLexeme numstr: nT.stringView) then isFloat = true
-                if isFloat then {
-                    recordNodeName :ast :st name: "f64" :nid scope: recScope
-                } else {
-                    recordNodeName :ast :st name: "i64" :nid scope: recScope
-                }
+                recordLiteralTyperef :st :ast :nid :nameId :recScope
             } else {
                 if (bodies.refuseParamAsType :st :ast :nameId :nid) then return
                 # a numeric generic parameter as a type is refused where the

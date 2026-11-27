@@ -2887,68 +2887,18 @@ textLiteralCastTarget: function {
     return ztypes.tid.zero
 }
 
-# checkLiteralAtom -- a numeric literal atom types as its literal pseudo-type.
-# An INLINE type suffix (`65u8`, `2.5f32`) is not zerolang syntax: a
-# conversion applies to a complete literal (`(65).u8`). Exempt 0x lexemes
-# whose tail is hex-digit text (0x1f32, 0xac8) and 0c char literals (0c8 ends
-# in a c8-shaped tail).
+# checkLiteralAtom -- a numeric literal atom types as its literal pseudo-type,
+# once refuseMalformedLiteral has found it a number.
 checkLiteralAtom: function {st: zenv.ZSymbolTable ast: Ast.view node: atomref} out ztypes.tid is {
     ndNm: zast.nameTextAt :ast ref: node.name
-    sfR: ztypes.suffixInfoOf numstr: ndNm.stringView
-    rejS: false
-    if sfR.has then {
-        rejS = true
-        if (ndNm.stringView.startsWith prefix: "0x") then {
-            sb: ndNm.stringView.byteAt ndNm.length - sfR.len
-            if sb.some then {
-                if sb == 0cf then rejS = false
-                if sb == 0cc then rejS = false
-            }
-        }
-        if (ndNm.stringView.startsWith prefix: "0c") then rejS = false
-    }
-    if rejS then {
-        core: ndNm.stringView.substring from: 0 to: ndNm.length - sfR.len
-        suffix: ndNm.stringView.substring from: ndNm.length - sfR.len to: ndNm.length
-        m8: "Unknown reference '\{ndNm}'"
-        h8: "a numeric conversion applies to a complete literal: write (\{core}).\{suffix}"
-        en8: String
-        (
-            addErrorWithHint
-            :st
-            nodeid: node.nid
-            lineno: node.lineno
-            colno: node.colno
-            e: zast.err.badReference
-            msg: m8
-            note: en8
-            hint: h8
-            width: ndNm.length
-        )
-        return ztypes.tid.zero
-    }
-    # a lexeme that spells no number at all is refused where it is written,
-    # whatever position it stands in -- a statement's value included
-    shapeErr: ztypes.literalShapeError lex: ndNm.stringView
-    if shapeErr.length > 0 then {
-        hs: String
-        if (ndNm.stringView.startsWith "0c") or (ndNm.stringView.startsWith "-0c") then {
-            hs = "a character literal is 0c and one character or one escape: 0ca, 0c\\n, 0c\\x41".string
-        }
-        (
-            addErrorWithHint
-            :st
-            nodeid: node.nid
-            lineno: node.lineno
-            colno: node.colno
-            e: zast.err.badToken
-            msg: shapeErr
-            note: String
-            hint: hs
-            width: ndNm.length
-        )
-        return ztypes.tid.zero
-    }
+    if (
+        refuseMalformedLiteral
+        :st
+        nid: node.nid
+        lineno: node.lineno
+        colno: node.colno
+        lex: ndNm.stringView
+    ) then return ztypes.tid.zero
     result: literalTidOfLexeme :st lex: ndNm.stringView
     if result != st.reg.literalFloatTid then (
         memberaccess.noteWideLiteral
@@ -2959,6 +2909,77 @@ checkLiteralAtom: function {st: zenv.ZSymbolTable ast: Ast.view node: atomref} o
     setl: result
     stampGate :st nid: node.nid tid: setl
     return result
+}
+
+# refuseMalformedLiteral -- a numeric literal atom `lex` that is no number,
+# refused where it is written, whatever position it stands in: a value, a
+# statement's value, or the default a field or a parameter is declared with.
+# An INLINE type suffix (`65u8`, `2.5f32`) is not zerolang syntax: a
+# conversion applies to a complete literal (`(65).u8`). Exempt 0x lexemes
+# whose tail is hex-digit text (0x1f32, 0xac8) and 0c char literals (0c8 ends
+# in a c8-shaped tail). Then a lexeme that spells no number at all
+# (ztypes.literalShapeError) is refused. True when it refused.
+refuseMalformedLiteral: function {
+    st: zenv.ZSymbolTable
+    nid: zast.nodeid
+    lineno: u32
+    colno: u32
+    lex: StringView
+} out bool is {
+    sfR: ztypes.suffixInfoOf numstr: lex
+    rejS: false
+    if sfR.has then {
+        rejS = true
+        if (lex.startsWith prefix: "0x") then {
+            sb: lex.byteAt lex.length - sfR.len
+            if sb.some then {
+                if sb == 0cf then rejS = false
+                if sb == 0cc then rejS = false
+            }
+        }
+        if (lex.startsWith prefix: "0c") then rejS = false
+    }
+    if rejS then {
+        core: lex.substring from: 0 to: lex.length - sfR.len
+        suffix: lex.substring from: lex.length - sfR.len to: lex.length
+        m8: "Unknown reference '\{lex}'"
+        h8: "a numeric conversion applies to a complete literal: write (\{core}).\{suffix}"
+        en8: String
+        (
+            addErrorWithHint
+            :st
+            nodeid: nid
+            :lineno
+            :colno
+            e: zast.err.badReference
+            msg: m8
+            note: en8
+            hint: h8
+            width: lex.length
+        )
+        return true
+    }
+    shapeErr: ztypes.literalShapeError :lex
+    if shapeErr.length > 0 then {
+        hs: String
+        if (lex.startsWith "0c") or (lex.startsWith "-0c") then {
+            hs = "a character literal is 0c and one character or one escape: 0ca, 0c\\n, 0c\\x41".string
+        }
+        (
+            addErrorWithHint
+            :st
+            nodeid: nid
+            :lineno
+            :colno
+            e: zast.err.badToken
+            msg: shapeErr
+            note: String
+            hint: hs
+            width: lex.length
+        )
+        return true
+    }
+    return false
 }
 
 # enclosingTypeDeclOf -- the type whose method body (or a body nested in one)
