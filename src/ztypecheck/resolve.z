@@ -4390,10 +4390,23 @@ stampTyperefs: function {st: zenv.ZSymbolTable program: Ast} is {
     }
 }
 
+# isParamOfEnclosing -- `nameId` names a generic parameter of the declaration
+# `scope` or of a declaration enclosing it
+isParamOfEnclosing: function {
+    st: zenv.ZSymbolTable.view scope: ztypes.declid nameId: zast.nameid
+} out bool is {
+    cur: scope
+    for cur.notZero loop {
+        if (st.reg.isGenericParamOf tdecl: cur name: nameId) then return true
+        cur = st.typing.declParentOf declId: cur
+    }
+    return false
+}
+
 # typerefExcused -- a deferred type-ref that resolved NOWHERE, and whether
-# that is a report. A template parameter name is exempt (its pendings feed
-# mono substitution and resolve per instantiation; a dead-signature typo that
-# collides with one is the accepted blind spot). A name whose declaration the
+# that is a report. A parameter of the template the ref is written in, or of
+# one enclosing it, is exempt: its pendings feed mono substitution and resolve
+# per instance. A name whose declaration the
 # environment finds queued or mid-resolution is queued for retry: this pass
 # may run in the middle of a drain, before that declaration has resolved. A
 # name a scope claims, or that any loaded unit resolves, is known. False means:
@@ -4409,7 +4422,7 @@ typerefExcused: function {
     origin: ztypes.declid
     pval: zast.nameid
 } out bool is {
-    if (st.walk.bounds.gpNames.has item: pval) then return true
+    if (isParamOfEnclosing :st scope: rf nameId: pval) then return true
     dh: envLookup typing: st.typing scope: rf nameId: pval
     if dh.declId.notZero then {
         dhWait: (
@@ -4536,28 +4549,6 @@ stampPendingTyperefs: function {
     st.mode = savedMode
 }
 
-# sweepGenericParamNames -- add the names of the generic parameters minted since
-# the last sweep to st.walk.gpNames. A PARTIAL and a trie NODE wear
-# GENERIC_PARAM too, and neither is a parameter: a partial carries no name and a
-# node's is the template's own, a name a program declares, and interning it here
-# would make a typeref spelled that way resolve as a type PARAMETER. Ask the flags: the name shape must not be
-# what decides this, which is the whole reason the flags exist.
-sweepGenericParamNames: function {st: zenv.ZSymbolTable ast: Ast} is {
-    t: st.walk.resolve.gpNamesSwept
-    if t.isZero then t = t.next
-    last: st.reg.nextTid
-    for t < last loop {
-        isGp: (st.reg.typetypeOf typeId: t) == ztypes.ztypetype.genericParam
-        if isGp when (st.reg.isPartialOf tid: t).not when (st.reg.isTrieNodeOf tid: t).not then {
-            gnm: st.reg.nameOf tid: t
-            gnmId: nameIdOf :ast name: gnm.stringView
-            if gnmId.notZero then st.walk.bounds.gpNames.add item: gnmId
-        }
-        t = t.next
-    }
-    st.walk.resolve.gpNamesSwept = t
-}
-
 # stampPendingTyperefsIn -- stampPendingTyperefs' pass, in the declaration
 # context it sets up.
 stampPendingTyperefsIn: function {
@@ -4585,7 +4576,6 @@ stampPendingTyperefsIn: function {
         }
     }
     st.walk.resolve.typerefNew = ListVal zast.nodeid
-    sweepGenericParamNames :st :ast
     pi: u64
     pcnt: pkeys.length
     for pi < pcnt loop {
