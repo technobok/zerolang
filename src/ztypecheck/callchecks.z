@@ -209,15 +209,19 @@ checkProjectionCreate: function {
     isFacet: (st.reg.typetypeOf typeId: pjId) == ztypes.ztypetype.facetType
     borrows: false
     found: false
+    refusedArg: false
     kAiter: u64
     for kAiter < call.nargs loop {
         argId: zast.callArgAt :ast nid: call.nid i: kAiter
         kAiter = kAiter + 1
         arg: argRefAt :ast nid: argId
         if arg.nid.isZero then continue
-        if found then continue
-        # the source is the `from:` argument, or the one unlabelled argument
-        if arg.name.notZero when arg.name != zast.wellKnown.slot.wkFrom then continue
+        # the source is the `from:` argument, or the one unlabelled argument:
+        # a projection takes no other
+        if (refuseProjectionArg :st :ast :arg :found) then {
+            refusedArg = true
+            continue
+        }
         found = true
         # a projection or construction as the source is a temporary this one
         # consumes or re-views, so it owns what it holds
@@ -258,10 +262,59 @@ checkProjectionCreate: function {
             moves.consumeProjectionSource :st :ast :arg argT: pvt :consumes
         }
     }
+    # no source: said here unless a refused argument already said why
+    if found.not then {
+        if refusedArg then return ztypes.tid.zero
+        (
+            nameCtorError
+            :ast
+            :st
+            nodeid: call.nid
+            lineno: call.lineno
+            colno: call.colno
+            width: 1
+            tid: pjId
+            bare: false
+            reason: "a protocol/facet projects a value implementing it"
+            hint: "give that value as `from:`".string
+        )
+        return ztypes.tid.zero
+    }
     pjT: pjId
     stampGate :st nid: call.nid tid: pjT
     st.typing.callKind.set key: call.nid value: (projectionCallKind :st pjId: pjT :borrows)
     return pjT
+}
+
+# refuseProjectionArg -- an argument a projection takes no part of: one under a
+# label other than `from:`, or a second source after `found`. Reported, and
+# true, so the walk passes over it.
+refuseProjectionArg: function {st: zenv.ZSymbolTable ast: Ast arg: argref found: bool} out bool is {
+    if arg.name.notZero when arg.name != zast.wellKnown.slot.wkFrom then {
+        un: zast.nameTextCopy :ast ref: arg.name
+        um: "unknown argument '\{un}': a projection takes its value as `from:`"
+        (
+            addError
+            :st
+            nodeid: arg.nid
+            lineno: arg.lineno
+            colno: arg.colno
+            e: zast.err.callError
+            msg: um
+        )
+        return true
+    }
+    if found.not then return false
+    (
+        addError
+        :st
+        nodeid: arg.nid
+        lineno: arg.lineno
+        colno: arg.colno
+        e: zast.err.callError
+        msg: "a projection takes one value, its `from:`".string
+    )
+    return true
 }
 
 # projectionSourceRefused -- a projection's source that cannot be one: a value
