@@ -896,10 +896,13 @@ fieldSlotTid: function {
 # pins it; it is COMPILE-TIME ONLY and has no C representation, so written as a
 # declared type it produced C that does not compile (`z_t1_t` is never defined).
 # A unit-level ALIAS may still name one -- that binds the type, it does not
-# declare a value of it, and an alias never resolves through this path.
+# declare a value of it -- but the alias written as a declared type is refused
+# as the literal type's own name is.
 refuseLiteralTyperef: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
+    # the scope the written name resolves from
+    scope: ztypes.declid
     nid: zast.nodeid
     tid: ztypes.tid
 } is {
@@ -907,17 +910,21 @@ refuseLiteralTyperef: function {
     # a list's `out` and a data field name an untyped value this way
     if (st.walk.staticLiteralTyperefs.has item: nid) then return
     ltn: st.reg.nameOf :tid
-    # only where the NAME was written. A literal type's own conversions take an
-    # elided `:this`, whose type legitimately IS the literal type -- there is no
-    # written name there to refuse, and refusing it breaks system.z itself.
+    # only where a TYPE's name was written: the literal type's own, or an alias
+    # of it, which shares its id. A literal type's own conversions take an
+    # elided `:this`, and its methods write `this` and `type`, which are the
+    # literal type legitimately -- refusing them breaks system.z itself; a
+    # constant written as a default is a value the slot takes its type from.
     wn9: typeargs.paramTypeBaseNameId :ast op: (ast.nodes.getView i: nid)
     if wn9.isZero then return
-    wroteLiteral: false
-    wt9: zast.nameTextAt :ast ref: wn9
-    wroteLiteral = wt9.stringView == ltn
-    if wroteLiteral.not then return
+    if (wn9 == zast.wellKnown.slot.wkThis) or (wn9 == zast.wellKnown.slot.wkType) then return
+    ld9: st.typing.declIdOfType typeId: tid
+    own: ld9.notZero and (wn9 == (st.typing.decls.get i: ld9).name)
+    if own.not when (writtenNameIsType :st :scope nameId: wn9).not then return
     dflt: literalDefaultName :st :tid
+    wt9: zast.nameTextAt :ast ref: wn9
     lm9: "'\{ltn}' is a compile-time type and cannot be written as a declared type"
+    if own.not then lm9 = "'\{wt9}' names '\{ltn}', a compile-time type, which cannot be written as a declared type"
     ln9: "a literal wears it until context pins one; it never reaches emission".string
     lh9: "name the type the value should have, such as `\{dflt}`"
     pos: zast.posOf n: (ast.nodes.getView i: nid)
@@ -931,8 +938,19 @@ refuseLiteralTyperef: function {
         msg: lm9
         note: ln9
         hint: lh9
-        width: ltn.length
+        width: wt9.length
     )
+}
+
+# writtenNameIsType -- the name `nameId` declares a type where `scope` reads
+# it: a type definition or an alias, or a name a unit re-exports.
+writtenNameIsType: function {
+    st: zenv.ZSymbolTable.view scope: ztypes.declid nameId: zast.nameid
+} out bool is {
+    d: declInScope :st scopeDeclId: scope :nameId
+    if d.isZero then return false
+    k: (st.typing.decls.get i: d).kind
+    return k.typeDecl or k.reexportDecl
 }
 
 # refuseLiteralTypeArg -- a literal type written as a type argument
@@ -1198,7 +1216,7 @@ registerValueParam: function {
         nid: pm.operation
         :thisName
     )
-    refuseLiteralTyperef :st :ast nid: pm.operation tid: cid
+    refuseLiteralTyperef :st :ast scope: rf nid: pm.operation tid: cid
     if folded.isZero then cid = typeargs.refuseSingletonPathType :st :ast nid: pm.operation tid: cid
     st.typing.setMemberType parentTypeId: fid nameId: pm.name childTypeId: cid
     if folded.notZero then {
@@ -2457,11 +2475,13 @@ stampResolvedTyperef: function {
     pval: zast.nameid
     # the unit the ref was written in, which labels the surface probe
     origin: ztypes.declid
+    # the scope the name resolved from
+    scope: ztypes.declid
     # what the name resolved to
     tid: ztypes.tid
 } is {
     ztyping.nodeTypeSet tbl: st.typing.nodeType :nid :tid
-    refuseLiteralTyperef :st :ast :nid :tid
+    refuseLiteralTyperef :st :ast :scope :nid :tid
     sfB: declSurfaceOfName :st :ast unitDecl: origin nameId: pval :tid
     stampRefDecl :st :nid declId: sfB
 }
@@ -2486,7 +2506,7 @@ stampAliasRef: function {
         refuseMemberAsType :st :ast tdecl: ao md: amd nid: uk
         return true
     }
-    stampResolvedTyperef :st :ast nid: uk :pval :origin tid: aot
+    stampResolvedTyperef :st :ast nid: uk :pval :origin scope: ao tid: aot
     return true
 }
 
