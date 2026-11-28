@@ -7814,6 +7814,23 @@ constDefNeedsValue: function {
     nid: zast.nodeid
 } out bool is {
     if (isComputedConstantDef :ast :nid) then return true
+    # a member read on a constant (`A.hash`, `K.size`): the member's value is the
+    # definition's, so a read that does not fold is refused as a call is
+    isRead: false
+    recvId: zast.nodeid
+    {
+        dn: ast.nodes.getView i: nid
+        if dn.dottedpath then {
+            isRead = true
+            recvId = dn.parent
+        }
+    }
+    if isRead then {
+        heldR: st.walk.consts.fail
+        recv: evalConstNode :st :scope :ast :unitDecl nid: recvId
+        st.walk.consts.fail = heldR
+        return recv.isConst
+    }
     call: callRefAt :ast :nid
     if call.nid.isZero or call.infix then return false
     if (calleeFieldFnTid :st :scope :ast :unitDecl callableId: call.callable
@@ -7903,7 +7920,43 @@ unfoldedPartWhy: function {
     ) then return true
     if plan.shape.dottedpath when (checkConstantMethodShape :st :scope :ast :unitDecl :nid
     ) then return true
+    if plan.shape.dottedpath when (unfoldedMethodReadWhy :st :scope :ast :unitDecl :nid) then {
+        return true
+    }
     return false
+}
+
+# unfoldedMethodReadWhy -- a member read on a constant (`A.hash`) with no value,
+# the member a method of the value's type: no fold runs it, and a body calls it
+# at run time -- the words a unit-level call of one gets (unfoldedCallWhy). True
+# when it reported.
+unfoldedMethodReadWhy: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    nid: zast.nodeid
+} out bool is {
+    site: constMethodSiteAt :ast :nid
+    if site.recvId.isZero or site.isCall then return false
+    held: st.walk.consts.fail
+    rv: evalConstNode :st :scope :ast :unitDecl nid: site.recvId
+    st.walk.consts.fail = held
+    if rv.isConst.not then return false
+    cm: constantMemberTid :st :scope :ast :unitDecl :site :rv
+    if cm.memberTid.isZero then return false
+    if (st.reg.typetypeOf typeId: cm.memberTid) != ztypes.ztypetype.functionType then return false
+    ctx: typeExprText :ast :nid
+    (
+        reportUnfolded
+        :st
+        :ast
+        :nid
+        width: 1
+        msg: "'\{ctx}' has no compile-time value"
+        hint: "only a function body can call it: it runs there, at run time".string
+    )
+    return true
 }
 
 # constNameClosesRing -- the constant `nameId` read at `nid` is defined by a
