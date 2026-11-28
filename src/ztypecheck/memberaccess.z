@@ -3700,6 +3700,8 @@ checkUnitUndeclaredMember: function {
 # checkInstanceConstant -- a template's constant read through an instantiation
 # (`a.LIMIT`, `a.BIG` on a unit instance): the template declares it, and it is
 # evaluated for the instantiation, whose numeric generic parameters it may read.
+# A fold that fails with a reason reports that reason here and leaves no
+# failure pending.
 checkInstanceConstant: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -3719,6 +3721,8 @@ checkInstanceConstant: function {
     cdo.drop
     prevMono: st.walk.consts.mono
     st.walk.consts.mono = bt
+    held: st.walk.consts.fail
+    statics.constFailClear :st
     v: (
         bodies.constValueOfMemberAt
         :st
@@ -3728,7 +3732,15 @@ checkInstanceConstant: function {
         nameId: cnId
         defNodeId: dnode
     )
+    f: st.walk.consts.fail
+    st.walk.consts.fail = held
     st.walk.consts.mono = prevMono
+    # the instance's constant has no value for a reason its fold recorded: that
+    # reason is the report, and the member exists
+    if v.kind.none when f.failed then {
+        consteval.renderConstFail :st :f
+        return (callleg handled: true tid: ztypes.tid)
+    }
     if v.kind.none then return miss
     vt: consteval.constNumTidOf :ast :st scope: st.curScope :v
     # a value that is no number -- text, an arm, an aggregate -- is typed by what
