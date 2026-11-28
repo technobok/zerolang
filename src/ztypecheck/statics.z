@@ -7926,10 +7926,11 @@ unfoldedPartWhy: function {
     return false
 }
 
-# unfoldedMethodReadWhy -- a member read on a constant (`A.hash`) with no value,
-# the member a method of the value's type: no fold runs it, and a body calls it
-# at run time -- the words a unit-level call of one gets (unfoldedCallWhy). True
-# when it reported.
+# unfoldedMethodReadWhy -- a member read on a constant (`A.hash`) with no value:
+# a method of the value's type, which no fold runs and a body calls at run time
+# -- the words a unit-level call of one gets (unfoldedCallWhy) -- or a constant
+# of the type's `as` section, which belongs to the type and not to the value.
+# True when it reported.
 unfoldedMethodReadWhy: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
@@ -7943,6 +7944,26 @@ unfoldedMethodReadWhy: function {
     rv: evalConstNode :st :scope :ast :unitDecl nid: site.recvId
     st.walk.consts.fail = held
     if rv.isConst.not then return false
+    # a constant of the type's `as` section, reached through a value of it: the
+    # type's, not the instance's -- the body's namespace report
+    mId: atomNameId :ast n: (ast.nodes.getView i: site.childId)
+    vt: constantReceiverTid :st vt: (constValueTid :ast :st :scope v: rv) v: rv
+    link: conform.typedefLinkDeclaring typing: st.typing tid: vt name: mId
+    lmd: st.typing.declMemberIdOf parentTypeId: link nameId: mId
+    if lmd.notZero when (st.typing.isAsConstDecl declId: lmd) then {
+        (
+            instantiate.reportMemberNamespace
+            :st
+            :ast
+            :unitDecl
+            dp: (dpRefAt :ast nid: site.pathId)
+            bt: link
+            cnId: mId
+            instanceMember: false
+            functionMember: false
+        )
+        return true
+    }
     cm: constantMemberTid :st :scope :ast :unitDecl :site :rv
     if cm.memberTid.isZero then return false
     if (st.reg.typetypeOf typeId: cm.memberTid) != ztypes.ztypetype.functionType then return false
