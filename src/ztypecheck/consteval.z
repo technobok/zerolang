@@ -687,7 +687,12 @@ floatLexemeBits: function {lex: StringView k: ztypes.numkind} out math.BigInt is
     mb: (ztypes.mantissaOf :k) - 1
     eb: ztypes.floatExpBits :k
     r: floatLiteralRat :lex
-    match r case some then return (r.ieeeBits mbits: mb ebits: eb) case none then null
+    match (
+        r
+    ) case some then {
+        if (ratGivesWay :r).not then return (r.ieeeBits mbits: mb ebits: eb)
+        return ((math.BigFloat.fromRat from: r prec: constFloatPrec).ieeeBits mbits: mb ebits: eb)
+    } case none then null
     f: floatLiteralFloat :lex
     match f case some then return (f.ieeeBits mbits: mb ebits: eb) case none then null
     return (math.BigInt from: 0)
@@ -839,10 +844,17 @@ constInternBigFloat: function {st: zenv.ZSymbolTable f: math.BigFloat.view} out 
     )
 }
 
+# ratGivesWay -- a fraction with a part wider than constFracBits, which gives way
+# to its nearest 512-bit binary float: one test for every path that reads an
+# untyped float, so a literal has one value however it is carried
+ratGivesWay: function {r: math.BigRat.view} out bool is {
+    return (r.num.bitLength > constFracBits) or (r.den.bitLength > constFracBits)
+}
+
 # constOfRat -- the untyped float `r`: its fraction, exactly, or past 4096-bit
 # parts the nearest 512-bit binary float. fval is the nearest f64
 constOfRat: function {st: zenv.ZSymbolTable r: math.BigRat.view} out ztypes.cval is {
-    if (r.num.bitLength > constFracBits) or (r.den.bitLength > constFracBits) then {
+    if (ratGivesWay :r) then {
         return (constOfBigFloat :st f: (math.BigFloat.fromRat from: r prec: constFloatPrec))
     }
     c: ztypes.makeFloatConst r.roundF64
