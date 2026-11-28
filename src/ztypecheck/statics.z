@@ -672,12 +672,8 @@ staticListElemTypeName: function {
         if cv.kind.none then continue
         allString = allString and cv.kind.svalKind
         allFloat = allFloat and cv.kind.fvalKind
-        opRef: zast.nodeid
-        el: ast.nodes.getView i: elId
-        if el.namedoperation then opRef = el.operation
-        de: staticListElemParts :ast opId: opRef
-        if de.tagId.notZero then {
-            tgId: atomNameId :ast n: (ast.nodes.getView i: de.tagId)
+        tgId: listElemTagName :ast :st :cv :elId
+        if tgId.notZero then {
             if pick.isZero when outTid.isZero then pick = tgId
             if (tgId == pick).not then refuseElemTagDisagrees :ast :st :dnode :pick :outTid :tgId
         }
@@ -686,6 +682,57 @@ staticListElemTypeName: function {
     if allString when dnode.nelems > 0 then return (ast.internString text: "text")
     if allFloat when dnode.nelems > 0 then return (ast.internString text: "f64")
     return (ast.internString text: "i64")
+}
+
+# listElemTagName -- the type name the list element `elId` (value `cv`) is
+# tagged with (`1.u8`), or 0 when it carries no tag or the tag was refused
+# (refuseLiteralTag).
+listElemTagName: function {
+    ast: Ast.view
+    st: zenv.ZSymbolTable
+    cv: ztypes.cval
+    elId: zast.nodeid
+} out zast.nameid is {
+    opRef: zast.nodeid
+    el: ast.nodes.getView i: elId
+    if el.namedoperation then opRef = el.operation
+    de: staticListElemParts :ast opId: opRef
+    if de.tagId.isZero then return zast.nameid
+    if (refuseLiteralTag :ast :st :cv tagId: de.tagId) then return zast.nameid
+    return (atomNameId :ast n: (ast.nodes.getView i: de.tagId))
+}
+
+# refuseLiteralTag -- an element's tag is a conversion its literal's own type
+# declares (`7.u8`, `2.5.f32`): a scalar's name, as the same suffix is at unit
+# level and in a body. Any other tag is refused, in those words, and names no
+# type for the list. True when it refused.
+refuseLiteralTag: function {
+    ast: Ast.view
+    st: zenv.ZSymbolTable
+    cv: ztypes.cval
+    tagId: zast.nodeid
+} out bool is {
+    litT: ztypes.tid
+    if cv.kind.ivalKind then litT = st.reg.literalIntTid
+    if cv.kind.fvalKind then litT = st.reg.literalFloatTid
+    if litT.isZero or cv.numTid.notZero then return false
+    tg: atomNameId :ast n: (ast.nodes.getView i: tagId)
+    if tg.isZero then return false
+    # the conversions a literal type declares are the scalars'
+    if (memberaccess.isScalarNameId id: tg) then return false
+    tn: st.reg.nameOf tid: litT
+    tt: zast.nameTextAt :ast ref: tg
+    tnode: ast.nodes.getView i: tagId
+    (
+        addError
+        :st
+        nodeid: tagId
+        lineno: (nodeLine n: tnode)
+        colno: (nodeCol n: tnode)
+        e: zast.err.typeError
+        msg: "type '\{tn}' has no member '\{tt}'"
+    )
+    return true
 }
 
 # refuseElemTagDisagrees -- an element's tag `tgId` names another type than the
