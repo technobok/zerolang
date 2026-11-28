@@ -520,7 +520,6 @@ checkUnionArmSlots: function {ast: Ast st: zenv.ZSymbolTable} is {
         uid: t
         t = t.next
         if (st.reg.typetypeOf typeId: uid) != ztypes.ztypetype.unionType then continue
-        if (st.reg.isGenericOf tid: uid) then continue
         if (st.reg.isPartialOf tid: uid) then continue
         # a compile-time sum is never laid out: no value of it is made
         # (memberaccess.refuseCompileTimeSumValue)
@@ -530,7 +529,10 @@ checkUnionArmSlots: function {ast: Ast st: zenv.ZSymbolTable} is {
     reportWideArms :ast :st :wideNodes :wideKeys :slotB
 }
 
-# checkUnionSlotArms -- checkUnionArmSlots for one union.
+# checkUnionSlotArms -- checkUnionArmSlots for one union. A generic union's arm
+# whose type names none of its parameters is the same in every instance: it is
+# checked once, on the template, and refused at its arm; an instance lays out
+# every arm and refuses those its arguments decide.
 checkUnionSlotArms: function {
     ast: Ast
     st: zenv.ZSymbolTable
@@ -551,25 +553,61 @@ checkUnionSlotArms: function {
         tid: uid
         wk: zast.wellKnown.slot.tyStaticView
     )
+    template: st.reg.isGenericOf tid: uid
+    origin: st.reg.genericOriginOf tid: uid
     for each an: names loop {
         nm: an
-        pt: (st.typing.declChildOfId parentTypeId: uid nameId: nm).or d: ztypes.tid.zero
-        if pt.isZero or (pt == st.typing.nullTypeId) then continue
-        ptid: pt
-        if (st.reg.isValtypeOf tid: ptid).not then continue
+        ptid: slotArmType :st :uid :nm :template
+        if ptid.isZero or staticView then continue
         key: st.typing.armKey parentTypeId: uid nameId: nm
-        if (st.walk.boxedArms.has item: key) then continue
-        if (st.typing.declOwnershipOfId parentTypeId: uid nameId: nm).some then continue
-        if staticView then continue
         lmemo: IdMapV ztypes.tid v: valtypelayout
         lay: valtypeLayout :ast :st tid: ptid refBytes: slotB memo: lmemo
         if lay.known when lay.size <= slotB when lay.align <= slotB then {
-            st.typing.inlineArms.add item: key
-        } else if lay.cyclic.not then {
+            if template.not then st.typing.inlineArms.add item: key
+        } else if lay.cyclic.not when (templateArmOverParams :st :origin :nm) then {
             wideNodes.append (wideArmNode :st :uid :nm)
             wideKeys.append key
         }
     }
+}
+
+# slotArmType -- the type union `uid`'s arm `nm` is laid out in the slot with:
+# a valtype, neither null, boxed nor owned; 0 for any other arm, and, on a
+# template (`template`), for an arm over its parameters, which each instance
+# lays out with its arguments
+slotArmType: function {
+    st: zenv.ZSymbolTable.view
+    uid: ztypes.tid
+    nm: zast.nameid
+    template: bool
+} out ztypes.tid is {
+    none: ztypes.tid.zero
+    pt: (st.typing.declChildOfId parentTypeId: uid nameId: nm).or d: none
+    if pt.isZero or (pt == st.typing.nullTypeId) then return none
+    if template when (typeOverParams :st tid: pt) then return none
+    if (st.reg.isValtypeOf tid: pt).not then return none
+    key: st.typing.armKey parentTypeId: uid nameId: nm
+    if (st.walk.boxedArms.has item: key) then return none
+    if (st.typing.declOwnershipOfId parentTypeId: uid nameId: nm).some then return none
+    return pt
+}
+
+# typeOverParams -- `tid` names a generic parameter: the parameter itself, or a
+# partial instance over one.
+typeOverParams: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} out bool is {
+    if (st.reg.typetypeOf typeId: tid) == ztypes.ztypetype.genericParam then return true
+    return (st.reg.isPartialOf :tid)
+}
+
+# templateArmOverParams -- an instance's arm `nm` is decided by its arguments:
+# the arm of `origin`, its template, names a parameter. True for a union that
+# is no instance (`origin` 0), which owns every arm it has.
+templateArmOverParams: function {
+    st: zenv.ZSymbolTable.view origin: ztypes.tid nm: zast.nameid
+} out bool is {
+    if origin.isZero then return true
+    tt: (st.typing.declChildOfId parentTypeId: origin nameId: nm).or d: ztypes.tid.zero
+    return (typeOverParams :st tid: tt)
 }
 
 # wideArmNode -- the node an arm's refusal is placed at: its declaration, the
