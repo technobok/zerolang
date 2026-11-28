@@ -1274,14 +1274,21 @@ wrapBig: function {b: math.BigInt.view bits: u64 signed: bool} out math.BigInt i
 }
 
 # constIntNot -- `not` on an integer constant: its bits inverted, in its own
-# width when it has a type, and -v - 1 exactly when it has none.
+# width when it has a type, and -v - 1 exactly when it has none. A typedef's
+# `not` is its base's, forwarded with the base's signature: the base's value,
+# typed as the base. One a typedef link writes itself is that type's own method,
+# which no fold runs.
 constIntNot: function {st: zenv.ZSymbolTable v: ztypes.cval} out ztypes.cval is {
     if v.numTid.isZero then {
         u: ztypes.makeIntConst v.ival.not
         if v.bigId != 0 then u = constOfBig :st b: (constBigOf typing: st.typing :v).not
         return u
     }
-    k: numerics.numKindOfTid typing: st.typing tid: v.numTid
+    notId: zast.wellKnown.slot.wkNot
+    own: conform.typedefDeclaredMember typing: st.typing tid: v.numTid name: notId
+    if own.notZero then return ztypes.noConst
+    nt: conform.typedefChaseTid typing: st.typing tid: v.numTid
+    k: numerics.numKindOfTid typing: st.typing tid: nt
     if k.has.not then return ztypes.noConst
     bits: ztypes.intKindBits k: k.kind
     if bits == 0 then return ztypes.noConst
@@ -1289,11 +1296,11 @@ constIntNot: function {st: zenv.ZSymbolTable v: ztypes.cval} out ztypes.cval is 
     if v.bigId == 0 when bits <= 64 then {
         w: wrapToWidth v: v.ival.not :bits :signed
         if w.some then {
-            return (ztypes.typedConst c: ztypes.makeIntConst w numTid: v.numTid)
+            return (ztypes.typedConst c: ztypes.makeIntConst w numTid: nt)
         }
     }
     r: wrapBig b: (constBigOf typing: st.typing :v).not :bits :signed
-    return (ztypes.typedConst c: (constOfBig :st b: r) numTid: v.numTid)
+    return (ztypes.typedConst c: (constOfBig :st b: r) numTid: nt)
 }
 
 # constOfTypedFloatFold -- the float half of constOfTypedFold: f64 as the
