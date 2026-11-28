@@ -1248,13 +1248,44 @@ checkNumericCoercion: function {
     }
     if (isNumericTid :st tid: srcTid).not then return
     if (isNumericTid :st tid: dstTid).not then return
-    if (losslessConvTo :st :ast from: srcTid to: dstTid) then return
+    if (losslessConvTo :st :ast from: srcTid to: dstTid) then {
+        recordImplicitWidening :st from: srcTid to: dstTid valueNid: vn9
+        return
+    }
     srcSpelled: specWrittenName :st :ast tid: srcTid
     dstSpelled: specWrittenName :st :ast tid: dstTid
     msg: "'\{srcSpelled}' does not convert to '\{dstSpelled}' without loss, so it cannot stand in for one"
     hint: "convert it where the loss is visible -- `\{dstSpelled}` returns a result: `v.\{dstSpelled}.or d: <fallback>`"
     note: String
     addErrorWithHint :st :nodeid :lineno :colno e: zast.err.typeError :msg :note :hint width: 1
+}
+
+# recordImplicitWidening -- a typed value that lands without loss in a numeric
+# destination of another type is recorded with it (ZTyping.implicitWidening)
+# where C does not convert it by assignment: one of the two is f16 or a 128-bit
+# integer. An instance records on its own copy of a body only.
+recordImplicitWidening: function {
+    st: zenv.ZSymbolTable
+    from: ztypes.tid
+    to: ztypes.tid
+    valueNid: zast.nodeid
+} is {
+    if (from == to) or valueNid.isZero then return
+    if (st.typing.rowIsForeign nid: valueNid) then return
+    heldApart: (
+        (kindHeldApart k: (numKindOfTid typing: st.typing tid: from)) or
+        (kindHeldApart k: (numKindOfTid typing: st.typing tid: to))
+    )
+    if heldApart then st.typing.implicitWidening.set key: valueNid value: to
+}
+
+# kindHeldApart -- a numeric kind C may hold apart from its arithmetic types:
+# f16 as its bits, a 128-bit integer as two words, where the C compiler has no
+# type for it.
+kindHeldApart: function {k: ztypes.suffixinfo} out bool is {
+    if k.has.not then return false
+    if k.kind == ztypes.numkind.f16Type then return true
+    return (ztypes.intKindBits k: k.kind) == 128
 }
 
 # checkArmsCoercion -- each arm of the `if` or `match` at `nid` lands its value

@@ -2307,8 +2307,59 @@ loadValueStructRef: function {
 }
 
 # emitExprArms -- emitExpr's legs, by node kind; an arm that knows its text's
-# facts states them into `facts`.
+# facts states them into `facts`. A value the checker widened where C does not
+# convert it by assignment (ZTyping.implicitWidening) is converted as the
+# written conversion is (emitWidened).
 emitExprArms: function {
+    prog: Program.view
+    ctx: Ctx
+    n: astnode.view
+    facts: exprfacts.borrow
+} out String is {
+    nid: interpPartNodeId :n
+    if nid.notZero when prog.typing.implicitWidening.length > 0 then {
+        wd: prog.typing.implicitWidening.get key: nid
+        match (
+            wd
+        ) case some then {
+            return (emitWidened :prog :ctx :n to: wd :facts)
+        } case none then null
+    }
+    return (emitExprShape :prog :ctx :n :facts)
+}
+
+# emitWidened -- the value at `n` converted into `to`, through the row of the
+# conversion `<value>.<to>` its own type declares.
+emitWidened: function {
+    prog: Program.view
+    ctx: Ctx
+    n: astnode.view
+    to: ztypes.tid
+    facts: exprfacts.borrow
+} out String is {
+    nid: interpPartNodeId :n
+    src: stampIdOf :prog :nid
+    toName: prog.typing.declNameOf declId: (prog.typing.declIdOfType typeId: to)
+    rk: nativerows.rowNameOfMember :prog pieces: ctx.pieces owner: src name: toName
+    mk: pendingHoistMark stmt: ctx.stmt
+    vF: exprfacts
+    v: emitExprShape :prog :ctx :n facts: vF
+    return (
+        nativerows.emitNumericCast
+        :prog
+        :ctx
+        val: v
+        valF: vF
+        valNid: nid
+        mark: mk
+        retTid: to
+        rowKey: rk
+        :facts
+    )
+}
+
+# emitExprShape -- emitExprArms for the node's own shape.
+emitExprShape: function {
     prog: Program.view
     ctx: Ctx
     n: astnode.view
