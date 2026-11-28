@@ -2518,18 +2518,7 @@ constOfBinopFold: function {
     co: u32
 } out ztypes.cval is {
     cop: cmpOpOf :opnId
-    # two tags compare by ARM IDENTITY -- the owning type and the arm's
-    # name-pool id -- never by rendered text. Only equality is defined, since
-    # arms have no order -- except bool's, which also fold `and` and `or`.
-    if lv.kind.armKind when rv.kind.armKind then {
-        bl: constBoolLogic :st :ast :lv :rv :opnId
-        if bl.isConst then return bl
-        same: false
-        if lv.armTid == rv.armTid when lv.armName == rv.armName then same = true
-        if cop.eq then return (boolConst :st :ast v: same)
-        if cop.ne then return (boolConst :st :ast v: same.not)
-        return ztypes.noConst
-    }
+    if lv.kind.armKind when rv.kind.armKind then return (constOfArmsFold :st :ast :lv :rv :opnId)
     # two string constants compare by their interned TEXT. Only equality is
     # folded: ordering is defined but nothing needs it at compile time yet,
     # and a wrong answer here would be silent.
@@ -2583,9 +2572,33 @@ constOfBinopFold: function {
     return ztypes.noConst
 }
 
+# constOfArmsFold -- `lv <op> rv` over two tags: they compare by ARM IDENTITY --
+# the owning type and the arm's name-pool id -- never by rendered text. Only
+# equality is defined, since arms have no order -- except bool's, which also
+# fold `and` and `or`. A type that writes its own `==` (eqIsWritten) compares
+# by calling it, which no fold does.
+constOfArmsFold: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    lv: ztypes.cval
+    rv: ztypes.cval
+    opnId: zast.nameid
+} out ztypes.cval is {
+    bl: constBoolLogic :st :ast :lv :rv :opnId
+    if bl.isConst then return bl
+    if (eqIsWritten :ast :st tid: lv.armTid) then return ztypes.noConst
+    same: false
+    if lv.armTid == rv.armTid when lv.armName == rv.armName then same = true
+    cop: cmpOpOf :opnId
+    if cop.eq then return (boolConst :st :ast v: same)
+    if cop.ne then return (boolConst :st :ast v: same.not)
+    return ztypes.noConst
+}
+
 # constOfArmAggEq -- `==` or `!=` between a choice arm that carries nothing
-# and a choice value that carries one: never equal. noConst for another
-# operator or another pair.
+# and a choice value that carries one: never equal by the generated `==`.
+# noConst for another operator, another pair, and a choice whose `==` is
+# written (eqIsWritten).
 constOfArmAggEq: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -2597,8 +2610,26 @@ constOfArmAggEq: function {
     if (cop.eq or cop.ne).not then return ztypes.noConst
     ag: lv
     if rv.kind.aggKind then ag = rv
-    if (st.typing.constAggs.get i: ag.aggId.u64).kind.staticChoice.not then return ztypes.noConst
+    agRow: st.typing.constAggs.get i: ag.aggId.u64
+    if agRow.kind.staticChoice.not then return ztypes.noConst
+    if (eqIsWritten :ast :st tid: agRow.tid) then return ztypes.noConst
     return (boolConst :ast :st v: cop.ne)
+}
+
+# eqIsWritten -- `tid`'s `==` is the author's: written, or the negation of a
+# written `!=`. Either is a method, and calling it is run-time code, so no fold
+# answers a comparison of its values -- the arm-identity rule is the generated
+# `==`'s.
+eqIsWritten: function {ast: Ast.view st: zenv.ZSymbolTable.view tid: ztypes.tid} out bool is {
+    src: (
+        conform.valOpSource
+        :ast
+        reg: st.reg
+        typing: st.typing
+        :tid
+        nameId: zast.wellKnown.slot.wkOpEq
+    )
+    return src.written or src.negated
 }
 
 # constOfAggEq -- `lv == rv` or `lv != rv` over two data or choice values,
