@@ -8379,20 +8379,7 @@ unfoldedNameWhy: function {
             valuechecks.reportUnknownNameAt :st :ast :nid name: nameText
             return true
         }
-    } else {
-        defOp: zast.nodeid
-        cdo: st.typing.decls.get i: cd
-        dn: ast.nodes.get i: cdo.node
-        if dn.namedoperation then defOp = dn.operation
-        cdo.drop
-        if defOp.notZero when (constDefNeedsValue :st scope: od :ast :unitDecl nid: defOp) then {
-            # a ring of constants is a cycle, which the evaluator reports
-            if (visiting.contains item: defOp) then return true
-            visiting.append from: defOp
-            return (unfoldedWhy :st scope: od :ast :unitDecl nid: defOp :visiting)
-        }
-        if (foldRecordsReason :st scope: od :ast :unitDecl nid: defOp) then return true
-    }
+    } else if (definitionSaysWhy :ast :st :unitDecl :od :cd :visiting) then return true
     (
         reportUnfolded
         :st
@@ -8405,6 +8392,36 @@ unfoldedNameWhy: function {
     return true
 }
 
+# definitionSaysWhy -- the constant `cd`, declared in `od`, that a bare name
+# reads has no value, and its definition says why where it is written: its
+# shape was refused (diagnoseUnfoldedConstant's one error), it is computed from
+# others, which are asked in turn, or its fold records the reason. False when
+# it says nothing, and the name's own report stands.
+definitionSaysWhy: function {
+    ast: Ast
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    od: ztypes.declid
+    cd: ztypes.declid
+    visiting: ListVal zast.nodeid
+} out bool is {
+    defOp: zast.nodeid
+    cdo: st.typing.decls.get i: cd
+    dn: ast.nodes.get i: cdo.node
+    if dn.namedoperation then defOp = dn.operation
+    cdo.drop
+    # a definition whose shape was refused has its one error already, as
+    # diagnoseUnfoldedConstant reads it: a reader adds nothing
+    if defOp.notZero when (st.walk.consts.shapesReported.has item: defOp) then return true
+    if defOp.notZero when (constDefNeedsValue :st scope: od :ast :unitDecl nid: defOp) then {
+        # a ring of constants is a cycle, which the evaluator reports
+        if (visiting.contains item: defOp) then return true
+        visiting.append from: defOp
+        return (unfoldedWhy :st scope: od :ast :unitDecl nid: defOp :visiting)
+    }
+    return (foldRecordsReason :st scope: od :ast :unitDecl nid: defOp)
+}
+
 # constKindName -- the type a folded value carries, named for a diagnostic.
 constKindName: function {st: zenv.ZSymbolTable.view ast: Ast.view v: ztypes.cval} out String is {
     if v.numTid.notZero then return (specWrittenName :st :ast tid: v.numTid)
@@ -8412,6 +8429,12 @@ constKindName: function {st: zenv.ZSymbolTable.view ast: Ast.view v: ztypes.cval
     if v.kind.fvalKind then return "floatliteral".string
     if v.kind.svalKind then return "StringView".string
     if v.kind.armKind then return (specWrittenName :st :ast tid: v.armTid)
+    if v.kind.aggKind then {
+        return (specWrittenName :st :ast tid: (st.typing.constAggs.get i: v.aggId.u64).tid)
+    }
+    if v.kind.fnKind then {
+        return (specWrittenName :st :ast tid: (st.typing.declTypeOf declId: v.fnDecl))
+    }
     return "no value".string
 }
 
