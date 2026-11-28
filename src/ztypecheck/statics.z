@@ -7842,23 +7842,9 @@ constDefNeedsValue: function {
     nid: zast.nodeid
 } out bool is {
     if (isComputedConstantDef :ast :nid) then return true
-    # a member read on a constant (`A.hash`, `K.size`): the member's value is the
-    # definition's, so a read that does not fold is refused as a call is
-    isRead: false
-    recvId: zast.nodeid
-    {
-        dn: ast.nodes.getView i: nid
-        if dn.dottedpath then {
-            isRead = true
-            recvId = dn.parent
-        }
-    }
-    if isRead then {
-        heldR: st.walk.consts.fail
-        recv: evalConstNode :st :scope :ast :unitDecl nid: recvId
-        st.walk.consts.fail = heldR
-        return recv.isConst
-    }
+    # a member read on a constant that reaches a method (`A.hash`, `K.size`) or
+    # a type's constant: no fold answers it, so it is refused as a call is
+    if (constMemberReadOf :st :scope :ast :unitDecl :nid).kind.none.not then return true
     call: callRefAt :ast :nid
     if call.nid.isZero or call.infix then return false
     if (calleeFieldFnTid :st :scope :ast :unitDecl callableId: call.callable
@@ -7966,35 +7952,22 @@ unfoldedMethodReadWhy: function {
     unitDecl: ztypes.declid
     nid: zast.nodeid
 } out bool is {
-    site: constMethodSiteAt :ast :nid
-    if site.recvId.isZero or site.isCall then return false
-    held: st.walk.consts.fail
-    rv: evalConstNode :st :scope :ast :unitDecl nid: site.recvId
-    st.walk.consts.fail = held
-    if rv.isConst.not then return false
-    # a constant of the type's `as` section, reached through a value of it: the
-    # type's, not the instance's -- the body's namespace report
-    mId: atomNameId :ast n: (ast.nodes.getView i: site.childId)
-    vt: constantReceiverTid :st vt: (constValueTid :ast :st :scope v: rv) v: rv
-    link: conform.typedefLinkDeclaring typing: st.typing tid: vt name: mId
-    lmd: st.typing.declMemberIdOf parentTypeId: link nameId: mId
-    if lmd.notZero when (st.typing.isAsConstDecl declId: lmd) then {
+    r: constMemberReadOf :st :scope :ast :unitDecl :nid
+    if r.kind.typeConst then {
         (
             instantiate.reportMemberNamespace
             :st
             :ast
             :unitDecl
-            dp: (dpRefAt :ast nid: site.pathId)
-            bt: link
-            cnId: mId
+            dp: (dpRefAt :ast :nid)
+            bt: r.owner
+            cnId: r.member
             instanceMember: false
             functionMember: false
         )
         return true
     }
-    cm: constantMemberTid :st :scope :ast :unitDecl :site :rv
-    if cm.memberTid.isZero then return false
-    if (st.reg.typetypeOf typeId: cm.memberTid) != ztypes.ztypetype.functionType then return false
+    if r.kind.method.not then return false
     ctx: typeExprText :ast :nid
     (
         reportUnfolded
@@ -8006,6 +7979,58 @@ unfoldedMethodReadWhy: function {
         hint: "only a function body can call it: it runs there, at run time".string
     )
     return true
+}
+
+# constreadkind -- what a member read on a constant reaches that no fold answers
+constreadkind: variant {
+    # a field, an element, an arm, a conversion: the fold's or the shape pass's
+    none: null
+    # a method of the value's type
+    method: null
+    # a constant of the type's `as` section, which no value of it reaches
+    typeConst: null
+} as { tag: u8.tag }
+
+# constread -- a member read on a constant, classified: the kind, the link of the
+# value's typedef chain that declares the member, and the member's name
+constread: record {
+    kind: constreadkind
+    owner: ztypes.tid
+    member: zast.nameid
+}
+
+# constMemberReadOf -- the dotted read `nid` (no arguments) on a receiver that
+# folds, classified by the member's declaration on the receiver's type: read off
+# the declarations, reporting nothing, so the definition's demand pass and its
+# diagnosis ask the same question.
+constMemberReadOf: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    nid: zast.nodeid
+} out constread is {
+    none: constread kind: constreadkind.none owner: ztypes.tid member: zast.nameid
+    site: constMethodSiteAt :ast :nid
+    if site.recvId.isZero or site.isCall then return none
+    mId: atomNameId :ast n: (ast.nodes.getView i: site.childId)
+    if mId.isZero then return none
+    held: st.walk.consts.fail
+    rv: evalConstNode :st :scope :ast :unitDecl nid: site.recvId
+    st.walk.consts.fail = held
+    if rv.isConst.not then return none
+    vt: constantReceiverTid :st vt: (constValueTid :ast :st :scope v: rv) v: rv
+    if vt.isZero then return none
+    link: conform.typedefLinkDeclaring typing: st.typing tid: vt name: mId
+    md: st.typing.declMemberIdOf parentTypeId: link nameId: mId
+    if md.isZero then return none
+    if (st.typing.isAsConstDecl declId: md) then {
+        return (constread kind: constreadkind.typeConst owner: link member: mId)
+    }
+    if (st.typing.declIsMethodId parentTypeId: link nameId: mId) then {
+        return (constread kind: constreadkind.method owner: link member: mId)
+    }
+    return none
 }
 
 # constNameClosesRing -- the constant `nameId` read at `nid` is defined by a
