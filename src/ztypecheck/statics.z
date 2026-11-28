@@ -918,9 +918,12 @@ resolveStaticListInto: function {
     # a list with no `out` is of it, and one with an `out` must agree
     want: ztypes.tid
 } out u32 is {
+    # the list's `out`; `out staticlist`, the template with its arguments left
+    # out, names no type, and the list reads as one with no `out`
+    outId: staticListOutNode :ast :st :unitDecl :scope :dnode
     # an empty list has no element to take its type from: one that lands
     # nowhere typed must write `out`
-    if dnode.nelems == 0 when dnode.outType.isZero when want.isZero then {
+    if dnode.nelems == 0 when outId.isZero when want.isZero then {
         (
             addError
             :st
@@ -938,7 +941,7 @@ resolveStaticListInto: function {
     valueOut: false
     # whether `slot` reads untyped: the index was left untyped, or no `out` named
     # one. An old-form `out T` keeps its typed (u64) slots.
-    untypedSlots: dnode.outType.isZero
+    untypedSlots: outId.isZero
     # the `out` type, resolved first: a value type says the element type, and
     # only an old-form element type is a name staticListElemTypeName weighs
     ot: ztypes.tid
@@ -950,7 +953,7 @@ resolveStaticListInto: function {
         elemLiteral: false
         indexLiteral: false
     )
-    if dnode.outType.notZero then {
+    if outId.notZero then {
         # `out T` is a type written in the list's scope and resolved as any
         # written type is: a user type spelled like a builtin is the user's
         ot = (
@@ -959,13 +962,13 @@ resolveStaticListInto: function {
             :scope
             :ast
             :unitDecl
-            nid: dnode.outType
+            nid: outId
             thisName: zast.nameid
         )
         if monoId.isZero then {
             # recorded as any signature's type is, so a name that resolves to
             # nothing is reported as an unknown type where it is written
-            typeref.recordTyperef :st :scope :ast :unitDecl thisName: zast.nameid nid: dnode.outType
+            typeref.recordTyperef :st :scope :ast :unitDecl thisName: zast.nameid nid: outId
         } else {
             ot = unitMonoTypeOf :st :ast rf: scope :tplId :monoId :subs tid: ot
         }
@@ -976,7 +979,7 @@ resolveStaticListInto: function {
             :scope
             :unitDecl
             valueTid: ot
-            outId: dnode.outType
+            :outId
         )
         if want.notZero when ot.notZero when ot != want when (
             staticListFits
@@ -985,7 +988,7 @@ resolveStaticListInto: function {
             have: ot
             :want
         ).not then {
-            refuseListOutAgainst :ast :st outId: dnode.outType :ot :want
+            refuseListOutAgainst :ast :st :outId :ot :want
             return 0
         }
     } else if want.notZero then {
@@ -1047,7 +1050,7 @@ resolveStaticListInto: function {
     # refused here, and a name that resolved to nothing is the unknown type
     # recordTyperef reports
     if vparts.isValue.not when ot.notZero when (st.typing.declIdOfType typeId: ot).notZero then {
-        conform.refuseStaticListOutType :ast :st outId: dnode.outType :ot
+        conform.refuseStaticListOutType :ast :st :outId :ot
     }
     # every name an element takes: its label, else its ordinal
     taken: IdSet zast.nameid
@@ -1167,6 +1170,50 @@ resolveStaticListInto: function {
         labels: aggLabels
         at: dnode.nid
     )
+}
+
+# staticListOutNode -- the `out` node a list names its type with: the one
+# written, or 0 for none. `out staticlist` names none (namesBareStaticList).
+staticListOutNode: function {
+    ast: Ast
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    dnode: staticlistref
+} out zast.nodeid is {
+    if (namesBareStaticList :ast :st :unitDecl :scope nid: dnode.outType) then return zast.nodeid
+    return dnode.outType
+}
+
+# namesBareStaticList -- the `out` at `nid` is the system's `staticlist` written
+# without its arguments (`out staticlist`): a type that names neither the
+# element nor the index, as a list with no `out` names none. By resolution, so
+# a program's own `staticlist` is that program's type.
+namesBareStaticList: function {
+    ast: Ast
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    nid: zast.nodeid
+} out bool is {
+    if nid.isZero then return false
+    nameId: zast.nameid
+    {
+        n: ast.nodes.getView i: nid
+        match n case atomid then nameId = n.name else return false
+    }
+    r: (
+        resolve.resolveTyperefAtomShell
+        :st
+        :ast
+        :unitDecl
+        :scope
+        :nameId
+        thisName: zast.nameid
+        demand: true
+        :nid
+    )
+    return r == (stdTid :ast :st wk: zast.wellKnown.slot.tyStaticlist)
 }
 
 # qualifierUnitDecl -- the unit declaration a qualifier path names: a bare name
