@@ -2869,8 +2869,18 @@ isSubunitMemberOf: function {
     }
     dc: templateDeclOf reg: st.reg typing: st.typing tid: mt
     if dc.isZero then return false
+    return (declIsHiddenSubunit :st :ast declId: dc)
+}
+
+# declIsHiddenSubunit -- the declaration `declId` is a hidden implementation
+# subunit: a file in its unit's directory, which is how the unit was WRITTEN.
+declIsHiddenSubunit: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    declId: ztypes.declid
+} out bool is {
     dn: zast.nodeid
-    decl: st.typing.decls.get i: dc
+    decl: st.typing.decls.get i: declId
     dn = decl.node
     if dn.isZero then return false
     opNode: zast.nodeid
@@ -3412,27 +3422,114 @@ unitMemberEffectiveName: function {
             }
         }
         if aliasHitU.not when (declMemberIsPrivate :st tid: bt nameId: cnId) then {
-            cn: zast.nameTextAt :ast ref: cnId
             un: specWrittenName :st :ast tid: bt
-            ucnid: zast.nodeIdOf n: (ast.nodes.getView i: dp.child)
-            ucln: nodeLine n: (ast.nodes.getView i: dp.child)
-            uccl: nodeCol n: (ast.nodes.getView i: dp.child)
-            (
-                addErrorWithHint
-                :st
-                nodeid: ucnid
-                lineno: ucln
-                colno: uccl
-                e: zast.err.notPublic
-                msg: "'\{cn}' is not public on unit '\{un}'"
-                note: "".string
-                hint: "".string
-                width: cn.length
-            )
+            reportNotPublicOnUnit :st :ast at: dp.child :un :cnId
             return zast.nameid
         }
     }
     return effUcn
+}
+
+# reportSubunitPrivate -- E0101 at `at`, the segment naming `cnId`: it is a
+# hidden subunit of the unit spelled `un`, and only that unit may name it.
+reportSubunitPrivate: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    at: zast.nodeid
+    un: String.view
+    cnId: zast.nameid
+} is {
+    cn: zast.nameTextAt :ast ref: cnId
+    an: ast.nodes.getView i: at
+    (
+        addErrorWithHint
+        :st
+        nodeid: (zast.nodeIdOf n: an)
+        lineno: (nodeLine n: an)
+        colno: (nodeCol n: an)
+        e: zast.err.notPublic
+        msg: "'\{cn}' is an implementation subunit of '\{un}' and is private to it"
+        note: "a subunit is loaded only because its own unit named it".string
+        hint: "reach it through a definition '\{un}' exposes"
+        width: cn.length
+    )
+}
+
+# reportNotPublicOnUnit -- E0101 at `at`, the segment naming `cnId`: the unit
+# spelled `un` has a `public:` block that does not list it.
+reportNotPublicOnUnit: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    at: zast.nodeid
+    un: String.view
+    cnId: zast.nameid
+} is {
+    cn: zast.nameTextAt :ast ref: cnId
+    an: ast.nodes.getView i: at
+    (
+        addErrorWithHint
+        :st
+        nodeid: (zast.nodeIdOf n: an)
+        lineno: (nodeLine n: an)
+        colno: (nodeCol n: an)
+        e: zast.err.notPublic
+        msg: "'\{cn}' is not public on unit '\{un}'"
+        note: "".string
+        hint: "".string
+        width: cn.length
+    )
+}
+
+# refusePrivateUnitPath -- a path written where a type or a unit-level alias is
+# (`m3.hid.Cell`, `host.Hidden`, the head of `(m2.cell t: i64)`) passes each unit
+# on it as a reference from outside that unit may: the body's rule for the same
+# path (checkUnitQualifiedMember, unitMemberEffectiveName). A hidden subunit of
+# a unit with no `public:` block, and a definition a unit's `public:` block does
+# not list, are refused where the segment is written (E0101). The path still
+# names its target, as a type's private alias does (typePathAliasTid).
+refusePrivateUnitPath: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    nid: zast.nodeid
+} is {
+    if nid.isZero then return
+    parentId: zast.nodeid
+    childId: zast.nodeid
+    {
+        n: ast.nodes.getView i: nid
+        if n.dottedpath then {
+            parentId = n.parent
+            childId = n.child
+        }
+    }
+    if parentId.isZero then return
+    # the segments before this one first: `m3.hid` of `m3.hid.Cell`
+    if (ast.nodes.getView i: parentId).dottedpath then {
+        refusePrivateUnitPath :st :scope :ast nid: parentId
+    }
+    ud: statics.qualifierUnitDecl :st :scope :ast nid: parentId
+    if ud.isZero then return
+    if (scopeIsInside :st :scope outer: ud) then return
+    cnId: atomNameId :ast n: (ast.nodes.getView i: childId)
+    if cnId.isZero then return
+    un: zast.nameTextAt :ast ref: (st.typing.declNameOf declId: ud)
+    pn: st.typing.declPublicNsOf owner: ud
+    if pn.isZero then {
+        md: st.typing.declFindChild parentDeclId: ud nameId: cnId
+        if md.notZero when (declIsHiddenSubunit :st :ast declId: md) then (
+            reportSubunitPrivate
+            :st
+            :ast
+            at: childId
+            :un
+            :cnId
+        )
+        return
+    }
+    if (memberPrivateUnder :st :pn nameId: cnId) then {
+        reportNotPublicOnUnit :st :ast at: childId :un :cnId
+    }
 }
 
 # reportUnknownUnitMember -- `unit.name` naming nothing the unit declares. The hint
@@ -3510,22 +3607,8 @@ checkUnitQualifiedMember: function {
         if (isSubunitMemberOf :st :ast unitTid: bt member: memberDecl) then {
             pubU: publicNsOf reg: st.reg typing: st.typing tid: bt
             if btUd != unitDecl when pubU.isZero then {
-                cn: zast.nameTextAt :ast ref: cnId
                 un: specWrittenName :st :ast tid: bt
-                sbl: nodeLine n: (ast.nodes.getView i: dp.child)
-                sbc: nodeCol n: (ast.nodes.getView i: dp.child)
-                (
-                    addErrorWithHint
-                    :st
-                    nodeid: (zast.nodeIdOf n: (ast.nodes.getView i: dp.child))
-                    lineno: sbl
-                    colno: sbc
-                    e: zast.err.notPublic
-                    msg: "'\{cn}' is an implementation subunit of '\{un}' and is private to it"
-                    note: "a subunit is loaded only because its own unit named it".string
-                    hint: "reach it through a definition '\{un}' exposes"
-                    width: cn.length
-                )
+                reportSubunitPrivate :st :ast at: dp.child :un :cnId
                 return (callleg handled: true tid: ztypes.tid.zero)
             }
         }
@@ -6259,6 +6342,16 @@ declMemberIsPrivate: function {
 } out bool is {
     pn: publicNsOf reg: st.reg typing: st.typing :tid
     if pn.isZero then return false
+    return (memberPrivateUnder :st :pn :nameId)
+}
+
+# memberPrivateUnder -- member `nameId` of the owner of the `public:` block `pn`
+# is one the block does not list.
+memberPrivateUnder: function {
+    st: zenv.ZSymbolTable.view
+    pn: ztypes.declid
+    nameId: zast.nameid
+} out bool is {
     od: ztypes.declid
     po: st.typing.decls.get i: pn
     od = po.parent
