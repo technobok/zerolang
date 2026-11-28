@@ -3024,24 +3024,54 @@ refuseArmLeavesIntoOwned: function {st: zenv.ZSymbolTable ast: Ast rasgn: reasgr
 }
 
 # exprTextOf -- the spelling of a value built from names, member reads and calls
-# with their arguments (`l.get i: 0`), appended to `dst` for a report; any other
-# part reads `(...)`.
+# with their arguments (`l.get i: 0`), appended to `dst` for a report, as it is
+# written: an operator between its operands (`a + b`), and a member read off a
+# call with the call in parentheses (`(a + b).u64`). Any other part reads `(...)`.
 exprTextOf: function {ast: Ast.view n: astnode.view dst: String} is {
     match (
         n
     ) case atomid then {
         dst.append (zast.nameTextAt :ast ref: n.name)
     } case dottedpath then {
-        exprTextOf :ast n: (ast.nodes.getView i: n.parent) :dst
+        nestedTextOf :ast nid: n.parent :dst
         dst.append "."
         exprTextOf :ast n: (ast.nodes.getView i: n.child) :dst
     } case call then {
+        if n.infix when (infixTextOf :ast call: n :dst) then return
         exprTextOf :ast n: (ast.nodes.getView i: n.callable) :dst
         for each argId: (zast.kidsOf :ast span: n.arguments) loop {
             argTextOf :ast arg: (argRefAt :ast nid: argId) :dst
         }
     } else {
         dst.append "(...)"
+    }
+}
+
+# nestedTextOf -- a part of a larger spelling: a call in parentheses
+nestedTextOf: function {ast: Ast.view nid: zast.nodeid dst: String} is {
+    nested: (ast.nodes.getView i: nid).call
+    if nested then dst.append "("
+    exprTextOf :ast n: (ast.nodes.getView i: nid) :dst
+    if nested then dst.append ")"
+}
+
+# infixTextOf -- an operator call `a op b` spelled as written, its operands
+# each a nested part; false when the callable is no `a.op` path
+infixTextOf: function {ast: Ast.view call: zast.callrow.view dst: String} out bool is {
+    cn: ast.nodes.getView i: call.callable
+    match (
+        cn
+    ) case dottedpath then {
+        nestedTextOf :ast nid: cn.parent :dst
+        dst.append " "
+        exprTextOf :ast n: (ast.nodes.getView i: cn.child) :dst
+        for each argId: (zast.kidsOf :ast span: call.arguments) loop {
+            dst.append " "
+            nestedTextOf :ast nid: (argRefAt :ast nid: argId).operation :dst
+        }
+        return true
+    } else {
+        return false
     }
 }
 
