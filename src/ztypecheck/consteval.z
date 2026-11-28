@@ -1284,9 +1284,8 @@ constIntNot: function {st: zenv.ZSymbolTable v: ztypes.cval} out ztypes.cval is 
         if v.bigId != 0 then u = constOfBig :st b: (constBigOf typing: st.typing :v).not
         return u
     }
-    notId: zast.wellKnown.slot.wkNot
-    own: conform.typedefDeclaredMember typing: st.typing tid: v.numTid name: notId
-    if own.notZero then return ztypes.noConst
+    if (conform.typedefWritesMember typing: st.typing tid: v.numTid name: zast.wellKnown.slot.wkNot
+    ) then return ztypes.noConst
     nt: conform.typedefChaseTid typing: st.typing tid: v.numTid
     k: numerics.numKindOfTid typing: st.typing tid: nt
     if k.has.not then return ztypes.noConst
@@ -3361,13 +3360,18 @@ markOperandsTaken: function {
 refuseZeroDivisor: function {st: zenv.ZSymbolTable ast: Ast.view nid: zast.nodeid} is {
     br: binRefAt :ast :nid
     if br.nid.isZero then return
-    op: arithOpOf opnId: (atomNameId :ast n: (ast.nodes.getView i: br.operator))
+    opnId: atomNameId :ast n: (ast.nodes.getView i: br.operator)
+    op: arithOpOf :opnId
     if (op.div or op.rem).not then return
     if (st.typing.nodeConstAt nid: br.lhs).isConst then return
     rv: st.typing.nodeConstAt nid: br.rhs
     if rv.kind.ivalKind.not then return
     if (st.typing.constIsZero v: rv).not then return
-    nk: numerics.numKindOfTid typing: st.typing tid: (walkTypeOf :st nid: br.lhs)
+    lt: walkTypeOf :st nid: br.lhs
+    # a typedef divides as its base, unless a link of it writes the operator
+    # itself: then the call is that type's own
+    if (conform.typedefWritesMember typing: st.typing tid: lt name: opnId) then return
+    nk: numerics.baseNumKind :st tid: lt
     if nk.has.not then return
     if (ztypes.isFloatKind k: nk.kind) then return
     (
