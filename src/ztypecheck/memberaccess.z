@@ -942,6 +942,68 @@ refuseLiteralTyperef: function {
     )
 }
 
+# refuseUnitTyperef -- a unit written as a declared type: a unit is a
+# namespace, and no value of it is made, so nothing is declared with it. An
+# alias or a re-export may still name one; neither resolves through here.
+refuseUnitTyperef: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    # the scope the written name resolves from
+    scope: ztypes.declid
+    nid: zast.nodeid
+    tid: ztypes.tid
+} is {
+    # a bare name: the head of a type application is refused as one
+    # (typeref.refuseUnknownPathHead)
+    if (zast.kindOf n: (ast.nodes.getView i: nid)).atomid.not then return
+    wn: typeargs.paramTypeBaseNameId :ast op: (ast.nodes.getView i: nid)
+    tt: st.reg.typetypeOf typeId: tid
+    # a name that named a template's parameter is that parameter, the nearer
+    # definition, which hides a unit of its name
+    if tt == ztypes.ztypetype.genericParam then return
+    isUnit: tt == ztypes.ztypetype.unitType
+    if isUnit.not then isUnit = writtenNameIsUnit :st :scope nameId: wn
+    if isUnit.not then return
+    un: specWrittenName :st :ast :tid
+    if wn.notZero then un = (zast.nameTextAt :ast ref: wn).copy
+    reportUnitTyperef :st :ast :nid :un
+}
+
+# writtenNameIsUnit -- the name `nameId` declares a unit where `scope` reads
+# it. A unit's name resolves to no type: it is met as the name a placeholder
+# type was made for.
+writtenNameIsUnit: function {
+    st: zenv.ZSymbolTable.view scope: ztypes.declid nameId: zast.nameid
+} out bool is {
+    if nameId.isZero then return false
+    d: declInScope :st scopeDeclId: scope :nameId
+    if d.isZero then return false
+    return (st.typing.decls.get i: d).kind.unitDecl
+}
+
+# reportUnitTyperef -- the declared type written at `nid`, spelled `un`, names a
+# unit (refuseUnitTyperef).
+reportUnitTyperef: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    nid: zast.nodeid
+    un: String.view
+} is {
+    pos: zast.posOf n: (ast.nodes.getView i: nid)
+    (
+        addErrorWithHint
+        :st
+        nodeid: nid
+        lineno: pos.line
+        colno: pos.col
+        e: zast.err.typeError
+        msg: "'\{un}' is a unit, not a type: a unit is a namespace, and nothing is declared with it"
+        note: String
+        hint: "name a type the unit declares, as `\{un}.T`"
+        width: un.length
+    )
+}
+
 # writtenNameIsType -- the name `nameId` declares a type where `scope` reads
 # it: a type definition or an alias, or a name a unit re-exports.
 writtenNameIsType: function {
@@ -1217,6 +1279,7 @@ registerValueParam: function {
         :thisName
     )
     refuseLiteralTyperef :st :ast scope: rf nid: pm.operation tid: cid
+    refuseUnitTyperef :st :ast scope: rf nid: pm.operation tid: cid
     if folded.isZero then cid = typeargs.refuseSingletonPathType :st :ast nid: pm.operation tid: cid
     st.typing.setMemberType parentTypeId: fid nameId: pm.name childTypeId: cid
     if folded.notZero then {
@@ -2482,6 +2545,9 @@ stampResolvedTyperef: function {
 } is {
     ztyping.nodeTypeSet tbl: st.typing.nodeType :nid :tid
     refuseLiteralTyperef :st :ast :scope :nid :tid
+    # a declared type, not the head of a type application: the application
+    # decides what its head names (typeargs.typeApplicationTemplate)
+    if (st.walk.bareTyperefNodes.has item: nid) then refuseUnitTyperef :st :ast :scope :nid :tid
     sfB: declSurfaceOfName :st :ast unitDecl: origin nameId: pval :tid
     stampRefDecl :st :nid declId: sfB
 }

@@ -4403,6 +4403,21 @@ isParamOfEnclosing: function {
     return false
 }
 
+# refuseUnitTypeName -- the deferred type-ref `uk` names a unit where `rf`
+# reads it (memberaccess.refuseUnitTyperef). True when it refused.
+refuseUnitTypeName: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    uk: zast.nodeid
+    rf: ztypes.declid
+    pval: zast.nameid
+} out bool is {
+    if (memberaccess.writtenNameIsUnit :st scope: rf nameId: pval).not then return false
+    st.typing.refusedValues.add item: uk
+    memberaccess.reportUnitTyperef :st :ast nid: uk un: (zast.nameTextAt :ast ref: pval)
+    return true
+}
+
 # typerefExcused -- a deferred type-ref that resolved NOWHERE, and whether
 # that is a report. A parameter of the template the ref is written in, or of
 # one enclosing it, is exempt: its pendings feed mono substitution and resolve
@@ -4487,10 +4502,22 @@ stampOnePendingTyperef: function {
         return
     }
     if (typeargs.stampQualifiedTyperef :st :ast unitDecl: origin scope: rf :uk) then return
+    if (refuseUnitTypeName :st :ast :uk :rf :pval) then return
     if (typerefExcused :st :ast :uk :rf :origin :pval) then return
-    # a field's ref naming a member of its own type whose definition failed and
-    # said why where it is written is no unknown name: the ref is refused with
-    # it, quietly, and a read of the field reports nothing further
+    refuseUnknownTyperef :st :ast :uk :pval
+}
+
+# refuseUnknownTyperef -- the deferred type-ref `uk`, which resolved nowhere and
+# is excused nothing, is an unknown type. A field's ref naming a member of its
+# own type whose definition failed and said why where it is written is no
+# unknown name: the ref is refused with it, quietly, and a read of the field
+# reports nothing further.
+refuseUnknownTyperef: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    uk: zast.nodeid
+    pval: zast.nameid
+} is {
     own: (st.walk.fieldRefOwner.get key: uk).or d: ztypes.declid
     if own.notZero when (memberaccess.memberDefinitionFailed :st :ast root: own nameId: pval) then {
         st.typing.refusedValues.add item: uk
