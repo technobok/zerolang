@@ -1189,6 +1189,8 @@ refuseMarkerWithoutStorage: function {
 # refuseNativeReference -- a native function has no reference form, under
 # `.take` or `.copy`: the compiler supplies its body, and an inlined one has no
 # C function whose address there is to take. false when `bt` is not a native.
+# The refused reference has no type, so nothing is refused again for what it
+# would have held.
 refuseNativeReference: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -1201,7 +1203,6 @@ refuseNativeReference: function {
     pth: zenv.formatPath pool: ast.names path: ntp.listView
     mnr: "'\{pth}' is native and has no reference form"
     addError :st nodeid: dp.nid lineno: dp.lineno colno: dp.colno e: zast.err.callError msg: mnr
-    stampGate :st nid: dp.nid tid: bt
     return true
 }
 
@@ -1217,7 +1218,8 @@ refuseNativeReference: function {
 # also be a VALUE -- `point.add.copy` names the type, and that is the unbound
 # form this error points at. A method that needs no argument never reaches
 # here: read through an instance it is called (readsMethodThroughInstance).
-# false when nothing was refused.
+# false when nothing was refused; a refused reference has no type, as a
+# native's (refuseNativeReference).
 refuseBoundMethodReference: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -1261,7 +1263,6 @@ refuseBoundMethodReference: function {
         hint: bmh
         width: cn.length
     )
-    stampGate :st nid: dp.nid tid: bt
     return true
 }
 
@@ -1289,7 +1290,8 @@ checkFunctionCopy: function {
     )
     refused: refuseNativeReference :st :ast :dp :bt
     if refused.not then refused = refuseBoundMethodReference :st :ast :dp :bt :cnId
-    if refused.not then stampGate :st nid: dp.nid tid: bt
+    if refused then return (callleg handled: true tid: ztypes.tid.zero)
+    stampGate :st nid: dp.nid tid: bt
     return (callleg handled: true tid: bt)
 }
 
@@ -1316,10 +1318,10 @@ checkTransferMarker: function {
     # CALLED, and typed by a function typedef that was never written. That
     # left the C compiler reporting a mangled name for a mistake in the path.
     if (isMoveMarkerId nameId: cnId) when (refuseNativeReference :st :ast :dp :bt) then {
-        return (callleg handled: true tid: bt)
+        return (callleg handled: true tid: ztypes.tid.zero)
     }
     if (isMoveMarkerId nameId: cnId) when (refuseBoundMethodReference :st :ast :dp :bt :cnId) then {
-        return (callleg handled: true tid: bt)
+        return (callleg handled: true tid: ztypes.tid.zero)
     }
     # `.drop` is a statement, not a value: it ends a lifetime and hands
     # back nothing, so a binding, an argument or an operand has nothing to
