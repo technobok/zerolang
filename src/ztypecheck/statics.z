@@ -499,7 +499,8 @@ staticListElemValue: function {
 # StringView one. An element of another kind or type than the first, or one
 # its `out` cannot hold, is refused where it is written. An integer in a float
 # list is refused too: a float list's elements are written as floats. False
-# when one was refused.
+# when one was refused, and when the list's `out` was (`outRefused`): it names
+# no type to weigh the elements against, and they are not reported again.
 staticListKindsAgree: function {
     ast: Ast
     st: zenv.ZSymbolTable
@@ -507,7 +508,9 @@ staticListKindsAgree: function {
     dnode: staticlistref
     vals: ListVal ztypes.cval
     elemTid: ztypes.tid
+    outRefused: bool
 } out bool is {
+    if outRefused then return false
     first: ztypes.zconstkind.none
     firstTid: ztypes.tid
     k: u64
@@ -574,8 +577,20 @@ staticListElemMismatch: function {
         if (vt == elemTid) or (staticListFits :ast :st have: vt want: elemTid) then return "".string
         return "\{kt} cannot be an element of a list of \{specWrittenName :st :ast tid: elemTid}"
     }
-    if kind.svalKind == (isStaticStringTid :ast :st tid: elemTid) then return "".string
+    if kind.svalKind then {
+        if (isStaticStringTid :ast :st tid: elemTid) then return "".string
+    } else if (untypedNumberIsElement :st tid: elemTid) then return "".string
     return "\{kt} cannot be an element of a list of \{specWrittenName :st :ast tid: elemTid}"
+}
+
+# untypedNumberIsElement -- an untyped number is an element of a list whose
+# element type is `tid`: a numeric type, through any typedef; a literal type,
+# for a list that names none; or a generic parameter, which each instance's list
+# reads at the type its argument names.
+untypedNumberIsElement: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} out bool is {
+    if (isLiteralTypeId reg: st.reg :tid) then return true
+    if (st.reg.typetypeOf typeId: tid) == ztypes.ztypetype.genericParam then return true
+    return (numerics.baseNumKind :st :tid).has
 }
 
 # staticListValueKind -- a list element's kind: its constant's kind, and none
@@ -953,6 +968,9 @@ resolveStaticListInto: function {
         elemLiteral: false
         indexLiteral: false
     )
+    # an `out` refused where it is written names no type to weigh the
+    # elements against: they are not reported again for it
+    outFrom: st.typing.reportCount
     if outId.notZero then {
         # `out T` is a type written in the list's scope and resolved as any
         # written type is: a user type spelled like a builtin is the user's
@@ -995,6 +1013,7 @@ resolveStaticListInto: function {
         vparts = staticListWantParts :st :want
         untypedSlots = vparts.indexLiteral
     }
+    outRefused: st.typing.reportCount > outFrom
     # the values, read for the instance a generic unit's copy is for; an
     # element that is a list takes the element type the `out` names
     prevMono: st.walk.consts.mono
@@ -1038,7 +1057,7 @@ resolveStaticListInto: function {
     }
     ek: numerics.baseNumKind :st tid: elemTid
     # a list of mixed kinds has no element type to check its elements against
-    kindsOk: staticListKindsAgree :ast :st :scope :dnode :vals :elemTid
+    kindsOk: staticListKindsAgree :ast :st :scope :dnode :vals :elemTid :outRefused
     # a list that names its type -- `out T`, or a tagged element -- reads each
     # element at that type; one that names none reads them untyped, as a unit
     # constant reads, and only what reaches run time is the i64 / f64 default
