@@ -4707,31 +4707,70 @@ valueIsYieldCall: function {ast: Ast.view nid: zast.nodeid} out bool is {
 # given, of a local -- would reach the caller with nothing keeping its source
 # alive: it is refused, as a return through `out` is (checkReturnCarries). A
 # plain value copied out (a list walk's i64) points into nothing, whatever lock
-# the name it was read from holds.
+# the name it was read from holds. An `if`, a `match` or a block yields what
+# its arm that ran yields, so each arm's value is judged as the value itself.
 refuseYieldedLocks: function {st: zenv.ZSymbolTable ast: Ast arg: argref argT: ztypes.tid} is {
     if argT.isZero then return
     points: (st.reg.isReftypeOf tid: argT) or (isViewFamilyTid :ast :st tid: argT)
     if points.not then return
-    held: List ztyping.PinPath
-    yn: zast.atomNameIdOf n: (ast.nodes.getView i: arg.operation)
+    values: ListVal zast.nodeid
+    values.append arg.operation
+    if (moves.isControlValue :ast nid: arg.operation) then (
+        moves.armValueLeaves
+        :st
+        :ast
+        nid: arg.operation
+        into: values
+    )
+    for each vn: values loop {
+        lk: yieldedLockRoot :st :ast nid: vn
+        if lk.root.notZero then {
+            rp: moves.lockRootPhrase :st :ast nameId: lk.root rootVid: lk.vid
+            (
+                addError
+                :st
+                nodeid: arg.nid
+                lineno: arg.lineno
+                colno: arg.colno
+                e: zast.err.ownerError
+                msg: "Cannot yield this value: it keeps \{rp} locked, and a generator hands out owned values only"
+            )
+            return
+        }
+    }
+}
+
+# lockroot -- the root of a lock a value keeps: its name, and the variable the
+# name stood for where the lock was laid (zero when it still resolves).
+lockroot: record {
+    root: zast.nameid
+    vid: ztypes.vid
+}
+
+# yieldedLockRoot -- the root of the first lock the value at `nid` keeps: the
+# locks a bare name's variable holds, else the value's record.
+yieldedLockRoot: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid
+} out lockroot is {
+    yn: zast.atomNameIdOf n: (ast.nodes.getView i: nid)
     if yn.notZero then {
         yv: st.lookupVarId nameId: yn
-        if yv.some then st.heldLockPaths holder: ztypes.zlockholder.var yv dst: held
+        if yv.some then {
+            held: List ztyping.PinPath
+            st.heldLockPaths holder: ztypes.zlockholder.var yv dst: held
+            if held.length > 0 then return (
+                lockroot
+                root: (pinRootAt pins: held i: 0)
+                vid: ztypes.vid
+            )
+        }
     }
-    root: zast.nameid
-    if held.length > 0 then root = pinRootAt pins: held i: 0
-    yp: moves.valuePinsOf :st nid: arg.operation
-    if root.isZero when yp.len > 0 then root = recordRootAt :st vp: yp i: 0
-    if root.isZero then return
-    rp: moves.lockRootPhrase :st :ast nameId: root
-    (
-        addError
-        :st
-        nodeid: arg.nid
-        lineno: arg.lineno
-        colno: arg.colno
-        e: zast.err.ownerError
-        msg: "Cannot yield this value: it keeps \{rp} locked, and a generator hands out owned values only"
+    yp: moves.valuePinsOf :st :nid
+    if yp.len == 0 then return (lockroot root: zast.nameid vid: ztypes.vid)
+    return (
+        lockroot
+        root: (recordRootAt :st vp: yp i: 0)
+        vid: (st.walk.value.pinRoots.get i: yp.start.u64)
     )
 }
 
