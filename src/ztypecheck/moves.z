@@ -2168,7 +2168,7 @@ checkReturnCarries: function {
     for each p: rpins loop roots.append (p.path.get i: 0)
     seen: ListVal ztypes.vid
     for each rt: roots loop {
-        if badPn.isZero then badPn = paramReachedFrom :st nameId: rt :seen
+        if badPn.isZero then badPn = paramReachedFrom :st :ast nameId: rt :seen
     }
     if badPn.notZero then {
         pn: zast.nameTextAt :ast ref: badPn
@@ -4594,25 +4594,31 @@ pinRootDiesWithCall: function {
 }
 
 # paramReachedFrom -- the parameter a pin rooted at `nameId` keeps locked: the
-# root itself, or through a borrowed local or a hoisted temporary, a parameter
-# what it holds is rooted at (as pinRootDiesWithCall follows them, to the
-# chain's end); zero when none. A variable in `seen` was reached before.
+# root itself, or through a borrowed local, a hoisted temporary or an owned
+# view -- which holds no storage, only what it keeps locked -- a parameter what
+# it holds is rooted at (as pinRootDiesWithCall follows them, to the chain's
+# end); zero when none. A variable in `seen` was reached before.
 paramReachedFrom: function {
-    st: zenv.ZSymbolTable.view nameId: zast.nameid seen: ListVal ztypes.vid
+    st: zenv.ZSymbolTable ast: Ast nameId: zast.nameid seen: ListVal ztypes.vid
 } out zast.nameid is {
     vid: (st.lookupVarId :nameId).or d: ztypes.vid
     if vid.isZero then return zast.nameid
     if (seen.contains item: vid) then return zast.nameid
     seen.append vid
     if (st.reg.variableOriginOf id: vid) == ztypes.zvarorigin.param then return nameId
-    if (st.reg.variableOwnershipOf id: vid) != ztypes.zownership.borrowed then return zast.nameid
+    if (st.reg.variableOwnershipOf id: vid) != ztypes.zownership.borrowed when (
+        valuechecks.isViewFamilyTid
+        :ast
+        :st
+        tid: (st.reg.variableTypeOf id: vid)
+    ).not then return zast.nameid
     held: List ztyping.PinPath
     st.heldLockPaths holder: ztypes.zlockholder.var vid dst: held
     roots: ListVal zast.nameid
     for each hp: held loop roots.append (hp.path.get i: 0)
     for each r: roots loop {
         if r != nameId then {
-            pr: paramReachedFrom :st nameId: r :seen
+            pr: paramReachedFrom :st :ast nameId: r :seen
             if pr.notZero then return pr
         }
     }
