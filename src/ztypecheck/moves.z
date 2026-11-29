@@ -2712,14 +2712,17 @@ mergePins: function {pins: (List ztyping.PinPath).view dst: List ztyping.PinPath
 # pinPathCovered -- pin `i`'s path lies under a shorter path another pin of the
 # set locks exclusive (`d: if c then o.first else o.b`, `first` lending `o`):
 # that lock already keeps every other holder off the longer path, so locking
-# it as well adds nothing, and would set the one holder against itself. That a
-# covered pin came with a moved value goes onto its cover (coversCarried).
+# it as well adds nothing, and would set the one holder against itself. A
+# shorter path locked shared is taken exclusive when an exclusive pin lies under
+# it (mergedPin), and then covers that pin as well. That a covered pin came
+# with a moved value goes onto its cover (coversCarried).
 pinPathCovered: function {pins: (List ztyping.PinPath).view i: u64} out bool is {
     p: pins.get :i
+    px: p.shared.not or p.mutable
     j: u64
     for j < pins.length loop {
         q: pins.get i: j
-        qx: q.shared.not or q.mutable
+        qx: q.shared.not or q.mutable or px
         if qx when q.path.length < p.path.length when (
             zenv.isPrefix
             p: q.path.listView
@@ -2742,7 +2745,10 @@ pinPathSeenBefore: function {pins: (List ztyping.PinPath).view i: u64} out bool 
     return false
 }
 
-# mergedPin -- pin `i` joined with every later pin on its path.
+# mergedPin -- pin `i` joined with every later pin on its path, and taken
+# exclusive when an exclusive pin of the set lies under its path: one arm's read
+# of `o` beside another's write of `o.f` is locked as one write of `o`, the
+# stronger of the two, which the longer pin then lies under (pinPathCovered).
 mergedPin: function {pins: (List ztyping.PinPath).view i: u64} out ztyping.PinPath is {
     p: pins.get :i
     sh: p.shared
@@ -2757,6 +2763,13 @@ mergedPin: function {pins: (List ztyping.PinPath).view i: u64} out ztyping.PinPa
             ca = ca or r.carried
         }
         k = k + 1
+    }
+    for each r: pins loop {
+        if r.shared.not or r.mutable when r.path.length > p.path.length when (
+            zenv.isPrefix
+            p: p.path.listView
+            whole: r.path.listView
+        ) then sh = false
     }
     if sh.not or mu then ca = ca or (coversCarried :pins path: p.path.listView)
     return (ztyping.PinPath path: p.path.copy shared: sh and mu.not mutable: mu carried: ca)
