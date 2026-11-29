@@ -2556,6 +2556,44 @@ emitFnptrLocalCall: function {
         narrowfacts.noteAliasRead :ctx vid: cnVid
         fcm = nbx.take
     }
+    return (fnptrCallText :prog :ctx :call :cTid callee: fcm.stringView :facts)
+}
+
+# emitFnValueCopyCall -- a call of a function read as a value and copied
+# (`(add.copy) a: 5 b: 5`): the copy is the function itself, called through
+# its pointer as a local holding it is.
+emitFnValueCopyCall: function {
+    prog: Program.view
+    ctx: Ctx
+    call: zast.callrow.view
+    facts: exprfacts.borrow
+} out String is {
+    callableNode: prog.ast.nodes.getView i: call.callable
+    if (aliasChildNameId :prog n: callableNode) != zast.wellKnown.slot.wkCopy then return "".string
+    cTid: stampIdOf :prog nid: (interpPartNodeId n: callableNode)
+    if cTid.isZero then return "".string
+    if (prog.reg.typetypeOf typeId: cTid) != ztypes.ztypetype.functionType then return "".string
+    cn: prog.ast.nodes.getView i: call.callable
+    if cn.dottedpath.not then return "".string
+    baseN: prog.ast.nodes.getView i: cn.parent
+    bTid: stampIdOf :prog nid: (interpPartNodeId n: baseN)
+    if bTid != cTid then return "".string
+    bF: exprfacts
+    callee: emitExprWith :prog :ctx n: baseN facts: bF
+    if callee.length == 0 then return "".string
+    return (fnptrCallText :prog :ctx :call :cTid callee: callee.stringView :facts)
+}
+
+# fnptrCallText -- the call through a function pointer `callee` of type
+# `cTid`, its arguments built in the order they are written.
+fnptrCallText: function {
+    prog: Program.view
+    ctx: Ctx
+    call: zast.callrow.view
+    cTid: ztypes.tid
+    callee: StringView
+    facts: exprfacts.borrow
+} out String is {
     # THE SLOT'S OWN PARAMETER LIST DECIDES HOW EACH ARGUMENT IS PASSED, the
     # same question emitFnptrFieldCall asks of a fn-pointer FIELD. It matters
     # here as soon as an unbound METHOD reference can reach a local: a receiver
@@ -2606,7 +2644,7 @@ emitFnptrLocalCall: function {
         stating
         :facts
         from: callFacts
-        text: (orderClose prefix: oprefix callee: fcm.stringView args: args.stringView)
+        text: (orderClose prefix: oprefix :callee args: args.stringView)
     )
 }
 
@@ -2900,6 +2938,8 @@ emitUndeclaredCall: function {
         )
         if fplc.length > 0 then return fplc
     }
+    fvc: emitFnValueCopyCall :prog :ctx :call :facts
+    if fvc.length > 0 then return fvc
     # a yield hoisted out of expression position: the suspension has already
     # run as its own statement and left the resume value in a temp, so what is
     # left here is a plain read
