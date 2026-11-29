@@ -4274,6 +4274,10 @@ valueTupleRoot: function {ast: Ast.view n: astnode.view} out zast.nameid is {
 dottedseg: variant {
     # a strip marker (`.take`, `.view`): no segment; the base passes on as it is
     marker: null
+    # an implementation label (`c.m`, `m: P.implement`): the base itself, seen
+    # as the protocol -- no storage of its own, so what reads through it reads
+    # the base, which stays locked
+    label: null
     # a field the base stores
     field: null
     # a method that hands back a view of its base, which stays locked
@@ -4292,6 +4296,13 @@ segmentOf: function {
     mem: zast.nameid
 } out dottedseg is {
     if (isStripMarkerId nameId: mem) then return dottedseg.marker
+    if mem.notZero when (
+        zenv.isImplementationLabelOf
+        ty: st.typing
+        reg: st.reg
+        tid: (walkTypeOf :st nid: parent)
+        nameId: mem
+    ) then return dottedseg.label
     if (memberReadIsField :st parentNid: parent nameId: mem) then return dottedseg.field
     if (readReturnsBorrow :st :nid) then return dottedseg.viewing
     return dottedseg.making
@@ -4299,8 +4310,9 @@ segmentOf: function {
 
 # fieldChainBase -- the node a chain of FIELD reads at `nid` hangs off --
 # `(mk k: 3)` in `(mk k: 3).inner.s` -- with the fields past it, root first,
-# appended onto `fields`; `nid` itself when it reads no field. Markers are no
-# segments, and a member that is no field (a method, a constant) ends the chain.
+# appended onto `fields`; `nid` itself when it reads no field. Markers and
+# implementation labels are no segments, and a member that is no field (a
+# method, a constant) ends the chain.
 fieldChainBase: function {
     st: zenv.ZSymbolTable.view
     ast: Ast.view
@@ -4316,7 +4328,7 @@ fieldChainBase: function {
         seg: segmentOf :st nid: cur parent: n.parent :mem
         if seg == dottedseg.field then {
             rev.append mem
-        } else if seg != dottedseg.marker then break
+        } else if (seg != dottedseg.marker) and (seg != dottedseg.label) then break
         cur = n.parent
     }
     k: rev.length
@@ -4385,7 +4397,7 @@ argPinTuple: function {
     } case dottedpath then {
         cid: dottedMemberId :st :ast nid: n.nodeid child: n.child
         seg: segmentOf :st nid: n.nodeid parent: n.parent mem: cid
-        if seg == dottedseg.marker then return (
+        if (seg == dottedseg.marker) or (seg == dottedseg.label) then return (
             argPinTuple
             :st
             :ast
@@ -4888,9 +4900,10 @@ cutAtMethod: function {
 
 # viewingMethodPrefix -- how many names of the dotted read `nid` come before the
 # first member that is a method (`s` before `first` in `s.first.trim`), when that
-# method hands back a view of its base (readReturnsBorrow); zero when the read
-# passes through no method, or the first one makes a value of its own. Walks the
-# tree, building nothing.
+# method hands back a view of its base (readReturnsBorrow), or an
+# implementation label, which is its base (`c` before `m` in `c.m.name`); zero
+# when the read passes through no method, or the first one makes a value of its
+# own. Walks the tree, building nothing.
 viewingMethodPrefix: function {
     st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid
 } out u64 is {
@@ -4924,9 +4937,11 @@ viewingMethodPrefix: function {
         } else null
         seg: dottedseg.marker
         if par.notZero then seg = segmentOf :st nid: cur parent: par :mem
-        if (seg == dottedseg.viewing) or (seg == dottedseg.making) then {
+        if (
+            (seg == dottedseg.viewing) or (seg == dottedseg.making) or (seg == dottedseg.label)
+        ) then {
             first = idx
-            borrows = seg == dottedseg.viewing
+            borrows = seg != dottedseg.making
         }
         idx = idx - 1
         cur = par
