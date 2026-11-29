@@ -5044,8 +5044,8 @@ viewingMethodPrefix: function {
 # borrowed result left are taken now, before the argument walk. They are the
 # receiver's, never an argument's, and the caller holds them locked while the
 # arguments are walked. When the call's result pins too, the answer is the
-# receiver's type when it left none, for the unnamed local the result will
-# keep; zero otherwise.
+# receiver's type when it left none or owns its storage, for the unnamed local
+# the result will keep; zero otherwise.
 captureValueReceiver: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -5083,7 +5083,9 @@ captureValueReceiver: function {
     ).not then return ztypes.tid
     if (receiverHoldsValue :st :ast :unitDecl nid: rcv).not then return ztypes.tid
     movePins from: rpins dst: pins
-    if pins.length > 0 then return ztypes.tid
+    # a lent value owns nothing, and the pins it left stand for it; one that
+    # owns its storage (an `outx` result) is kept as well
+    if pins.length > 0 when (valueIsLent :st :ast nid: rcv) then return ztypes.tid
     return (walkTypeOf :st nid: rcv)
 }
 
@@ -5192,8 +5194,9 @@ joinValueReceiver: function {
 }
 
 # valueReceiverPins -- an auto-call whose result pins, read on a receiver that
-# is a value rather than a variable: the path becomes the unnamed local, or the
-# pins the receiver's own borrowed result left are taken in its place.
+# is a value rather than a variable: the path becomes the unnamed local, after
+# the pins the receiver's own walk left -- which stand in its place when the
+# value is lent (valueIsLent), and owns nothing.
 valueReceiverPins: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -5238,7 +5241,9 @@ valueReceiverPins: function {
     for path.length > 0 loop path.pop
     if rpins.length > 0 then {
         movePins from: rpins dst: pins
-        return
+        # a lent value owns nothing, and the pins it left stand for it; one
+        # that owns its storage (an `outx` result) is kept as well
+        if (valueIsLent :st :ast nid: recvNid) then return
     }
     valueReceiverPath :st :ast :recvT :recvNid dst: path
 }
