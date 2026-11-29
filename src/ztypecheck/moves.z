@@ -1625,6 +1625,13 @@ rootIsBorrowedParam: function {
 } out bool is {
     rn: exprRootNameId :ast :n
     if rn.isZero then return false
+    return (rootOutlivesCall :st :ast :rn)
+}
+
+# rootOutlivesCall -- the name `rn` a returned reference is rooted at outlives
+# this call: a borrowed parameter not re-pointed at what dies with it, or a
+# borrowed local whose source does not die with it.
+rootOutlivesCall: function {st: zenv.ZSymbolTable ast: Ast rn: zast.nameid} out bool is {
     vo: st.lookupVarId nameId: rn
     match (
         vo
@@ -1669,19 +1676,11 @@ localHasBorrowSource: function {st: zenv.ZSymbolTable.view vid: ztypes.vid} out 
 # rooted at a `.borrow`/`.view` parameter or the receiver; false when it has
 # none.
 pinsAllParamRooted: function {
-    st: zenv.ZSymbolTable.view pins: (List ztyping.PinPath).view
+    st: zenv.ZSymbolTable ast: Ast pins: (List ztyping.PinPath).view
 } out bool is {
     if pins.length == 0 then return false
     for each p: pins loop {
-        vo: st.lookupVarId nameId: (p.path.get i: 0)
-        match (
-            vo
-        ) case some then {
-            if (st.reg.variableOriginOf id: vo) != ztypes.zvarorigin.param then return false
-            if (st.reg.variableOwnershipOf id: vo) != ztypes.zownership.borrowed then return false
-        } case none then {
-            return false
-        }
+        if (rootOutlivesCall :st :ast rn: (p.path.get i: 0)).not then return false
     }
     return true
 }
@@ -1766,7 +1765,7 @@ checkReturnRooting: function {
         # a call, and a control value (what its arms keep, pendReturnedPins), is
         # rooted where its pins are
         if cid.notZero or (isControlValue :ast nid: arg.operation) then {
-            okRef = pinsAllParamRooted :st pins: rpins
+            okRef = pinsAllParamRooted :st :ast pins: rpins
         } else {
             okRef = rootIsBorrowedParam :st :ast n: (ast.nodes.get i: arg.operation)
         }
