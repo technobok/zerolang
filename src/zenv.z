@@ -626,6 +626,10 @@ ValueState: class {
     # dies, so `scopeDestroy` does not list them (ownsDestroy). What a scope
     # would destroy if it did is recorded separately (appendOwnedTempsOf).
     tempVars: IdSet ztypes.vid
+    # the locals a control value handed back as a place (`b: if c then o else
+    # ..`): what binds the value reads them, so one another path moved out is
+    # read again and keeps its locks (holderIsSpent)
+    yieldedPlaces: IdSet ztypes.vid
 }
 
 # aggsource -- an aggregate row and the source a use reaches it from
@@ -1006,6 +1010,7 @@ newWalkState: function out WalkState is {
             pinsJournal: ListVal pinjournal
             pinMarks: ListVal pinmark
             tempVars: IdSet ztypes.vid
+            yieldedPlaces: IdSet ztypes.vid
         )
         fn: (
             FunctionState
@@ -3375,13 +3380,17 @@ ZSymbolTable: class {
     }
 
     # holderIsSpent -- `holder` is a local whose value moved out on some path
-    # to here: nothing reads it again, so nothing it locks needs to stay locked.
+    # to here: nothing reads it again, so nothing it locks needs to stay locked
+    # -- unless a control value handed it back as a place (yieldedPlaces).
     holderIsSpent: function {t: this.view holder: ztypes.zlockholder} out bool is {
         match (
             holder
         ) case var then {
             d: t.declOfVar vid: holder
             if d.isZero then return false
+            # a local a control value handed back as a place is read through
+            # what binds the value, on the paths that did not move it
+            if (t.walk.value.yieldedPlaces.has item: holder) then return false
             return (t.stateOfDecl declId: d).owned.not
         } else {
             return false
