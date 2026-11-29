@@ -1645,7 +1645,8 @@ rootOutlivesCall: function {st: zenv.ZSymbolTable ast: Ast rn: zast.nameid} out 
             self: rn
         ).not then return true
         if (localHasBorrowSource :st vid: vo).not then return false
-        return (pinRootDiesWithCall :st :ast nameId: rn depth: 0).not
+        seen: ListVal ztypes.vid
+        return (pinRootDiesWithCall :st :ast nameId: rn :seen).not
     } case none then {
         return false
     }
@@ -1988,9 +1989,10 @@ reportReturnKeepsDyingStorage: function {
 firstDyingRoot: function {
     st: zenv.ZSymbolTable ast: Ast pins: (List ztyping.PinPath).view
 } out zast.nameid is {
+    seen: ListVal ztypes.vid
     for each p: pins loop {
         rn: p.path.get i: 0
-        if (pinRootDiesWithCall :st :ast nameId: rn depth: 0) then return rn
+        if (pinRootDiesWithCall :st :ast nameId: rn :seen) then return rn
     }
     return zast.nameid
 }
@@ -2009,9 +2011,10 @@ reportReturnedLocalLocks: function {
     held: (List ztyping.PinPath).view
 } out bool is {
     keptRoot: zast.nameid
+    seen: ListVal ztypes.vid
     for each hp: held loop {
         r: hp.path.get i: 0
-        if keptRoot.isZero when (viewKeepsNothing :st :ast nameId: r depth: 0).not then keptRoot = r
+        if keptRoot.isZero when (viewKeepsNothing :st :ast nameId: r :seen).not then keptRoot = r
     }
     if keptRoot.isZero then return false
     deadSrc: firstDyingRoot :st :ast pins: held
@@ -2042,23 +2045,24 @@ reportReturnedLocalLocks: function {
 
 # viewKeepsNothing -- the root `nameId` is an owned view that keeps nothing
 # locked, nor does any view it reads through: it reads the program's own bytes,
-# so a pin on it keeps nothing either.
+# so a pin on it keeps nothing either. The views the walk has judged (`seen`)
+# are not judged again: a chain is followed to its end, however long.
 viewKeepsNothing: function {
-    st: zenv.ZSymbolTable ast: Ast nameId: zast.nameid depth: u64
+    st: zenv.ZSymbolTable ast: Ast nameId: zast.nameid seen: ListVal ztypes.vid
 } out bool is {
-    if depth > 16 then return false
     vo: st.lookupVarId :nameId
     if vo.none then return false
     vid: vo
     if (st.reg.variableOwnershipOf id: vid) == ztypes.zownership.borrowed then return false
     if (valuechecks.isViewFamilyTid :ast :st tid: (st.reg.variableTypeOf id: vid)
     ).not then return false
+    if (seen.contains item: vid) then return true
+    seen.append vid
     held: List ztyping.PinPath
     st.heldLockPaths holder: ztypes.zlockholder.var vid dst: held
     for each hp: held loop {
         r: hp.path.get i: 0
-        if r != nameId when (viewKeepsNothing :st :ast nameId: r depth: depth + 1
-        ).not then return false
+        if r != nameId when (viewKeepsNothing :st :ast nameId: r :seen).not then return false
     }
     return true
 }
@@ -2162,8 +2166,9 @@ checkReturnCarries: function {
     badPn: zast.nameid
     roots: ListVal zast.nameid
     for each p: rpins loop roots.append (p.path.get i: 0)
+    seen: ListVal ztypes.vid
     for each rt: roots loop {
-        if badPn.isZero then badPn = paramReachedFrom :st nameId: rt depth: 0
+        if badPn.isZero then badPn = paramReachedFrom :st nameId: rt :seen
     }
     if badPn.notZero then {
         pn: zast.nameTextAt :ast ref: badPn
@@ -2821,8 +2826,9 @@ followDyingReferences: function {st: zenv.ZSymbolTable nid: zast.nodeid} is {
     appendRecordPins :st :vp dst: own
     followed: List ztyping.PinPath
     changed: false
+    seen: ListVal ztypes.vid
     for each p: own loop {
-        if (appendFollowedPin :st :p dst: followed depth: 0) then changed = true
+        if (appendFollowedPin :st :p dst: followed :seen) then changed = true
     }
     if changed.not then return
     start: st.walk.value.pins.length
@@ -2841,19 +2847,20 @@ followDyingReferences: function {st: zenv.ZSymbolTable nid: zast.nodeid} is {
 }
 
 # appendFollowedPin -- `p` onto `dst`, or, when it is rooted at a reference this
-# scope declares, what that reference holds (followed in turn). True when it
-# followed one.
+# scope declares, what that reference holds (followed in turn, to the chain's
+# end; a reference already followed, in `seen`, has its pins on `dst`). True
+# when it followed one.
 appendFollowedPin: function {
     st: zenv.ZSymbolTable.view
     p: ztyping.PinPath.view
     dst: List ztyping.PinPath
-    depth: u64
+    seen: ListVal ztypes.vid
     # the variable that will hold the pins, when the reference is followed for
     # outliving IT rather than for dying with this scope (dyingReference)
     holder: ztypes.vid.zero
 } out bool is {
     rn: p.path.get i: 0
-    rv: dyingReference :st nameId: rn :depth :holder
+    rv: dyingReference :st nameId: rn :holder
     # a pin rooted at the holder itself (`v = v`, `b = pick s: b`) is what the
     # holder borrows now: the re-point keeps those borrows
     if rv.isZero when holder.notZero then {
@@ -2870,13 +2877,13 @@ appendFollowedPin: function {
         )
         return false
     }
+    if (seen.contains item: rv) then return true
+    seen.append rv
     held: List ztyping.PinPath
     st.heldLockPaths holder: ztypes.zlockholder.var rv dst: held
     # a readonly self-lock marks the reference itself; it borrows nothing
     for each hp: held loop {
-        if (hp.path.get i: 0) != rn then {
-            appendFollowedPin :st p: hp :dst depth: depth + 1 :holder
-        }
+        if (hp.path.get i: 0) != rn then appendFollowedPin :st p: hp :dst :seen :holder
     }
     return true
 }
@@ -2889,12 +2896,10 @@ appendFollowedPin: function {
 dyingReference: function {
     st: zenv.ZSymbolTable.view
     nameId: zast.nameid
-    depth: u64
     # when set, the reference dies before THIS variable: its scope does not
     # enclose the holder's, wherever it is declared
     holder: ztypes.vid.zero
 } out ztypes.vid is {
-    if depth >= 8 then return ztypes.vid
     if holder.isZero when (st.scopeBindsHere :nameId).not then return ztypes.vid
     rv: (st.lookupVarId :nameId).or d: ztypes.vid
     if rv.isZero then return rv
@@ -4538,19 +4543,21 @@ pinsPush: function {
 # the locks it holds, else the source it was borrowed from. A view is no
 # storage: a view derived from one reads the first one's source, so a view
 # local dies only when what it keeps locked does, and one that keeps nothing
-# reads the program's own bytes.
+# reads the program's own bytes. The chain is followed to its end, however
+# long: a variable the walk has reached before (`seen`) answered there.
 pinRootDiesWithCall: function {
     st: zenv.ZSymbolTable
     ast: Ast
     # the pin's root name
     nameId: zast.nameid
-    # how many borrowed locals the walk has gone through
-    depth: u64
+    # the variables the walk has gone through
+    seen: ListVal ztypes.vid
 } out bool is {
-    if depth > 16 then return false
     vo: st.lookupVarId :nameId
     if vo.none then return false
     vid: vo
+    if (seen.contains item: vid) then return false
+    seen.append vid
     held: List ztyping.PinPath
     # an owned value dies with the call: a local, or a `.take` parameter -- but
     # an owned view holds no storage, only what it keeps locked
@@ -4558,28 +4565,29 @@ pinRootDiesWithCall: function {
         if (valuechecks.isViewFamilyTid :ast :st tid: (st.reg.variableTypeOf id: vid)
         ).not then return true
         st.heldLockPaths holder: ztypes.zlockholder.var vid dst: held
-        return (heldRootsDieWithCall :st :ast :held :depth self: nameId)
+        return (heldRootsDieWithCall :st :ast :held :seen self: nameId)
     }
     # a parameter is the caller's, unless it was re-pointed at what is not
     isParam: (st.reg.variableOriginOf id: vid) == ztypes.zvarorigin.param
     if isParam when (holdsBorrows :st :vid self: nameId).not then return false
     st.heldLockPaths holder: ztypes.zlockholder.var vid dst: held
-    if held.length > 0 then return (heldRootsDieWithCall :st :ast :held :depth self: nameId)
+    if held.length > 0 then return (heldRootsDieWithCall :st :ast :held :seen self: nameId)
     bo: st.reg.variableBorrowOriginOf id: vid
     if bo.isZero or (bo == nameId) then return false
-    return (pinRootDiesWithCall :st :ast nameId: bo depth: depth + 1)
+    return (pinRootDiesWithCall :st :ast nameId: bo :seen)
 }
 
 # paramReachedFrom -- the parameter a pin rooted at `nameId` keeps locked: the
 # root itself, or through a borrowed local or a hoisted temporary, a parameter
-# what it holds is rooted at (as pinRootDiesWithCall follows them); zero when
-# none.
+# what it holds is rooted at (as pinRootDiesWithCall follows them, to the
+# chain's end); zero when none. A variable in `seen` was reached before.
 paramReachedFrom: function {
-    st: zenv.ZSymbolTable.view nameId: zast.nameid depth: u64
+    st: zenv.ZSymbolTable.view nameId: zast.nameid seen: ListVal ztypes.vid
 } out zast.nameid is {
-    if depth > 16 then return zast.nameid
     vid: (st.lookupVarId :nameId).or d: ztypes.vid
     if vid.isZero then return zast.nameid
+    if (seen.contains item: vid) then return zast.nameid
+    seen.append vid
     if (st.reg.variableOriginOf id: vid) == ztypes.zvarorigin.param then return nameId
     if (st.reg.variableOwnershipOf id: vid) != ztypes.zownership.borrowed then return zast.nameid
     held: List ztyping.PinPath
@@ -4588,7 +4596,7 @@ paramReachedFrom: function {
     for each hp: held loop roots.append (hp.path.get i: 0)
     for each r: roots loop {
         if r != nameId then {
-            pr: paramReachedFrom :st nameId: r depth: depth + 1
+            pr: paramReachedFrom :st nameId: r :seen
             if pr.notZero then return pr
         }
     }
@@ -4602,12 +4610,12 @@ heldRootsDieWithCall: function {
     st: zenv.ZSymbolTable
     ast: Ast
     held: (List ztyping.PinPath).view
-    depth: u64
+    seen: ListVal ztypes.vid
     self: zast.nameid
 } out bool is {
     for each hp: held loop {
         r: hp.path.get i: 0
-        if r != self when (pinRootDiesWithCall :st :ast nameId: r depth: depth + 1) then return true
+        if r != self when (pinRootDiesWithCall :st :ast nameId: r :seen) then return true
     }
     return false
 }
