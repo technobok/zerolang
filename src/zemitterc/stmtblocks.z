@@ -131,6 +131,32 @@ matchDiverges: function {prog: Program.view nid: zast.nodeid} out bool is {
     return false
 }
 
+# withDiverges -- `nid` is a `with` whose body leaves on every path, so its
+# value never arrives. The `with` node carries the bound value's type, not its
+# own, so the body answers.
+withDiverges: function {prog: Program.view ctx: Ctx.view nid: zast.nodeid} out bool is {
+    n: prog.ast.nodes.getView i: nid
+    match (
+        n
+    ) case withexpr then {
+        if (bodyDiverges :prog :ctx nid: n.body) then return true
+        # `do` and one expression: the expression answers
+        b: prog.ast.nodes.getView i: n.body
+        match (
+            b
+        ) case doexpr then return (bodyDiverges :prog :ctx nid: b.statement) else return false
+    } else {
+        return false
+    }
+}
+
+# bodyDiverges -- a body, a block or one expression, leaves on every path: the
+# block's statements say so (armBodyDiverges), or the expression is stamped
+# `never`
+bodyDiverges: function {prog: Program.view ctx: Ctx.view nid: zast.nodeid} out bool is {
+    return (armBodyDiverges :prog :ctx :nid) or (matchDiverges :prog :nid)
+}
+
 # blockDiverges -- the block's last statement leaves the block on every path: a
 # `return`, or any statement the typechecker stamped `never` (panic, unreachable,
 # break, continue, an exhaustive all-arms-diverge match). Whatever a caller would
@@ -5072,9 +5098,10 @@ emitReturnOfNode: function {
     tmp: FnTemps
     buf: String.borrow
 } is {
-    # a value typed `never` -- a `match` whose every arm leaves -- does not
-    # finish: it runs as the statement it is, and no return follows it
-    if (matchDiverges :prog nid: vid) then {
+    # a value typed `never` -- a `match` whose every arm leaves, a `with` whose
+    # body does -- does not finish: it runs as the statement it is, and no
+    # return follows it
+    if (matchDiverges :prog nid: vid) or (withDiverges :prog :ctx nid: vid) then {
         emitStmt :prog :ctx n: (prog.ast.nodes.getView i: vid) :ind :tmp :buf
         return
     }
