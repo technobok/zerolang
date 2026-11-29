@@ -2585,6 +2585,7 @@ armLeafPins: function {
         if borrowing then armLocalPin :st :ast :leaf :writes :dst
         return false
     }
+    if borrowing when (refuseArmFieldOfDyingStorage :st :ast :vt :leaf :verb) then return false
     if borrowing then fieldReadPin :st :ast :vt nid: leaf :writes :dst
     vp: valuePinsOf :st nid: leaf
     # a lent view's copy views what it viewed: it hands its pins on as an
@@ -2593,6 +2594,45 @@ armLeafPins: function {
     ).not then return false
     pinned: armRecordPins :st :ast :leaf :vp :verb :dst
     return pinned and vp.owned
+}
+
+# refuseArmFieldOfDyingStorage -- the arm value `leaf` is a reftype field read
+# (`t.p`, `(mk k: 1).p`) off storage the arm declared -- a local, a `with`
+# binding, the temporary a value no name holds is kept in -- which dies as the
+# arm ends: a field stays in its owner, so what takes the value would read
+# freed storage. It is refused as a view of that storage is
+# (reportArmKeepsDyingStorage). A reference the arm declared is no storage of
+# its own: the field read keeps what that reference borrows
+# (handBackFieldReadPlace). True when refused.
+refuseArmFieldOfDyingStorage: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    vt: ztypes.tid
+    leaf: zast.nodeid
+    verb: StringView
+} out bool is {
+    if (st.reg.isReftypeOf tid: vt).not then return false
+    if (isMarkedMove :ast n: (ast.nodes.getView i: leaf)) then return false
+    fields: ListVal zast.nameid
+    base: fieldChainBase :st :ast nid: leaf :fields
+    if base == leaf then return false
+    tn: st.walk.value.tempNameOf.get key: base
+    if tn.some then {
+        if (st.lookupVarId nameId: tn).some then return false
+        tv: (st.walk.value.adoptableTemps.get key: tn).or d: ztypes.vid
+        if tv.isZero then return false
+        if (st.reg.variableOwnershipOf id: tv) == ztypes.zownership.borrowed then return false
+        reportArmKeepsDyingStorage :st :ast :leaf root: tn rootVid: tv :verb
+        return true
+    }
+    root: zast.atomNameIdOf n: (ast.nodes.getView i: base)
+    if root.isZero then return false
+    was: (st.typing.atomVariableId.get key: base).or d: ztypes.vid
+    if was.isZero then return false
+    if (st.reg.variableOwnershipOf id: was) == ztypes.zownership.borrowed then return false
+    if ((st.lookupVarId nameId: root).or d: ztypes.vid) == was then return false
+    reportArmKeepsDyingStorage :st :ast :leaf :root rootVid: was :verb
+    return true
 }
 
 # armLocalPin -- an arm `leaf` that yields a bare reference local of an
@@ -2798,7 +2838,33 @@ recordArmValueLocks: function {st: zenv.ZSymbolTable ast: Ast.view lineId: zast.
 recordHandedBackLocks: function {st: zenv.ZSymbolTable ast: Ast.view valNid: zast.nodeid} is {
     if valNid.isZero then return
     handBackLocalLocks :st :ast :valNid
+    handBackFieldReadPlace :st :ast :valNid
     followDyingReferences :st nid: valNid
+}
+
+# handBackFieldReadPlace -- recordHandedBackLocks for a value that is a reftype
+# field read through a reference this scope declared (`b: { r: o; r.p }`): the
+# value is a place in what the reference borrows, so its record keeps the
+# field's path, which followDyingReferences then roots where the reference's
+# borrow is, as it does a view read through the reference.
+handBackFieldReadPlace: function {st: zenv.ZSymbolTable ast: Ast.view valNid: zast.nodeid} is {
+    if (st.reg.isReftypeOf tid: (walkTypeOf :st nid: valNid)).not then return
+    if (isMarkedMove :ast n: (ast.nodes.getView i: valNid)) then return
+    fields: ListVal zast.nameid
+    base: fieldChainBase :st :ast nid: valNid :fields
+    if base == valNid then return
+    bn: zast.atomNameIdOf n: (ast.nodes.getView i: base)
+    if bn.isZero then return
+    if (st.scopeBindsHere nameId: bn).not then return
+    rv: (st.lookupVarId nameId: bn).or d: ztypes.vid
+    if rv.isZero then return
+    if (st.reg.variableOwnershipOf id: rv) != ztypes.zownership.borrowed then return
+    np: ListVal zast.nameid
+    np.append bn
+    for each f: fields loop np.append f
+    fp: List ztyping.PinPath
+    pinsAppend pins: fp path: np shared: true mutable: true carried: false
+    recordWithLocks :st :valNid held: fp movedOut: false
 }
 
 # handBackLocalLocks -- recordHandedBackLocks for a value that is a local this
@@ -3213,6 +3279,21 @@ localFieldPath: function {st: zenv.ZSymbolTable ast: Ast.view n: astnode.view} o
     root: rootNameIdOf :ast :n
     if root.isZero then return false
     return (st.lookupVarId nameId: root).some
+}
+
+# referenceFieldPath -- the arm value `nid` is a field read through names
+# rooted in a borrowed variable (movedFieldPath), whichever scope declared it:
+# a reference the arm declared is gone where the value lands, and the field
+# is a place in what it borrowed, as the bare reference is (armLeafBorrowed).
+referenceFieldPath: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid
+} out bool is {
+    if (movedFieldPath :st :ast n: (ast.nodes.getView i: nid)).not then return false
+    fields: ListVal zast.nameid
+    base: fieldChainBase :st :ast :nid :fields
+    rv: (st.typing.atomVariableId.get key: base).or d: ztypes.vid
+    if rv.isZero then return false
+    return (st.reg.variableOwnershipOf id: rv) == ztypes.zownership.borrowed
 }
 
 # reassignValueMode -- the mode a reassignment's value `n` is written in when
@@ -3642,7 +3723,7 @@ recordControlPlaceLeaves: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nod
             # what binds the value reads the local, on the paths that do not
             # move it: another path's move does not spend it (holderIsSpent)
             if local.notZero then st.walk.value.yieldedPlaces.add item: local
-        } else if (localFieldPath :st :ast n: ln) then {
+        } else if (localFieldPath :st :ast n: ln) or (referenceFieldPath :st :ast nid: lf) then {
             place = true
         } else if (zast.markerKindOf :ast n: ln).borrowMarker then {
             place = true
