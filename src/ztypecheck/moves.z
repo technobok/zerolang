@@ -7100,6 +7100,45 @@ reportReturnedBareField: function {
     borrowedMoveError :st :ast n: fieldN text: txt.stringView verb: "as an owned result"
 }
 
+# returnArmLocals -- recordReturnedOwnedLocal for a returned `if`, `match` or
+# block: an arm lent out as an owned result is refused (refuseReturnedArms),
+# and each arm that yields a bare local returns it on that arm's path.
+returnArmLocals: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid} is {
+    refuseReturnedArms :st :ast :nid
+    # a reference return hands every arm out as the reference it is, and
+    # moves nothing: each stays the arm's place, judged where it is rooted
+    # (checkReturnRooting)
+    if st.walk.fn.currentReturnMarker.isReference then return
+    # an arm that yields a bare local returns it on that arm's path
+    leaves: ListVal zast.nodeid
+    armValueLeaves :st :ast :nid into: leaves
+    for each lf: leaves loop {
+        from: armLeafLocal :st :ast nid: lf
+        if from.notZero then {
+            lt: st.reg.variableTypeOf id: from
+            if (armLeafReadsRef :st nid: lf) then {
+                partial: armLeafIsPartial :st :ast :leaves :from
+                returnOwnedLocal :st :ast nid: lf vid: from tid: lt
+                # the arm hands the local out on its path, as a binding of
+                # the value takes it
+                lfn: ast.nodes.getView i: lf
+                (
+                    st.invalidateDeclAs
+                    declId: (st.findLocal nameId: (zast.atomNameIdOf n: lfn))
+                    loc: optionval.some (
+                        ztypes.zsrcpos
+                        fsno: zvfs.fsno
+                        lineno: (nodeLine n: lfn)
+                        colno: (nodeCol n: lfn)
+                    )
+                    maybe: partial
+                )
+                st.typing.armLeafMoves.add item: lf
+            }
+        }
+    }
+}
+
 # recordReturnedOwnedLocal -- a returned owned local is CONSUMED: record the
 # transfer so L022 does not offer a view for it. A BORROWED source returned as
 # an owned result is refused on the way: it aliases storage the caller still
@@ -7116,35 +7155,7 @@ recordReturnedOwnedLocal: function {
     if argT.isZero then return
     if (st.reg.isReftypeOf tid: argT).not then return
     if (isControlValue :ast nid: arg.operation) then {
-        refuseReturnedArms :st :ast nid: arg.operation
-        # an arm that yields a bare local returns it on that arm's path
-        leaves: ListVal zast.nodeid
-        armValueLeaves :st :ast nid: arg.operation into: leaves
-        for each lf: leaves loop {
-            from: armLeafLocal :st :ast nid: lf
-            if from.notZero then {
-                lt: st.reg.variableTypeOf id: from
-                if (armLeafReadsRef :st nid: lf) then {
-                    partial: armLeafIsPartial :st :ast :leaves :from
-                    returnOwnedLocal :st :ast nid: lf vid: from tid: lt
-                    # the arm hands the local out on its path, as a binding of
-                    # the value takes it
-                    lfn: ast.nodes.getView i: lf
-                    (
-                        st.invalidateDeclAs
-                        declId: (st.findLocal nameId: (zast.atomNameIdOf n: lfn))
-                        loc: optionval.some (
-                            ztypes.zsrcpos
-                            fsno: zvfs.fsno
-                            lineno: (nodeLine n: lfn)
-                            colno: (nodeCol n: lfn)
-                        )
-                        maybe: partial
-                    )
-                    st.typing.armLeafMoves.add item: lf
-                }
-            }
-        }
+        returnArmLocals :st :ast nid: arg.operation
         return
     }
     rbnId: zast.atomNameIdOf n: (ast.nodes.getView i: arg.operation)
