@@ -2291,6 +2291,15 @@ ctorTypeArgParamTid: function {
     )
 }
 
+# writtenFunction -- `fid` has a body a program wrote: its own, or, for an
+# instance's method, its template's (the clone's generic origin)
+writtenFunction: function {st: zenv.ZSymbolTable.view fid: ztypes.tid} out bool is {
+    if ((st.walk.fn.hasBody.get key: fid).or d: false) then return true
+    o: st.reg.genericOriginOf tid: fid
+    if o.isZero then return false
+    return ((st.walk.fn.hasBody.get key: o).or d: false)
+}
+
 # walkCallArgsHoist -- the user-call argument walk: type each argument, then
 # hoist non-trivial ones into synth temps. Answers the pins the call's result
 # may keep: every borrow/view argument's source path, at the strength the call
@@ -2322,8 +2331,14 @@ walkCallArgsHoist: function {
         ca: (callargs :effId :funcId :isCtor :reportUnknown :recvImplicit :genericRef)
     )
     # whether the call's result keeps its arguments' locks -- a construction,
-    # an `outx` or reference-returning callee -- is one fact for every argument
+    # an `outx` or reference-returning callee -- is one fact for every argument.
+    # A construction through a written `create` (a generic record's, given its
+    # type arguments) is that function's call: its signature decides, as it
+    # does when the create is called by name
     calleePins: isCtor
+    if isCtor when effId != funcId when (writtenFunction :st fid: effId) then {
+        calleePins = moves.resultPins :st funcId: effId
+    }
     if (moves.resultPins :st :funcId) then calleePins = true
     lockMark: st.argLocks.length
     kAiter: u64
