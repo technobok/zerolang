@@ -5377,9 +5377,8 @@ ownedReceiverTemp: function {
 
 # adoptKeptTemps -- the temporaries a call's result keeps locked -- an argument
 # temp a pinning callee's result pins, a receiver's temp whose view an argument
-# carried out -- left the scope with the call: each is defined again -- the same
-# variable, so it is one temporary however far it is promoted -- as an unnamed
-# local of the scope the call is in, so the pin names a live variable.
+# carried out -- left the scope with the call: each is adopted by the scope the
+# call is in (adoptTempRoot).
 adoptKeptTemps: function {
     st: zenv.ZSymbolTable
     pool: zast.StringPool.view
@@ -5392,33 +5391,38 @@ adoptKeptTemps: function {
     for each p: pins loop {
         if carriedOnly.not or p.carried then roots.append (p.path.get i: 0)
     }
-    for each r: roots loop {
-        # a temp's name is unique to the run, so an entry is never asked twice
-        ato: st.walk.value.adoptableTemps.get key: r
-        if ato.some then {
-            if (st.lookupVarId nameId: r).none then {
-                # a temporary the popped scope listed (a receiver's) moves out of
-                # that list: it dies once, here
-                if ((st.walk.value.pinnedTempPending.get key: ato).or d: false).not then (
-                    st.retireTempListing
-                    vid: ato
-                )
-                # defineTemp, not defineVar: the temporary is now THIS scope's,
-                # and `tempScopeOf` is the key its destroy list is under -- left
-                # pointing at the popped call scope, scopeOwnsTemp looks it up
-                # in a list that no longer names it and answers "owns nothing",
-                # which drops the free
-                st.defineTemp nameId: r vid: ato
-                st.walk.value.lineUnnamedLocals.append r
-                # the temporary is the user's named hoist made explicit: it
-                # keeps its own locks where it now lives
-                relayTempPins :st :pool vid: ato
-            }
-            # settled either way -- adopted here, or still bound by a scope that
-            # has yet to pop -- so the scope that holds it now may list it
-            st.walk.value.pinnedTempPending.set key: ato value: false
-        }
+    for each r: roots loop adoptTempRoot :st :pool root: r
+}
+
+# adoptTempRoot -- the temporary named `root`, when the scope that bound it has
+# popped while a value still reads it: defined again -- the same variable, so it
+# is one temporary however far it is promoted -- as an unnamed local of the
+# scope the value is in now, so the value's pins name a live variable. Any
+# other name is left alone.
+adoptTempRoot: function {st: zenv.ZSymbolTable pool: zast.StringPool.view root: zast.nameid} is {
+    # a temp's name is unique to the run, so an entry is never asked twice
+    ato: st.walk.value.adoptableTemps.get key: root
+    if ato.none then return
+    if (st.lookupVarId nameId: root).none then {
+        # a temporary the popped scope listed (a receiver's) moves out of that
+        # list: it dies once, here
+        if ((st.walk.value.pinnedTempPending.get key: ato).or d: false).not then (
+            st.retireTempListing
+            vid: ato
+        )
+        # defineTemp, not defineVar: the temporary is now THIS scope's, and
+        # `tempScopeOf` is the key its destroy list is under -- left pointing at
+        # the popped scope, scopeOwnsTemp looks it up in a list that no longer
+        # names it and answers "owns nothing", which drops the free
+        st.defineTemp nameId: root vid: ato
+        st.walk.value.lineUnnamedLocals.append root
+        # the temporary is the user's named hoist made explicit: it keeps its
+        # own locks where it now lives
+        relayTempPins :st :pool vid: ato
     }
+    # settled either way -- adopted here, or still bound by a scope that has yet
+    # to pop -- so the scope that holds it now may list it
+    st.walk.value.pinnedTempPending.set key: ato value: false
 }
 
 # recordTempPins -- the locks the hoisted temporary `vid` laid (installPins of
