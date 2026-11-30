@@ -3454,14 +3454,15 @@ armCellNew: function {ctx: Ctx pc: StringView value: StringView} out String is {
     return "z_xmemdup((\{pc}[1]){ \{value} }, sizeof(\{pc}))"
 }
 
-# isReftypeParam -- a user reftype (class/union) param, passed BY REFERENCE: a
-# function param that is a CLASS or an owning UNION (unionBorrowsByPtr), not a
-# collection mono (List/Map/Set), and not a value-native (String/StringView live
-# in the system/collections units). A templated class (a sync type, an atomic)
-# is a class the runtime lays out, and passes as a class does: a copy of an
-# atomic is another atomic. Records/variants/facets (valtypes), protocols and
-# the other natives stay by value. A typedef passes as the end of its chain
-# does: a typedef over a class is that class.
+# isReftypeParam -- a reftype param passed BY REFERENCE: a CLASS or an owning
+# UNION (unionBorrowsByPtr), so what the callee does to it reaches the caller's
+# instance -- a field write, an iterator's advance. A templated class (a sync
+# type, an atomic) is a class the runtime lays out, and passes as a class does:
+# a copy of an atomic is another atomic. Records/variants/facets (valtypes),
+# protocols and the native views (isNativeViewTid) are passed by value, a box
+# as the pointer it is, and String and the containers answer through rules of
+# their own. A typedef
+# passes as the end of its chain does: a typedef over a class is that class.
 isReftypeParam: function {
     prog: Program.view
     ctx: Ctx.view
@@ -3480,18 +3481,14 @@ isReftypeParam: function {
     if tt == ztypes.ztypetype.unionType then return (unionBorrowsByPtr :prog :ctx tid: cid)
     if tt != ztypes.ztypetype.classType then return false
     if (nativerows.tmplClassRowOf :prog pieces: ctx.pieces tid: cid) > 0 then return true
-    origin: originTidOf :prog tid: cid
-    if origin.notZero when (types.isUserClassMonoTid :prog :ctx tid: cid).not then return false
-    # the types with their own family rule answer through it, not the
-    # user-class one: containers via isListPtrParam/isSetMapPtrParam, String
-    # via isBorrowStringParam (pointer when non-owned), StringView by value (a
-    # 16-byte fat pointer with no owned interior). Each is asked by what it IS
-    # -- the two well-known ids, a runtime-owned layout -- and the collection
-    # monos left above already. Asking which unit declared it answered for a
-    # user class of the same name too, which no id does.
-    return (
-        (cid == ctx.known.strTid) or (cid == ctx.known.svTid) or (prog.reg.isNativeOf tid: cid)
-    ).not
+    # each is asked by what it IS -- a well-known id, a runtime-owned layout --
+    # never by which unit declared it, which answers for a user class of the
+    # same name too
+    if cid == ctx.known.strTid then return false
+    if (types.isNativeViewTid :prog :ctx tid: cid) then return false
+    # a box's value is its pointer, passed as it stands (valueIsItsPointer)
+    if (prog.reg.isBoxOf tid: cid) then return false
+    return (types.hasOwnPassingRule :prog :ctx tid: cid).not
 }
 
 # unionBorrowsByPtr -- a union borrowed is a POINTER to the caller's slot, as a
