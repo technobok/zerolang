@@ -36,6 +36,9 @@ ArgHoist: class {
     # when its initialiser was built, on the order counter: where it runs among
     # the parts settleAhead makes statements (0 for a temp with none)
     seq: 0.u64
+    # declared by the statement around a control value whose arm assigns it (a
+    # kept park): flushed, it assigns its initialiser and owes nothing
+    declared: false
 }
 
 # RawHoist -- statements the statement being built runs ahead of itself, which
@@ -1383,6 +1386,15 @@ NarrowState: class {
     # is done, since the statement around it declares and releases it
     armRefDepth: u64
     armParks: List ArgHoist
+    # the control values whose arms are being built as statements, at any depth
+    # (emitControlBindValue): a temporary the checker adopted out of an arm
+    # (armKeptTemps) is parked here, declared by the statement around the
+    # outermost one and assigned by the arm that makes it
+    keptDepth: u64
+    keptParks: List ArgHoist
+    # the outermost of them is an expression's (emitControlExpr,
+    # emitControlPtrExpr), which hands the parks to its statement's hoists
+    keptInExpr: bool
 }
 
 # PieceState -- the native pieces: rows, conditions, marks and texts. A part
@@ -2147,8 +2159,13 @@ flushArgHoists: function {
 }
 
 # appendArgHoistDecl -- one argument hoist's declaration. A hoist assigned where
-# its part runs has no initialiser: it starts zero.
+# its part runs has no initialiser: it starts zero. One another statement
+# declares (a kept park) is only assigned, if its value is still here.
 appendArgHoistDecl: function {ah: ArgHoist.view ind: StringView buf: String.borrow} is {
+    if ah.declared then {
+        if ah.val.length > 0 then buf.append "\{ind}\{ah.name} = \{ah.val};\n"
+        return
+    }
     buf.append ind
     buf.append ah.ctype
     buf.append " "

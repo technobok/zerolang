@@ -2690,6 +2690,7 @@ emitControlPtrExpr: function {
     pct: "\{ct}*"
     lbuf: String
     outer: openControlArms :ctx
+    kept: openKeptParks :ctx
     outerCv: ctx.narrow.armRefCv
     ctx.narrow.armRefCv = cvN + 1
     ctx.narrow.armRefDepth = ctx.narrow.armRefDepth + 1
@@ -2712,6 +2713,7 @@ emitControlPtrExpr: function {
     if ctx.narrow.armRefDepth == 0 then {
         for ctx.narrow.armParks.length > 0 loop ctx.stmt.argHoists.append ctx.narrow.armParks.pop
     }
+    closeKeptParks :ctx mark: kept
     recordRawHoist stmt: ctx.stmt text: lbuf
     return cv
 }
@@ -2785,6 +2787,7 @@ emitControlExpr: function {
     cv: "_cv\{cvN}"
     lbuf: String
     outer: openControlArms :ctx
+    kept: openKeptParks :ctx
     (
         stmtblocks.emitControlBindValue
         :prog
@@ -2799,8 +2802,43 @@ emitControlExpr: function {
     )
     stmtblocks.flushBlockFrees tmp: ltmp lL: 0 diverged: false ind: "" buf: lbuf
     closeControlArms :ctx :outer
+    closeKeptParks :ctx mark: kept
     recordRawHoist stmt: ctx.stmt text: lbuf
     return cv
+}
+
+# keptmark -- what openKeptParks sets aside: whether the control value it opens
+# is the outermost whose arms are built as statements, where the kept parks
+# start, and the flag it replaces.
+keptmark: record {
+    outermost: bool
+    start: u64
+    inExpr: bool
+}
+
+# openKeptParks -- an expression's control value is about to be built as
+# statements: when it is the outermost one, the temporaries its arms park
+# (keptParks) are its statement's to declare.
+openKeptParks: function {ctx: Ctx} out keptmark is {
+    m: (
+        keptmark
+        outermost: ctx.narrow.keptDepth == 0
+        start: ctx.narrow.keptParks.length
+        inExpr: ctx.narrow.keptInExpr
+    )
+    if m.outermost then ctx.narrow.keptInExpr = true
+    return m
+}
+
+# closeKeptParks -- end what openKeptParks began: the outermost one hands what
+# its arms parked to its statement's hoists, which declare them ahead of the
+# arms and release them with the statement.
+closeKeptParks: function {ctx: Ctx mark: keptmark} is {
+    ctx.narrow.keptInExpr = mark.inExpr
+    if mark.outermost.not then return
+    for ctx.narrow.keptParks.length > mark.start loop {
+        ctx.stmt.argHoists.append ctx.narrow.keptParks.pop
+    }
 }
 
 # operandValueC -- an operator's operand as a VALUE, which is what valueExprC
@@ -3670,33 +3708,18 @@ emitStringMatchBind: function {
     if isStr then {
         smT = strTypeC :ctx
     }
-    bound: false
-    if isIf then {
-        bound = (
-            stmtblocks.emitIfBindValue
-            :prog
-            :ctx
-            n: avn
-            :nm
-            ct: smT.stringView
-            :ind
-            :tmp
-            :buf
-        )
-    } else {
-        bound = (
-            stmtblocks.emitMatchBindValue
-            :prog
-            :ctx
-            n: avn
-            :nm
-            ct: smT.stringView
-            :ind
-            :tmp
-            :buf
-        )
-    }
-    return bound
+    return (
+        stmtblocks.emitControlBindValue
+        :prog
+        :ctx
+        vid: (zast.nodeIdOf n: avn)
+        rtid: btid
+        :nm
+        ct: smT.stringView
+        :ind
+        :tmp
+        :buf
+    )
 }
 
 # emitStringBind -- binding a StringView or a String. A view aliases its source and
@@ -3723,13 +3746,13 @@ emitStringBind: function {
             dct = strTypeC :ctx
         }
         return (
-            stmtblocks.emitDoBindValue
+            stmtblocks.emitControlBindValue
             :prog
             :ctx
-            n: (prog.ast.nodes.getView i: n.value)
+            vid: n.value
+            rtid: btid
             :nm
             ct: dct.stringView
-            tid: btid
             :ind
             :tmp
             :buf

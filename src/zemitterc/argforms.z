@@ -1106,15 +1106,33 @@ hoistForAddress: function {
     if tag.notZero when owes then ctx.stmt.hoistTags.set key: nm.copy value: tag
     dt: String
     if owes then dt = hoistDestroyStmt :prog :ctx :tid nm: nm.stringView
+    hct: hoistCtype :prog :ctx :tid :ptr
+    kept: ptr.not and (ctx.narrow.keptDepth > 0) and (isArmKeptHoist :prog :argNid)
+    if kept then {
+        # what the arm's value still reads outlives the arm: the statement around
+        # the control value declares it and owes its destroy, and the arm assigns
+        pdt: String
+        pdt swap dt
+        ctx.narrow.keptParks.append (ArgHoist name: nm.copy val: String ctype: hct.copy dtor: pdt)
+    }
     ctx.stmt.argHoists.append (
         ArgHoist
         name: nm.copy
         val: av.string
-        ctype: (hoistCtype :prog :ctx :tid :ptr)
+        ctype: hct
         dtor: dt
         seq: (callorder.orderNextSeq order: ctx.order)
+        declared: kept
     )
     return nm
+}
+
+# isArmKeptHoist -- the value node `argNid` is held in a temporary the checker
+# adopted out of an arm (armKeptTemps): the arm's value still reads it.
+isArmKeptHoist: function {prog: Program.view argNid: zast.nodeid} out bool is {
+    tv: (prog.typing.tempOf.get key: argNid).or d: ztypes.vid
+    if tv.isZero then return false
+    return (prog.typing.armKeptTemps.has item: tv)
 }
 
 # stringViewBinopOperand -- the `&view` form of one string operand of `+`. A plain

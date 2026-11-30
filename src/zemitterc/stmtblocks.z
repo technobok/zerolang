@@ -1083,25 +1083,6 @@ emitControlCollectionBind: function {
     cb: spelledCname :ctx tid: ltid
     ct: "\{cb}_t"
     if isHeap then ct = "\{cb}_t*"
-    isDo: false
-    match (
-        avn
-    ) case doexpr then {
-        isDo = true
-        (
-            emitDoBindValue
-            :prog
-            :ctx
-            n: (prog.ast.nodes.getView i: avn.nodeid)
-            :nm
-            ct: ct.stringView
-            tid: ltid
-            :ind
-            :tmp
-            :buf
-        )
-    } else null
-    if isDo then return
     (
         emitControlBindValue
         :prog
@@ -1297,17 +1278,15 @@ emitControlBind: function {
     buf: String.borrow
 } out bool is {
     if ct.length == 0 then return false
-    dm: emitMatchBindValue :prog :ctx n: avn :nm :ct :ind :tmp :buf
-    if dm.not then dm = emitIfBindValue :prog :ctx n: avn :nm :ct :ind :tmp :buf
-    if dm then return true
+    if avn.caseexpr.not when avn.ifexpr.not when avn.doexpr.not then return false
     return (
-        emitDoBindValue
+        emitControlBindValue
         :prog
         :ctx
-        n: avn
+        vid: (zast.nodeIdOf n: avn)
+        rtid: ltid
         :nm
         :ct
-        tid: ltid
         :ind
         :tmp
         :buf
@@ -5215,7 +5194,10 @@ emitTailValue: function {
 }
 
 # emitControlBindValue -- bind the value of an `if`, a `match`, a `with` or a
-# list comprehension to the local `nm`, as a binding of it is emitted.
+# list comprehension to the local `nm`, as a binding of it is emitted. The
+# temporaries its arms park (keptParks) are declared by the statement around
+# the outermost such value: here, ahead of its arms, or by the statement an
+# expression form hands them to (keptInExpr).
 emitControlBindValue: function {
     prog: Program.view
     ctx: Ctx
@@ -5228,10 +5210,14 @@ emitControlBindValue: function {
     buf: String.borrow
 } out bool is {
     vn: prog.ast.nodes.getView i: vid
-    if (emitIfBindValue :prog :ctx n: vn :nm :ct :ind :tmp :buf) then return true
-    if (emitMatchBindValue :prog :ctx n: vn :nm :ct :ind :tmp :buf) then return true
-    if (emitWithBindValue :prog :ctx n: vn :rtid :nm :ct :ind :tmp :buf) then return true
-    if (
+    outermost: (ctx.narrow.keptDepth == 0) and ctx.narrow.keptInExpr.not
+    mk: ctx.narrow.keptParks.length
+    ctx.narrow.keptDepth = ctx.narrow.keptDepth + 1
+    arms: String
+    bound: emitIfBindValue :prog :ctx n: vn :nm :ct :ind :tmp buf: arms
+    if bound.not then bound = emitMatchBindValue :prog :ctx n: vn :nm :ct :ind :tmp buf: arms
+    if bound.not then bound = emitWithBindValue :prog :ctx n: vn :rtid :nm :ct :ind :tmp buf: arms
+    if bound.not then bound = (
         emitDoBindValue
         :prog
         :ctx
@@ -5241,26 +5227,46 @@ emitControlBindValue: function {
         tid: rtid
         :ind
         :tmp
-        :buf
-    ) then return true
-    if (forexprValue n: vn).not then return false
-    lcb: spelledCname :ctx tid: rtid
-    noteMemberUse :ctx mono: rtid member: memberWord.slot.create
-    lc0: "\{ind}\{lcb}_t \{nm} = \{lcb}_create((uint64_t)0);\n"
-    buf.append lc0
-    (
-        emitListComprehension
-        :prog
-        :ctx
-        listTid: rtid
-        forNode: vn
-        listCb: lcb.stringView
-        listVar: nm
-        :ind
-        :tmp
-        :buf
+        buf: arms
     )
-    return true
+    if bound.not when (forexprValue n: vn) then {
+        lcb: spelledCname :ctx tid: rtid
+        noteMemberUse :ctx mono: rtid member: memberWord.slot.create
+        lc0: "\{ind}\{lcb}_t \{nm} = \{lcb}_create((uint64_t)0);\n"
+        arms.append lc0
+        (
+            emitListComprehension
+            :prog
+            :ctx
+            listTid: rtid
+            forNode: vn
+            listCb: lcb.stringView
+            listVar: nm
+            :ind
+            :tmp
+            buf: arms
+        )
+        bound = true
+    }
+    ctx.narrow.keptDepth = ctx.narrow.keptDepth - 1
+    if outermost then declareKeptParks :ctx from: mk :ind :tmp :buf
+    buf.append arms
+    return bound
+}
+
+# declareKeptParks -- the temporaries the arms of the outermost control value
+# parked from `from` on, declared ahead of those arms, and their destroys owed
+# where the statement around the value owes its temporaries'.
+declareKeptParks: function {ctx: Ctx from: u64 ind: StringView tmp: FnTemps buf: String.borrow} is {
+    for ctx.narrow.keptParks.length > from loop {
+        pk: ctx.narrow.keptParks.pop
+        appendArgHoistDecl ah: pk :ind :buf
+        if pk.dtor.length > 0 when ctx.stmt.hoistsToBlock then {
+            tmp.oweList stmt: pk.dtor.copy name: pk.name.copy
+        } else if pk.dtor.length > 0 then {
+            tmp.oweTemp stmt: pk.dtor.copy name: pk.name.copy
+        }
+    }
 }
 
 # emitTailStmt -- the last statement of an `out`-typed function body sits in

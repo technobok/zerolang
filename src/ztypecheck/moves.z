@@ -2610,13 +2610,14 @@ armLeafPins: function {
 }
 
 # refuseArmFieldOfDyingStorage -- the arm value `leaf` is a reftype field read
-# (`t.p`, `(mk k: 1).p`) off storage the arm declared -- a local, a `with`
-# binding, the temporary a value no name holds is kept in -- which dies as the
-# arm ends: a field stays in its owner, so what takes the value would read
-# freed storage. It is refused as a view of that storage is
+# (`t.p`) off storage the arm declared -- a local, a `with` binding -- which dies
+# as the arm ends: a field stays in its owner, so what takes the value would
+# read freed storage. It is refused as a view of that storage is
 # (reportArmKeepsDyingStorage). A reference the arm declared is no storage of
 # its own: the field read keeps what that reference borrows
-# (handBackFieldReadPlace). True when refused.
+# (handBackFieldReadPlace). A value no name holds (`(mk k: 1).p`) is kept in a
+# temporary the value's receiver adopts (adoptArmTemps), which lives as long as
+# what reads it. True when refused.
 refuseArmFieldOfDyingStorage: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
@@ -2629,15 +2630,7 @@ refuseArmFieldOfDyingStorage: function {
     fields: ListVal zast.nameid
     base: fieldChainBase :st :ast nid: leaf :fields
     if base == leaf then return false
-    tn: st.walk.value.tempNameOf.get key: base
-    if tn.some then {
-        if (st.lookupVarId nameId: tn).some then return false
-        tv: (st.walk.value.adoptableTemps.get key: tn).or d: ztypes.vid
-        if tv.isZero then return false
-        if (st.reg.variableOwnershipOf id: tv) == ztypes.zownership.borrowed then return false
-        reportArmKeepsDyingStorage :st :ast :leaf root: tn rootVid: tv :verb
-        return true
-    }
+    if (st.walk.value.tempNameOf.get key: base).some then return false
     root: zast.atomNameIdOf n: (ast.nodes.getView i: base)
     if root.isZero then return false
     was: (st.typing.atomVariableId.get key: base).or d: ztypes.vid
@@ -2646,6 +2639,54 @@ refuseArmFieldOfDyingStorage: function {
     if ((st.lookupVarId nameId: root).or d: ztypes.vid) == was then return false
     reportArmKeepsDyingStorage :st :ast :leaf :root rootVid: was :verb
     return true
+}
+
+# armFieldTemp -- the temporary a reftype field read `leaf` is read off, when
+# its base is a value no name holds (`(mk k: 1).p`); a zero name for any other
+# leaf.
+armFieldTemp: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    vt: ztypes.tid
+    leaf: zast.nodeid
+} out zast.nameid is {
+    if (st.reg.isReftypeOf tid: vt).not then return zast.nameid
+    if (isMarkedMove :ast n: (ast.nodes.getView i: leaf)) then return zast.nameid
+    fields: ListVal zast.nameid
+    base: fieldChainBase :st :ast nid: leaf :fields
+    if base == leaf then return zast.nameid
+    return ((st.walk.value.tempNameOf.get key: base).or d: zast.nameid)
+}
+
+# adoptArmTemps -- the control value at `nid` is used: a temporary one of its
+# arms made, which the arm's value still reads -- the value a field is read
+# off, the root of what the value keeps locked -- died with the arm. A
+# temporary lives as long as something reads it, so the scope the value lands
+# in adopts it (adoptTempRoot), and what receives the value keeps it: a binding
+# to the end of its block, an argument or an operand to the end of its
+# statement.
+adoptArmTemps: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid} is {
+    if st.walk.value.stmtExprNid == nid then return
+    if (isControlValue :ast :nid).not then return
+    leaves: ListVal zast.nodeid
+    armValueLeaves :st :ast :nid into: leaves
+    kept: ListVal zast.nameid
+    for each lf: leaves loop {
+        kept.append (armFieldTemp :st :ast vt: (walkTypeOf :st nid: lf) leaf: lf)
+        vp: valuePinsOf :st nid: lf
+        k: u64
+        for k < vp.len loop {
+            kept.append (valuePinRoot :st i: vp.start.u64 + k)
+            k = k + 1
+        }
+    }
+    for each r: kept loop {
+        if r.notZero when (st.lookupVarId nameId: r).none then {
+            adoptTempRoot :st pool: ast.names root: r
+            av: (st.lookupVarId nameId: r).or d: ztypes.vid
+            if st.recording when av.notZero then st.typing.armKeptTemps.add item: av
+        }
+    }
 }
 
 # armLocalPin -- an arm `leaf` that yields a bare reference local of an
@@ -2668,8 +2709,10 @@ armLocalPin: function {
 
 # armRecordPins -- the record `vp` of the arm value `leaf`, onto `dst`: an
 # element a call hands back, and an `outx` result, pin their source as they do
-# bound alone. A pin rooted at storage the arm declared is refused: it dies
-# with the arm. True when the arm hands back pins.
+# bound alone. A pin rooted at storage the arm declared -- a local, a `with`
+# binding -- is refused: it dies with the arm. One rooted at a temporary the arm
+# made is not: the value's receiver adopted it (adoptArmTemps). True when the
+# arm hands back pins.
 armRecordPins: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
@@ -3750,6 +3793,9 @@ recordControlPlaceLeaves: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nod
             # move it: another path's move does not spend it (holderIsSpent)
             if local.notZero then st.walk.value.yieldedPlaces.add item: local
         } else if (localFieldPath :st :ast n: ln) or (referenceFieldPath :st :ast nid: lf) then {
+            place = true
+        } else if (armFieldTemp :st :ast vt: (walkTypeOf :st nid: lf) leaf: lf).notZero then {
+            # a field of a temporary the value's receiver adopts (adoptArmTemps)
             place = true
         } else if (zast.markerKindOf :ast n: ln).borrowMarker then {
             place = true
