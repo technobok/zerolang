@@ -666,19 +666,31 @@ assignInPlaceTest: function {ctx: Ctx mark: hoistmark cond: StringView} out Stri
 # would only leave an enclosing match->switch, not the loop. The label is
 # emitted after the loop by popLoopLabel, but only if a break referenced it.
 pushLoopLabel: function {
-    stmt: StatementState tmp: FnTemps.view isDo: bool postTest: bool
+    stmt: StatementState tmp: FnTemps.view node: zast.nodeid isDo: bool postTest: bool
 } out u64 is {
     id: stmt.breakLabelCtr
     stmt.breakLabelCtr = id + 1
     stmt.loops.append (
         LoopFrame
         :id
+        :node
         :isDo
         :postTest
         listMark: tmp.listFrees.length
         leftEarly: false
     )
     return id
+}
+
+# loopFrameOf -- the open frame of the `for` or block `node`, counted from one;
+# 0 when none is open.
+loopFrameOf: function {stmt: StatementState.view node: zast.nodeid} out u64 is {
+    i: stmt.loops.length
+    for i > 0 loop {
+        if (stmt.loops.get i: i - 1).node == node then return i
+        i = i - 1
+    }
+    return 0
 }
 
 # noteFrameLeft -- a `break` or `continue` of the frame at `idx` is being emitted.
@@ -1304,19 +1316,22 @@ emitControlBind: function {
     )
 }
 
-# emitBreakStmt -- `break`: the destroys it owes (emitBreakFrees), then the
-# goto.
+# emitBreakStmt -- the `break` at `nid`: the destroys it owes (emitBreakFrees),
+# then the goto past the frame of the `for` or block the checker resolved it to
+# (controlTargetAt).
 emitBreakStmt: function {
     prog: Program.view
     ctx: Ctx
+    nid: zast.nodeid
     ind: StringView
     tmp: FnTemps.view
     buf: String.borrow
 } is {
     emitBreakFrees :prog :ctx :tmp :ind :buf
-    if ctx.stmt.loops.length > 0 then {
-        noteFrameLeft stmt: ctx.stmt idx: ctx.stmt.loops.length - 1
-        bid: (ctx.stmt.loops.get i: ctx.stmt.loops.length - 1).id
+    fi: loopFrameOf stmt: ctx.stmt node: (prog.typing.controlTargetAt :nid)
+    if fi > 0 then {
+        noteFrameLeft stmt: ctx.stmt idx: fi - 1
+        bid: (ctx.stmt.loops.get i: fi - 1).id
         lbkg: "\{ind}goto __zbrk_\{bid};\n"
         buf.append lbkg
         ubk: true
@@ -1328,36 +1343,28 @@ emitBreakStmt: function {
 }
 
 # emitContinueStmt -- a bare atom statement the checker did not resolve to a
-# `return` or a `break`: a `continue` (`isContinue`), or a value the statement
-# discards.
+# `return` or a `break`: a `continue` it resolved to a `for` (controlTargetAt),
+# or, with no such target, a value the statement discards.
 emitContinueStmt: function {
     prog: Program.view
     ctx: Ctx
     n: astnode.view
-    isContinue: bool
     ind: StringView
     tmp: FnTemps
     buf: String.borrow
 } is {
-    if isContinue then {
+    target: prog.typing.controlTargetAt nid: (zast.nodeIdOf :n)
+    if target.notZero then {
         # inside a do{}while(0) block wrapper a C continue exits
-        # the wrapper, not the loop: jump to the nearest LOOP
-        # entry's __zcont label instead (frees since that loop).
+        # the wrapper, not the loop: jump to the loop's __zcont label
+        # instead (frees since that loop).
         inDo: false
-        loopIdx: u64
-        hasLoop: false
         li: ctx.stmt.loops.length
-        if li > 0 then {
-            if (ctx.stmt.loops.get i: li - 1).isDo then inDo = true
-            sj: li
-            for sj > 0 loop {
-                sj = sj - 1
-                if (ctx.stmt.loops.get i: sj).isDo.not when hasLoop.not then {
-                    loopIdx = sj
-                    hasLoop = true
-                }
-            }
-        }
+        if li > 0 then inDo = (ctx.stmt.loops.get i: li - 1).isDo
+        fi: loopFrameOf stmt: ctx.stmt node: target
+        hasLoop: fi > 0
+        loopIdx: u64
+        if hasLoop then loopIdx = fi - 1
         if hasLoop then noteFrameLeft stmt: ctx.stmt idx: loopIdx
         if inDo when hasLoop then {
             emitContinueFrees :prog :ctx :tmp idx: loopIdx :ind :buf
@@ -1509,9 +1516,9 @@ emitReturnStmt: function {
         }
     } else {
         if ck == zenv.divkind.brk then {
-            emitBreakStmt :prog :ctx :ind :tmp :buf
+            emitBreakStmt :prog :ctx nid: anid :ind :tmp :buf
         } else {
-            emitContinueStmt :prog :ctx :n isContinue: ck == zenv.divkind.cont :ind :tmp :buf
+            emitContinueStmt :prog :ctx :n :ind :tmp :buf
         }
     }
     ctx.stmt.exitNode = outerExit
@@ -1583,7 +1590,14 @@ emitForStmt: function {
     # taken before them and closed after the loop, so those rows are the
     # header scope's to emit and to pop, not the enclosing block's
     lLh: tmp.listFrees.length
-    lidW: pushLoopLabel stmt: ctx.stmt :tmp isDo: false postTest: n.postconditions.count.u64 > 0
+    lidW: (
+        pushLoopLabel
+        stmt: ctx.stmt
+        :tmp
+        node: n.nodeid
+        isDo: false
+        postTest: n.postconditions.count.u64 > 0
+    )
     bodyInd: "\{ind}    "
     if stepped then {
         emitSteppedWhileHead :prog :ctx :n :ind bodyInd: bodyInd.stringView :tmp :buf
@@ -1627,7 +1641,7 @@ emitDoWhileFor: function {
     # the do-while opening, its body and its trailing test all append here
     buf: String.borrow
 } is {
-    lidDW: pushLoopLabel stmt: ctx.stmt :tmp isDo: false postTest: false
+    lidDW: pushLoopLabel stmt: ctx.stmt :tmp node: n.nodeid isDo: false postTest: false
     # a postcondition that moves, or holds a control value, computes into a
     # guard the trailing test reads, declared where that test can see it. One
     # the fold settled writes a constant test instead, and runs none of them
@@ -2305,7 +2319,7 @@ emitDoStmt: function {
         # the block is its own break target: a break inside frees the
         # block's owned temps (since these marks) and lands after the
         # block, not on an enclosing loop's label
-        sdoId: pushLoopLabel stmt: ctx.stmt :tmp isDo: true postTest: false
+        sdoId: pushLoopLabel stmt: ctx.stmt :tmp node: n.nodeid isDo: true postTest: false
         emitScopedBody :prog :ctx :tmp body: n.statement scope: n.nodeid ind: indd.stringView :buf
         lwh: "\{ind}} while (0);\n"
         buf.append lwh
@@ -3675,7 +3689,7 @@ emitDoBindValue: function {
             # the block is its own break target: a break inside frees the
             # block's owned temps (since these marks) and lands after the
             # block, not on an enclosing loop's label
-            doId: pushLoopLabel stmt: ctx.stmt :tmp isDo: true postTest: false
+            doId: pushLoopLabel stmt: ctx.stmt :tmp node: n.nodeid isDo: true postTest: false
             lLd: tmp.listFrees.length
             (
                 emitBranchAssignOptional
@@ -3899,7 +3913,14 @@ emitObjIterLoop: function {
         :tmp
         :buf
     )
-    lidO: pushLoopLabel stmt: ctx.stmt :tmp isDo: false postTest: m.postconditions.count.u64 > 0
+    lidO: (
+        pushLoopLabel
+        stmt: ctx.stmt
+        :tmp
+        node: m.nodeid
+        isDo: false
+        postTest: m.postconditions.count.u64 > 0
+    )
     l0: "\{ind}while (1) {\n"
     buf.append l0
     l1: "\{ind}    \{ovc}_t _iter\{mN} = \{callC}(&\{iterRecv});\n"
@@ -4041,7 +4062,14 @@ emitPlainBindingFor: function {
     if ovid.isZero then return false
     ovc: spelledCname :ctx tid: ovid
     mN: values.tmpNext stmt: ctx.stmt :tmp
-    lidO: pushLoopLabel stmt: ctx.stmt :tmp isDo: false postTest: m.postconditions.count.u64 > 0
+    lidO: (
+        pushLoopLabel
+        stmt: ctx.stmt
+        :tmp
+        node: m.nodeid
+        isDo: false
+        postTest: m.postconditions.count.u64 > 0
+    )
     buf.append "\{ind}while (1) {\n"
     bodyInd: "\{ind}    "
     lL: tmp.listFrees.length
