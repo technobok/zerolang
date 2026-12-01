@@ -3305,7 +3305,8 @@ refuseBareArmPayload: function {
 
 # checkTagAccessor -- a variant/union as-item `name: <numeric>.tag` exposes the
 # discriminator on instances as a read-only numeric under the declared name.
-# Without one, an instance read of `tag` is rejected here.
+# Without one, an instance read of `tag` is rejected here, and so is one on a
+# scalar, whose `tag` is a type.
 checkTagAccessor: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
@@ -3390,7 +3391,32 @@ checkTagAccessor: function {
             return (callleg handled: true tid: ztypes.tid.zero)
         }
     }
-    return (callleg handled: false tid: ztypes.tid.zero)
+    return (scalarTagLeg :st :unitDecl :ast :dp :bt :cnId)
+}
+
+# scalarTagLeg -- an instance read of `tag` on a type that is no sum, where that
+# member's type is a template: a scalar's tag source, the system's `tag` over
+# it (`kind: u8.tag` names it through the type), one of the type's types, which
+# a value does not reach -- refused, and handled. Only a sum that declares an
+# accessor exposes a discriminator. Not handled for any other read.
+scalarTagLeg: function {
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    ast: Ast
+    dp: dpref
+    bt: ztypes.tid
+    cnId: zast.nameid
+} out callleg is {
+    miss: callleg handled: false tid: ztypes.tid.zero
+    if cnId != zast.wellKnown.slot.wkTag then return miss
+    if (st.reg.typetypeOf typeId: bt).isSum then return miss
+    tm: (st.typing.declChildOfId parentTypeId: bt nameId: cnId).or d: ztypes.tid.zero
+    if tm.isZero or (st.reg.isGenericOf tid: tm).not then return miss
+    if (instantiate.dottedBaseIsValue :st :ast :unitDecl n: (ast.nodes.get i: dp.nid)).not then {
+        return miss
+    }
+    refuseTypeMemberThroughValue :st :ast :dp :bt :cnId
+    return (callleg handled: true tid: ztypes.tid.zero)
 }
 
 # unitMemberEffectiveName -- the name a unit-qualified member actually resolves
