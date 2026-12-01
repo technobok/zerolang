@@ -3832,16 +3832,16 @@ ZSymbolTable: class {
 
     # settleDivergingTakes -- what the innermost scope's takes owe once its
     # walk ends, by the kind that ended it. A path that leaves the FUNCTION
-    # drops them: it never reaches the code after. One that leaves a LOOP or a
-    # `do` block with `break` records them for it to lay again after itself --
-    # the code after still sees them consumed -- and drops them here. One that
-    # ends the iteration with `continue` drops them too: the `continue`
-    # recorded them for the loop (recordContinueTakes), and the code after
-    # is not on its path. A reachable end keeps them: the code after sees
-    # them. Answers the kind.
+    # drops them: it never reaches the code after. One that leaves a LOOP with
+    # `break` records every move made since the loop opened, for the loop to
+    # lay again after itself -- the code after still sees them consumed -- and
+    # drops them here. One that ends the iteration with `continue` drops them
+    # too: the `continue` recorded them for the loop (recordLoopTakes), and the
+    # code after is not on its path. A reachable end keeps them: the code after
+    # sees them. Answers the kind.
     settleDivergingTakes: function {t: this} out u8 is {
         k: t.unreachableKind
-        if k == divkind.brk when t.breakScopes.length > 0 then t.recordBreakTakes
+        if k == divkind.brk when t.breakScopes.length > 0 then t.recordLoopTakes leaving: true
         if k == divkind.exit then t.discardNarrowingEndsInCurrentScope
         if k != divkind.none then t.discardTakenInCurrentScope
         return k
@@ -3914,9 +3914,11 @@ ZSymbolTable: class {
         return e.declId
     }
 
-    # recordContinueTakes -- at a `continue`, every move made since the
-    # innermost loop opened reaches its next iteration
-    recordContinueTakes: function {t: this} is {
+    # recordLoopTakes -- at a `continue`, or at a `break` (`leaving`), every
+    # move made since the innermost loop opened, in whatever scope inside it:
+    # a `continue` carries them to the loop's next iteration, a `break` past
+    # its end (relayBreakTakes)
+    recordLoopTakes: function {t: this leaving: bool} is {
         n: t.loopRuns.length
         if n == 0 then return
         run: t.loopRuns.get i: n - 1
@@ -3924,20 +3926,8 @@ ZSymbolTable: class {
         for i < t.entries.length loop {
             d: t.takenDeclAt :i
             i = i + 1
-            if d.notZero then t.loopContinueTakes.append d
-        }
-    }
-
-    # recordBreakTakes -- the innermost scope's taken rows, by decl id, for the
-    # innermost loop or `do` block the `break` leaves
-    recordBreakTakes: function {t: this} is {
-        n: t.open.length
-        if n == 0 then return
-        p: (t.open.get i: n - 1).start
-        for p < t.entries.length loop {
-            e: t.entries.get i: p
-            if e.isTaken then t.loopBreakTakes.append e.declId
-            p = p + 1
+            if d.notZero when leaving then t.loopBreakTakes.append d
+            if d.notZero when leaving.not then t.loopContinueTakes.append d
         }
     }
 
