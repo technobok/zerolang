@@ -1,0 +1,74 @@
+# math_bigfloat_parse_rounding.z -- BigFloat.parse of a decimal exponent whose
+# 5^n has more bits than the precision and 64 more: each text, at its
+# precision, in every rounding mode and with either sign, reads as its exact
+# fraction (BigRat.parse) rounds once (BigFloat.fromRat, one division of exact
+# operands) -- the same value and the same accuracy. Each text was chosen with
+# exact arithmetic a hair across a rounding boundary from where a 5^n rounded
+# on the way puts it.
+
+# the failures, and the checks run
+Tally: class {
+    checks: u64
+    bad: u64
+}
+
+# parsed -- the text read at `prec` bits by `mode`
+parsed: function {text: StringView prec: u32 mode: math.roundingmode} out math.BigFloat is {
+    r: math.BigFloat.parse :text :prec :mode
+    match r case ok then return r.take case err then panic msg: "bad test text"
+}
+
+# exactly -- the text's exact fraction rounded once to `prec` bits by `mode`
+exactly: function {text: StringView prec: u32 mode: math.roundingmode} out math.BigFloat is {
+    q: math.BigRat.parse :text
+    match q case ok then return (math.BigFloat.fromRat from: q :prec :mode) case err then panic msg: "bad test text"
+}
+
+# one -- the text at `prec` bits by `mode`: the exact fraction's rounding
+one: function {t: Tally.borrow text: StringView prec: u32 mode: math.roundingmode} is {
+    t.checks = t.checks + 1
+    got: parsed :text :prec :mode
+    want: exactly :text :prec :mode
+    if ((got == want).not) or ((got.acc == want.acc).not) then {
+        t.bad = t.bad + 1
+        print "FAIL \{text} at \{prec}: \{got.string}, want \{want.string}"
+    }
+}
+
+# modes -- the text at `prec` bits in each rounding mode
+modes: function {t: Tally.borrow text: StringView prec: u32} is {
+    one :t :text :prec mode: math.roundingmode.toNearestEven
+    one :t :text :prec mode: math.roundingmode.toNearestAway
+    one :t :text :prec mode: math.roundingmode.toZero
+    one :t :text :prec mode: math.roundingmode.awayFromZero
+    one :t :text :prec mode: math.roundingmode.toNegativeInf
+    one :t :text :prec mode: math.roundingmode.toPositiveInf
+}
+
+# both -- the text and its negation in each rounding mode
+both: function {t: Tally.borrow text: StringView prec: u32} is {
+    modes :t :text :prec
+    neg: "-\{text}"
+    modes :t text: neg.stringView :prec
+}
+
+main: function is {
+    t: Tally checks: 0 bad: 0
+    both :t text: "1000000079190000063591635978467382573680e100" prec: 53
+    both :t text: "1000000158380000028236112588704979173181e100" prec: 53
+    both :t text: "1000000237569999992880589198942575772683e100" prec: 53
+    both :t text: "1000000079190000067995659731661413557149e-100" prec: 53
+    both :t text: "1000000158380000010106821558488568648117e-100" prec: 53
+    both :t text: "1000000237569999952217983385315723739085e-100" prec: 53
+    both :t text: "1000000079190000023590220190161379686828e300" prec: 53
+    both :t text: "1000000158380000035393684397286920300382e300" prec: 53
+    both :t text: "1000000079189999977739847440596185930902e-300" prec: 53
+    both :t text: "1000000158380000027884508763480862170031e-300" prec: 53
+    both :t text: "100000007919000000000000000000000003319496074630213046819418e300" prec: 113
+    both :t text: "100000015837999999999999999999999999426399956838305209019486e300" prec: 113
+    both :t text: "100000007919000000000000000000000000430208695346633267097058e-300" prec: 113
+    both :t text: "100000015838000000000000000000000000354440696316423941257967e-300" prec: 113
+    both :t text: "1000000079189999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999995013698543794239342431063479214298e1424" prec: 512
+    both :t text: "1000000079189999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999970099915619782743648638839177877874e-1424" prec: 512
+    print "\{t.checks} checks, \{t.bad} failures"
+}

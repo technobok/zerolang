@@ -19,6 +19,10 @@ maxExp: 2147483647
 # the smallest exponent a BigFloat holds; below it a result is a zero
 minExp: -2147483648
 
+# the working precision, in bits, past which scaledByPow5 stops refining an
+# approximation and takes it as it is
+pow5WorkLimit: 65536
+
 # floatform -- which kind of value a BigFloat holds
 floatform: variant {
     # +0 or -0
@@ -1358,13 +1362,76 @@ parseFloat: function {
         roundFloat :z sbit: 0
         return ((ResultRV BigFloat e: parseerror).ok z.take)
     }
-    # 5^|exp5| with 64 bits to spare, then one rounding multiply or divide
     n: exp5
     if n < 0 then n = 0 - n
-    f: pow5 prec: z.prec + 64 n: n.u64.orPanic
-    r: blank prec: z.prec mode: z.mode
-    if exp5 < 0 then quoInto z: r x: z y: f else mulInto z: r x: z y: f
+    r: scaledByPow5 x: z n: n.u64.orPanic divide: exp5 < 0
     return ((ResultRV BigFloat e: parseerror).ok r.take)
+}
+
+# scaledByPow5 -- x * 5^n, or x / 5^n when `divide`, with x's mantissa exact,
+# rounded to x's precision by its mode as the exact value rounds. With 5^n
+# exact, the one multiply or divide is the only rounding, so 5^n is made
+# exactly once its bits fit the working precision (pow5Bits). Short of that,
+# the value is made at a working precision wp, with pow5's roundings on the
+# way, and taken when every value within its error rounds to one result
+# (decidedRounding); else it is made again at twice wp. A value that is a tie,
+# or that the precision holds exactly, has a 5^n no larger than its mantissa,
+# so the exact form ends the search.
+scaledByPow5: function {x: BigFloat.view n: u64 divide: bool} out BigFloat is {
+    need: pow5Bits :n
+    wp: x.prec.u64 + 64
+    for true loop {
+        if need <= wp then {
+            f: pow5 prec: need.u32.orPanic :n
+            r: blank prec: x.prec mode: x.mode
+            if divide then quoInto z: r :x y: f else mulInto z: r :x y: f
+            return r
+        }
+        wp32: wp.u32.orPanic
+        f: pow5 prec: wp32 :n
+        a: blank prec: wp32 mode: rounding.roundingmode.toNearestEven
+        if divide then quoInto z: a :x y: f else mulInto z: a :x y: f
+        # past the exponent range the value is the zero or the infinity it
+        # rounds to at any precision
+        if a.form.finite.not then return ((a.withMode mode: x.mode).withPrec prec: x.prec)
+        q: decidedRounding :a prec: x.prec mode: x.mode
+        match q case some then return q.take case none then null
+        # a 5^n too large to make exactly is never this near a rounding
+        # boundary; the limit ends the search all the same
+        if wp >= pow5WorkLimit then return ((a.withMode mode: x.mode).withPrec prec: x.prec)
+        wp = wp * 2
+    }
+    return x.copy
+}
+
+# pow5Bits -- a bound on the bits of 5^n: n times log2 5 (2.3219...) is below
+# n * 2322 / 1000, and the bit length is one more than that product's floor
+pow5Bits: function {n: u64} out u64 is {
+    return n * 2322 / 1000 + 2
+}
+
+# decidedRounding -- `a`, a value made at its precision wp with a relative
+# error below 2^(8 - wp) (scaledByPow5), rounded to `prec` bits by `mode` when
+# every value within 2^10 units of a's last place rounds to that one result,
+# and the result lies outside that interval, so its accuracy is decided too.
+# None when the interval holds a rounding boundary or a value of `prec` bits.
+decidedRounding: function {
+    a: BigFloat.view prec: u32 mode: rounding.roundingmode
+} out Option BigFloat is {
+    de: a.exp.i64 - a.prec + 11
+    if de < minExp then return ((Option BigFloat).some ((a.withMode :mode).withPrec :prec))
+    # 2^10 units of a's last place: 0.5 * 2^de
+    d: BigFloat.fromU64 from: 1 prec: 1
+    d.exp = de.i32.orPanic
+    # a +- d at one bit more than a: both exact
+    lo: BigFloat.difference x: a y: d prec: a.prec + 1 :mode
+    hi: BigFloat.sum x: a y: d prec: a.prec + 1 :mode
+    ql: lo.withPrec :prec
+    qh: hi.withPrec :prec
+    if ql != qh then return (Option BigFloat).none
+    inside: ((ql.compare rhs: lo) >= 0) and ((ql.compare rhs: hi) <= 0)
+    if inside then return (Option BigFloat).none
+    return ((Option BigFloat).some ql.take)
 }
 
 # pow5 -- 5^n at `prec` bits: exactly from a word up to 5^27, then by repeated
