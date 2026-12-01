@@ -592,20 +592,22 @@ clauseArmLeaves: function {
     }
 }
 
-# refuseLeavingArm -- an `if` or a `match` inside an expression (an argument,
-# an operand, an interpolation part, a condition, a returned value) whose arm
-# leaves with `return`, `break` or `continue`. The arms run where the
-# expression is evaluated, among values the enclosing statement is still
-# building, and leaving from there would skip releasing them. A statement, and
-# the whole value of a binding, may leave from an arm.
+# refuseLeavingArm -- an `if`, a `match`, a block or a `with` inside an
+# expression (an argument, an operand, an interpolation part, a condition, a
+# returned value) that an arm or a line of its body leaves with `return`,
+# `break` or `continue`. The construct runs where the expression is evaluated,
+# among values the enclosing statement is still building, and leaving from
+# there would skip releasing them. A statement, and the whole value of a
+# binding, may leave from inside.
 refuseLeavingArm: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
     nid: zast.nodeid
     lineno: u32
     colno: u32
-    # how the construct is named in the message, and its keyword's width
-    form: StringView
+    # what leaves, as the message names it ("an arm of an `if`", "a block"),
+    # and the width of the construct's first token
+    subject: StringView
     width: u32
 } is {
     if st.walk.value.stmtExprNid == nid then return
@@ -619,7 +621,7 @@ refuseLeavingArm: function {
         :lineno
         :colno
         e: zast.err.typeError
-        msg: "an arm of \{form} used inside an expression leaves it with `return`, `break` or `continue`"
+        msg: "\{subject} used inside an expression leaves it with `return`, `break` or `continue`"
         note: "".string
         hint: "bind the value to a local first, then use the local".string
         :width
@@ -664,6 +666,16 @@ checkDo: function {
         :st
         :ast
         nid: donode.nid
+    )
+    (
+        refuseLeavingArm
+        :st
+        :ast
+        nid: donode.nid
+        lineno: donode.lineno
+        colno: donode.colno
+        subject: "a block"
+        width: 1
     )
     if broke then settleDoBreakTakes :st :brkMark :endTook
     if doPath then settleRestoredLocks :st since: restMark
@@ -1630,7 +1642,7 @@ consumedIfTid: function {
         nid: ifnode.nid
         lineno: ifnode.lineno
         colno: ifnode.colno
-        form: "an `if`"
+        subject: "an arm of an `if`"
         width: 2
     )
     if allDiverge or anyEmpty then return result
@@ -3195,7 +3207,7 @@ consumedCaseTid: function {
         nid: casenode.nid
         lineno: casenode.lineno
         colno: casenode.colno
-        form: "a `match`"
+        subject: "an arm of a `match`"
         width: 5
     )
     if st.walk.value.stmtExprNid == casenode.nid then return arms
