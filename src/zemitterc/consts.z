@@ -1360,6 +1360,34 @@ emitDottedUnitRead: function {
     return "".string
 }
 
+# movedBaseText -- the base a `.take` or `.hold` hands on. A value taken out of
+# a place for a destination that does not take it -- a receiver, a parameter
+# that borrows -- is held by the checker's temporary, which frees it
+# (values.takenIntoTemp): the base is bound to it, the source zeroed when it
+# is moved on some paths only, and the text names the temporary. An arm of a
+# reference control value parks its owned value in that temporary itself
+# (argforms.parkArmLeaf).
+movedBaseText: function {
+    prog: Program.view ctx: Ctx n: zast.dottedpathrow.view facts: exprfacts.borrow
+} out String is {
+    tb: emitExprWith :prog :ctx n: (prog.ast.nodes.getView i: n.parent) :facts
+    if (values.takenIntoTemp :prog n: (prog.ast.nodes.getView i: n.nodeid)).not then return tb
+    tt: (
+        argforms.hoistForAddress
+        :prog
+        :ctx
+        av: tb.stringView
+        tid: (stampIdOf :prog nid: n.nodeid)
+        tag: ((prog.typing.unnamedLocalOfNode.get key: n.nodeid).or d: zast.nameid.zero)
+        argNid: n.nodeid
+    )
+    if (values.movedSourceNeedsZero :prog n: (prog.ast.nodes.getView i: n.nodeid)) then {
+        zv: values.movedZeroC :prog :ctx tid: (stampIdOf :prog nid: n.nodeid)
+        if zv.length > 0 then values.recordRawHoist stmt: ctx.stmt text: "\{tb} = \{zv};\n"
+    }
+    return (stating :facts from: pathFacts text: tt)
+}
+
 # emitDottedNativeMarker -- a list's element read, a zero-parameter native
 # that auto-calls (io.stdout, os.pid), the compile-time markers `.private` /
 # `.borrow` / `.take`, and a runtime numeric conversion. The conversion is whichever
@@ -1419,9 +1447,7 @@ emitDottedNativeMarker: function {
         :prog
         :ctx
         pnid: n.parent
-    ) then {
-        return (emitExprWith :prog :ctx n: (prog.ast.nodes.getView i: n.parent) :facts)
-    }
+    ) then return (movedBaseText :prog :ctx :n :facts)
     # a runtime numeric conversion `<expr>.<numtype>`
     ncKey: nativerows.convRowNameOf :prog pieces: ctx.pieces :n :mn2Id
     if ncKey.impl > 0 then {

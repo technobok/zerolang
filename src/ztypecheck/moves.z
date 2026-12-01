@@ -3861,6 +3861,7 @@ parkedArmTemp: function {st: zenv.ZSymbolTable ast: Ast lf: zast.nodeid} is {
     lt: walkTypeOf :st nid: lf
     if lt.isZero then return
     ownedReceiverTemp :st :ast recvT: lt recvNid: lf
+    if st.recording then st.typing.parkedArmLeaves.add item: lf
 }
 
 # looseArm -- among untyped literal arms, the one whose type they take: a float
@@ -4493,7 +4494,8 @@ segmentOf: function {
 # `(mk k: 3)` in `(mk k: 3).inner.s` -- with the fields past it, root first,
 # appended onto `fields`; `nid` itself when it reads no field. Markers and
 # implementation labels are no segments, and a member that is no field (a
-# method, a constant) ends the chain.
+# method, a constant) ends the chain, as a `.take` does: what it moved out is
+# a value no variable holds (`(a.take).s`).
 fieldChainBase: function {
     st: zenv.ZSymbolTable.view
     ast: Ast.view
@@ -4504,6 +4506,7 @@ fieldChainBase: function {
     cur: nid
     for cur.notZero loop {
         n: ast.nodes.getView i: cur
+        if (isTakenValue :ast nid: cur) then break
         if n.dottedpath.not then break
         mem: dottedMemberId :st :ast nid: cur child: n.child
         seg: segmentOf :st nid: cur parent: n.parent :mem
@@ -5193,11 +5196,12 @@ captureValueReceiver: function {
 
 # receiverIsFreshValue -- a receiver path rooted in a variable that passes a
 # fresh value on the way: a method returning what it owns, not a view into its
-# base (`grid.pop`, `g.fresh.inner`, not `b.rowsMut`). What the receiver reads
-# is that value, which nothing names, so it is an unnamed local as a call's
-# result is (argIsFresh).
+# base (`grid.pop`, `g.fresh.inner`, not `b.rowsMut`), or a value moved out of
+# the place (`a.take`). What the receiver reads is that value, which nothing
+# names, so it is an unnamed local as a call's result is (argIsFresh).
 receiverIsFreshValue: function {st: zenv.ZSymbolTable ast: Ast.view nid: zast.nodeid} out bool is {
     if nid.isZero then return false
+    if (isTakenValue :ast :nid) then return true
     return (argIsFresh :st :ast :nid)
 }
 
@@ -5239,9 +5243,9 @@ lockReceiverPins: function {
 
 # receiverIsValue -- whether a dotted base is a value no variable holds: a call,
 # a function a bare name or a path auto-calls, an arm built through its type
-# (`Shape.none`), a numeric generic parameter's value, or any other expression
-# (a literal, an interpolation, a value if). A name for a variable, a unit or a
-# type is not one.
+# (`Shape.none`), a value moved out of a place (`a.take`), a numeric generic
+# parameter's value, or any other expression (a literal, an interpolation, a
+# value if). A name for a variable, a unit or a type is not one.
 receiverIsValue: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -5259,12 +5263,26 @@ receiverIsValue: function {
     if (valuechecks.namesTypeApplication :st :ast :unitDecl :nid) then return false
     if isPath.not then return true
     if (st.typing.dpTaggedParent.get key: nid).some then return true
+    if (isTakenValue :ast :nid) then return true
     rdo: st.typing.refDecl.get key: nid
     if rdo.none then return false
     return (
         (st.reg.typetypeOf typeId: (st.typing.declTypeOf declId: rdo)) ==
         ztypes.ztypetype.functionType
     )
+}
+
+# isTakenValue -- the path `nid` moves its value out of the place it names
+# (`a.take`, `h.p.take`): the value is then held by no variable.
+isTakenValue: function {ast: Ast.view nid: zast.nodeid} out bool is {
+    n: ast.nodes.getView i: nid
+    match (
+        n
+    ) case dottedpath then {
+        return (zast.markerKindOfLeaf :ast leaf: n.child).takeMarker
+    } else {
+        return false
+    }
 }
 
 # joinValueReceiver -- after a call's scope pops, what captureValueReceiver
@@ -5312,7 +5330,10 @@ valueReceiverPins: function {
     # receives the pins a borrowed receiver left
     pins: List ztyping.PinPath
 } is {
-    if path.length > 0 when (st.lookupVarId nameId: (path.get i: 0)).some then return
+    # a variable's path is the receiver -- unless its value was moved out of it
+    # (`(a.take).stringView`): the value is then no variable's
+    taken: isTakenValue :ast nid: recvNid
+    if path.length > 0 when taken.not when (st.lookupVarId nameId: (path.get i: 0)).some then return
     if (receiverHoldsValue :st :ast :unitDecl nid: recvNid).not then {
         # a root that names no variable -- a unit's data value, which is static --
         # keeps nothing locked, as the call form's receiver path does not
