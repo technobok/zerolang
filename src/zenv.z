@@ -353,11 +353,11 @@ openscope: record {
     # with a smaller id was bound before it, in an enclosing scope
     firstVid: ztypes.vid
     # every path out of the scope that reaches the code after it ran all of it:
-    # a `do` block no `break` left. A refill it made is then made on every path
+    # a block. A refill it made is then made on every path
     unconditional: bool
-    # the scope runs on some paths only -- an arm, a loop's body, a `do` block
-    # a `break` left: a lock it released from a scope outside it is released
-    # on its path alone, and laid again when it closes (markPath)
+    # the scope runs on some paths only -- an arm, a loop's body: a lock it
+    # released from a scope outside it is released on its path alone, and laid
+    # again when it closes (markPath)
     path: bool
     # where the releases it made begin in the table's releasedRows
     relMark: u64
@@ -1246,8 +1246,7 @@ ZSymbolTable: class {
     # the place in `open` of each function body open, innermost last: a
     # `return` leaves every scope from there up
     fnScopes: ListVal openpos
-    # each scope a `break` leaves, innermost last: a loop's, or a `do`
-    # block's, which binds `break` to itself
+    # each scope a `break` leaves, innermost last: a loop's
     breakScopes: ListVal breakscope
     # the function body a value-returning walk is in, and the block whose last
     # line is in return position: the body, or a `with` or `do` block that is
@@ -1350,30 +1349,8 @@ ZSymbolTable: class {
         fr.relMark = since
     }
 
-    # markPathOf -- the open scope of `node` runs on some paths only, from its
-    # start (markPath with the mark it was opened at): a `break` resolved to it
-    # leaves it early, so what it releases is released on the paths that ran
-    # the release alone.
-    markPathOf: function {t: this node: zast.nodeid} is {
-        i: t.open.length
-        for i > 0 loop {
-            i = i - 1
-            if (t.open.get :i).node == node then {
-                fr: t.open.getMut :i
-                fr.path = true
-                return
-            }
-        }
-    }
-
-    # isPathMarked -- the open scope at `marker` runs on some paths only.
-    isPathMarked: function {t: this.view marker: openpos} out bool is {
-        if marker >= t.open.length then return false
-        return (t.open.get i: marker).path
-    }
-
     # scopeNodeOf -- the node of the open scope whose own entry `nameId`
-    # resolves to (the `for` or block that defines a `break`); 0 when it
+    # resolves to (the `for` that defines `break` and `continue`); 0 when it
     # resolves to no entry of an open scope.
     scopeNodeOf: function {t: this.view nameId: zast.nameid} out zast.nodeid is {
         d: t.findLocal :nameId
@@ -2229,8 +2206,7 @@ ZSymbolTable: class {
     }
 
     # recordBreakDestroy -- what the `break` at `nid` destroys: every scope inside
-    # what it leaves -- its loop, or the `do` block that binds `break` -- that
-    # scope's own among them.
+    # the loop it leaves, that loop's own among them.
     recordBreakDestroy: function {t: this nid: zast.nodeid} is {
         n: t.breakScopes.length
         if n == 0 then return
@@ -2273,19 +2249,6 @@ ZSymbolTable: class {
         n: t.breakScopes.length
         if n == 0 then return false
         return (t.breakScopes.get i: n - 1).left
-    }
-
-    # takenDeclsInScope -- the declarations the innermost scope's rows take,
-    # in order.
-    takenDeclsInScope: function {t: this.view into: ListVal ztypes.declid} is {
-        n: t.open.length
-        if n == 0 then return
-        p: (t.open.get i: n - 1).start
-        for p < t.entries.length loop {
-            e: t.entries.get i: p
-            if e.isTaken then into.append e.declId
-            p = p + 1
-        }
     }
 
     # recordNamedDestroy -- what the `.drop` or the reassignment at `nid`

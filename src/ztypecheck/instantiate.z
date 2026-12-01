@@ -4582,66 +4582,6 @@ checkTypeReadSuppliesReceiver: function {
     return false
 }
 
-# wrapDoBreakValue -- the value type of a do-block that can BREAK: an early
-# exit means there may be no value, so the block's type wraps in `optionval`
-# (or `Option`, when the payload is a reftype and must be boxed). Returns the
-# payload type unchanged when there is nothing to wrap.
-#
-# A break-carrying do-block's value wraps in optionval (early exit =
-# none). A REFTYPE block value wraps in Option instead (boxed payload). A block
-# whose last line has no value, or never finishes, is left only by its
-# `break` and has no value either: null, not `never`, since the code after
-# the block runs when it breaks.
-#
-# MATERIALISE THE PAYLOAD FIRST. The wrap mints a monomorphization keyed on
-# the payload type, and a literal one would key it on `intliteral` -- which
-# is how the literal type reached the emitter at all, as the payload field
-# of `optionval_intliteral` in `x: { if c then break  42 }`. Generic-arg
-# inference already keys on the concrete default everywhere else; this is
-# the same rule, at the one site that did not apply it.
-wrapDoBreakValue: function {
-    ast: Ast
-    st: zenv.ZSymbolTable
-    unitDecl: ztypes.declid
-    donode: doref
-    result: ztypes.tid
-} out ztypes.tid is {
-    if result.isZero then return result
-    if (flow.blockHasBreak typing: st.typing :ast n: (ast.nodes.getView i: donode.statement)
-    ).not then return result
-    rtt: st.reg.typetypeOf typeId: result
-    if (rtt == ztypes.ztypetype.nullType) or (rtt == ztypes.ztypetype.neverType) then {
-        return st.typing.nullTypeId
-    }
-    payloadTid: valuechecks.materialiseLiteral :ast :st t: result
-    if payloadTid.isZero then return payloadTid
-    # the system's own Option or optionval: by its well-known slot, so a user
-    # type spelled like one does not capture the value
-    wrapWk: zast.wellKnown.slot.tyOptionval
-    if (st.reg.isReftypeOf tid: payloadTid) then wrapWk = zast.wellKnown.slot.tyOption
-    optionTemplate: stdtypes.stdTidOpt :ast :st wk: wrapWk
-    if optionTemplate.none then return payloadTid
-    # `ovo0` is whichever of Option / optionval the payload's family selected,
-    # and each names its own parameter. A zero id stages under the elided key,
-    # which getOrMintSpec rebinds to that same first parameter.
-    optionSubs: IdMapV zast.nameid v: ztypes.tid
-    optionSubs.set key: (firstGenericParamId :st templateId: optionTemplate) value: payloadTid
-    vsF: IdMapV zast.nameid v: u64
-    omid0: (
-        getOrMintSpec
-        :st
-        scope: st.curScope
-        :ast
-        :unitDecl
-        templateId: optionTemplate
-        subs: optionSubs
-        valSubs: vsF
-        fallbackArg: ztypes.tid.zero
-    )
-    if omid0.isZero then return payloadTid
-    return omid0
-}
-
 # forComprehensionTid -- the type a `for` used as an expression produces: a
 # List of the body's value type, and 0 when the body produces no value.
 forComprehensionTid: function {

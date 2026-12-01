@@ -666,7 +666,7 @@ assignInPlaceTest: function {ctx: Ctx mark: hoistmark cond: StringView} out Stri
 # would only leave an enclosing match->switch, not the loop. The label is
 # emitted after the loop by popLoopLabel, but only if a break referenced it.
 pushLoopLabel: function {
-    stmt: StatementState tmp: FnTemps.view node: zast.nodeid isDo: bool postTest: bool
+    stmt: StatementState tmp: FnTemps.view node: zast.nodeid postTest: bool
 } out u64 is {
     id: stmt.breakLabelCtr
     stmt.breakLabelCtr = id + 1
@@ -674,7 +674,6 @@ pushLoopLabel: function {
         LoopFrame
         :id
         :node
-        :isDo
         :postTest
         listMark: tmp.listFrees.length
         leftEarly: false
@@ -682,7 +681,7 @@ pushLoopLabel: function {
     return id
 }
 
-# loopFrameOf -- the open frame of the `for` or block `node`, counted from one;
+# loopFrameOf -- the open frame of the `for` loop `node`, counted from one;
 # 0 when none is open.
 loopFrameOf: function {stmt: StatementState.view node: zast.nodeid} out u64 is {
     i: stmt.loops.length
@@ -708,10 +707,10 @@ anyFrameLeft: function {stmt: StatementState.view} out bool is {
     return false
 }
 
-# emitContLabel -- the loop-body continue target: a `continue` inside a
-# do{}while(0) wrapper jumps here (past the wrapper, before the loop's
-# closing brace so the increment/condition re-evaluates). Emitted only
-# when a continue referenced it.
+# emitContLabel -- the loop-body continue target: a `continue` in a loop that
+# tests its postconditions after the body jumps here, before the loop's closing
+# brace, so the postconditions are tested. Emitted only when a continue
+# referenced it.
 emitContLabel: function {reach: ReachState.view id: u64 ind: StringView buf: String.borrow} is {
     uo: reach.contLabelUsed.get key: id
     if uo.some then {
@@ -1356,41 +1355,23 @@ emitContinueStmt: function {
 } is {
     target: prog.typing.controlTargetAt nid: (zast.nodeIdOf :n)
     if target.notZero then {
-        # inside a do{}while(0) block wrapper a C continue exits
-        # the wrapper, not the loop: jump to the loop's __zcont label
-        # instead (frees since that loop).
-        inDo: false
-        li: ctx.stmt.loops.length
-        if li > 0 then inDo = (ctx.stmt.loops.get i: li - 1).isDo
         fi: loopFrameOf stmt: ctx.stmt node: target
-        hasLoop: fi > 0
-        loopIdx: u64
-        if hasLoop then loopIdx = fi - 1
-        if hasLoop then noteFrameLeft stmt: ctx.stmt idx: loopIdx
-        if inDo when hasLoop then {
-            emitContinueFrees :prog :ctx :tmp idx: loopIdx :ind :buf
-            cid: (ctx.stmt.loops.get i: loopIdx).id
-            lcg: "\{ind}goto __zcont_\{cid};\n"
-            buf.append lcg
-            ucn: true
-            ctx.reach.contLabelUsed.set key: cid value: ucn
+        if fi > 0 then noteFrameLeft stmt: ctx.stmt idx: fi - 1
+        emitBreakFrees :prog :ctx :tmp :ind :buf
+        postId: u64
+        post: false
+        if ctx.stmt.loops.length > 0 then {
+            pf0: ctx.stmt.loops.get i: ctx.stmt.loops.length - 1
+            post = pf0.postTest
+            postId = pf0.id
+        }
+        # a C `continue` would skip the postconditions' test
+        if post then {
+            buf.append "\{ind}goto __zcont_\{postId};\n"
+            ctx.reach.contLabelUsed.set key: postId value: true
         } else {
-            emitBreakFrees :prog :ctx :tmp :ind :buf
-            postId: u64
-            post: false
-            if ctx.stmt.loops.length > 0 then {
-                pf0: ctx.stmt.loops.get i: ctx.stmt.loops.length - 1
-                post = pf0.postTest
-                postId = pf0.id
-            }
-            # a C `continue` would skip the postconditions' test
-            if post then {
-                buf.append "\{ind}goto __zcont_\{postId};\n"
-                ctx.reach.contLabelUsed.set key: postId value: true
-            } else {
-                lct: "\{ind}continue;\n"
-                buf.append lct
-            }
+            lct: "\{ind}continue;\n"
+            buf.append lct
         }
     } else {
         ueF: exprfacts
@@ -1596,7 +1577,6 @@ emitForStmt: function {
         stmt: ctx.stmt
         :tmp
         node: n.nodeid
-        isDo: false
         postTest: n.postconditions.count.u64 > 0
     )
     bodyInd: "\{ind}    "
@@ -1642,7 +1622,7 @@ emitDoWhileFor: function {
     # the do-while opening, its body and its trailing test all append here
     buf: String.borrow
 } is {
-    lidDW: pushLoopLabel stmt: ctx.stmt :tmp node: n.nodeid isDo: false postTest: false
+    lidDW: pushLoopLabel stmt: ctx.stmt :tmp node: n.nodeid postTest: false
     # a postcondition that moves, or holds a control value, computes into a
     # guard the trailing test reads, declared where that test can see it. One
     # the fold settled writes a constant test instead, and runs none of them
@@ -2308,39 +2288,20 @@ emitDoStmt: function {
     tmp: FnTemps
     buf: String.borrow
 } is {
-    if (
-        ztypecheck.blockHasBreak
-        typing: prog.typing
-        ast: prog.ast
-        n: (prog.ast.nodes.getView i: n.statement)
-    ) then {
-        ldo: "\{ind}do {\n"
-        buf.append ldo
-        indd: "\{ind}    "
-        # the block is its own break target: a break inside frees the
-        # block's owned temps (since these marks) and lands after the
-        # block, not on an enclosing loop's label
-        sdoId: pushLoopLabel stmt: ctx.stmt :tmp node: n.nodeid isDo: true postTest: false
-        emitScopedBody :prog :ctx :tmp body: n.statement scope: n.nodeid ind: indd.stringView :buf
-        lwh: "\{ind}} while (0);\n"
-        buf.append lwh
-        popLoopLabel stmt: ctx.stmt id: sdoId :ind :buf
-    } else {
-        # the block's lines join the enclosing C block, but its locals end with
-        # it: what the checker recorded its end destroys is spent here -- not
-        # when its last line returned the body's value (a `with` block in
-        # return position), whose return freed them
-        body: prog.ast.nodes.getView i: n.statement
-        emitBodyNode :prog :ctx n: body :ind :tmp :buf
-        if (blockDiverges :prog :ctx n: body).not when ctx.stmt.tailReturned.not then (
-            emitScopeDestroy
-            :prog
-            :ctx
-            node: n.nodeid
-            :ind
-            :buf
-        )
-    }
+    # the block's lines join the enclosing C block, but its locals end with it:
+    # what the checker recorded its end destroys is spent here -- not when its
+    # last line returned the body's value (a `with` block in return position),
+    # whose return freed them
+    body: prog.ast.nodes.getView i: n.statement
+    emitBodyNode :prog :ctx n: body :ind :tmp :buf
+    if (blockDiverges :prog :ctx n: body).not when ctx.stmt.tailReturned.not then (
+        emitScopeDestroy
+        :prog
+        :ctx
+        node: n.nodeid
+        :ind
+        :buf
+    )
 }
 
 # emitStmt -- one statement of a function body.
@@ -3308,7 +3269,7 @@ emitBreakFrees: function {
 }
 
 # emitContinueFrees -- the destroys owed where an exit leaves the scopes since
-# the mark-stack entry at `idx` (the loop or `do` it leaves): the emitter's own
+# the mark-stack entry at `idx` (the loop it leaves): the emitter's own
 # temporaries registered since, newest first, then the locals the checker
 # recorded the exit destroys (emitExitDestroy). Non-destructive: the path that
 # does not take the exit still owes them. An exit the checker recorded nothing
@@ -3551,7 +3512,7 @@ emitMatchElse: function {
     }
 }
 
-# emitOptionalAssign -- the some-arm assignment for a break-carrying do value:
+# emitOptionalAssign -- the some-arm assignment of a generator's yielded value:
 # inline for a valtype optionval (payC ""), a malloc'd box for a reftype
 # Option payload.
 emitOptionalAssign: function {
@@ -3576,70 +3537,16 @@ emitOptionalAssign: function {
     }
 }
 
-# emitBranchAssignOptional -- emit a do-block-with-break body, wrapping the final
-# value in the optional's `some` arm (tag + data.some); a `break` reached first
-# leaves the result at its pre-set `none` tag.
-emitBranchAssignOptional: function {
-    prog: Program.view
-    ctx: Ctx
-    n: astnode.view
-    target: StringView
-    someTag: StringView
-    # the some arm's C member name (memberC)
-    someC: StringView
-    payC: StringView
-    ind: StringView
-    tmp: FnTemps
-    buf: String.borrow
-} is {
-    match (
-        n
-    ) case statement then {
-        cnt: n.statements.count.u64
-        si: u64
-        for si < cnt loop {
-            sxId: zast.kidAt kids: prog.ast.kids span: n.statements i: si
-            sx: prog.ast.nodes.getView i: sxId
-            if (si + 1) == cnt then {
-                marked: linemarks.open :prog :ctx n: sx :buf
-                vx: emitExpr :prog :ctx n: sx
-                flushArgHoists :ctx :ind :tmp :buf
-                emitOptionalAssign :ctx :target :someTag :someC :payC vx: vx.stringView :ind :buf
-                emitValueTakeInvalidations :prog :ctx n: sx :ind :buf
-                linemarks.close opened: marked :buf
-            } else {
-                emitStmt :prog :ctx n: sx :ind :tmp :buf
-                # a diverging statement -- typically an `if` the emitter folded
-                # to an unconditional break -- ends the block, so the value
-                # assignment below it can never run. The optional stays none,
-                # which is what the break path yields anyway.
-                if (stmtDiverges :prog :ctx sid: sxId) then si = cnt
-            }
-            si = si + 1
-        }
-    } else {
-        marked2: linemarks.open :prog :ctx :n :buf
-        vx2: emitExpr :prog :ctx :n
-        flushArgHoists :ctx :ind :tmp :buf
-        emitOptionalAssign :ctx :target :someTag :someC :payC vx: vx2.stringView :ind :buf
-        emitValueTakeInvalidations :prog :ctx :n :ind :buf
-        linemarks.close opened: marked2 :buf
-    }
-}
-
-# emitDoBindValue -- `x: { ... }` (a do block): declare the local and emit the
-# block. A do block whose own body breaks yields an optionval (default `none`,
-# `some(last)` on normal completion, in a do/while(0) so a break exits to none);
-# a breakless do block is a plain scoped block assigning the last value. A
-# binding's local `owes` its destroy at scope exit; a block inside an expression
-# owes nothing here, as an `if`'s or a `match`'s value does not.
+# emitDoBindValue -- `x: { ... }` (a block): declare the local and emit the
+# block as a C scope that assigns its last value. A binding's local `owes` its
+# destroy at scope exit; a block inside an expression owes nothing here, as an
+# `if`'s or a `match`'s value does not.
 emitDoBindValue: function {
     prog: Program.view
     ctx: Ctx
     n: astnode.view
     nm: StringView
     ct: StringView
-    tid: ztypes.tid
     ind: StringView
     tmp: FnTemps
     buf: String.borrow
@@ -3649,97 +3556,24 @@ emitDoBindValue: function {
     ) case doexpr then {
         ld: "\{ind}\{ct} \{nm};\n"
         buf.append ld
-        if (
-            ztypecheck.blockHasBreak
-            typing: prog.typing
-            ast: prog.ast
+        l3: "\{ind}{\n"
+        buf.append l3
+        innerInd: "\{ind}    "
+        lLe: tmp.listFrees.length
+        (
+            emitBranchAssign
+            :prog
+            :ctx
             n: (prog.ast.nodes.getView i: n.statement)
-        ) then {
-            noneTag: spelledTagConst :prog :ctx :tid armId: zast.wellKnown.slot.wkNone
-            someTag: spelledTagConst :prog :ctx :tid armId: zast.wellKnown.slot.wkSome
-            someC: (
-                memberC
-                :prog
-                :ctx
-                owner: tid
-                kind: memberkind.arm
-                nameId: zast.wellKnown.slot.wkSome
-            )
-            # a reftype value wraps in Option: the payload lives in a
-            # malloc'd box, none carries NULL data, and the local owns the
-            # box (scope-exit destroy).
-            boxedC: String
-            if (originIsTid :prog :tid originTid: (ctx.origins.get i: family.slot.option)) then {
-                boxedC = (
-                    values.armPayloadC
-                    :prog
-                    :ctx
-                    :tid
-                    arm: zast.wellKnown.slot.wkSome
-                )
-            }
-            l0: "\{ind}\{nm}.tag = \{noneTag};\n"
-            buf.append l0
-            if boxedC.length > 0 then {
-                l0b: "\{ind}\{nm}.data = NULL;\n"
-                buf.append l0b
-            }
-            l1: "\{ind}do {\n"
-            buf.append l1
-            bodyInd: "\{ind}    "
-            # the block is its own break target: a break inside frees the
-            # block's owned temps (since these marks) and lands after the
-            # block, not on an enclosing loop's label
-            doId: pushLoopLabel stmt: ctx.stmt :tmp node: n.nodeid isDo: true postTest: false
-            lLd: tmp.listFrees.length
-            (
-                emitBranchAssignOptional
-                :prog
-                :ctx
-                n: (prog.ast.nodes.getView i: n.statement)
-                target: nm
-                someTag: someTag.stringView
-                someC: someC.stringView
-                payC: boxedC.stringView
-                ind: bodyInd.stringView
-                :tmp
-                :buf
-            )
-            dvO: blockDiverges :prog :ctx n: (prog.ast.nodes.getView i: n.statement)
-            (
-                closeScopeBlock
-                :prog
-                :ctx
-                :tmp
-                lL: lLd
-                diverged: dvO
-                node: n.nodeid
-                ind: bodyInd.stringView
-                :buf
-            )
-            l2: "\{ind}} while (0);\n"
-            buf.append l2
-            popLoopLabel stmt: ctx.stmt id: doId :ind :buf
-        } else {
-            l3: "\{ind}{\n"
-            buf.append l3
-            innerInd: "\{ind}    "
-            lLe: tmp.listFrees.length
-            (
-                emitBranchAssign
-                :prog
-                :ctx
-                n: (prog.ast.nodes.getView i: n.statement)
-                target: nm
-                scope: n.nodeid
-                ind: innerInd.stringView
-                :tmp
-                :buf
-            )
-            flushBlockFrees :tmp lL: lLe diverged: false ind: innerInd.stringView :buf
-            l4: "\{ind}}\n"
-            buf.append l4
-        }
+            target: nm
+            scope: n.nodeid
+            ind: innerInd.stringView
+            :tmp
+            :buf
+        )
+        flushBlockFrees :tmp lL: lLe diverged: false ind: innerInd.stringView :buf
+        l4: "\{ind}}\n"
+        buf.append l4
         return true
     } else {
         return false
@@ -3919,7 +3753,6 @@ emitObjIterLoop: function {
         stmt: ctx.stmt
         :tmp
         node: m.nodeid
-        isDo: false
         postTest: m.postconditions.count.u64 > 0
     )
     l0: "\{ind}while (1) {\n"
@@ -4068,7 +3901,6 @@ emitPlainBindingFor: function {
         stmt: ctx.stmt
         :tmp
         node: m.nodeid
-        isDo: false
         postTest: m.postconditions.count.u64 > 0
     )
     buf.append "\{ind}while (1) {\n"
@@ -5212,8 +5044,7 @@ emitTailValue: function {
     # a `do` block the checker handed return position into is emitted by its
     # own last line (emitTailStmt); one it did not (doForwardsTail) is the tail
     # value itself, bound and returned as a control value is
-    if isBlock when (ztypecheck.doForwardsTail ast: prog.ast n: (prog.ast.nodes.getView i: vid)
-    ) then return false
+    if isBlock when (ztypecheck.doForwardsTail n: (prog.ast.nodes.getView i: vid)) then return false
     if isBlock then isCtl = true
     ctx.stmt.tailReturned = true
     if isCtl.not then {
@@ -5280,7 +5111,6 @@ emitControlBindValue: function {
         n: vn
         :nm
         :ct
-        tid: rtid
         :ind
         :tmp
         buf: arms
@@ -5380,8 +5210,7 @@ emitTailStmt: function {
         return true
     } case doexpr then {
         # return position passes inward only when the checker said it does
-        if (ztypecheck.doForwardsTail ast: prog.ast n: (prog.ast.nodes.getView i: n.nodeid)
-        ).not then return false
+        if (ztypecheck.doForwardsTail n: (prog.ast.nodes.getView i: n.nodeid)).not then return false
         dstT: prog.ast.nodes.getView i: n.statement
         ctx.stmt.tailRetActive = true
         emitBodyNode :prog :ctx n: dstT :ind :tmp :buf

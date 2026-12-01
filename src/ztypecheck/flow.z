@@ -385,30 +385,6 @@ checkAssignment: function {
     if vh.notZero then st.typing.setDefVariable nid: asgn.nid vid: vh
 }
 
-# blockHasBreak -- a `break` somewhere in this block's own control flow
-# (controlKindOf): in any node, a binding's value and a condition included, but
-# not inside a nested `do` or `for`, whose breaks bind to them. Drives the
-# do-block's optionval wrapping and its own break target.
-blockHasBreak: function {typing: ztyping.ZTyping.view ast: Ast.view n: astnode.view} out bool is {
-    match (
-        n
-    ) case atomid then {
-        return (controlKindOf :typing :ast nid: n.nodeid) == zenv.divkind.brk
-    } case doexpr then {
-        return false
-    } case forexpr then {
-        return false
-    } else null
-    nk: zast.childCount :ast :n
-    i: u64
-    for i < nk loop {
-        k: zast.childAt :ast :n :i
-        i = i + 1
-        if (blockHasBreak :typing :ast n: (ast.nodes.getView i: k)) then return true
-    }
-    return false
-}
-
 # controlKindOf -- how the atom `nid` leaves (a zenv.divkind): what the walk
 # resolved it to (controlWords), or, never walked, what it is spelled as
 # (deadControlKind); 0 for any other name.
@@ -432,15 +408,11 @@ deadControlKind: function {typing: ztyping.ZTyping.view ast: Ast.view nid: zast.
 }
 
 # stampControlEntry -- the bare `break` or `continue` at `node` resolved to
-# `tid`: when that is an entry a `for` or a block defines (the control
-# placeholder), the atom is that construct's control word. It is recorded with
-# the construct it leaves (controlWords), and a `break` that leaves a block marks
-# the block as run on some paths only. A binding of the program's own spelled
-# the same resolves to its own type, and is no control word. True when it was
-# one.
-stampControlEntry: function {
-    st: zenv.ZSymbolTable ast: Ast.view node: atomref tid: ztypes.tid
-} out bool is {
+# `tid`: when that is an entry a `for` defines (the control placeholder), the
+# atom is that loop's control word, recorded with the loop it acts on
+# (controlWords). A binding of the program's own spelled the same resolves to
+# its own type, and is no control word. True when it was one.
+stampControlEntry: function {st: zenv.ZSymbolTable node: atomref tid: ztypes.tid} out bool is {
     if st.reg.ctlPlaceholderTid.isZero or (tid != st.reg.ctlPlaceholderTid) then return false
     kind: zenv.divkind.none
     if node.name == zast.wellKnown.slot.wkBreak then kind = zenv.divkind.brk
@@ -448,9 +420,6 @@ stampControlEntry: function {
     if kind == zenv.divkind.none then return false
     target: st.scopeNodeOf nameId: node.name
     st.typing.controlWords.set key: node.nid value: (ztyping.ctlword :kind :target)
-    if kind == zenv.divkind.brk when target.notZero when (ast.nodes.getView i: target).doexpr then {
-        st.markPathOf node: target
-    }
     return true
 }
 
@@ -488,39 +457,17 @@ stampSystemReturn: function {st: zenv.ZSymbolTable nid: zast.nodeid fid: ztypes.
     return true
 }
 
-# blockSpellsBreak -- blockHasBreak asked before the block is walked, when no
-# name in it is resolved yet: a bare `break` spelled in its own control flow. A
-# binding of the program's own named `break` reads as one, so the answer may be
-# yes where the walk finds none, and every caller treats a yes as "may leave":
-# a demand, a tail not handed into the block.
-blockSpellsBreak: function {ast: Ast.view n: astnode.view} out bool is {
-    match (
-        n
-    ) case atomid then {
-        return n.name == zast.wellKnown.slot.wkBreak
-    } case doexpr then {
-        return false
-    } case forexpr then {
-        return false
-    } else null
-    nk: zast.childCount :ast :n
-    i: u64
-    for i < nk loop {
-        k: zast.childAt :ast :n :i
-        i = i + 1
-        if (blockSpellsBreak :ast n: (ast.nodes.getView i: k)) then return true
-    }
-    return false
-}
-
 # armLeaves -- an arm of this `if` or `match` holds a `return`, a `break` or a
 # `continue` that leaves the construct. The walk descends blocks, nested
 # if/match/with bodies and binding values; a `break` or `continue` inside a
-# nested loop or `do` binds to it and stays inside, while a `return` leaves from
-# any depth.
+# nested loop acts on that loop and stays inside, while a `return` leaves from
+# any depth. A block and a `with` body pass every control word on to what holds
+# them.
 armLeaves: function {
     typing: ztyping.ZTyping.view ast: Ast.view n: astnode.view inLoop: bool
 } out bool is {
+    body: blockBodyOf :n
+    if body.notZero then return (armLeaves :typing :ast n: (ast.nodes.getView i: body) :inLoop)
     match (
         n
     ) case statement then {
@@ -536,13 +483,9 @@ armLeaves: function {
         return (clauseArmsLeave :typing :ast clauses: n.clauses elseId: n.elseclause :inLoop)
     } case caseexpr then {
         return (clauseArmsLeave :typing :ast clauses: n.clauses elseId: n.elseclause :inLoop)
-    } case withexpr then {
-        return (armLeaves :typing :ast n: (ast.nodes.getView i: n.body) :inLoop)
     } case forexpr then {
         if n.body.isZero then return false
         return (armLeaves :typing :ast n: (ast.nodes.getView i: n.body) inLoop: true)
-    } case doexpr then {
-        return (armLeaves :typing :ast n: (ast.nodes.getView i: n.statement) inLoop: true)
     } case assignment then {
         return (armLeaves :typing :ast n: (ast.nodes.getView i: n.value) :inLoop)
     } case reassignment then {
@@ -628,9 +571,9 @@ refuseLeavingArm: function {
     )
 }
 
-# checkDo -- walk a do-block: push the `block` scope, define break (an entry
-# position placeholder with an unregistered type id, so it never joins the dump),
-# walk the statements, then pop. The do resolves to its last statement's value type.
+# checkDo -- walk a block: push its scope, walk the statements, then pop. A
+# block defines no control word: a `break` or a `continue` in it acts on the
+# `for` loop around it. The block resolves to its last statement's value type.
 checkDo: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
@@ -638,27 +581,13 @@ checkDo: function {
     donode: doref
 } out ztypes.tid is {
     doMarker: st.pushBlock node: donode.nid
-    # a `break` leaves part of the block unrun on some paths: a lock it
-    # releases is released on the paths that ran it only. The first `break`
-    # resolved to the block marks it so (stampControlEntry).
-    restMark: st.restoreMark
-    st.openBreakScope
-    dbk: st.reg.ctlPlaceholder
-    st.define nameId: zast.wellKnown.slot.wkBreak ztypeId: dbk
-    brkMark: st.loopBreakTakes.length
     checkStatement :st :unitDecl :ast blockId: donode.statement
     result: lastStmtType :st :ast block: (ast.nodes.getView i: donode.statement)
-    broke: st.breakLeavesInnermost
-    endTook: ListVal ztypes.declid
-    if broke then st.takenDeclsInScope into: endTook
-    if broke.not then st.markUnconditional marker: doMarker
-    # a `break` lands just after the block, so only a block none leaves takes
-    # the code after it out of reach
-    doKind: zenv.divkind.none
-    if broke.not then doKind = st.unreachableKind
-    doPath: st.isPathMarked marker: doMarker
+    # every path out of the block that reaches the code after it ran all of
+    # it, and a block every path leaves takes that code out of reach
+    st.markUnconditional marker: doMarker
+    doKind: st.unreachableKind
     st.popTo marker: doMarker
-    st.closeBreakScope
     if doKind > 0 then st.markUnreachable kind: doKind
     # a block used as a value answers whether it hands back a place
     if st.walk.value.stmtExprNid != donode.nid then (
@@ -677,9 +606,6 @@ checkDo: function {
         subject: "a block"
         width: 1
     )
-    if broke then settleDoBreakTakes :st :brkMark :endTook
-    if doPath then settleRestoredLocks :st since: restMark
-    result = instantiate.wrapDoBreakValue :ast :st :unitDecl :donode :result
     if result.notZero then {
         setk: result
         stampGate :st nid: donode.nid tid: setk
@@ -1145,31 +1071,6 @@ relayBreakTakes: function {st: zenv.ZSymbolTable run: zenv.looprun} is {
             loc: moves.takenHere
             maybe: true
         )
-    }
-}
-
-# settleDoBreakTakes -- a `do` block a `break` left: the takes on the paths
-# that left it with `break` (recorded from `brkMark`) are laid again after it,
-# and those its end laid (`endTook`) stay, each moved only maybe -- some
-# path reached past the block without it. A block-local is gone with the
-# block, and a name it shadowed must not be consumed in its place, so only a
-# declaration the name still resolves to is laid.
-settleDoBreakTakes: function {
-    st: zenv.ZSymbolTable
-    brkMark: u64
-    endTook: (ListVal ztypes.declid).view
-} is {
-    for st.loopBreakTakes.length > brkMark loop {
-        d: st.loopBreakTakes.pop
-        if (declStillResolves :st :d) then (
-            st.invalidateDeclAs
-            declId: d
-            loc: moves.takenHere
-            maybe: true
-        )
-    }
-    for each d2: endTook loop {
-        if (declStillResolves :st d: d2) then st.markTakeMaybe declId: d2
     }
 }
 
@@ -3532,6 +3433,20 @@ noteStmtBlock: function {st: zenv.ZSymbolTable blk: zast.nodeid} is {
     if blk.notZero then st.walk.stmtBlocks.add item: blk
 }
 
+# blockBodyOf -- the body of a block (its statement block) or of a `with`, 0
+# for any other node.
+blockBodyOf: function {n: astnode.view} out zast.nodeid is {
+    match (
+        n
+    ) case doexpr then {
+        return n.statement
+    } case withexpr then {
+        return n.body
+    } else {
+        return zast.nodeid
+    }
+}
+
 # doStatementOf -- the statement block a `do` node holds, 0 for any other node.
 doStatementOf: function {n: astnode.view} out zast.nodeid is {
     match (
@@ -3604,8 +3519,8 @@ freshResultNode: function {st: zenv.ZSymbolTable.view nid: zast.nodeid} out bool
 }
 
 # withForwardsTail -- return position passes INTO a `with`'s body, rather than
-# the `with` being the tail value itself, when that body is a `do` block no
-# `break` leaves. An unbraced body is a value, and the `with` line returns it.
+# the `with` being the tail value itself, when that body is a block. An
+# unbraced body is a value, and the `with` line returns it.
 # The tail-exit record and the emitter both ask THIS, so the two cannot
 # disagree about which line returns -- when they did, a bare-bodied tail `with`
 # was recorded by nobody and emitted a function with no `return` at all.
@@ -3613,31 +3528,21 @@ withForwardsTail: function {ast: Ast.view n: astnode.view} out bool is {
     match (
         n
     ) case withexpr then {
-        ds: doStatementOf n: (ast.nodes.getView i: n.body)
-        if ds.isZero then return false
-        return (blockSpellsBreak :ast n: (ast.nodes.getView i: ds)).not
+        return (doStatementOf n: (ast.nodes.getView i: n.body)).notZero
     } else {
         return false
     }
 }
 
-# doForwardsTail -- return position passes INTO a `do` block's last line when no
-# `break` leaves the block. Asked before the block is walked, so a spelled
-# `break` counts (blockSpellsBreak): then the block IS the tail value. The
+# doForwardsTail -- return position passes INTO a block's last line. The
 # tail-exit record and the emitter both ask this, as they do withForwardsTail.
-doForwardsTail: function {ast: Ast.view n: astnode.view} out bool is {
-    match (
-        n
-    ) case doexpr then {
-        return (blockSpellsBreak :ast n: (ast.nodes.getView i: n.statement)).not
-    } else {
-        return false
-    }
+doForwardsTail: function {n: astnode.view} out bool is {
+    return n.doexpr
 }
 
 # forwardTail -- the last line `innerId` of a block in return position: a `with`
-# block, or a `do` block no `break` leaves, hands return position to its own
-# last line, as the emitter hands it on.
+# block, or a block, hands return position to its own last line, as the
+# emitter hands it on.
 forwardTail: function {st: zenv.ZSymbolTable ast: Ast.view innerId: zast.nodeid} is {
     if innerId.isZero then return
     n: ast.nodes.getView i: innerId
@@ -3649,7 +3554,7 @@ forwardTail: function {st: zenv.ZSymbolTable ast: Ast.view innerId: zast.nodeid}
             st.tailBlock = doStatementOf n: (ast.nodes.getView i: n.body)
         }
     } case doexpr then {
-        if (doForwardsTail :ast n: (ast.nodes.getView i: innerId)) then st.tailBlock = n.statement
+        if (doForwardsTail n: (ast.nodes.getView i: innerId)) then st.tailBlock = n.statement
     } else null
 }
 
