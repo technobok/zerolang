@@ -512,7 +512,7 @@ pinTypedefBorrowSource: function {st: zenv.ZSymbolTable ast: Ast src: zast.nodei
     }
     if srcN == src when (valuePinsOf :st nid: src).len > 0 then return
     tup: ListVal zast.nameid
-    appendValueTuple :ast n: (ast.nodes.getView i: srcN) dst: tup
+    appendValueTuple :st :ast n: (ast.nodes.getView i: srcN) dst: tup
     pinsPush :st path: tup shared: false mutable: true
 }
 
@@ -546,7 +546,7 @@ lockTransientReceiver: function {
     colno: u32
 } is {
     atup: ListVal zast.nameid
-    appendValueTuple :ast n: recv dst: atup
+    appendValueTuple :st :ast n: recv dst: atup
     if atup.length == 0 then return
     arv: st.lookupVarId nameId: (atup.get i: 0)
     if arv.none then return
@@ -574,6 +574,7 @@ lockTransientReceiver: function {
             callId: holderId
             :shared
             mutable: shared.not
+            spelledAt: (zast.nodeIdOf n: recv)
             :nodeid
             :lineno
             :colno
@@ -704,7 +705,7 @@ checkMemberAutoCall: function {
             # field list passed as an argument is a non-owning shallow copy).
             tup: ListVal zast.nameid
             if (receiverPinsNothing :ast :st recvT: bt).not then {
-                appendValueTuple :ast n: (ast.nodes.getView i: dp.parent) dst: tup
+                appendValueTuple :st :ast n: (ast.nodes.getView i: dp.parent) dst: tup
                 cutAtMethod :st :ast recv: dp.parent dst: tup
             }
             recvPins: List ztyping.PinPath
@@ -751,7 +752,7 @@ listValueMember: function {
     forceMemberOf :st :ast parentTypeId: gt nameId: cnId
     if (st.typing.declChildOfId parentTypeId: gt nameId: cnId).some then return true
     pp: ListVal zast.nameid
-    appendValueTuple :ast n: (ast.nodes.getView i: dp.parent) dst: pp
+    appendWrittenTuple :ast n: (ast.nodes.getView i: dp.parent) dst: pp
     bn: zenv.formatPath pool: ast.names path: pp.listView
     mn: zast.nameTextAt :ast ref: cnId
     (
@@ -807,7 +808,7 @@ checkStaticListMember: function {
     if cnId == zast.wellKnown.slot.wkSlot then {
         if g.slot.isZero then {
             pp: ListVal zast.nameid
-            appendValueTuple :ast n: (ast.nodes.getView i: dp.parent) dst: pp
+            appendWrittenTuple :ast n: (ast.nodes.getView i: dp.parent) dst: pp
             bn: zenv.formatPath pool: ast.names path: pp.listView
             (
                 addErrorWithHint
@@ -1127,7 +1128,7 @@ reportBareMemberRef: function {
     # the read is named as written: the whole path, which is also how its
     # reference is spelled (`Gauge.tenfold.copy`)
     wtp: ListVal zast.nameid
-    appendValueTuple :ast n: (ast.nodes.getView i: dp.nid) dst: wtp
+    appendWrittenTuple :ast n: (ast.nodes.getView i: dp.nid) dst: wtp
     wpath: zenv.formatPath pool: ast.names path: wtp.listView
     (
         valuechecks.bareFnRefErrorFor
@@ -1185,7 +1186,7 @@ refuseMarkerWithoutStorage: function {
     if isFn when (refuseBoundMethodReference :st :ast :dp :bt :cnId) then return true
     if (valuechecks.isAddressableTarget :ast :st nid: dp.parent) then return false
     tp: ListVal zast.nameid
-    appendValueTuple :ast n: (ast.nodes.getView i: dp.parent) dst: tp
+    appendWrittenTuple :ast n: (ast.nodes.getView i: dp.parent) dst: tp
     what: "this value".string
     hint: "write the value without a marker".string
     if (ast.nodes.get i: dp.parent).atomstring then {
@@ -1228,7 +1229,7 @@ refuseNativeReference: function {
 } out bool is {
     if (valuechecks.isNativeFnTid :st tid: bt).not then return false
     ntp: ListVal zast.nameid
-    appendValueTuple :ast n: (ast.nodes.getView i: dp.parent) dst: ntp
+    appendWrittenTuple :ast n: (ast.nodes.getView i: dp.parent) dst: ntp
     pth: zenv.formatPath pool: ast.names path: ntp.listView
     mnr: "'\{pth}' is native and has no reference form"
     addError :st nodeid: dp.nid lineno: dp.lineno colno: dp.colno e: zast.err.callError msg: mnr
@@ -1600,7 +1601,7 @@ refuseReadUnderPin: function {
     if rd.isZero then return
     if (st.hasExclusiveVarLock declId: rd).not then return
     rp: ListVal zast.nameid
-    appendValueTuple :ast n: (ast.nodes.getView i: nid) dst: rp
+    appendValueTuple :st :ast n: (ast.nodes.getView i: nid) dst: rp
     if rp.length == 0 then return
     rvo: st.lookupVarId nameId: (rp.get i: 0)
     if rvo.none then return
@@ -1608,7 +1609,7 @@ refuseReadUnderPin: function {
     if xh.some when (xh == (ztypes.zlockholder.var rvo)).not then {
         hn: st.formatLockHolder pool: ast.names holder: xh
         hph: st.holderPhrase pool: ast.names holder: xh
-        pp: zenv.formatPath pool: ast.names path: rp.listView
+        pp: spelledPathText :ast :nid path: rp
         mr: "Cannot read '\{pp}': exclusive lock held by \{hph}"
         hr: "read through '\{hn}' instead, or end '\{hn}'s scope first to release the lock"
         if (st.lockHolderIsTemporary holder: xh) then hr = temporaryHint
@@ -1923,7 +1924,7 @@ checkBorrowResultSource: function {
         return
     }
     path: ListVal zast.nameid
-    appendValueTuple :ast n: (ast.nodes.getView i: arg.operation) dst: path
+    appendValueTuple :st :ast n: (ast.nodes.getView i: arg.operation) dst: path
     if path.length == 0 then return
     # a no-paren auto-call is a path whose leaf is a method: what it lends is
     # the method's result, judged by the method's own flag
@@ -1943,13 +1944,15 @@ checkBorrowResultSource: function {
         return
     }
     if (pathIsReadonly :st :path).not then return
-    ff: frozenFieldInPath :st :path upTo: path.length
+    ff: frozenFieldAt :st :path upTo: path.length
     m: String
-    if ff.isZero then {
+    if ff == 0 then {
         rnm: rootNameTextOf :ast n: (ast.nodes.getView i: arg.operation)
         m = "a `.borrow` result cannot be lent through '\{rnm}', a `.view`: a view converts to no other ownership -- declare `outx T.view`, or take '\{rnm}' as `.borrow`"
     } else {
-        fnm: zast.nameTextAt :ast ref: ff
+        sp: ListVal zast.nameid
+        spelledTuple :ast nid: arg.operation :path dst: sp
+        fnm: zast.nameTextAt :ast ref: (sp.get i: ff)
         m = "a `.borrow` result cannot be lent through the readonly field '\{fnm}': a view converts to no other ownership -- declare `outx T.view`"
     }
     addError :st nodeid: arg.nid lineno: arg.lineno colno: arg.colno e: zast.err.ownerError msg: m
@@ -2532,7 +2535,7 @@ fieldReadPin: function {
         }
     }
     if (movedFieldPath :st :ast n: vn).not then return
-    appendValueTuple :ast n: vn dst: fp
+    appendValueTuple :st :ast n: vn dst: fp
     if fp.length < 2 then return
     if (st.lookupVarId nameId: (fp.get i: 0)).none then return
     # through a readonly root the second name is readonly too
@@ -3151,7 +3154,7 @@ refuseStaticListStatement: function {
 } out bool is {
     if vt.isZero or ((listRowOfNode :st :nid) == 0) then return false
     tp: ListVal zast.nameid
-    appendValueTuple :ast n: (ast.nodes.getView i: nid) dst: tp
+    appendWrittenTuple :ast n: (ast.nodes.getView i: nid) dst: tp
     pp: zenv.formatPath pool: ast.names path: tp.listView
     ln: u32
     co: u32
@@ -3920,9 +3923,11 @@ methodReceiverRootId: function {ast: Ast.view n: astnode.view} out zast.nameid i
 # decls]. Empty when the callable is not a dotted path or the receiver
 # is not a plain path. Path-scoped locks need the full tuple so sibling
 # fields stay independent.
-methodReceiverTuple: function {ast: Ast.view n: astnode.view dst: ListVal zast.nameid} is {
+methodReceiverTuple: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view n: astnode.view dst: ListVal zast.nameid
+} is {
     if n.dottedpath then {
-        appendValueTuple :ast n: (ast.nodes.getView i: n.parent) :dst
+        appendValueTuple :st :ast n: (ast.nodes.getView i: n.parent) :dst
     }
 }
 
@@ -4050,6 +4055,8 @@ lockCallPath: function {
     shared: bool
     # the callee may write through the reference
     mutable: bool
+    # the node the path was read off (checkFrozenWrite's spelledAt)
+    spelledAt: zast.nodeid
     nodeid: zast.nodeid
     lineno: u32
     colno: u32
@@ -4072,6 +4079,7 @@ lockCallPath: function {
             :path
             verb: "mutate through"
             upTo: path.length
+            :spelledAt
             :nodeid
             :lineno
             :colno
@@ -4249,14 +4257,12 @@ keeperText: function {ast: Ast.view keeper: zast.nodeid} out String is {
         exprTextOf :ast n: (ast.nodes.getView i: kn.callable) dst: fnText
         return "a `.take` parameter of '\{fnText}'"
     }
+    # the receiver as written (appendWrittenTuple): a member reached by a
+    # public alias is named by the alias
     tup: ListVal zast.nameid
-    methodReceiverTuple :ast n: kn dst: tup
+    if kn.dottedpath then appendWrittenTuple :ast n: (ast.nodes.getView i: kn.parent) dst: tup
     if tup.length == 0 then return "the receiver".string
-    path: String
-    for each id: tup loop {
-        if path.length > 0 then path.append "."
-        path.append (zast.nameTextAt :ast ref: id)
-    }
+    path: zenv.formatPath pool: ast.names path: tup.listView
     return "'\{path}'"
 }
 
@@ -4417,23 +4423,83 @@ reportHeldIntoSlot: function {
 # dst. Ownership and access markers are not addressable segments, so
 # `rec.field.borrow` contributes (rec, field). A path is rooted at a name: one
 # that hangs off a value no name holds (`(mk k: 3).s`) contributes nothing,
-# as non-path shapes do -- its first member is no root to look up.
-appendValueTuple: function {ast: Ast.view n: astnode.view dst: ListVal zast.nameid} is {
+# as non-path shapes do -- its first member is no root to look up. Each member
+# is the one it reads (dottedMemberId): a public alias spells the member it
+# renames, so a lock or a readonly path through `b.pit` is the one through
+# `b.it`.
+appendValueTuple: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view n: astnode.view dst: ListVal zast.nameid
+} is {
     if (valueTupleRoot :ast :n).isZero then return
-    appendNamedTuple :ast :n :dst
+    appendNamedTuple :st :ast :n :dst
 }
 
 # appendNamedTuple -- appendValueTuple's walk, for a path rooted at a name
-appendNamedTuple: function {ast: Ast.view n: astnode.view dst: ListVal zast.nameid} is {
+appendNamedTuple: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view n: astnode.view dst: ListVal zast.nameid
+} is {
     match (
         n
     ) case atomid then {
         dst.append n.name
     } case dottedpath then {
-        appendNamedTuple :ast n: (ast.nodes.getView i: n.parent) :dst
+        appendNamedTuple :st :ast n: (ast.nodes.getView i: n.parent) :dst
+        cid: dottedMemberId :st :ast nid: n.nodeid child: n.child
+        if cid.notZero when (isStripMarkerId nameId: cid).not then dst.append cid
+    } else null
+}
+
+# appendWrittenTuple -- the path appendValueTuple reads, spelled as written: a
+# member reached by a public alias is the alias. What a report quotes; the
+# lock and readonly rules judge appendValueTuple's member.
+appendWrittenTuple: function {ast: Ast.view n: astnode.view dst: ListVal zast.nameid} is {
+    if (valueTupleRoot :ast :n).isZero then return
+    appendWrittenNamed :ast :n :dst
+}
+
+# appendWrittenNamed -- appendWrittenTuple's walk, for a path rooted at a name
+appendWrittenNamed: function {ast: Ast.view n: astnode.view dst: ListVal zast.nameid} is {
+    match (
+        n
+    ) case atomid then {
+        dst.append n.name
+    } case dottedpath then {
+        appendWrittenNamed :ast n: (ast.nodes.getView i: n.parent) :dst
         cid: atomNameId :ast n: (ast.nodes.getView i: n.child)
         if cid.notZero when (isStripMarkerId nameId: cid).not then dst.append cid
     } else null
+}
+
+# spelledTuple -- `path`, which appendValueTuple read off the node `nid`, as
+# the node spells it (appendWrittenTuple), into dst; `path` itself when no node
+# is given or its spelling is not that path's length.
+spelledTuple: function {
+    ast: Ast.view
+    nid: zast.nodeid
+    path: (ListVal zast.nameid).view
+    dst: ListVal zast.nameid
+} is {
+    if nid.notZero then {
+        wt: ListVal zast.nameid
+        appendWrittenTuple :ast n: (ast.nodes.getView i: nid) dst: wt
+        if wt.length == path.length then {
+            dst.extendView from: wt.listView
+            return
+        }
+    }
+    dst.extendView from: path.listView
+}
+
+# spelledPathText -- spelledTuple's path as the text a report quotes. Built
+# only for a report: a write that is refused, not every write.
+spelledPathText: function {
+    ast: Ast.view
+    nid: zast.nodeid
+    path: (ListVal zast.nameid).view
+} out String is {
+    sp: ListVal zast.nameid
+    spelledTuple :ast :nid :path dst: sp
+    return (zenv.formatPath pool: ast.names path: sp.listView)
 }
 
 # valueTupleRoot -- the name a path is rooted at, zero when `n` is no path or
@@ -5045,7 +5111,7 @@ receiverResultPath: function {
     ).isZero then return
     rcvT: walkTypeOf :st nid: (dottedReceiverNodeId :ast n: (ast.nodes.getView i: call.callable))
     if (receiverPinsNothing :ast :st recvT: rcvT) then return
-    methodReceiverTuple :ast n: (ast.nodes.getView i: call.callable) :dst
+    methodReceiverTuple :st :ast n: (ast.nodes.getView i: call.callable) :dst
     (
         cutAtMethod
         :st
@@ -5208,7 +5274,7 @@ receiverIsFreshValue: function {st: zenv.ZSymbolTable ast: Ast.view nid: zast.no
 # receiverRootIsVar -- the method call's receiver path is rooted in a variable.
 receiverRootIsVar: function {st: zenv.ZSymbolTable ast: Ast.view call: callref} out bool is {
     rvTup: ListVal zast.nameid
-    methodReceiverTuple :ast n: (ast.nodes.getView i: call.callable) dst: rvTup
+    methodReceiverTuple :st :ast n: (ast.nodes.getView i: call.callable) dst: rvTup
     if rvTup.length == 0 then return false
     return (st.lookupVarId nameId: (rvTup.get i: 0)).some
 }
@@ -5234,6 +5300,7 @@ lockReceiverPins: function {
             callId: call.nid
             shared: p.shared
             mutable: p.mutable
+            spelledAt: zast.nodeid.zero
             nodeid: call.nid
             lineno: call.lineno
             colno: call.colno
@@ -5637,8 +5704,8 @@ pushCarriedPins: function {st: zenv.ZSymbolTable pins: (List ztyping.PinPath).vi
     if anyC then st.walk.value.draft.owned = true
 }
 
-# frozenFieldInPath -- the first segment of a path, up to `upTo`, declared
-# `view` or `hold`, or "". The contents of such a field are readonly for the
+# frozenFieldAt -- the position of the first segment of a path, up to `upTo`,
+# declared `view` or `hold`, or 0 (the root is no field). The contents of such a field are readonly for the
 # instance's whole life; the slot rule (static or not) is the other axis and is
 # decided at the declaration. Walks segment by segment, since the frozen field
 # may be nested (`b.inner.name`).
@@ -5647,14 +5714,14 @@ pushCarriedPins: function {st: zenv.ZSymbolTable pins: (List ztyping.PinPath).vi
 # field itself: an assignment passes the strict prefix, because assigning the
 # slot is the slot rule's business, while a mutating call passes the whole path
 # -- there the leaf IS the receiver being mutated.
-frozenFieldInPath: function {
+frozenFieldAt: function {
     st: zenv.ZSymbolTable.view
     path: (ListVal zast.nameid).view
     upTo: u64
-} out zast.nameid is {
+} out u64 is {
     n: upTo
     if n > path.length then n = path.length
-    if n < 2 then return zast.nameid.zero
+    if n < 2 then return 0
     cur: ztypes.tid
     {
         ro: st.lookup nameId: (path.get i: 0)
@@ -5663,7 +5730,7 @@ frozenFieldInPath: function {
         ) case some then {
             cur = ro
         } case none then {
-            return zast.nameid.zero
+            return 0
         }
     }
     i: 1.u64
@@ -5671,8 +5738,8 @@ frozenFieldInPath: function {
         seg: path.get :i
         oo: st.typing.declOwnershipOfId parentTypeId: cur nameId: seg
         if oo.some then {
-            if oo == ztypes.zparamownership.viewMode then return seg
-            if oo == ztypes.zparamownership.holdMode then return seg
+            if oo == ztypes.zparamownership.viewMode then return i
+            if oo == ztypes.zparamownership.holdMode then return i
         }
         co: st.typing.declChildOfId parentTypeId: cur nameId: seg
         match (
@@ -5680,11 +5747,11 @@ frozenFieldInPath: function {
         ) case some then {
             cur = co
         } case none then {
-            return zast.nameid.zero
+            return 0
         }
         i = i + 1
     }
-    return zast.nameid.zero
+    return 0
 }
 
 # pathLeafIsMethod -- the last segment of a path names a METHOD rather than a
@@ -5764,8 +5831,7 @@ pathIsReadonly: function {
     path: (ListVal zast.nameid).view
 } out bool is {
     if path.length == 0 then return false
-    ff: frozenFieldInPath :st :path upTo: path.length
-    if ff.notZero then return true
+    if (frozenFieldAt :st :path upTo: path.length) > 0 then return true
     r: path.get i: 0
     rv: st.lookupVarId nameId: r
     if rv.none then return false
@@ -5790,7 +5856,7 @@ valueReadsReadonlyPlace: function {
 } out bool is {
     if (st.reg.isReftypeOf tid: vt).not then return false
     path: ListVal zast.nameid
-    appendValueTuple :ast n: (ast.nodes.getView i: nid) dst: path
+    appendValueTuple :st :ast n: (ast.nodes.getView i: nid) dst: path
     if path.length == 0 then return false
     if (pathLeafIsMethod :st :path) then return false
     return (pathIsReadonly :st :path)
@@ -6026,14 +6092,19 @@ checkFrozenWrite: function {
     path: (ListVal zast.nameid).view
     verb: StringView
     upTo: u64
+    # the node the path was read off, which the report spells (spelledTuple);
+    # zero for a path no node spells (a pin's)
+    spelledAt: zast.nodeid
     nodeid: zast.nodeid
     lineno: u32
     colno: u32
 } is {
-    ff: frozenFieldInPath :st :path :upTo
-    if ff.isZero then return
-    pp: zenv.formatPath pool: ast.names path: path.listView
-    ffn: zast.poolTextAt pool: ast.names ref: ff
+    ff: frozenFieldAt :st :path :upTo
+    if ff == 0 then return
+    sp: ListVal zast.nameid
+    spelledTuple :ast nid: spelledAt :path dst: sp
+    pp: zenv.formatPath pool: ast.names path: sp.listView
+    ffn: zast.poolTextAt pool: ast.names ref: (sp.get i: ff)
     mf: "Cannot \{verb} '\{pp}': field '\{ffn}' is readonly"
     addError :st :nodeid :lineno :colno e: zast.err.ownerError msg: mf
 }
@@ -6083,7 +6154,7 @@ checkWriteLock: function {
     moving: bool
 } is {
     wp: ListVal zast.nameid
-    appendValueTuple :ast :n dst: wp
+    appendValueTuple :st :ast :n dst: wp
     if wp.length == 0 then return
     markVarMutated :st nameId: (wp.get i: 0)
     # hoisted: the length read locks wp for its duration, and wp is already
@@ -6096,6 +6167,7 @@ checkWriteLock: function {
         path: wp
         :verb
         upTo: wpn - 1
+        spelledAt: (zast.nodeIdOf :n)
         nodeid: (zast.nodeIdOf :n)
         lineno: (nodeLine :n)
         colno: (nodeCol :n)
@@ -6104,15 +6176,15 @@ checkWriteLock: function {
     wv: st.lookupVarId nameId: wrn
     if wv.none then return
     wr: zast.poolTextAt pool: ast.names ref: wrn
-    pp: zenv.formatPath pool: ast.names path: wp.listView
     wh: st.findExclusiveLock path: wp
     if wh.some then {
+        wpp: spelledPathText :ast nid: (zast.nodeIdOf :n) path: wp
         if wh.call then {
-            reportCallPassesRoot :st :n :verb :moving path: pp.stringView root: wr.stringView
+            reportCallPassesRoot :st :n :verb :moving path: wpp.stringView root: wr.stringView
             return
         }
         hph: st.varHolderPhrase pool: ast.names vid: wh
-        mw: "Cannot \{verb} '\{pp}': exclusive lock held by \{hph}"
+        mw: "Cannot \{verb} '\{wpp}': exclusive lock held by \{hph}"
         wht: throughHint :st pool: ast.names vid: wh verb: "write"
         wen: String
         (
@@ -6131,6 +6203,7 @@ checkWriteLock: function {
     }
     rh: st.findReadBlocker path: wp
     if rh.none then return
+    pp: spelledPathText :ast nid: (zast.nodeIdOf :n) path: wp
     if rh.call then {
         reportCallPassesRoot :st :n :verb :moving path: pp.stringView root: wr.stringView
         return
@@ -6430,7 +6503,7 @@ lockFieldArgForCall: function {
     opN: ast.nodes.getView i: arg.operation
     if (movedFieldPath :st :ast n: opN).not then return false
     src: ListVal zast.nameid
-    appendValueTuple :ast n: opN dst: src
+    appendValueTuple :st :ast n: opN dst: src
     if (st.lookupVarId nameId: (src.get i: 0)).none then return false
     (
         lockCallArgPath
@@ -7522,7 +7595,7 @@ lockNestedMethodReceiver: function {
     # parent) drives the reader/writer kind.
     rtupC: ListVal zast.nameid
     callableNode: ast.nodes.getView i: call.callable
-    methodReceiverTuple :ast n: callableNode dst: rtupC
+    methodReceiverTuple :st :ast n: callableNode dst: rtupC
     if rtupC.length > 1 then {
         rvoN: st.lookupVarId nameId: (rtupC.get i: 0)
         if rvoN.some then {
@@ -7540,6 +7613,7 @@ lockNestedMethodReceiver: function {
                     callId: call.nid
                     shared: recvShared
                     mutable: recvShared.not
+                    spelledAt: rpidN
                     nodeid: call.nid
                     lineno: call.lineno
                     colno: call.colno
@@ -7766,7 +7840,7 @@ pinPayloadOfArm: function {
     pth: ListVal zast.nameid
     {
         pn: ast.nodes.getView i: op
-        if pn.atomid or pn.dottedpath then appendValueTuple :ast n: pn dst: pth
+        if pn.atomid or pn.dottedpath then appendValueTuple :st :ast n: pn dst: pth
     }
     if pth.length == 0 then {
         (
