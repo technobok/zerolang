@@ -7675,6 +7675,16 @@ movePayloadIntoArm: function {
             stampArgDisposition :st :ast :op own: ztypes.zparamownership.takeMode
         }
     }
+    # any other value is new, or is refused as a field handed to a `.take`
+    # parameter is
+    if bn.isZero then (
+        refuseMovingField
+        :st
+        :ast
+        n: (ast.nodes.getView i: op)
+        :vt
+        into: (movedinto field: zast.nameid arm: armId)
+    )
     pushCarriedPins :st pins: carry
 }
 
@@ -7916,11 +7926,37 @@ moveGenericFieldArg: function {
     vt: ztypes.tid
 } is {
     stampArgDisposition :st :ast op: arg.operation own: ztypes.zparamownership.takeMode
-    errM: st.typing.reportCount
-    refuseBorrowedTake :st :ast n: opN :vt
-    if st.typing.reportCount == errM when (isMarkedMove :ast n: opN).not then {
-        checkFieldMove :st :ast n: opN
+    refuseMovingField :st :ast n: opN :vt into: (movedinto field: zast.nameid arm: zast.nameid)
+}
+
+# movedinto -- where refuseMovingField's value goes: the field a construction
+# fills, or the arm a union value is built with; neither, a `.take` parameter.
+movedinto: record {
+    field: zast.nameid
+    arm: zast.nameid
+}
+
+# refuseMovingField -- the value `n` moved into storage that owns what it holds
+# (`into`): a borrowed value -- a field, a value a call lends -- is refused, as
+# moving a borrowed name is, and a move out of a field that owns nothing answers
+# to checkFieldMove. A `.take` on a field is checked where the marker is.
+refuseMovingField: function {
+    st: zenv.ZSymbolTable ast: Ast.view n: astnode.view vt: ztypes.tid into: movedinto
+} is {
+    bt: borrowedValueText :st :ast :n :vt byPins: true
+    if bt.length > 0 then {
+        verb: movedIntoText :ast :into
+        borrowedMoveError :st :ast :n text: bt.stringView verb: verb.stringView
+        return
     }
+    if (isMarkedMove :ast :n).not then checkFieldMove :st :ast :n
+}
+
+# movedIntoText -- `into` as a refusal names it.
+movedIntoText: function {ast: Ast.view into: movedinto} out String is {
+    if into.field.notZero then return "into field '\{zast.nameTextAt :ast ref: into.field}'"
+    if into.arm.notZero then return "into arm '\{zast.nameTextAt :ast ref: into.arm}'"
+    return "into a `.take` parameter".string
 }
 
 # appendValuePin -- a copy of pin `p` onto the value-pin arena, with the variable

@@ -1784,6 +1784,13 @@ reportSurplusPositional: function {
     )
 }
 
+# takeDestination -- where a taken argument goes: the field a construction
+# fills, or a `.take` parameter.
+takeDestination: function {fieldFill: bool pnId: zast.nameid} out moves.movedinto is {
+    if fieldFill then return (moves.movedinto field: pnId arm: zast.nameid)
+    return (moves.movedinto field: zast.nameid arm: zast.nameid)
+}
+
 # checkTypedCallArg -- everything one typed argument goes through: the parameter
 # it binds to, coercion to that parameter's type, the ownership the call takes
 # on it, and the lock a borrowed argument places on its source. A locked source
@@ -1852,16 +1859,16 @@ checkTypedCallArg: function {
         if vow == ztypes.zparamownership.borrowMode then valByPointer = true
         if vow == ztypes.zparamownership.viewMode then valByPointer = true
     }
-    # a field handed to a taking parameter is refused as a borrowed value, and a
-    # `.take` on one is checked where the marker is
-    if dispHit when isTake then {
-        opN: ast.nodes.getView i: arg.operation
-        errM: st.typing.reportCount
-        moves.refuseBorrowedTake :st :ast n: opN :vt
-        if st.typing.reportCount == errM when (moves.isMarkedMove :ast n: opN).not then {
-            moves.checkFieldMove :st :ast n: opN
-        }
-    }
+    # a field handed to a taking parameter or to a field a construction fills is
+    # refused as a borrowed value
+    if dispHit when isTake then (
+        moves.refuseMovingField
+        :st
+        :ast
+        n: (ast.nodes.getView i: arg.operation)
+        :vt
+        into: (takeDestination fieldFill: ownCtor :pnId)
+    )
     # where a taken argument's locks go: the call's result when it holds the
     # value, refused when a method's receiver could keep it instead
     keeper: zast.nodeid
