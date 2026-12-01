@@ -6184,6 +6184,9 @@ hoistArg: function {
     argPins: List ztyping.PinPath
     # the call holds the argument's path itself (lockFieldArgForCall)
     callHolds: false
+    # the value owns its storage while it keeps locks: a construction, an
+    # `outx` result (pinread.owned)
+    ownsStorage: false
 } out zast.nameid is {
     # the argument's position
     ln: u32
@@ -6211,8 +6214,13 @@ hoistArg: function {
     # c0b482b applied this rule to bindings; the argument path had its own copy.
     hpins: List ztyping.PinPath
     pinsWithoutMethodLeaves :st src: argPins dst: hpins
+    # a value that keeps locks borrows what it was built over, unless it owns
+    # storage of its own that it frees (a construction over a borrowed field, an
+    # `outx` result): its temporary owns it, and holds the locks it keeps. A view
+    # frees nothing and owns nothing.
+    owning: ownsStorage and (st.reg.needsDestructor typeId: tempType)
     hown: ztypes.zownership.owned
-    if hpins.length > 0 when (
+    if hpins.length > 0 when owning.not when (
         st.reg.isReftypeOf
         tid: tempType
     ) then hown = ztypes.zownership.borrowed
@@ -6243,8 +6251,9 @@ hoistArg: function {
     # install only when the consumed side-channel path belongs to THIS
     # argument (its root atom): a stale residue from receiver evaluation
     # must stay drained-without-locks, or it would double the call's own
-    # receiver locks under a temp holder
-    if hown == ztypes.zownership.borrowed then {
+    # receiver locks under a temp holder. A temp that owns its value holds the
+    # locks the value keeps, as a borrowing one does
+    if (hown == ztypes.zownership.borrowed) or owning then {
         hrt: rootNameIdOf :ast n: (ast.nodes.getView i: argId)
         # a CALL's result pins exactly what that call left: every call drains
         # the side channel before it pushes its own (pinCallResult), so no
@@ -6586,6 +6595,7 @@ lockNonTrivialArg: function {
         viewParam: isViewArg
         argPins: av
         :callHolds
+        ownsStorage: ar.owned
     )
     moveTakenTempLocks :st :ast :tnm taken: isTake and ownsPins :keeper :calleePins :pins :arg
     # an owned value no name holds, lent to a call whose result keeps it locked:
