@@ -51,6 +51,7 @@ public: unit {
     :destroystate
     :constevalstate
     :destroyrange
+    :ctlword
     :valuepins
     :nsbody
     :declkind
@@ -598,6 +599,18 @@ destroyrange: record {
     len: u32
 }
 
+# ctlword -- what a bare `return`, `break` or `continue`, or a call of
+# `return`, resolved to: the scope entry a `for` or a block defines, or the
+# system's `return`. A binding of the program's own spelled the same resolves
+# elsewhere and gets none.
+ctlword: record {
+    # how it leaves, a zenv.divkind: exit, brk or cont
+    kind: u8
+    # the `for` or block whose entry a `break` or `continue` resolved to; 0 for
+    # a `return`
+    target: zast.nodeid
+}
+
 # rowspan -- a run of node rows, `first` to `last`, both included
 rowspan: record {
     first: zast.nodeid
@@ -968,6 +981,10 @@ ZTyping: class {
     # adopted them, so the C declares them ahead of the control value and the
     # arm only assigns them
     armKeptTemps: IdSet ztypes.vid
+    # the control words by the node that spells them (an atom, or the callee of
+    # a `return` call): the walk records each as it resolves it, and everything
+    # after the walk asks this rather than the spelling
+    controlWords: (IdMapV zast.nodeid v: ctlword)
     # the last lines of value-returning bodies whose return the checker recorded
     # what it destroys (exitDestroy), keyed by the line: a tail return
     tailExits: IdSet zast.nodeid
@@ -1865,6 +1882,19 @@ ZTyping: class {
         pv: t.declPendMemberType :parentTypeId :nameId
         if pv.isZero then return (optionval.none ztypes.tid)
         return (optionval.some pv)
+    }
+
+    # controlKindAt -- how the control word the walk resolved at `nid` leaves (a
+    # zenv.divkind: exit, brk, cont); 0 for any other node, a binding of the
+    # program's own spelled like one among them.
+    controlKindAt: function {t: this.view nid: zast.nodeid} out u8 is {
+        return ((t.controlWords.get key: nid).or d: (ctlword kind: 0 target: zast.nodeid)).kind
+    }
+
+    # controlTargetAt -- the `for` or block the `break` or `continue` at `nid`
+    # leaves; 0 for any other node.
+    controlTargetAt: function {t: this.view nid: zast.nodeid} out zast.nodeid is {
+        return ((t.controlWords.get key: nid).or d: (ctlword kind: 0 target: zast.nodeid)).target
     }
 
     # declIsBorrowedFieldId -- whether the member `nameId` is a NON-OWNED field, which decides whether the
@@ -3148,6 +3178,7 @@ newTyping: function {nodeEst: 0.u64} out ZTyping is {
         repointCompanion: (IdMapV ztypes.vid v: ztypes.vid)
         armLeafPlaces: IdSet zast.nodeid
         armKeptTemps: IdSet ztypes.vid
+        controlWords: (IdMapV zast.nodeid v: ctlword)
         tailExits: IdSet zast.nodeid
         tempOf: (IdMapV zast.nodeid v: ztypes.vid)
         autoCallNodes: IdSet zast.nodeid

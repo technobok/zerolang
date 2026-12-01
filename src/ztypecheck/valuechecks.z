@@ -1416,6 +1416,19 @@ bareNameTypeLookup: function {
     return fo
 }
 
+# noteBareReturn -- the bare name `node` resolved to the function `fid`: when
+# that is the system's `return`, it is the statement that leaves, recorded so
+# (stampSystemReturn), and a function that answers a value says it is missing
+# one.
+noteBareReturn: function {st: zenv.ZSymbolTable ast: Ast.view node: atomref fid: ztypes.tid} is {
+    if (flow.stampSystemReturn :st nid: node.nid :fid) then (
+        numerics.reportMissingReturnValue
+        :st
+        :ast
+        :node
+    )
+}
+
 # typeOfBareName -- a bare name that is not a local: it names a TYPE, a unit, or a
 # function. A no-arg non-generic FUNCTION name in value position is a call, and
 # an aliased container name resolves through its twin. 0 when it names nothing.
@@ -1454,10 +1467,9 @@ typeOfBareName: function {
         # bare it is a call, and a required parameter is reported in the same
         # words. The read BECOMES the call in the tree (rewriteReadAsCall), whose
         # walk infers the type arguments -- from nothing, so a parameter no
-        # default covers is refused there. `return` / `break` / `continue` are
-        # generic builtins whose bare form IS the statement: a bare `return`
-        # leaves a void function and supplies no result on purpose, so the
-        # control names are not held to this.
+        # default covers is refused there. The system's `return` is a generic
+        # builtin whose bare form IS the statement: it leaves a void function
+        # and supplies no result on purpose, so it is not held to this.
         # a spec has no value to call or copy, generic or not
         if isAutoFn or isGenFn when (
             typeargs.refuseSpecValue
@@ -1472,9 +1484,8 @@ typeOfBareName: function {
             isAutoFn = false
             isGenFn = false
         }
-        if isGenFn when (
-            (flow.ctlDivKind bn: node.name) == zenv.divkind.none
-        ) when st.mode.suppressFnAutoCall.not when st.mode.allowBareFnRef.not then {
+        noteBareReturn :st :ast :node fid: fo
+        if isGenFn when st.mode.suppressFnAutoCall.not when st.mode.allowBareFnRef.not then {
             if (fnAutoCallable :st mid: fo) then {
                 rewriteReadAsCall :ast :node
                 return (checkValueRowAt :st :unitDecl :ast nid: node.nid)
@@ -1676,19 +1687,17 @@ checkAtomid: function {
         vtOpt
     ) case some then {
         result = vtOpt
-        # break/continue diverge: the atom's value is never (the scope
-        # entry stays the unregistered placeholder).
+        # a break or continue the lookup resolved to a `for`'s or a block's
+        # entry (the unregistered placeholder) diverges: its value is never.
         # `yield` wears the same unregistered placeholder, and is the one of the
         # three that is NOT valueless: its argument is the element the consumer
         # receives, so a bare one is a call missing it.
         if node.name == zast.wellKnown.slot.wkYield when (numerics.yieldIsInScope :st) then {
             reportMissingYieldValue :st :node
         }
-        isBrk: (
-            (node.name == zast.wellKnown.slot.wkBreak) or
-            (node.name == zast.wellKnown.slot.wkContinue)
-        )
-        if isBrk then result = stdTidOr :ast :st wk: zast.wellKnown.slot.tyNever d: result
+        if (flow.stampControlEntry :st :ast :node tid: vtOpt) then {
+            result = stdTidOr :ast :st wk: zast.wellKnown.slot.tyNever d: result
+        }
         # a variable holding a function reference is called when read bare,
         # as the function's own name is. The read BECOMES the call in the tree
         # (rewriteReadAsCall), so everything after -- receiver temporaries,
@@ -1766,12 +1775,6 @@ checkUnboundAtom: function {
     ast: Ast
     node: atomref
 } out ztypes.tid is {
-    if node.name == zast.wellKnown.slot.wkReturn then (
-        numerics.reportMissingReturnValue
-        :st
-        :ast
-        :node
-    )
     # a numeric literal is told by its text, read through a view dropped before
     # the bare-name walk below lends ast. It names no local and no member, so
     # it is told first
@@ -3465,7 +3468,7 @@ checkWith: function {
     # a body that leaves on every path leaves the `with`, and takes the code
     # after it out of reach
     wk: st.unreachableKind
-    if wk == zenv.divkind.none then wk = flow.exprDivKind :st :ast valueId: withnode.body
+    if wk == zenv.divkind.none then wk = flow.exprDivKind :st valueId: withnode.body
     moveWithValue :st :ast body: withnode.body used: outerStmt != withnode.nid kind: wk
     st.popTo marker: withMarker
     # a `with` used as a value answers whether it hands back a place

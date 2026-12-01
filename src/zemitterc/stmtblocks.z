@@ -167,7 +167,7 @@ blockDiverges: function {
     ctx: Ctx.view
     n: astnode.view
 } out bool is {
-    if (ztypecheck.blockEndsInReturn ast: prog.ast block: n) then return true
+    if (ztypecheck.blockEndsInReturn typing: prog.typing ast: prog.ast block: n) then return true
     match (
         n
     ) case statement then {
@@ -215,7 +215,7 @@ stmtDiverges: function {
         # not return. No shape-matching needed here.
         if (matchDiverges :prog nid: sid) then return true
         if (matchDiverges :prog nid: sn.statementline) then return true
-        if (isBareReturn n: inn) then return true
+        if (isBareReturn :prog n: inn) then return true
         if (loopNeverExits :prog n: inn) then return true
         return (ifDiverges :prog :ctx n: inn)
     } else {
@@ -223,13 +223,24 @@ stmtDiverges: function {
     }
 }
 
+# isReturnCall -- `call` is one the checker resolved to the system's `return`
+# (its call kind), or the qualified spelling of it (`system.return v`), asked of
+# the declaration it reaches (consts.stmtFormNameId).
+isReturnCall: function {prog: Program.view call: zast.callrow.view} out bool is {
+    ck: prog.typing.callKind.get key: call.nodeid
+    if ck.some when ck.returnCall then return true
+    cn: prog.ast.nodes.getView i: call.callable
+    if (zast.atomNameIdOf n: cn).notZero then return false
+    return (consts.stmtFormNameId :prog n: cn) == zast.wellKnown.slot.wkReturn
+}
+
 # isBareReturn -- a valueless `return`, which parses as an atom rather than the
 # call shape ztypecheck.blockEndsInReturn looks for. Diverges all the same.
-isBareReturn: function {n: astnode.view} out bool is {
+isBareReturn: function {prog: Program.view n: astnode.view} out bool is {
     match (
         n
     ) case atomid then {
-        return n.name == zast.wellKnown.slot.wkReturn
+        return (prog.typing.controlKindAt nid: n.nodeid) == zenv.divkind.exit
     } else {
         return false
     }
@@ -1003,7 +1014,7 @@ emitCallStmt: function {
         emitErrorStmt :prog :ctx :call :ind :tmp :buf
         return
     }
-    if sfnId == zast.wellKnown.slot.wkReturn then {
+    if (isReturnCall :prog :call) then {
         ctx.stmt.returnEmitted = true
         outerExit: ctx.stmt.exitNode
         ctx.stmt.exitNode = call.nodeid
@@ -1316,19 +1327,19 @@ emitBreakStmt: function {
     }
 }
 
-# emitContinueStmt -- `continue`, and the bare atom that is neither `break` nor
-# `continue` and so is a statement whose value is discarded.
+# emitContinueStmt -- a bare atom statement the checker did not resolve to a
+# `return` or a `break`: a `continue` (`isContinue`), or a value the statement
+# discards.
 emitContinueStmt: function {
     prog: Program.view
     ctx: Ctx
     n: astnode.view
-    # the keyword's name id
-    bkwId: zast.nameid
+    isContinue: bool
     ind: StringView
     tmp: FnTemps
     buf: String.borrow
 } is {
-    if bkwId == zast.wellKnown.slot.wkContinue then {
+    if isContinue then {
         # inside a do{}while(0) block wrapper a C continue exits
         # the wrapper, not the loop: jump to the nearest LOOP
         # entry's __zcont label instead (frees since that loop).
@@ -1478,12 +1489,14 @@ emitReturnStmt: function {
             return
         }
     }
-    # bare control keywords parse as an AtomId reference (no value): a
-    # no-value `return` (goto L_done inside a generator), `break`, `continue`.
-    bkwId: zast.atomNameIdOf :n
+    # bare control words parse as an AtomId reference (no value), and the
+    # checker recorded what each resolved to: a no-value `return` (goto
+    # L_done inside a generator), a `break`, a `continue`.
+    anid: zast.nodeIdOf :n
+    ck: prog.typing.controlKindAt nid: anid
     outerExit: ctx.stmt.exitNode
     ctx.stmt.exitNode = interpPartNodeId :n
-    if bkwId == zast.wellKnown.slot.wkReturn then {
+    if ck == zenv.divkind.exit then {
         ctx.stmt.returnEmitted = true
         if ctx.gen.active then {
             emitExitDestroy :prog :ctx :ind :buf
@@ -1495,10 +1508,10 @@ emitReturnStmt: function {
             buf.append lrt
         }
     } else {
-        if bkwId == zast.wellKnown.slot.wkBreak then {
+        if ck == zenv.divkind.brk then {
             emitBreakStmt :prog :ctx :ind :tmp :buf
         } else {
-            emitContinueStmt :prog :ctx :n :bkwId :ind :tmp :buf
+            emitContinueStmt :prog :ctx :n isContinue: ck == zenv.divkind.cont :ind :tmp :buf
         }
     }
     ctx.stmt.exitNode = outerExit
@@ -2280,7 +2293,12 @@ emitDoStmt: function {
     tmp: FnTemps
     buf: String.borrow
 } is {
-    if (ztypecheck.blockHasBreak ast: prog.ast n: (prog.ast.nodes.getView i: n.statement)) then {
+    if (
+        ztypecheck.blockHasBreak
+        typing: prog.typing
+        ast: prog.ast
+        n: (prog.ast.nodes.getView i: n.statement)
+    ) then {
         ldo: "\{ind}do {\n"
         buf.append ldo
         indd: "\{ind}    "
@@ -3616,7 +3634,11 @@ emitDoBindValue: function {
     ) case doexpr then {
         ld: "\{ind}\{ct} \{nm};\n"
         buf.append ld
-        if (ztypecheck.blockHasBreak ast: prog.ast n: (prog.ast.nodes.getView i: n.statement)
+        if (
+            ztypecheck.blockHasBreak
+            typing: prog.typing
+            ast: prog.ast
+            n: (prog.ast.nodes.getView i: n.statement)
         ) then {
             noneTag: spelledTagConst :prog :ctx :tid armId: zast.wellKnown.slot.wkNone
             someTag: spelledTagConst :prog :ctx :tid armId: zast.wellKnown.slot.wkSome
@@ -5158,7 +5180,12 @@ emitTailValue: function {
         # answers 0 above and that leg still has it.
         isCtl = vn.ifexpr or vn.caseexpr or vn.forexpr or vn.withexpr
     }
-    if isBlock then return false
+    # a `do` block the checker handed return position into is emitted by its
+    # own last line (emitTailStmt); one it did not (doForwardsTail) is the tail
+    # value itself, bound and returned as a control value is
+    if isBlock when (ztypecheck.doForwardsTail ast: prog.ast n: (prog.ast.nodes.getView i: vid)
+    ) then return false
+    if isBlock then isCtl = true
     ctx.stmt.tailReturned = true
     if isCtl.not then {
         emitReturnOfNode :prog :ctx :vid :ind :tmp :buf
@@ -5302,9 +5329,8 @@ emitTailStmt: function {
         ctx.stmt.exitNode = outerExit
         return done
     } case atomid then {
-        if n.name == zast.wellKnown.slot.wkReturn then return false
-        if n.name == zast.wellKnown.slot.wkBreak then return false
-        if n.name == zast.wellKnown.slot.wkContinue then return false
+        # a control word leaves rather than yields
+        if (prog.typing.controlKindAt nid: n.nodeid) > 0 then return false
         if (stampIsNullType :prog nid: n.nodeid) then return false
         emitReturnOfNode :prog :ctx vid: n.nodeid :ind :tmp :buf
         ctx.stmt.tailReturned = true
@@ -5324,8 +5350,10 @@ emitTailStmt: function {
         emitBodyNode :prog :ctx n: (prog.ast.nodes.getView i: n.body) :ind :tmp :buf
         return true
     } case doexpr then {
+        # return position passes inward only when the checker said it does
+        if (ztypecheck.doForwardsTail ast: prog.ast n: (prog.ast.nodes.getView i: n.nodeid)
+        ).not then return false
         dstT: prog.ast.nodes.getView i: n.statement
-        if (ztypecheck.blockHasBreak ast: prog.ast n: dstT) then return false
         ctx.stmt.tailRetActive = true
         emitBodyNode :prog :ctx n: dstT :ind :tmp :buf
         return true
@@ -5458,6 +5486,7 @@ emitNestedControlAssign: function {
     } case ifexpr then {
         if (
             ztypecheck.armLeaves
+            typing: prog.typing
             ast: prog.ast
             n: (prog.ast.nodes.getView i: mn.nodeid)
             inLoop: false

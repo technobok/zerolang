@@ -2,7 +2,9 @@
 # leaves. An implementation subunit of ztypecheck.
 
 # true when `block`'s last statement is a return.
-blockEndsInReturn: function {ast: Ast.view block: astnode.view} out bool is {
+blockEndsInReturn: function {
+    typing: ztyping.ZTyping.view ast: Ast.view block: astnode.view
+} out bool is {
     match (
         block
     ) case statement then {
@@ -13,7 +15,7 @@ blockEndsInReturn: function {ast: Ast.view block: astnode.view} out bool is {
             match (
                 last
             ) case statementline then {
-                return (exprCallIsReturn :ast op: (ast.nodes.getView i: last.statementline))
+                return (exprCallIsReturn :typing :ast op: (ast.nodes.getView i: last.statementline))
             } else {
                 return false
             }
@@ -25,14 +27,18 @@ blockEndsInReturn: function {ast: Ast.view block: astnode.view} out bool is {
     }
 }
 
-# true when operation `op` is a call to the `return` builtin.
-exprCallIsReturn: function {ast: Ast.view op: astnode.view} out bool is {
+# true when operation `op` is a call the walk resolved to the system's `return`
+# (its call kind), or, in an arm the walk never reached, one spelled so
+# (deadControlKind).
+exprCallIsReturn: function {
+    typing: ztyping.ZTyping.view ast: Ast.view op: astnode.view
+} out bool is {
     match (
         op
     ) case call then {
-        return (
-            (atomNameId :ast n: (ast.nodes.getView i: op.callable)) == zast.wellKnown.slot.wkReturn
-        )
+        ck: typing.callKind.get key: op.nodeid
+        if ck.some when ck.returnCall then return true
+        return (deadControlKind :typing :ast nid: op.callable) == zenv.divkind.exit
     } else {
         return false
     }
@@ -379,11 +385,115 @@ checkAssignment: function {
     if vh.notZero then st.typing.setDefVariable nid: asgn.nid vid: vh
 }
 
-# blockHasBreak -- a bare `break` somewhere in this block's own control flow:
-# in any node, a binding's value and a condition included, but not inside a
-# nested `do` or `for`, whose breaks bind to them. Drives the do-block's
-# optionval wrapping and its own break target.
-blockHasBreak: function {ast: Ast.view n: astnode.view} out bool is {
+# blockHasBreak -- a `break` somewhere in this block's own control flow
+# (controlKindOf): in any node, a binding's value and a condition included, but
+# not inside a nested `do` or `for`, whose breaks bind to them. Drives the
+# do-block's optionval wrapping and its own break target.
+blockHasBreak: function {typing: ztyping.ZTyping.view ast: Ast.view n: astnode.view} out bool is {
+    match (
+        n
+    ) case atomid then {
+        return (controlKindOf :typing :ast nid: n.nodeid) == zenv.divkind.brk
+    } case doexpr then {
+        return false
+    } case forexpr then {
+        return false
+    } else null
+    nk: zast.childCount :ast :n
+    i: u64
+    for i < nk loop {
+        k: zast.childAt :ast :n :i
+        i = i + 1
+        if (blockHasBreak :typing :ast n: (ast.nodes.getView i: k)) then return true
+    }
+    return false
+}
+
+# controlKindOf -- how the atom `nid` leaves (a zenv.divkind): what the walk
+# resolved it to (controlWords), or, never walked, what it is spelled as
+# (deadControlKind); 0 for any other name.
+controlKindOf: function {typing: ztyping.ZTyping.view ast: Ast.view nid: zast.nodeid} out u8 is {
+    k: typing.controlKindAt :nid
+    if k > 0 then return k
+    return (deadControlKind :typing :ast :nid)
+}
+
+# deadControlKind -- the control word an atom the walk never reached is spelled
+# as: an arm the fold ruled out is never walked, and nothing in it is resolved,
+# so its spelling is read, as deadBodyDiverges reads a dead body. 0 for a
+# walked atom (it carries a type) and for any other name.
+deadControlKind: function {typing: ztyping.ZTyping.view ast: Ast.view nid: zast.nodeid} out u8 is {
+    if (ztyping.nodeTypeAt tbl: typing.nodeType :nid).notZero then return 0
+    nm: zast.atomNameIdOf n: (ast.nodes.getView i: nid)
+    if nm == zast.wellKnown.slot.wkReturn then return zenv.divkind.exit
+    if nm == zast.wellKnown.slot.wkBreak then return zenv.divkind.brk
+    if nm == zast.wellKnown.slot.wkContinue then return zenv.divkind.cont
+    return zenv.divkind.none
+}
+
+# stampControlEntry -- the bare `break` or `continue` at `node` resolved to
+# `tid`: when that is an entry a `for` or a block defines (the control
+# placeholder), the atom is that construct's control word. It is recorded with
+# the construct it leaves (controlWords), and a `break` that leaves a block marks
+# the block as run on some paths only. A binding of the program's own spelled
+# the same resolves to its own type, and is no control word. True when it was
+# one.
+stampControlEntry: function {
+    st: zenv.ZSymbolTable ast: Ast.view node: atomref tid: ztypes.tid
+} out bool is {
+    if st.reg.ctlPlaceholderTid.isZero or (tid != st.reg.ctlPlaceholderTid) then return false
+    kind: zenv.divkind.none
+    if node.name == zast.wellKnown.slot.wkBreak then kind = zenv.divkind.brk
+    if node.name == zast.wellKnown.slot.wkContinue then kind = zenv.divkind.cont
+    if kind == zenv.divkind.none then return false
+    target: st.scopeNodeOf nameId: node.name
+    st.typing.controlWords.set key: node.nid value: (ztyping.ctlword :kind :target)
+    if kind == zenv.divkind.brk when target.notZero when (ast.nodes.getView i: target).doexpr then {
+        st.markPathOf node: target
+    }
+    return true
+}
+
+# isSystemReturn -- `fid`, what a name that is no local resolved to, is the
+# system's `return`, the control word that leaves the function. A definition of
+# the program's own named `return` is not it.
+isSystemReturn: function {st: zenv.ZSymbolTable.view fid: ztypes.tid} out bool is {
+    d: st.typing.declIdOfType typeId: fid
+    if d.isZero then return false
+    if (st.typing.decls.get i: d).parent != st.typing.systemUnitRoot then return false
+    return (st.typing.decls.get i: d).name == zast.wellKnown.slot.wkReturn
+}
+
+# returnIsBuiltin -- `return` written where no local binds the name is the
+# system's: the unit around it declares no `return` of its own. The system
+# unit's declaration and core's alias of it are the builtin's.
+returnIsBuiltin: function {st: zenv.ZSymbolTable.view unitDecl: ztypes.declid} out bool is {
+    d: declOfUnitDef :st :unitDecl scope: st.curScope nameId: zast.wellKnown.slot.wkReturn
+    if d.isZero then return true
+    p: st.typing.declParentOf declId: d
+    return (p == st.typing.systemUnitRoot) or (p == st.typing.coreUnitRoot)
+}
+
+# stampSystemReturn -- the bare name at `nid` resolved to `fid`: when that is the
+# system's `return` (isSystemReturn), it is recorded so (controlWords). A call of
+# it is recorded as its call kind instead (checkControlBuiltinCall). True when
+# it was.
+stampSystemReturn: function {st: zenv.ZSymbolTable nid: zast.nodeid fid: ztypes.tid} out bool is {
+    if (isSystemReturn :st :fid).not then return false
+    (
+        st.typing.controlWords.set
+        key: nid
+        value: (ztyping.ctlword kind: zenv.divkind.exit target: zast.nodeid)
+    )
+    return true
+}
+
+# blockSpellsBreak -- blockHasBreak asked before the block is walked, when no
+# name in it is resolved yet: a bare `break` spelled in its own control flow. A
+# binding of the program's own named `break` reads as one, so the answer may be
+# yes where the walk finds none, and every caller treats a yes as "may leave":
+# a demand, a tail not handed into the block.
+blockSpellsBreak: function {ast: Ast.view n: astnode.view} out bool is {
     match (
         n
     ) case atomid then {
@@ -398,7 +508,7 @@ blockHasBreak: function {ast: Ast.view n: astnode.view} out bool is {
     for i < nk loop {
         k: zast.childAt :ast :n :i
         i = i + 1
-        if (blockHasBreak :ast n: (ast.nodes.getView i: k)) then return true
+        if (blockSpellsBreak :ast n: (ast.nodes.getView i: k)) then return true
     }
     return false
 }
@@ -408,67 +518,75 @@ blockHasBreak: function {ast: Ast.view n: astnode.view} out bool is {
 # if/match/with bodies and binding values; a `break` or `continue` inside a
 # nested loop or `do` binds to it and stays inside, while a `return` leaves from
 # any depth.
-armLeaves: function {ast: Ast.view n: astnode.view inLoop: bool} out bool is {
+armLeaves: function {
+    typing: ztyping.ZTyping.view ast: Ast.view n: astnode.view inLoop: bool
+} out bool is {
     match (
         n
     ) case statement then {
-        return (statementsLeave :ast span: n.statements :inLoop)
+        return (statementsLeave :typing :ast span: n.statements :inLoop)
     } case statementline then {
-        return (armLeaves :ast n: (ast.nodes.getView i: n.statementline) :inLoop)
+        return (armLeaves :typing :ast n: (ast.nodes.getView i: n.statementline) :inLoop)
     } case atomid then {
-        if n.name == zast.wellKnown.slot.wkReturn then return true
+        k: controlKindOf :typing :ast nid: n.nodeid
+        if k == zenv.divkind.exit then return true
         if inLoop then return false
-        return (n.name == zast.wellKnown.slot.wkBreak) or (n.name == zast.wellKnown.slot.wkContinue)
+        return k > 0
     } case ifexpr then {
-        return (clauseArmsLeave :ast clauses: n.clauses elseId: n.elseclause :inLoop)
+        return (clauseArmsLeave :typing :ast clauses: n.clauses elseId: n.elseclause :inLoop)
     } case caseexpr then {
-        return (clauseArmsLeave :ast clauses: n.clauses elseId: n.elseclause :inLoop)
+        return (clauseArmsLeave :typing :ast clauses: n.clauses elseId: n.elseclause :inLoop)
     } case withexpr then {
-        return (armLeaves :ast n: (ast.nodes.getView i: n.body) :inLoop)
+        return (armLeaves :typing :ast n: (ast.nodes.getView i: n.body) :inLoop)
     } case forexpr then {
         if n.body.isZero then return false
-        return (armLeaves :ast n: (ast.nodes.getView i: n.body) inLoop: true)
+        return (armLeaves :typing :ast n: (ast.nodes.getView i: n.body) inLoop: true)
     } case doexpr then {
-        return (armLeaves :ast n: (ast.nodes.getView i: n.statement) inLoop: true)
+        return (armLeaves :typing :ast n: (ast.nodes.getView i: n.statement) inLoop: true)
     } case assignment then {
-        return (armLeaves :ast n: (ast.nodes.getView i: n.value) :inLoop)
+        return (armLeaves :typing :ast n: (ast.nodes.getView i: n.value) :inLoop)
     } case reassignment then {
-        return (armLeaves :ast n: (ast.nodes.getView i: n.value) :inLoop)
+        return (armLeaves :typing :ast n: (ast.nodes.getView i: n.value) :inLoop)
     } else {
-        return (exprCallIsReturn :ast op: n)
+        return (exprCallIsReturn :typing :ast op: n)
     }
 }
 
 # statementsLeave -- armLeaves over a block's statements.
-statementsLeave: function {ast: Ast.view span: zast.kidspan inLoop: bool} out bool is {
+statementsLeave: function {
+    typing: ztyping.ZTyping.view ast: Ast.view span: zast.kidspan inLoop: bool
+} out bool is {
     for each sId: (zast.kidsOf :ast :span) loop {
-        if (armLeaves :ast n: (ast.nodes.getView i: sId) :inLoop) then return true
+        if (armLeaves :typing :ast n: (ast.nodes.getView i: sId) :inLoop) then return true
     }
     return false
 }
 
 # clauseArmsLeave -- armLeaves over an if's or a match's arms and its else.
 clauseArmsLeave: function {
+    typing: ztyping.ZTyping.view
     ast: Ast.view
     clauses: zast.kidspan
     elseId: zast.nodeid
     inLoop: bool
 } out bool is {
     for each cId: (zast.kidsOf :ast span: clauses) loop {
-        if (clauseArmLeaves :ast cl: (ast.nodes.getView i: cId) :inLoop) then return true
+        if (clauseArmLeaves :typing :ast cl: (ast.nodes.getView i: cId) :inLoop) then return true
     }
     if elseId.isZero then return false
-    return (armLeaves :ast n: (ast.nodes.getView i: elseId) :inLoop)
+    return (armLeaves :typing :ast n: (ast.nodes.getView i: elseId) :inLoop)
 }
 
 # clauseArmLeaves -- armLeaves over one `if` or `case` clause's body.
-clauseArmLeaves: function {ast: Ast.view cl: astnode.view inLoop: bool} out bool is {
+clauseArmLeaves: function {
+    typing: ztyping.ZTyping.view ast: Ast.view cl: astnode.view inLoop: bool
+} out bool is {
     match (
         cl
     ) case ifclause then {
-        return (armLeaves :ast n: (ast.nodes.getView i: cl.statement) :inLoop)
+        return (armLeaves :typing :ast n: (ast.nodes.getView i: cl.statement) :inLoop)
     } case caseclause then {
-        return (armLeaves :ast n: (ast.nodes.getView i: cl.statement) :inLoop)
+        return (armLeaves :typing :ast n: (ast.nodes.getView i: cl.statement) :inLoop)
     } else {
         return false
     }
@@ -492,7 +610,8 @@ refuseLeavingArm: function {
 } is {
     if st.walk.value.stmtExprNid == nid then return
     if st.walk.formValueNid == nid then return
-    if (armLeaves :ast n: (ast.nodes.getView i: nid) inLoop: false).not then return
+    if (armLeaves typing: st.typing :ast n: (ast.nodes.getView i: nid) inLoop: false
+    ).not then return
     (
         addErrorWithHint
         :st
@@ -518,9 +637,8 @@ checkDo: function {
 } out ztypes.tid is {
     doMarker: st.pushBlock node: donode.nid
     # a `break` leaves part of the block unrun on some paths: a lock it
-    # releases is released on the paths that ran it only
-    doPath: blockHasBreak :ast n: (ast.nodes.getView i: donode.statement)
-    if doPath then st.markPath marker: doMarker since: st.releaseMark
+    # releases is released on the paths that ran it only. The first `break`
+    # resolved to the block marks it so (stampControlEntry).
     restMark: st.restoreMark
     st.openBreakScope
     dbk: st.reg.ctlPlaceholder
@@ -536,6 +654,7 @@ checkDo: function {
     # the code after it out of reach
     doKind: zenv.divkind.none
     if broke.not then doKind = st.unreachableKind
+    doPath: st.isPathMarked marker: doMarker
     st.popTo marker: doMarker
     st.closeBreakScope
     if doKind > 0 then st.markUnreachable kind: doKind
@@ -3151,16 +3270,6 @@ caseClauseRefAt: function {ast: Ast.view nid: zast.nodeid} out caseclauseref is 
     return (caseclauseref nid: zn name: zm matcharm: zn statement: zn lineno: 0 colno: 0)
 }
 
-# ctlDivKind -- how a bare control name leaves the statement's scope: `return`
-# leaves the function, `break` the loop, `continue` the iteration;
-# `divkind.none` for any other name.
-ctlDivKind: function {bn: zast.nameid} out u8 is {
-    if bn == zast.wellKnown.slot.wkReturn then return zenv.divkind.exit
-    if bn == zast.wellKnown.slot.wkBreak then return zenv.divkind.brk
-    if bn == zast.wellKnown.slot.wkContinue then return zenv.divkind.cont
-    return zenv.divkind.none
-}
-
 # checkStmtExpression -- an expression statement line: walk the value, stamp
 # the LINE with what the walk answered, and answer how the line diverges (a
 # `divkind`: a return call or a control builtin), `none` when it does not. The
@@ -3184,8 +3293,8 @@ checkStmtExpression: function {
         refuseUnitValue :st :ast vt: et0 nid: valueId
     }
     if et0.notZero then stampGate :st nid: lineId tid: et0
-    k0: exprDivKind :st :ast :valueId
-    isControl: (ctlDivKind bn: (zast.atomNameIdOf n: (ast.nodes.getView i: valueId))) > 0
+    k0: exprDivKind :st :valueId
+    isControl: (st.typing.controlKindAt nid: valueId) > 0
     recordControlDestroy :st :ast :valueId kind: k0
     # a statement whose value resolved to nothing and raised nothing:
     # an unresolvable root name is an unknown reference (the emitter
@@ -3210,8 +3319,8 @@ checkStmtExpression: function {
 
 # exprDivKind -- how the expression `valueId`, once walked, leaves: a control
 # word's own kind, `exit` for a return or panic call, `none` when it does not.
-exprDivKind: function {st: zenv.ZSymbolTable.view ast: Ast.view valueId: zast.nodeid} out u8 is {
-    k: ctlDivKind bn: (zast.atomNameIdOf n: (ast.nodes.getView i: valueId))
+exprDivKind: function {st: zenv.ZSymbolTable.view valueId: zast.nodeid} out u8 is {
+    k: st.typing.controlKindAt nid: valueId
     if k > 0 then return k
     if (isReturnCallKind o: (st.typing.callKind.get key: valueId)) then return zenv.divkind.exit
     return zenv.divkind.none
@@ -3494,7 +3603,21 @@ withForwardsTail: function {ast: Ast.view n: astnode.view} out bool is {
     ) case withexpr then {
         ds: doStatementOf n: (ast.nodes.getView i: n.body)
         if ds.isZero then return false
-        return (blockHasBreak :ast n: (ast.nodes.getView i: ds)).not
+        return (blockSpellsBreak :ast n: (ast.nodes.getView i: ds)).not
+    } else {
+        return false
+    }
+}
+
+# doForwardsTail -- return position passes INTO a `do` block's last line when no
+# `break` leaves the block. Asked before the block is walked, so a spelled
+# `break` counts (blockSpellsBreak): then the block IS the tail value. The
+# tail-exit record and the emitter both ask this, as they do withForwardsTail.
+doForwardsTail: function {ast: Ast.view n: astnode.view} out bool is {
+    match (
+        n
+    ) case doexpr then {
+        return (blockSpellsBreak :ast n: (ast.nodes.getView i: n.statement)).not
     } else {
         return false
     }
@@ -3514,8 +3637,7 @@ forwardTail: function {st: zenv.ZSymbolTable ast: Ast.view innerId: zast.nodeid}
             st.tailBlock = doStatementOf n: (ast.nodes.getView i: n.body)
         }
     } case doexpr then {
-        if (blockHasBreak :ast n: (ast.nodes.getView i: n.statement)
-        ).not then st.tailBlock = n.statement
+        if (doForwardsTail :ast n: (ast.nodes.getView i: innerId)) then st.tailBlock = n.statement
     } else null
 }
 
@@ -3542,7 +3664,7 @@ tailIsControl: function {st: zenv.ZSymbolTable.view ast: Ast.view lineId: zast.n
     lt: walkTypeOf :st nid: lineId
     ltt: st.reg.typetypeOf typeId: lt
     if lt.notZero when ltt == ztypes.ztypetype.neverType then return true
-    return (ctlDivKind bn: (zast.atomNameIdOf n: (ast.nodes.getView i: innerId))) > 0
+    return (st.typing.controlKindAt nid: innerId) > 0
 }
 
 # foldLoopEntry -- a loop's preconditions read in the order they run: a true one
