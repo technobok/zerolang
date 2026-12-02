@@ -761,6 +761,52 @@ emitWithLocal: function {
     }
 }
 
+# markUnreadBinding -- a binding that `scope` never reads is read once, as its
+# `.drop` would be (`(void)(x);`), so the C local it declared is used: a `with`
+# value held for its body alone, a loop variable the loop never reads. The
+# local is the pointer a borrow alias reads through, where the binding is one.
+markUnreadBinding: function {
+    prog: Program.view
+    ctx: Ctx
+    vid: ztypes.vid
+    scope: zast.nodeid
+    nm: StringView
+    ind: StringView
+    buf: String.borrow
+} is {
+    if vid.isZero then return
+    if (bindingReadIn :prog nid: scope :vid) then return
+    lc: narrowfacts.varEntryPtrOf xs: ctx.narrow.aliases :vid
+    if lc.length == 0 then lc = nm.string
+    buf.append "\{ind}(void)(\{lc});\n"
+}
+
+# bindingReadIn -- some name in the subtree at `nid` reads variable `vid`: an
+# atom stamped with it, other than the bare target of a reassignment, which
+# writes it. Stops at the first read.
+bindingReadIn: function {prog: Program.view nid: zast.nodeid vid: ztypes.vid} out bool is {
+    if nid.isZero then return false
+    if (atomVid :prog :nid) == vid then return true
+    n: prog.ast.nodes.getView i: nid
+    written: writtenName :prog :n
+    i: u64
+    for i < (zast.childCount ast: prog.ast :n) loop {
+        k: zast.childAt ast: prog.ast :n :i
+        if k != written when (bindingReadIn :prog nid: k :vid) then return true
+        i = i + 1
+    }
+    return false
+}
+
+# writtenName -- the bare name a reassignment writes, 0 for any other node; a
+# dotted target reads its base to write a part of it
+writtenName: function {prog: Program.view n: astnode.view} out zast.nodeid is {
+    t: zast.nodeid
+    match n case reassignment then t = n.topath else null
+    if t.notZero when (prog.ast.nodes.getView i: t).atomid then return t
+    return zast.nodeid
+}
+
 # objIterForNamed -- the single `name: iterable` condition of an object-iterator
 # for-loop. False when the iterable resolves to no iterator, so the caller can
 # try the other for-loop shapes.
