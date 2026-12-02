@@ -2955,9 +2955,7 @@ isPlainValue: function {st: zenv.ZSymbolTable ast: Ast tid: ztypes.tid} out bool
 }
 
 # consumeReassignPins -- a pinning call on the right of `x = ...` keeps its
-# pins under the TARGET, exactly as a binding would. The value the target held
-# is destroyed by the assignment, so the locks it held go first. An owned value's
-# pins must be locks the target may hold (refuseLockHolder).
+# pins under the TARGET, exactly as a binding would (installReassignPins).
 consumeReassignPins: function {
     # the symbol table holding the pending pins
     st: zenv.ZSymbolTable
@@ -3009,40 +3007,149 @@ consumeReassignPins: function {
     # again is laid after (endNarrowingByWrite)
     tvo: st.lookupVarId nameId: tgtNm
     if hbNmId.notZero then tvo = st.writeTargetVarId nameId: hbNmId
+    if tvo.some then installReassignPins :st :ast :rasgn to: tvo :owned :rvt :rpins
+}
+
+# installReassignPins -- consumeReassignPins once the target's root variable
+# `to` is known: the value's pins `rpins`, as the target keeps them
+# (keepTargetPins), are laid under it. The value the target held is destroyed
+# by the assignment, so the locks it held go first. An owned value's pins must
+# be locks the target may hold (refuseLockHolder).
+installReassignPins: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    rasgn: reasgref
+    to: ztypes.vid
+    # the value is owned though it keeps locks (pinread.owned)
+    owned: bool
+    rvt: ztypes.tid
+    rpins: (List ztyping.PinPath).view
+} is {
+    # the target's bare name, zero when the target is a path
+    hbNmId: atomNameId :ast n: (ast.nodes.getView i: rasgn.topath)
+    kept: List ztyping.PinPath
+    if (keepTargetPins :st :ast :rasgn :hbNmId root: to pins: rpins :kept) then return
     # a `w.take` is reported as w
     movedNm: moves.takenNameText :ast nid: rasgn.value
-    if tvo.some then {
-        if owned when (
-            refuseLockHolder
-            :st
-            :ast
-            held: rpins
-            fromNm: movedNm.stringView
-            movedT: rvt
-            to: tvo
-            verb: "by reassignment"
-            nodeid: rasgn.nid
-            lineno: rasgn.lineno
-            colno: rasgn.colno
-        ) then return
-        # the old value's locks go before the new value's are laid, and a
-        # temporary nothing holds after both lets go: one the new value views
-        # (a `w.take`'s) is held by then
-        if hbNmId.notZero then st.releaseHeldLocks holder: ztypes.zlockholder.var tvo
-        (
-            installPins
-            :st
-            pool: ast.names
-            pins: rpins
-            vid: tvo
-            onlyRoot: zast.nameid
-            forceShared: false
-            nodeid: rasgn.nid
-            lineno: rasgn.lineno
-            colno: rasgn.colno
-        )
-        if hbNmId.notZero then st.releaseUnheldTemps
+    if owned when kept.length > 0 when (
+        refuseLockHolder
+        :st
+        :ast
+        held: kept
+        fromNm: movedNm.stringView
+        movedT: rvt
+        :to
+        verb: "by reassignment"
+        nodeid: rasgn.nid
+        lineno: rasgn.lineno
+        colno: rasgn.colno
+    ) then return
+    # the old value's locks go before the new value's are laid, and a
+    # temporary nothing holds after both lets go: one the new value views
+    # (a `w.take`'s) is held by then
+    if hbNmId.notZero then st.releaseHeldLocks holder: ztypes.zlockholder.var to
+    (
+        installPins
+        :st
+        pool: ast.names
+        pins: kept
+        vid: to
+        onlyRoot: zast.nameid
+        forceShared: false
+        nodeid: rasgn.nid
+        lineno: rasgn.lineno
+        colno: rasgn.colno
+    )
+    if hbNmId.notZero then st.releaseUnheldTemps
+}
+
+# keepTargetPins -- the pins `pins` of the value `rasgn` stores, onto `kept` as
+# the target holds them once the assignment is done. The assignment frees the
+# target's old value before the new one is read, so a pin inside the target
+# speaks of that old value. One that reaches through a view (pinReachesView)
+# names what the old value referred to, which the target's root holds and keeps
+# holding: a bare name lets go of its locks and lays them again, so they are
+# followed (appendFollowedPin); a path's root keeps them as they are. One on the
+# old value's own storage is refused: that storage is freed. True when refused.
+keepTargetPins: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    rasgn: reasgref
+    # the target's bare name, zero when the target is a path
+    hbNmId: zast.nameid
+    # the variable the target's root names
+    root: ztypes.vid
+    pins: (List ztyping.PinPath).view
+    kept: List ztyping.PinPath
+} out bool is {
+    tp: ListVal zast.nameid
+    moves.appendValueTuple :st :ast n: (ast.nodes.getView i: rasgn.topath) dst: tp
+    seen: ListVal ztypes.vid
+    for each p: pins loop {
+        if (zenv.isPrefix p: tp.listView whole: p.path.listView).not then {
+            kept.append (
+                ztyping.PinPath
+                path: p.path.copy
+                shared: p.shared
+                mutable: p.mutable
+                carried: p.carried
+            )
+        } else if (pinReachesView :st :ast :root :tp path: p.path.listView) then {
+            if hbNmId.notZero then moves.appendFollowedPin :st :p dst: kept :seen holder: root
+        } else {
+            reportFreedStorageViewed :st :ast :rasgn :tp path: p.path.listView
+            return true
+        }
     }
+    return false
+}
+
+# pinReachesView -- the pin `path`, inside the assigned target `tp` rooted at
+# `root`, reaches through a view: the target is a view, or a field on the path
+# below the target views or borrows. What it locks is then what the target
+# refers to through that view, not storage of the target's own.
+pinReachesView: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    root: ztypes.vid
+    tp: (ListVal zast.nameid).view
+    path: ListViewVal zast.nameid
+} out bool is {
+    t: st.reg.variableTypeOf id: root
+    i: 1.u64
+    for i < path.length loop {
+        seg: path.get :i
+        if i >= tp.length then {
+            if (isViewFamilyTid :ast :st tid: t) then return true
+            if (st.typing.declIsBorrowedFieldId parentTypeId: t nameId: seg) then return true
+        }
+        t = (st.typing.declChildOfId parentTypeId: t nameId: seg).or d: ztypes.tid
+        if t.isZero then return false
+        i = i + 1
+    }
+    return (isViewFamilyTid :ast :st tid: t)
+}
+
+# reportFreedStorageViewed -- the value `rasgn` stores views `path`, storage of
+# the target's old value, which the assignment frees before the value is read.
+reportFreedStorageViewed: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    rasgn: reasgref
+    tp: (ListVal zast.nameid).view
+    path: ListViewVal zast.nameid
+} is {
+    tn: zenv.formatPath pool: ast.names path: tp.listView
+    pn: zenv.formatPath pool: ast.names :path
+    (
+        addError
+        :st
+        nodeid: rasgn.nid
+        lineno: rasgn.lineno
+        colno: rasgn.colno
+        e: zast.err.ownerError
+        msg: "Cannot assign to '\{tn}': the new value views '\{pn}', which the assignment frees with the old value"
+    )
 }
 
 # releaseRefilledName -- a value that keeps nothing locked replaced the value
