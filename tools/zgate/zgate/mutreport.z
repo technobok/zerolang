@@ -224,8 +224,9 @@ staleOf: function {repo: StringView rel: StringView} out List String is {
 # staleRowsIn -- the rows `known` stale against the lines `lines` of a file
 # and its sites `sites` (mutsites.enumerate of its text), each as `where op
 # nth: code`, then what the line names now: the same line under another nth
-# (the function gained or lost an edit before it), the line the key reads
-# now, or no mutant at all
+# (the function gained or lost an edit before it) -- every such nth when
+# several of the function's lines read alike, which a person tells apart --
+# the line the key reads now, or no mutant at all
 staleRowsIn: function {
     lines: (List String).view
     sites: (List mutsites.Site).view
@@ -247,9 +248,12 @@ staleRowsIn: function {
         if k.some then now = lineCode :lines line: (sites.get i: k).line
         if k.some when now == e.code then continue
         row: "\{e.where} \{e.op} \{e.nth}: \{e.code}"
-        moved: movedNth :lines :sites :keys :e
-        if moved > 0 then {
-            stale.append "\{row} -- the same line is nth \{moved} now"
+        moved: movedNths :lines :sites :keys :e
+        if moved.length == 1 then {
+            stale.append "\{row} -- the same line is nth \{moved.get i: 0} now"
+        } else if moved.length > 1 then {
+            nths: nthList ns: moved
+            stale.append "\{row} -- lines that read so are nth \{nths} now: judge which"
         } else if k.some then {
             stale.append "\{row} -- the line reads now: \{now}"
         } else stale.append "\{row} -- no such mutant now"
@@ -257,25 +261,40 @@ staleRowsIn: function {
     return stale
 }
 
-# movedNth -- the nth under which the row `e`'s line stands now: the first
-# site of its function and kind whose line reads its `code`; 0 when none does
-movedNth: function {
+# movedNths -- the nths under which the row `e`'s line stands now: each site
+# of its function and kind whose line reads its `code`, in order
+movedNths: function {
     lines: (List String).view
     sites: (List mutsites.Site).view
     keys: (List String).view
     e: Equivalent.view
-} out u64 is {
+} out ListVal u64 is {
+    ns: ListVal u64
     prefix: "\{e.where}\t\{e.op}\t"
     i: u64
     for i < keys.length loop {
         rest: (keys.get :i).stringView.stripPrefix prefix
         if rest.some when (lineCode :lines line: (sites.get :i).line) == e.code then {
             n: rest.parseU64
-            if n.ok then return n
+            if n.ok then ns.append n
         }
         i = i + 1
     }
-    return 0
+    return ns
+}
+
+# nthList -- the nths `ns` as a sentence lists them: `5, 9 or 11`
+nthList: function {ns: (ListVal u64).view} out String is {
+    t: String
+    i: u64
+    for i < ns.length loop {
+        if i > 0 then {
+            if (i + 1) == ns.length then t.append " or " else t.append ", "
+        }
+        t.append "\{ns.get :i}"
+        i = i + 1
+    }
+    return t
 }
 
 # percent -- `part` of `whole` in tenths of a percent, written `12.3%`
