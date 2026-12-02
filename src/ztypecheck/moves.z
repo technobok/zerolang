@@ -2526,9 +2526,9 @@ fieldReadPin: function {
         }
     }
     if (movedFieldPath :st :ast n: vn).not then return
+    if (readRootIsLive :st :ast :nid).not then return
     appendValueTuple :st :ast n: vn dst: fp
     if fp.length < 2 then return
-    if (st.lookupVarId nameId: (fp.get i: 0)).none then return
     # through a readonly root the second name is readonly too
     mw: (pathIsReadonly :st path: fp).not and writes
     pinsAppend pins: dst path: fp shared: true mutable: mw carried: false
@@ -5846,11 +5846,30 @@ valueReadsReadonlyPlace: function {
     vt: ztypes.tid
 } out bool is {
     if (st.reg.isReftypeOf tid: vt).not then return false
+    if (readRootIsLive :st :ast :nid).not then return false
     path: ListVal zast.nameid
     appendValueTuple :st :ast n: (ast.nodes.getView i: nid) dst: path
     if path.length == 0 then return false
     if (pathLeafIsMethod :st :path) then return false
     return (pathIsReadonly :st :path)
+}
+
+# readRootIsLive -- the name the path read `nid` (a name, or members read
+# through one) is rooted at still finds, where it is asked, the variable the
+# read named. A local an arm declared is gone where the arm's value lands, and
+# the same name there finds another variable or none: a path judged by its
+# names would judge that one (armLeafLocal asks the same of a bare name).
+readRootIsLive: function {st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid} out bool is {
+    root: nid
+    for root.notZero loop {
+        n: ast.nodes.getView i: root
+        if n.dottedpath.not then break
+        root = n.parent
+    }
+    was: (st.typing.atomVariableId.get key: root).or d: ztypes.vid
+    if was.isZero then return false
+    rn: zast.atomNameIdOf n: (ast.nodes.getView i: root)
+    return ((st.lookupVarId nameId: rn).or d: ztypes.vid) == was
 }
 
 # nameIsReadonly -- the one-segment form of pathIsReadonly. A `view` parameter,
