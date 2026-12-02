@@ -1239,10 +1239,13 @@ invalidateTakenAcross: function {st: zenv.ZSymbolTable decls: ArmTakes.view exha
     }
 }
 
-# ifExpressionType -- the type an `if` used as an EXPRESSION produces: never when
-# every branch diverges, otherwise the type its branches agree on -- and null when
-# a branch produces no value or the else is missing, since one path then yields
-# nothing.
+# ifExpressionType -- the type an `if` used as an EXPRESSION produces, read off
+# the types of the branches that decide it (`branchTypes`): never when every
+# branch diverges and none yields a value, otherwise the type its branches agree
+# on -- and null when a branch produces no value or the else is missing, since
+# one path then yields nothing. A branch the flow facts rule out (its condition
+# contradicts what an earlier guard left known) runs on no path, yet it does not
+# leave: it still yields its value, as a `match` arm does.
 ifExpressionType: function {
     st: zenv.ZSymbolTable
     ifnode: ifref
@@ -1253,50 +1256,39 @@ ifExpressionType: function {
     nvId: ztypes.tid
     nullId: ztypes.tid
 } out ztypes.tid is {
+    armTid: firstValueArm :branchTypes :nvId
     result: ztypes.tid
-    if allDiverge then {
-        if nvId.notZero then {
-            result = nvId
-            setk: result
-            stampGate :st nid: ifnode.nid tid: setk
-        }
-    } else {
-        # An exhaustive (else-carrying) if is a value: the first completing
-        # branch's type, diverging branches skipped (mirrors the match rule).
-        # an empty (`{}` / null) branch body makes the if valueless:
-        # stamp null so consuming it as a value is rejected.
-        if hasElse when anyEmpty when nullId.notZero then {
-            result = nullId
-            stampedTid: result
-            stampGate :st nid: ifnode.nid tid: stampedTid
-        }
-        if hasElse when anyEmpty.not then {
-            ti: u64
-            tn: branchTypes.length
-            for ti < tn loop {
-                bt2: branchTypes.get i: ti
-                if bt2 != nvId then {
-                    if bt2.notZero then {
-                        result = bt2
-                        setv: result
-                        stampGate :st nid: ifnode.nid tid: setv
-                        ti = tn
-                    } else {
-                        ti = tn
-                    }
-                }
-                ti = ti + 1
-            }
-        }
+    if allDiverge when armTid.isZero then {
+        result = nvId
+    } else if hasElse when anyEmpty then {
+        # an empty (`{}` / null) branch body makes the if valueless, so
+        # consuming it as a value is refused
+        result = nullId
+    } else if hasElse then {
+        result = armTid
     }
+    if result.notZero then stampGate :st nid: ifnode.nid tid: result
     return result
+}
+
+# firstValueArm -- the type of the first branch that is not typed `never`, the
+# one an `if`'s value takes; zero when every branch is, or when that first branch
+# is untyped.
+firstValueArm: function {
+    branchTypes: (ListVal ztypes.tid).view nvId: ztypes.tid
+} out ztypes.tid is {
+    for each bt: branchTypes loop {
+        if bt != nvId then return bt
+    }
+    return ztypes.tid.zero
 }
 
 # checkIfClauses -- walk each clause: its conditions, the facts they establish for
 # the arm's body, and the body itself. A clause the fold proved dead is not walked
 # at all -- the language does not promise to resolve names inside it, and that is
 # what keeps a statically-eliminated branch from demanding its unit's link
-# library. flagsOut reports allDiverge and anyEmpty.
+# library. flagsOut reports allDiverge and anyEmpty; branchTypes gets the type
+# of each clause that decides the `if`.
 checkIfClauses: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
@@ -1378,10 +1370,9 @@ checkIfClauses: function {
             locs: cLocs
         )
         dvgC: st.isUnreachable
-        btc: bt
-        branchTypes.append btc
         ak: settleArmTakes :st :liveBefore taken: takenAcross
         if foldedOut.not then {
+            branchTypes.append bt
             if ak > kindAcc then kindAcc = ak
             if ak == zenv.divkind.none then allDiverge = false
         }
@@ -1524,15 +1515,14 @@ branchArmBlocks: function {ast: Ast.view nid: zast.nodeid into: ListVal zast.nod
 
 # consumedIfTid -- an `if` whose value is consumed yields one type from every
 # arm, and yields nothing at all when no condition holds and there is no else.
-# An `if` standing as a statement discards its value and is asked neither.
+# An `if` standing as a statement discards its value and is asked neither, and
+# so is one that yields no value (`never`, or null for an empty branch).
 consumedIfTid: function {
     st: zenv.ZSymbolTable
     ast: Ast
     ifnode: ifref
     hasElse: bool
     result: ztypes.tid
-    # every branch diverges, so the `if` yields `never` and no value is asked of it
-    allDiverge: bool
     # a branch is empty, so the `if` yields null and consuming it is refused
     anyEmpty: bool
 } out ztypes.tid is {
@@ -1546,8 +1536,9 @@ consumedIfTid: function {
         subject: "an arm of an `if`"
         width: 2
     )
-    if allDiverge or anyEmpty then return result
+    if anyEmpty then return result
     if st.walk.value.stmtExprNid == ifnode.nid then return result
+    if (st.reg.typetypeOf typeId: result) == ztypes.ztypetype.neverType then return result
     if hasElse then return (moves.valueArmsTid :st :ast nid: ifnode.nid first: result)
     reportValueIfWithoutElse :st :ifnode
     return result
@@ -1662,11 +1653,10 @@ checkIf: function {
             )
             et: lastStmtType :st :ast block: (ast.nodes.getView i: ifnode.elseclause)
             if st.isUnreachable then elseDvg = true
-            etc: et
-            branchTypes.append etc
             ak2: settleArmTakes :st :liveBefore taken: takenAcross
             # an else the fold rules out, walked for the editor, decides nothing
             if fbr.known.not or (ifnode.elseclause == fbr.stmt) then {
+                branchTypes.append et
                 if ak2 > kindAcc then kindAcc = ak2
                 if ak2 == zenv.divkind.none then allDiverge = false
             }
@@ -1678,7 +1668,7 @@ checkIf: function {
         if fbr.known.not or fbr.stmt.isZero then allDiverge = false
     }
     result: ifExpressionType :st :ifnode :branchTypes :allDiverge :hasElse :anyEmpty :nvId :nullId
-    result = consumedIfTid :st :ast :ifnode :hasElse :result :allDiverge :anyEmpty
+    result = consumedIfTid :st :ast :ifnode :hasElse :result :anyEmpty
     st.popTo marker: ifMarker
     # post-guard flow typing: a diverging clause's condition was FALSE for
     # the remainder of the enclosing scope; a diverging else of a single-
