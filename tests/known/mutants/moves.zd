@@ -109,7 +109,7 @@ equivalents: list {
         where: "recordWithLocks"
         op: "notadd"
         nth: 2
-        why: "valNid is a bare atom (handBackLocalLocks needs atomNameIdOf), whose record is an atom read's and holds no pins, so own.len is always 0; the edit only gives an owned local that holds no locks a record of length 0 marked owned where it had none, and every reader of an atom's record tests its length first or does not read `owned` (armRecordPins, followDyingReferences, armLeafPins, armLeafMarker, checkComprehensionValue, returnedPins)"
+        why: "with held empty the caller is handBackLocalLocks (handBackFieldReadPlace always passes one held pin), whose valNid is a bare atom (it needs atomNameIdOf), and an atom read record holds no pins, so own.len is always 0; the edit only gives an owned local that holds no locks a record of length 0 marked owned where it had none, and every reader of an atom record tests its length first or does not read owned (armRecordPins, followDyingReferences, armLeafPins, armLeafMarker, checkComprehensionValue, returnedPins)"
         code: "if held.length == 0 when own.len == 0 then return"
     )
     (
@@ -117,7 +117,7 @@ equivalents: list {
         where: "recordWithLocks"
         op: "eq"
         nth: 2
-        why: "`own.len != 0` is the negated `own.len == 0`: own.len is always 0 for the bare atom handBackLocalLocks passes, and a record of length 0 marked owned is read by no one (see the notadd row of this line)"
+        why: "own.len != 0 is the negated own.len == 0: with held empty the caller is handBackLocalLocks (handBackFieldReadPlace always passes one held pin), whose bare atom has a record of no pins, so own.len is always 0, and a record of length 0 marked owned is read by no one (see the notadd row of this line)"
         code: "if held.length == 0 when own.len == 0 then return"
     )
     (
@@ -186,14 +186,6 @@ equivalents: list {
     )
     (
         equivalent
-        where: "adoptKeptTemps"
-        op: "bool"
-        nth: 1
-        why: "equivalent by behaviour: a receiver temporary a result adopts (mintReceiverTemp sets adoptableTemps, not pinnedTempPending) is left listed in the popped call scope, which only the dump's temp_destroy row shows (moved becomes owned); the emitter reads the adopting scope's list through tempScopeOf, so the C, the diagnostics and the run are the same"
-        code: "if ((st.walk.value.pinnedTempPending.get key: ato).or d: false).not then ("
-    )
-    (
-        equivalent
         where: "recordTempPins"
         op: "eq"
         nth: 1
@@ -258,22 +250,6 @@ equivalents: list {
     )
     (
         equivalent
-        where: "checkResolvedMethodCall"
-        op: "delete"
-        nth: 13
-        why: "checkNativeTemplateArgs checks an argument only where the callee's parameter is the template's own generic parameter (instanceArgFor answers 0 otherwise); a method reached on a native mono is the mono's member, respecialised by mintMonoMember and substitutedMemberTid, so its parameters are concrete and the regular argument check reports the mismatch"
-        code: "callchecks.checkNativeTemplateArgs :st :ast :call funcId: dro recvImplicit: recvVal"
-    )
-    (
-        equivalent
-        where: "checkGenericFnCall"
-        op: "bool"
-        nth: 1
-        why: "it changes only a callee with no `this` receiver, reached through a type or unit base (a static reached through a value is refused); for such a base takeValueReceiver finds nothing -- no record, receiverIsValue and receiverRootIsVar false -- and checkGenericCallMissingArgs' recvImplicit skips only a parameter named `this`, which such a function has none of"
-        code: "recvVal: true"
-    )
-    (
-        equivalent
         where: "lineIsStatementOnly"
         op: "bool"
         nth: 1
@@ -282,10 +258,2234 @@ equivalents: list {
     )
     (
         equivalent
-        where: "lockBorrowedArgPath"
+        where: "isBorrowedVar"
+        op: "bool"
+        nth: 1
+        why: "every caller passes a vid that lookupVarId or writeTargetVarId answered under some, or the nonzero vid armLeafLocal answered, a declaration's variable newVariable minted; variableById only grows, so hasVariable is true and the guard never returns"
+        code: "if (st.reg.hasVariable id: vid).not then return false"
+    )
+    (
+        equivalent
+        where: "isBorrowedVar"
+        op: "delete"
+        nth: 1
+        why: "every caller passes a vid that lookupVarId or writeTargetVarId answered under some, or the nonzero vid armLeafLocal answered, which newVariable minted and variableById keeps, so hasVariable is true and the guard is never taken"
+        code: "if (st.reg.hasVariable id: vid).not then return false"
+    )
+    (
+        equivalent
+        where: "callReadsReceiver"
+        op: "delete"
+        nth: 4
+        why: "with md 0 the next line reads decls row 0, the sentinel, whose fnptrField is false: the only writer, setChildFnptrFieldId, writes a nonzero member row, so it answers false as the guard does"
+        code: "if md.isZero then return false"
+    )
+    (
+        equivalent
+        where: "typeHasNonOwnedField"
+        op: "bool"
+        nth: 1
+        why: "tid is never 0 here: checkPinHonesty returns at retTid 0 and asks the nonzero origin or retTid, and pinConstructionSources gets gmid (notZero), wcv (checkWrappedCall returns at 0) or checkTypeConstruction's tid, whose callers pass a user-family id, nself.notZero, bareCalleeKind's nonzero fid, a nonzero wcv or a record or class bt, while row 0 is nullType"
+        code: "if tid.isZero then return false"
+    )
+    (
+        equivalent
+        where: "typeHasNonOwnedField"
+        op: "delete"
+        nth: 1
+        why: "tid is never 0 here: checkPinHonesty returns at retTid 0 and asks the nonzero origin or retTid, and every caller of pinConstructionSources passes a nonzero type (gmid, wcv, or checkTypeConstruction's tid), so the guard is never taken"
+        code: "if tid.isZero then return false"
+    )
+    (
+        equivalent
+        where: "typeHasNonOwnedField"
+        op: "edge"
+        nth: 1
+        why: "the extra slot n is past the end: IdMapV keyAt answers 0 and valueAt none there, so the row is the sentinel decl, typeId 0, keep false, and for an undeclared owner declPendRowAt answers keep false; the body never runs for that slot"
+        code: "for i < n loop {"
+    )
+    (
+        equivalent
+        where: "typeHasNonOwnedField"
+        op: "bool"
+        nth: 4
+        why: "membersOnly false adds only the rows of non-member children (nested types, constants, lists), and declIsBorrowedFieldId reads a child's ownership, which only setChildOwnership(Id) writes, for fields, arms, receivers and parameters and the instantiation copies of those, so the extra rows answer false"
+        code: "frow: st.typing.declRowAt ownerTid: tid membersOnly: true slot: i"
+    )
+    (
+        equivalent
+        where: "listSlotTid"
+        op: "delete"
+        nth: 3
+        why: "the slot type is the type of X.slot alone, which staticListAsValue refuses wherever a value is read but as a dotted path's base, so no reader asks its family; with the flag unset isValtypeOf answers false, as the recorded bool 1 edit's does, and isReftypeOf false, as zc's does, and only the raw sql dump shows the unset flag (the canonical dump has no row for the slot type)"
+        code: "st.reg.setValtype typeId: t value: true"
+    )
+    (
+        equivalent
+        where: "definedAsGenerator"
+        op: "bool"
+        nth: 1
+        why: "typeHasNonOwnedField asks gdef, tid's generic origin else tid: with gdef == tid undeclared its walk finds nothing anyway (declIsBorrowedFieldId's declMemberIdOf answers 0), and a gdef that differs is a template, declared from its definition; refuseValueBorrowField's cid is the class resolveClass declared (declareCanonicalTypeId), so an early true for an undeclared type changes nothing"
+        code: "if d.isZero then return false"
+    )
+    (
+        equivalent
+        where: "definedAsGenerator"
+        op: "delete"
+        nth: 2
+        why: "with d 0 the next line reads decls row 0, the sentinel, whose node is 0, and no code writes a Decl's node after declNew, so the dn guard returns false as this one does"
+        code: "if d.isZero then return false"
+    )
+    (
+        equivalent
+        where: "definedAsGenerator"
+        op: "bool"
+        nth: 2
+        why: "a typed declaration with node 0 does not occur: declNew takes the definition's node, declCloneType copies the template's, declSynthMember and setMemberType's parameters take their owner's, nothing writes node later, and the sentinel row 0 is returned for by the guard before"
+        code: "if dn.isZero then return false"
+    )
+    (
+        equivalent
+        where: "definedAsGenerator"
+        op: "delete"
+        nth: 4
+        why: "with dn 0 the node read is the AST's row 0, the placeholder sentinel, which is no namedoperation, so isGen stays false"
+        code: "if dn.isZero then return false"
+    )
+    (
+        equivalent
+        where: "stdTidPeek"
+        op: "delete"
+        nth: 2
+        why: "the memo is written by stdTid (walkLookupTyperefFrom from scope 0, after the type is minted) and by stdTidRo (this function's own answer); without the early return the read-only walk runs from the same scope (scopeFor with unitDecl 0 answers 0) and probeScopeTyperefRo reads the id already minted for the name, the memoised value"
+        code: "return m"
+    )
+    (
+        equivalent
+        where: "checkInterpPart"
+        op: "delete"
+        nth: 7
+        why: "with ptid 0 the rest does nothing: typetypeOf(0) is nullType so isFn is false, isReftypeOf(0) is false, printableInterpTid answers true for 0, and ownedReceiverTemp returns at isReftypeOf of 0 whatever receiverIsValue answers"
+        code: "return"
+    )
+    (
+        equivalent
+        where: "checkInterpPart"
+        op: "bool"
+        nth: 1
+        why: "isBare: false is overwritten by isBare = pn.atomid two lines later, and nothing reads it in between"
+        code: "isBare: false"
+    )
+    (
+        equivalent
+        where: "selfReturnOnInstance"
+        op: "delete"
+        nth: 1
+        why: "genericOriginOf(0) answers 0 (setGenericOrigin targets minted instances, never row 0), so the roSi guard returns ret as this one does"
+        code: "if recvTid.isZero then return ret"
+    )
+    (
+        equivalent
+        where: "selfReturnOnInstance"
+        op: "delete"
+        nth: 2
+        why: "with ret 0 a zero origin returns ret, and a nonzero origin is not equal to ret 0, so the last line returns ret: ret either way"
+        code: "if ret.isZero then return ret"
+    )
+    (
+        equivalent
+        where: "selfReturnOnInstance"
+        op: "delete"
+        nth: 4
+        why: "with roSi 0 the next test compares it with ret, which is nonzero here (the guard above returned for 0), so it falls to return ret"
+        code: "if roSi.isZero then return ret"
+    )
+    (
+        equivalent
+        where: "consumeProjectionSource"
+        op: "delete"
+        nth: 5
+        why: "the fall-through from the non-trivial branch reaches the consumes test and then pbn: argIsTrivial is true for every atomid, so a non-trivial argument's atomNameIdOf answers 0, whose text is the pool's empty sentinel, and the pbn length test returns"
+        code: "return"
+    )
+    (
+        equivalent
+        where: "consumeProjectionSource"
+        op: "delete"
+        nth: 8
+        why: "pbn is empty only for a trivial argument that is no atom (a label value, a string with no interpolation), and lookupVarId of nameIdOf of the empty text, wkEmpty's id, is none: no local is named by the empty text (bindings are named by atoms or #tN), so nothing happens"
+        code: "if pbn.length == 0 then return"
+    )
+    (
+        equivalent
+        where: "carryPinsIntoDraft"
+        op: "delete"
+        nth: 1
+        why: "the edit sets draft.owned on a consumed projection whose source keeps no pins, and owned without pins is read by nothing: bindings and with read it only with pins, a reassignment with no pins is owned anyway and consumeReassignPins returns first, an argument's ownsStorage then installs an empty pin list, and armLeafPins and armLeafMarker answer the same; composeChildRecord carries it only into a member read off the projection, a method whose auto-call clears the draft"
+        code: "if pins.length == 0 then return"
+    )
+    (
+        equivalent
+        where: "valueCoreNid"
+        op: "notadd"
+        nth: 3
+        why: "valueCoreNid's statement branch never fires: statement nodes are made only as bodies (the parser's acceptBlock and acceptExpressionBody, the generator lowering's bodies, a doexpr's block) and parentheses make no node, so the values it is given (call arguments, returned and reassigned values, owned values, a loop's value) are never a statement and both return at the first node"
+        code: "} else if n.statement when n.statements.count == 1 then {"
+    )
+    (
+        equivalent
+        where: "valueCoreNid"
+        op: "eq"
+        nth: 1
+        why: "valueCoreNid's statement branch never fires: statement nodes are made only as bodies (the parser's acceptBlock and acceptExpressionBody, the generator lowering's bodies, a doexpr's block) and parentheses make no node, so the values it is given (call arguments, returned and reassigned values, owned values, a loop's value) are never a statement and both return at the first node"
+        code: "} else if n.statement when n.statements.count == 1 then {"
+    )
+    (
+        equivalent
+        where: "consumeCastFromArg"
+        op: "edge"
+        nth: 1
+        why: "bn is empty only for a trivial argument that is no atom, and lookupVarId of nameIdOf of the empty text, wkEmpty's id, is none (no local is named by the empty text), so bvo.some fails as the guard does"
+        code: "if bn.length > 0 then {"
+    )
+    (
+        equivalent
+        where: "pinTypedefBorrowSource"
+        op: "delete"
+        nth: 4
+        why: "with srcN == src the source is unmarked, and projectionSourceBorrows admits only an atom naming a local or a field chain rooted at one (localFieldPath), whose walks push no pins: an atom's read records none and a field read composes its base's empty record, so the record test is never true"
+        code: "if srcN == src when (valuePinsOf :st nid: src).len > 0 then return"
+    )
+    (
+        equivalent
+        where: "pinTypedefBorrowSource"
+        op: "bool"
+        nth: 1
+        why: "pinsPush stores shared and mutable.not, which is false for both with mutable true"
+        code: "pinsPush :st path: tup shared: false mutable: true"
+    )
+    (
+        equivalent
+        where: "lockTransientReceiver"
+        op: "delete"
+        nth: 5
+        why: "arv is none exactly when the root names no local, a taken one or one with no variable, and for those markVarMutated does nothing, tryLock answers the empty message and checkFrozenWrite's lookup is none or a type-less loop name with no field; the other variable-less locals (yield, break, continue) are no receiver path through a view or hold field"
+        code: "if arv.none then return"
+    )
+    (
+        equivalent
+        where: "listRowOfNode"
+        op: "delete"
+        nth: 2
+        why: "only makeAggConst sets aggId, and every other cval starts from noConst with aggId 0, so a non-aggregate reads constAggs row 0, the sentinel, and answers 0 either way"
+        code: "if v.kind.aggKind.not then return 0"
+    )
+    (
+        equivalent
+        where: "checkListSlotRead"
+        op: "bool"
+        nth: 1
+        why: "the line of the recorded checkListSlotRead delete 5 row: a parent typed as the list's slot is only an X.slot the slot branch of checkStaticListMember stamped after listRowOfNode found X's row in the same walk, so lr is never 0"
+        code: "if lr == 0 then return (callleg handled: true tid: ztypes.tid.zero)"
+    )
+    (
+        equivalent
+        where: "refuseBoundMethodReference"
+        op: "edge"
+        nth: 1
+        why: "rootNm is empty only for a root that is no name, and lookupVarId of nameIdOf of the empty text, wkEmpty's id, is none, so baseIsValue stays false and the function returns false as the guard does"
+        code: "if rootNm.length > 0 then {"
+    )
+    (
+        equivalent
+        where: "boxMemberDelegates"
+        op: "bool"
+        nth: 1
+        why: "the name is a dotted path's child's, and every child is an atom with a pool name (the parser's pathSegment, an infix operator's atom, the rewrites' freshAtom and madeAtom), never 0"
+        code: "if nameId.isZero then return false"
+    )
+    (
+        equivalent
+        where: "boxMemberDelegates"
+        op: "delete"
+        nth: 1
+        why: "both callers pass a dotted path's child's name, and every child is an atom with a pool name (pathSegment, an infix operator's atom, freshAtom, madeAtom), so the guard is never reached with 0"
+        code: "if nameId.isZero then return false"
+    )
+    (
+        equivalent
+        where: "dottedBaseTid"
+        op: "edge"
+        nth: 2
+        why: "the edit adds only an empty ubn, a base that is no atom: nameIdOf of the empty text is wkEmpty's id, and the program root's children are the file units, each named by its file, so declFindChild answers 0, its type is 0, and bt stays 0"
+        code: "if ubn.length > 0 then {"
+    )
+    (
+        equivalent
+        where: "dottedBaseTid"
+        op: "delete"
+        nth: 27
+        why: "with bt 0 the tail mints nothing (isTextLiteralTid and isBoxOf are false for 0, and ownedReceiverTemp returns at isReftypeOf of the sentinel row 0) and returns 0, which both callers return as no type"
+        code: "if bt.isZero then return ztypes.tid.zero"
+    )
+    (
+        equivalent
+        where: "dottedBaseTid"
+        op: "notadd"
+        nth: 17
+        why: "holdT only decides ownedReceiverTemp's mint, and materialiseLiteral changes only the three literal types, so neither a literal pseudo-type (valtypes) nor its materialised i64, f64 or StringView (a view, which mintReceiverTemp declines) gets a temporary; the only other effect, a number base's lookup of its i64 or f64 scalar, resolves a native type foldLiteralStamps resolves for every program"
+        code: "if (numerics.isTextLiteralTid :st tid: bt) then holdT = ("
+    )
+    (
+        equivalent
+        where: "refuseReadUnderPin"
+        op: "delete"
+        nth: 2
+        why: "findLocal is declFindLocal, which answers 0 for name 0 at its first line, so the rd guard that follows returns"
+        code: "if rid.isZero then return"
+    )
+    (
+        equivalent
+        where: "refuseReadUnderPin"
+        op: "delete"
+        nth: 4
+        why: "with rd 0 hasExclusiveVarLock and appendValueTuple only read, and the path's root is rid (valueTupleRoot recurses as rootNameIdOf), whose findLocal is 0, so lookupVarId answers none and the function returns before it reports"
+        code: "if rd.isZero then return"
+    )
+    (
+        equivalent
+        where: "refuseReadUnderPin"
+        op: "delete"
+        nth: 8
+        why: "rid is not 0 here and valueTupleRoot recurses as rootNameIdOf, so appendValueTuple always appends the root first and the path is never empty"
+        code: "if rp.length == 0 then return"
+    )
+    (
+        equivalent
+        where: "rootIsBorrowedParam"
+        op: "delete"
+        nth: 2
+        why: "with rn 0 rootOutlivesCall asks lookupVarId, whose findLocal is declFindLocal, which answers 0 for name 0, so its match takes none and answers false as the guard does"
+        code: "if rn.isZero then return false"
+    )
+    (
+        equivalent
+        where: "namesFunction"
+        op: "delete"
+        nth: 1
+        why: "rd 0 reads decls row 0, the sentinel, whose kind is noneDecl, which is no function or method"
+        code: "if rd.isZero then return false"
+    )
+    (
+        equivalent
+        where: "rootNameTextOf"
+        op: "delete"
+        nth: 2
+        why: "name 0 reads the pool's sentinel row, the empty text, so nameTextCopy answers the same empty String the guard returns"
+        code: "if rn.isZero then return String"
+    )
+    (
+        equivalent
+        where: "checkReturnRooting"
+        op: "bool"
+        nth: 1
+        why: "both callers, the return walk and the tail return, use the answer only to skip checkReturnCarries, which returns at its first line for argT 0"
+        code: "if argT.isZero then return false"
+    )
+    (
+        equivalent
+        where: "checkReturnRooting"
+        op: "bool"
+        nth: 2
+        why: "both arms of the next if assign okRef before any read"
+        code: "okRef: false"
+    )
+    (
+        equivalent
+        where: "checkReturnRooting"
+        op: "delete"
+        nth: 11
+        why: "with cid 0 callRefAt reads node 0, the placeholder, and answers a zero callref: callKind holds no row for node 0 (its keys are call nodes) and metaCreateBaseId of the placeholder is none, so isCtor stays false and the function returns false"
+        code: "if cid.isZero then return false"
+    )
+    (
+        equivalent
+        where: "checkReturnRooting"
+        op: "bool"
+        nth: 7
+        why: "an arm creation's payload is bound by no binder (setArgBind runs in bindCallArgs, bindGenericCallArgs and bindTypeApplication only), so its param is 0 and the field-fill loop reports nothing; a sum built by name is refused before a call kind is set, a sum's type application binds only type parameters, which share the members' namespace and so name no arm, and a meta.create sets isCtor itself"
+        code: "if cko.unionCreate then isCtor = true"
+    )
+    (
+        equivalent
+        where: "checkReturnRooting"
+        op: "delete"
+        nth: 16
+        why: "an arm creation's payload is bound by no binder (setArgBind runs in bindCallArgs, bindGenericCallArgs and bindTypeApplication only), so its param is 0 and the field-fill loop reports nothing; a sum built by name is refused before a call kind is set, a sum's type application binds only type parameters, which share the members' namespace and so name no arm, and a meta.create sets isCtor itself"
+        code: "if cko.unionCreate then isCtor = true"
+    )
+    (
+        equivalent
+        where: "checkReturnRooting"
+        op: "bool"
+        nth: 8
+        why: "no record member carries a borrow or view ownership: attachRecordField and attachDeclaredField record none (setChildOwnership is written for class fields, union arms, receivers and parameters), so declIsBorrowedFieldId is false for every record member and the field-fill loop reports nothing"
+        code: "if cko.recordCreate then isCtor = true"
+    )
+    (
+        equivalent
+        where: "checkReturnRooting"
+        op: "delete"
+        nth: 17
+        why: "no record member carries a borrow or view ownership: attachRecordField and attachDeclaredField record none (setChildOwnership is written for class fields, union arms, receivers and parameters), so declIsBorrowedFieldId is false for every record member and the field-fill loop reports nothing"
+        code: "if cko.recordCreate then isCtor = true"
+    )
+    (
+        equivalent
+        where: "checkReturnRooting"
+        op: "delete"
+        nth: 19
+        why: "checkMetaCreateCall stamps the enclosing type's construction kind on the call (stampConstructionKind), so a class, record, union or variant already set isCtor on the lines above; an interface or other enclosing type declares no borrowed member a meta.create argument fills, and with no enclosing type meta.create has no type and the function returned at argT 0"
+        code: "isCtor = true"
+    )
+    (
+        equivalent
+        where: "checkReturnRooting"
+        op: "edge"
+        nth: 1
+        why: "a call's argument span is appended when the call completes (the parser, cloneTreeAt and the generator's synthesized create alike), so the kid after it is the return's own argument, which no binder sees (its param is 0), or for a tail value the block's first statement (no argument), and the extra pass skips it"
+        code: "for kA < cr.nargs loop {"
+    )
+    (
+        equivalent
+        where: "checkReturnRooting"
+        op: "bool"
+        nth: 12
+        why: "both arms of the next if assign srcOk before any read"
+        code: "srcOk: false"
+    )
+    (
+        equivalent
+        where: "checkBorrowResultSource"
+        op: "delete"
+        nth: 2
+        why: "a control value has no call id and no path: cid is callNodeIdOf of the if or match, 0 at both callers (armValueLeaves flattens nested control values, so a leaf is never one), and appendValueTuple appends nothing for it, so the code after returns at path.length == 0"
+        code: "return"
+    )
+    (
+        equivalent
+        where: "checkBorrowResultSource"
+        op: "delete"
+        nth: 3
+        why: "cid is nonzero only when the argument is a call node, which has no path (appendValueTuple appends only for a name or a dotted path), so the code after returns at path.length == 0"
+        code: "return"
+    )
+    (
+        equivalent
+        where: "checkBorrowResultSource"
+        op: "delete"
+        nth: 6
+        why: "pathLeafMethodId answers 0 for a path shorter than 2 and pathIsReadonly answers false for an empty path, so the function returns with nothing reported"
+        code: "if path.length == 0 then return"
+    )
+    (
+        equivalent
+        where: "checkReturnCarries"
+        op: "delete"
+        nth: 24
+        why: "with no pins the root list is empty, so no parameter is found and nothing is reported"
+        code: "if rpins.length == 0 then return"
+    )
+    (
+        equivalent
+        where: "armsYieldAPlace"
+        op: "delete"
+        nth: 1
+        why: "armValueLeaves makes the same test first and appends nothing, so the loop finds no leaf and the function answers false"
+        code: "if (isControlValue :ast :nid).not then return false"
+    )
+    (
+        equivalent
+        where: "refuseBorrowedArms"
+        op: "delete"
+        nth: 1
+        why: "armBorrowedLeaves asks armValueLeaves, which makes the same test first and appends nothing, so there is no leaf to refuse"
+        code: "if (isControlValue :ast :nid).not then return"
+    )
+    (
+        equivalent
+        where: "placePins"
+        op: "delete"
+        nth: 3
+        why: "fieldReadPin appends only for a dotted path (its temporary leg needs fieldChainBase to move off nid, its last leg movedFieldPath), whose atomNameIdOf is 0, and vt is a reftype there, so control reaches if bn.isZero then return and nothing more is appended"
+        code: "if dst.length > n0 then return"
+    )
+    (
+        equivalent
+        where: "placePins"
+        op: "delete"
+        nth: 6
+        why: "with bn 0, lookupVarId answers none: declFindLocal answers no declaration for name 0 (its own first test, and no declaration is edged under name 0 anyway), so the next line returns, as the guard did"
+        code: "if bn.isZero then return"
+    )
+    (
+        equivalent
+        where: "placePins"
+        op: "bool"
+        nth: 3
+        why: "only the pin's carried flag changes; placePins serves only pinsOfValue's non-control leg with borrowing true, a binding or a re-point, whose pins go to installPins, setVariableBorrowOrigin, appendFollowedPin, repointViewPins and the re-point refusals, and none of them reads carried: its readers are adoptKeptTemps carriedOnly and pushCarriedPins on a call's own pins, and coversCarried and mergedPin on an unmerged arm set"
+        code: "pinsAppend pins: dst path: np shared: true mutable: mw carried: false"
+    )
+    (
+        equivalent
+        where: "fieldReadPin"
+        op: "bool"
+        nth: 2
+        why: "only the temporary-rooted field pin's carried flag changes: it goes to a binding or re-point (placePins), where nothing reads carried, or into an arm set, where mergedPin and coversCarried fold it only into the merged pin's carried, and the merged pins' carried is read by no one (recorded row mergedPin andor 3)"
+        code: "pinsAppend pins: dst path: fp shared: true mutable: writes carried: false"
+    )
+    (
+        equivalent
+        where: "fieldReadPin"
+        op: "bool"
+        nth: 4
+        why: "only the field-path pin's carried flag changes: it goes to a binding or re-point (placePins), where nothing reads carried, or into an arm set, where mergedPin and coversCarried fold it only into the merged pin's carried, and the merged pins' carried is read by no one (recorded row mergedPin andor 3)"
+        code: "pinsAppend pins: dst path: fp shared: true mutable: mw carried: false"
+    )
+    (
+        equivalent
+        where: "armLeafMarker"
+        op: "delete"
+        nth: 3
+        why: "a leaf with a nonzero armLeafLocal is a bare read of a variable still in scope, whose record is empty with marker none (an atom's walk pushes no pin and sets no marker, and handBackLocalLocks records only a local the arm block binds, for which armLeafLocal is zero), so the fall-through answers rom or readonlyMarker(none, rom), which is rom"
+        code: "if (armLeafLocal :st :ast nid: leaf).notZero then return rom"
+    )
+    (
+        equivalent
+        where: "armLeafMarker"
+        op: "notdrop"
+        nth: 2
+        why: "the line acts only with borrowing false, where rom is none and only the marker answered changes; pinsOfArms runs with borrowing false only for returnedPins of a return that is neither a reference nor a view, consumeReassignPins and the for header, and there its marker is read by no one: checkReturnRooting reads it only for a reference return, consumeReassignPins reads only owned, the for header discards the pinread, and aw feeds only armLeafPins' borrowing legs"
+        code: "if borrowing.not when vp.owned.not when (valuechecks.isViewFamilyTid :ast :st tid: vt"
+    )
+    (
+        equivalent
+        where: "armLeafMarker"
+        op: "notdrop"
+        nth: 3
+        why: "the same line and reason as notdrop 2: the edit changes the answer only with borrowing false, and then pinsOfArms' marker is read by no one (returnedPins of a non-reference non-view return, consumeReassignPins, the for header)"
+        code: ").not then return rom"
+    )
+    (
+        equivalent
+        where: "armLeafPins"
+        op: "bool"
+        nth: 1
+        why: "this branch returns only for a leaf with a nonzero armLeafLocal, for which pinsOfArms sets place from the same test, so owned and place.not is false whatever it answers"
+        code: "return false"
+    )
+    (
+        equivalent
+        where: "armLeafPins"
+        op: "delete"
+        nth: 3
+        why: "for a bare local still in scope the fall-through adds nothing and answers false: refuseArmFieldOfDyingStorage and fieldReadPin act on no atom (fieldChainBase answers the atom itself and movedFieldPath is false), and the atom's record is empty, so armRecordPins answers false at vp.len == 0 when it is reached"
+        code: "return false"
+    )
+    (
+        equivalent
+        where: "armLeafPins"
+        op: "bool"
+        nth: 3
+        why: "the line runs only with borrowing false (returnedPins, consumeReassignPins, the for header) and changes only owned: returnedPins' owned and the for header's pinread are never read, and consumeReassignPins reads owned only when rpins is non-empty, which with borrowing false means an arm's owned record went through armRecordPins and already made owned true"
+        code: ").not then return false"
+    )
+    (
+        equivalent
+        where: "armLocalPin"
+        op: "bool"
+        nth: 2
+        why: "only the carried flag of an arm's local pin changes; it goes into the arm set, and the merged pins' carried is read by no one (recorded row mergedPin andor 3)"
+        code: "pinsAppend pins: dst path: np shared: true mutable: mw carried: false"
+    )
+    (
+        equivalent
+        where: "mergedPin"
+        op: "andor"
+        nth: 1
+        why: "this is recorded row mergedPin delete 7's line: every pin is made with shared equal to not mutable, so when mu is false every pin on the path is shared and sh is true folded either way, and when mu is true the returned shared (sh and mu.not) and the test sh.not or mu do not depend on sh"
+        code: "sh = sh and r.shared"
+    )
+    (
+        equivalent
+        where: "mergedPin"
+        op: "delete"
+        nth: 9
+        why: "this is recorded row mergedPin andor 3's line: only the merged pin's carried changes, and no one reads it"
+        code: "ca = ca or r.carried"
+    )
+    (
+        equivalent
+        where: "mergedPin"
+        op: "notadd"
+        nth: 5
+        why: "the line sets only ca, the merged pin's carried, and the merged pins' carried is read by no one (recorded row mergedPin andor 3)"
+        code: "if sh.not or mu then ca = ca or (coversCarried :pins path: p.path.listView)"
+    )
+    (
+        equivalent
+        where: "mergedPin"
+        op: "notdrop"
+        nth: 2
+        why: "the line sets only ca, the merged pin's carried, and the merged pins' carried is read by no one (recorded row mergedPin andor 3)"
+        code: "if sh.not or mu then ca = ca or (coversCarried :pins path: p.path.listView)"
+    )
+    (
+        equivalent
+        where: "mergedPin"
+        op: "andor"
+        nth: 5
+        why: "the line sets only ca, the merged pin's carried, and the merged pins' carried is read by no one (recorded row mergedPin andor 3)"
+        code: "if sh.not or mu then ca = ca or (coversCarried :pins path: p.path.listView)"
+    )
+    (
+        equivalent
+        where: "mergedPin"
+        op: "andor"
+        nth: 6
+        why: "the line sets only ca, the merged pin's carried, and the merged pins' carried is read by no one (recorded row mergedPin andor 3)"
+        code: "if sh.not or mu then ca = ca or (coversCarried :pins path: p.path.listView)"
+    )
+    (
+        equivalent
+        where: "mergedPin"
+        op: "delete"
+        nth: 11
+        why: "the line sets only ca, the merged pin's carried, and the merged pins' carried is read by no one (recorded row mergedPin andor 3)"
+        code: "if sh.not or mu then ca = ca or (coversCarried :pins path: p.path.listView)"
+    )
+    (
+        equivalent
+        where: "coversCarried"
+        op: "notadd"
+        nth: 1
+        why: "coversCarried's answer feeds only mergedPin's ca, the merged pin's carried, and the merged pins' carried is read by no one (recorded row mergedPin andor 3); zenv.isPrefix answers false for a shorter whole, so no edit of the test can fault"
+        code: "if r.carried when r.path.length > path.length when ("
+    )
+    (
+        equivalent
+        where: "coversCarried"
+        op: "notadd"
+        nth: 2
+        why: "coversCarried's answer feeds only mergedPin's ca, the merged pin's carried, and the merged pins' carried is read by no one (recorded row mergedPin andor 3); zenv.isPrefix answers false for a shorter whole, so no edit of the test can fault"
+        code: "if r.carried when r.path.length > path.length when ("
+    )
+    (
+        equivalent
+        where: "coversCarried"
         op: "negate"
         nth: 1
-        why: "the edit keeps an earlier argument's pending pins for an argument they are not rooted at. That case is reached only for a fresh argument -- a new value -- to a call whose result keeps nothing (a census over the suite and the wide set found no other shape): the kept pins go to the argument's hoisted temporary, which holds them no longer than the call, while the call holds the earlier argument's locks for its whole run anyway, and the call lock the edit skips is on that temporary, which no code names"
+        why: "coversCarried's answer feeds only mergedPin's ca, the merged pin's carried, and the merged pins' carried is read by no one (recorded row mergedPin andor 3); zenv.isPrefix answers false for a shorter whole, so no edit of the test can fault"
+        code: "if r.carried when r.path.length > path.length when ("
+    )
+    (
+        equivalent
+        where: "coversCarried"
+        op: "edge"
+        nth: 1
+        why: "coversCarried's answer feeds only mergedPin's ca, the merged pin's carried, and the merged pins' carried is read by no one (recorded row mergedPin andor 3); zenv.isPrefix answers false for a shorter whole, so no edit of the test can fault"
+        code: "if r.carried when r.path.length > path.length when ("
+    )
+    (
+        equivalent
+        where: "coversCarried"
+        op: "notadd"
+        nth: 3
+        why: "coversCarried's answer feeds only mergedPin's ca, the merged pin's carried, and the merged pins' carried is read by no one (recorded row mergedPin andor 3); zenv.isPrefix answers false for a shorter whole, so no edit of the test can fault"
+        code: "if r.carried when r.path.length > path.length when ("
+    )
+    (
+        equivalent
+        where: "coversCarried"
+        op: "bool"
+        nth: 1
+        why: "coversCarried's answer feeds only mergedPin's ca, the merged pin's carried, and the merged pins' carried is read by no one (recorded row mergedPin andor 3); zenv.isPrefix answers false for a shorter whole, so no edit of the test can fault"
+        code: ") then return true"
+    )
+    (
+        equivalent
+        where: "coversCarried"
+        op: "bool"
+        nth: 2
+        why: "coversCarried's answer feeds only mergedPin's ca, the merged pin's carried, and the merged pins' carried is read by no one (recorded row mergedPin andor 3); zenv.isPrefix answers false for a shorter whole, so no edit of the test can fault"
+        code: "return false"
+    )
+    (
+        equivalent
+        where: "recordHandedBackLocks"
+        op: "delete"
+        nth: 1
+        why: "valNid 0 is the sentinel row, which no walk types or records: handBackLocalLocks returns at its atomNameIdOf 0, handBackFieldReadPlace at its type 0 (no reftype), and followDyingReferences at vp.len == 0"
+        code: "if valNid.isZero then return"
+    )
+    (
+        equivalent
+        where: "handBackLocalLocks"
+        op: "delete"
+        nth: 2
+        why: "with bn 0, scopeBindsHere asks declFindChild under the open scope for name 0, under which no declaration is edged, so it answers false and the next line returns; and lookupVarId of name 0 would answer none in any case (declFindLocal's own first test)"
+        code: "if bn.isZero then return"
+    )
+    (
+        equivalent
+        where: "followDyingReferences"
+        op: "delete"
+        nth: 2
+        why: "with vp.len 0, own stays empty, the loop does not run, changed stays false, and if changed.not then return returns"
+        code: "if vp.len == 0 then return"
+    )
+    (
+        equivalent
+        where: "followDyingReferences"
+        op: "bool"
+        nth: 1
+        why: "when no pin was followed the rewrite copies the record in order with the same len, owned and marker, and only looks each root up again (appendValuePin); the record was made on this very line in the same open scope (recordDraft at the value's walk, then recordWithLocks of handBackLocalLocks or handBackFieldReadPlace, which keep its roots), nothing in between defines or takes a name, so each root resolves as it did, and pinsAt of nid is the one reference to the run"
+        code: "changed: false"
+    )
+    (
+        equivalent
+        where: "followDyingReferences"
+        op: "delete"
+        nth: 9
+        why: "the same rewrite as changed: true (bool 1): with no pin followed it rewrites the record with the same pins and flags and roots that resolve as they did"
+        code: "if changed.not then return"
+    )
+    (
+        equivalent
+        where: "appendFollowedPin"
+        op: "bool"
+        nth: 1
+        why: "the answer is read only by followDyingReferences (changed); the recursive call and valuechecks' re-point ignore it, and a true answer there is the rewrite with the same pins that the changed: true mutant makes"
+        code: "return false"
+    )
+    (
+        equivalent
+        where: "appendFollowedPin"
+        op: "delete"
+        nth: 5
+        why: "the fall-through has rv 0: heldLockPaths of var 0 finds no row (variable 0 is the registry's sentinel, and every lock holder is a variable made for a binding, parameter or temporary, or a call), so nothing more is appended and the function answers true after appending p; that answer is read only by followDyingReferences, as for bool 1, and the 0 it adds to seen only makes a later rv 0 return the same true"
+        code: "return false"
+    )
+    (
+        equivalent
+        where: "dyingReference"
+        op: "delete"
+        nth: 3
+        why: "with rv 0 every later line answers 0, the guard's answer: each returns ztypes.vid or rv, both 0, and the reads before them do not fault (variable 0 is the registry's sentinel row; scopeOfVar of 0 and scopeEncloses only climb declarations)"
+        code: "if rv.isZero then return rv"
+    )
+    (
+        equivalent
+        where: "recordWithLocks"
+        op: "delete"
+        nth: 2
+        why: "the guard can fire only for handBackLocalLocks, since handBackFieldReadPlace always passes one held pin; its bare atom's record holds no pins, so the edit only gives an owned local that holds no locks a record of length 0 marked owned, and every reader of an atom's record tests its length first or answers the same for it (as recorded rows recordWithLocks notadd 2 and eq 2 say)"
+        code: "if held.length == 0 when own.len == 0 then return"
+    )
+    (
+        equivalent
+        where: "takenLocalVar"
+        op: "delete"
+        nth: 2
+        why: "the one caller, checkReturnCarries, calls it only under if rbn.notZero, where rbn is the same takenBareName of the same node, so tn is never 0 (and findLocal of name 0 would answer 0, which the next line returns)"
+        code: "if tn.isZero then return ztypes.vid"
+    )
+    (
+        equivalent
+        where: "takenLocalVar"
+        op: "delete"
+        nth: 4
+        why: "with td 0, declLocalVarOf reads the sentinel declaration row 0, whose varId nothing writes (declNewLocal writes a fresh declaration's, declCompleteLocal a found child's), so it answers 0, the guard's answer"
+        code: "if td.isZero then return ztypes.vid"
+    )
+    (
+        equivalent
+        where: "refuseStaticListStatement"
+        op: "bool"
+        nth: 2
+        why: "the one caller, flow.checkStmtExpression, reads the answer only to decide whether to call refuseUnitValue, which refuses nothing but a unit-typed value, and a node listRowOfNode finds is a static list's constant typed as a staticlist, a native record, never a unit"
+        code: "return true"
+    )
+    (
+        equivalent
+        where: "refuseArmLeavesIntoOwned"
+        op: "delete"
+        nth: 1
+        why: "armValueLeaves opens with the same isControlValue test, so a value that is no control value yields no leaf and the loop does nothing"
+        code: "if (isControlValue :ast nid: rasgn.value).not then return"
+    )
+    (
+        equivalent
+        where: "borrowedValueText"
+        op: "delete"
+        nth: 2
+        why: "with vt 0 the next line returns none: isReftypeOf of the sentinel row 0 answers false"
+        code: "if vt.isZero then return none"
+    )
+    (
+        equivalent
+        where: "borrowedValueText"
+        op: "delete"
+        nth: 3
+        why: "no valtype needs a destructor -- the flag is set on classes, unions, protocol and generator types and instances of reftype templates, a typedef over a reftype being a class -- so the needsDestructor line returns none for the same types"
+        code: "if (st.reg.isReftypeOf tid: vt).not then return none"
+    )
+    (
+        equivalent
+        where: "callHandsBackBorrow"
+        op: "notadd"
+        nth: 3
+        why: "the second leg asks the receiver type's member of the name the callable resolved to, whose return marker the callable's stamp (that member, or an instance or clone with copied markers) already answered; with ch 0 declChildOfId answers none"
+        code: "if ch.isZero then return false"
+    )
+    (
+        equivalent
+        where: "callHandsBackBorrow"
+        op: "delete"
+        nth: 5
+        why: "with ch 0, declChildOfId answers none at its own nameId test, and the none arm returns false"
+        code: "if ch.isZero then return false"
+    )
+    (
+        equivalent
+        where: "localFieldPath"
+        op: "bool"
+        nth: 2
+        why: "root is never 0: movedFieldPath holds only for a chain of field reads ending at an atom, whose name id is never 0"
+        code: "if root.isZero then return false"
+    )
+    (
+        equivalent
+        where: "forValueNode"
+        op: "delete"
+        nth: 2
+        why: "its one caller runs only for a nonzero element type, which an empty block never has (lastStmtType 0, armValueOf none)"
+        code: "if ne9 == 0 then return zast.nodeid"
+    )
+    (
+        equivalent
+        where: "checkComprehensionValue"
+        op: "delete"
+        nth: 2
+        why: "the caller computes the element type only for a nonzero body and calls only for a nonzero element type"
+        code: "if fornode.body.isZero then return"
+    )
+    (
+        equivalent
+        where: "checkComprehensionValue"
+        op: "delete"
+        nth: 4
+        why: "forValueNode answers 0 only for a body whose element type is 0, null, never or the control placeholder, none a reftype, so the first line returned"
+        code: "if valueNid.isZero then return"
+    )
+    (
+        equivalent
+        where: "checkComprehensionValue"
+        op: "bool"
+        nth: 1
+        why: "with the for node as keeper (never 0, never a call) calleePins is read only in tests that are false either way, and the crossing message is keyed by a call's argument node, which a for body's value never is"
+        code: "calleePins: false"
+    )
+    (
+        equivalent
+        where: "checkComprehensionValue"
+        op: "bool"
+        nth: 4
+        why: "as nth 1: with the for node as keeper calleePins changes no message"
+        code: "calleePins: false"
+    )
+    (
+        equivalent
+        where: "armValueOf"
+        op: "bool"
+        nth: 1
+        why: "none has nid 0, and no caller reads untyped of a value whose nid is 0: each tests the nid first, and the dissected match's test (nid zero or untyped) is true either way"
+        code: "none: armvalue nid: zast.nodeid tid: ztypes.tid untyped: false"
+    )
+    (
+        equivalent
+        where: "armValueOf"
+        op: "delete"
+        nth: 2
+        why: "every caller hands a nonzero block: the arm collectors append only nonzero bodies"
+        code: "if blockId.isZero then return none"
+    )
+    (
+        equivalent
+        where: "armValueOf"
+        op: "bool"
+        nth: 2
+        why: "overwritten by `isBlock = bn.statement` before it is read"
+        code: "isBlock: false"
+    )
+    (
+        equivalent
+        where: "armValueOf"
+        op: "delete"
+        nth: 9
+        why: "implicitReturnValue of line 0 reads the placeholder row and answers 0, so the next line returns none"
+        code: "if lineId.isZero then return none"
+    )
+    (
+        equivalent
+        where: "armValueOf"
+        op: "delete"
+        nth: 10
+        why: "with valId 0 it returns an armvalue of nid 0 typed as the line; callers read only its nid but where that type is null, and then lastStmtType of the same block answers null too, which valueArmsTid and forBodyValueTid read in that case, while the dissected match returned before on a null type; isControlValue of node 0 is false, so no valueArmsTid runs"
+        code: "if valId.isZero then return none"
+    )
+    (
+        equivalent
+        where: "parkedArmTemp"
+        op: "delete"
+        nth: 2
+        why: "with type 0 ownedReceiverTemp mints nothing (isReftypeOf of 0 is false), and the leaf the edit then marks parked has no temporary -- mintReceiverTemp needs a nonzero type and hoistArg keys only argument nodes -- so takenIntoTemp, the one reader of parkedArmLeaves, answers false at scopeOwnsTemp either way"
+        code: "if lt.isZero then return"
+    )
+    (
+        equivalent
+        where: "looseArm"
+        op: "bool"
+        nth: 1
+        why: "the initial value is returned only when no arm is untyped, and its caller then returns on its zero nid"
+        code: "loose: armvalue nid: zast.nodeid tid: ztypes.tid untyped: false"
+    )
+    (
+        equivalent
+        where: "markVarMutated"
+        op: "delete"
+        nth: 1
+        why: "lookupVarId of name 0 finds no variable (declFindLocal answers none for name 0), so nothing is recorded"
+        code: "if nameId.isZero then return"
+    )
+    (
+        equivalent
+        where: "lockCallArg"
+        op: "bool"
+        nth: 1
+        why: "a queued bare-name lock laid as a one-segment path lock: queued callers pass shared true, so lockCallArgPath takes the same strength, holder and empty-tail target tryLock that tryLockLocal does"
+        code: "st.queueArgLock :callId :segFrom isPath: false :shared :mutable :nodeid :lineno :colno"
+    )
+    (
+        equivalent
+        where: "layArgLocks"
+        op: "edge"
+        nth: 1
+        why: "for n == mark the loop does not run and dropArgLocks returns at its own test"
+        code: "if n <= mark then return"
+    )
+    (
+        equivalent
+        where: "lockCallPath"
+        op: "delete"
+        nth: 2
+        why: "every caller hands a path with a root: receiver tuples of two or more names, or a pin's path, which always has its root segment"
+        code: "if n == 0 then return"
+    )
+    (
+        equivalent
+        where: "lockCallPath"
+        op: "bool"
+        nth: 1
+        why: "lockMutable of an intent row is read by no one: heldLockPaths collects target rows only"
+        code: "mutable: false"
+    )
+    (
+        equivalent
+        where: "lockCallPath"
+        op: "delete"
+        nth: 9
+        why: "every later prefix and the leaf meet the same exclusive ancestor row, and each repeat of the same message at the same node is dropped"
+        code: "return"
+    )
+    (
+        equivalent
+        where: "reportPathConflict"
+        op: "bool"
+        nth: 1
+        why: "the leaf's lock always conflicts here, and tryLock returns the conflict before probe decides whether to lay a row"
+        code: "probe: true"
+    )
+    (
+        equivalent
+        where: "lockCallArgPath"
+        op: "delete"
+        nth: 2
+        why: "its callers hand the path of a field read through a name, which has at least its root"
+        code: "if n == 0 then return"
+    )
+    (
+        equivalent
+        where: "lockCallArgPath"
+        op: "bool"
+        nth: 2
+        why: "a queued path lock's shared flag is never read: the path branch of layArgLocks derives the strength from mutable"
+        code: "st.queueArgLock :callId :segFrom isPath: true shared: true :mutable :nodeid :lineno :colno"
+    )
+    (
+        equivalent
+        where: "lockCallArgPath"
+        op: "delete"
+        nth: 13
+        why: "as lockCallPath delete 9: each later prefix and the leaf meet the same exclusive ancestor row, so nothing is laid, and every repeat of the leaf message at the same node is dropped"
+        code: "return"
+    )
+    (
+        equivalent
+        where: "moveHeldLocksIntoSlot"
+        op: "delete"
+        nth: 2
+        why: "the next lines read the value's target rows and return when there are none: carryHeldLocks found none, or released every row the holder had (releaseHeldLocks hides them all, and heldLockPaths reads only rows that hold a lock)"
+        code: "return"
+    )
+    (
+        equivalent
+        where: "argPinTuple"
+        op: "negate"
+        nth: 1
+        why: "dst is never empty here (an argument reaches the walk only when rooted at a name, which the atomid frame appends), so the flipped loop never runs, and the one caller reads dst only when the answer is false"
+        code: "for dst.length > 0 loop dst.pop"
+    )
+    (
+        equivalent
+        where: "argPinTuple"
+        op: "delete"
+        nth: 9
+        why: "the answer stays true, and the one caller (lockBorrowedArgPath) reads the path only when it is false; the path is its own local"
+        code: "for dst.length > 0 loop dst.pop"
+    )
+    (
+        equivalent
+        where: "readReturnsBorrow"
+        op: "delete"
+        nth: 4
+        why: "resultPins of a type that is no function is false: funcPins and funcReturnMarker are set only for function types (typeargs, instantiate), and returnMarkerOf 0 is none"
+        code: "if (st.reg.typetypeOf typeId: fid) != ztypes.ztypetype.functionType then return false"
+    )
+    (
+        equivalent
+        where: "pinsAppendOne"
+        op: "andor"
+        nth: 1
+        why: "the callers pass (isViewArg, isViewArg.not), the same under both, or (true, isViewArg.not), which differs only for a mutable pin; the call's pins reach a result only through pinsPush, which stores `shared and mutable.not`"
+        code: "pins.append (ztyping.PinPath path: p shared: shared and mutable.not :mutable carried: false)"
+    )
+    (
+        equivalent
+        where: "takeHeldLocks"
+        op: "bool"
+        nth: 1
+        why: "carried is read only over a non-pinning call's pins, which take their flag from constants (carryHeldLocks true, the others false), never from a value's record: joinValueReceiver copies record pins in only when the result pins, and then every pin is pushed"
+        code: "carried: true"
+    )
+    (
+        equivalent
+        where: "pinsPush"
+        op: "bool"
+        nth: 1
+        why: "a pending pin's carried flag is read only over a non-pinning call's own pins, which record pins join only when the result pins (and then all are pushed)"
+        code: "carried: false"
+    )
+    (
+        equivalent
+        where: "pinRootDiesWithCall"
+        op: "delete"
+        nth: 10
+        why: "a parameter holding nothing off itself answers false on the next lines too: its rows are self-rooted, which heldRootsDieWithCall skips, and its borrow origin is set only by a re-point, which leaves it the re-point's rows or a zero origin"
+        code: "if isParam when (holdsBorrows :st :vid self: nameId).not then return false"
+    )
+    (
+        equivalent
+        where: "pinRootDiesWithCall"
+        op: "andor"
+        nth: 1
+        why: "the edited guard never holds for the nonzero name of a variable the function found, so both cases recurse: a zero origin resolves to no variable (false), and a self origin finds its own variable already in seen (false), as the guard answers"
+        code: "if bo.isZero or (bo == nameId) then return false"
+    )
+    (
+        equivalent
+        where: "pinRootDiesWithCall"
+        op: "delete"
+        nth: 14
+        why: "without the guard a zero origin recurses on name 0, which resolves to no variable (false), and a self origin recurses on its own variable, already in seen (false)"
+        code: "if bo.isZero or (bo == nameId) then return false"
+    )
+    (
+        equivalent
+        where: "paramReachedFrom"
+        op: "delete"
+        nth: 2
+        why: "variable 0 is the registry's sentinel, owned and synth: it is no parameter and returns at the ownership test"
+        code: "if vid.isZero then return zast.nameid"
+    )
+    (
+        equivalent
+        where: "ownedValueReceiver"
+        op: "notadd"
+        nth: 1
+        why: "rpn is never zero (the one caller returned at rcv zero), so the mutant always returns; the temporary it would mint was minted already by dottedBaseTid, which runs for the callable's dotted path under the same receiverIsValue test"
+        code: "if rpn.isZero then return"
+    )
+    (
+        equivalent
+        where: "ownedValueReceiver"
+        op: "delete"
+        nth: 2
+        why: "the one caller (captureValueReceiver) returns at a zero receiver node first, so rpn is never zero"
+        code: "if rpn.isZero then return"
+    )
+    (
+        equivalent
+        where: "ownedValueReceiver"
+        op: "notadd"
+        nth: 2
+        why: "reached only for a value receiver, whose temporary dottedBaseTid has already minted under the same test; ownedReceiverTemp then finds it (tempNameOf), so either answer changes nothing"
+        code: "if (receiverRootIsVar :st :ast :call) when ("
+    )
+    (
+        equivalent
+        where: "ownedValueReceiver"
+        op: "delete"
+        nth: 4
+        why: "dottedBaseTid has already minted the receiver's temporary under the same receiverIsValue test; the call would find it"
+        code: "ownedReceiverTemp :st :ast recvT: (walkTypeOf :st nid: rpn) recvNid: rpn"
+    )
+    (
+        equivalent
+        where: "takeValueReceiver"
+        op: "delete"
+        nth: 1
+        why: "a base that names a type is no value (receiverIsValue false for a type name, an application or a type path) and has no record, so the receiver legs return zero and move no pins"
+        code: "if recvVal.not then return ztypes.tid"
+    )
+    (
+        equivalent
+        where: "takeValueReceiver"
+        op: "edge"
+        nth: 1
+        why: "lockReceiverPins only walks the pins, and there are none"
+        code: "if pins.length > 0 when (receiverRootIsVar :st :ast :call).not then {"
+    )
+    (
+        equivalent
+        where: "receiverPinsNothing"
+        op: "bool"
+        nth: 1
+        why: "a zero type comes only from a receiver node that is 0, a callable that is not dotted, where captureValueReceiver has returned and receiverResultPath's tuple and receiver pins are empty; a call whose member resolved has a typed receiver (dottedBaseTid returns 0 for an untyped base), and the auto-call leg passes bt, the type its member resolved on"
+        code: "if recvT.isZero then return false"
+    )
+    (
+        equivalent
+        where: "receiverPinsNothing"
+        op: "delete"
+        nth: 1
+        why: "every later test is false for type 0: the literal, bool and text ids are nonzero and numKindOfTid answers none for 0"
+        code: "if recvT.isZero then return false"
+    )
+    (
+        equivalent
+        where: "calleeIsFieldFunction"
+        op: "bool"
+        nth: 1
+        why: "receiverResultPath is reached only from the dotted call legs (checkResolvedMethodCall, checkGenericFnCall), and a dotted callable that resolves always has its declaration stamped (checkResolvedMember through declMemberOf, checkUnitMemberValue for a unit's member), so md is never 0 here and the early return the edit adds is never taken"
+        code: "if md.isZero then return false"
+    )
+    (
+        equivalent
+        where: "calleeIsFieldFunction"
+        op: "delete"
+        nth: 2
+        why: "declaration 0 never has fnptrField set (setChildFnptrFieldId sets it only for a nonzero member)"
+        code: "if md.isZero then return false"
+    )
+    (
+        equivalent
+        where: "receiverResultPath"
+        op: "delete"
+        nth: 3
+        why: "a receiver that pins nothing has an empty tuple (a literal), one rooted at no variable (popped below), or is a number, bool or text variable, whose types declare no call-form pinning method; its unnamed local and pins are empty"
+        code: "if (receiverPinsNothing :ast :st recvT: rcvT) then return"
+    )
+    (
+        equivalent
+        where: "cutAtMethod"
+        op: "edge"
+        nth: 1
+        why: "a one-name tuple is the bare root, perhaps under strip markers, for which argIsFresh is false; the cut then returns at `(k == 0) or (k >= dst.length)`"
+        code: "if dst.length <= 1 then return"
+    )
+    (
+        equivalent
+        where: "cutAtMethod"
+        op: "delete"
+        nth: 1
+        why: "as the edge of this line: a one-name tuple is the bare root, for which argIsFresh is false, and an empty one returns at `(k == 0) or (k >= dst.length)`"
+        code: "if dst.length <= 1 then return"
+    )
+    (
+        equivalent
+        where: "cutAtMethod"
+        op: "delete"
+        nth: 3
+        why: "dst is empty after the pops, so the next test `(k == 0) or (k >= dst.length)` returns; viewingMethodPrefix only reads"
+        code: "return"
+    )
+    (
+        equivalent
+        where: "cutAtMethod"
+        op: "edge"
+        nth: 3
+        why: "at k == dst.length the cut loop `for dst.length > k` pops nothing"
+        code: "if (k == 0) or (k >= dst.length) then return"
+    )
+    (
+        equivalent
+        where: "viewingMethodPrefix"
+        op: "bool"
+        nth: 1
+        why: "the initial value only: every write of first writes borrows with it, and while first is 0 the answer is 0 either way"
+        code: "borrows: false"
+    )
+    (
+        equivalent
+        where: "viewingMethodPrefix"
+        op: "andor"
+        nth: 3
+        why: "its one caller (cutAtMethod) asks only when argIsFresh is false, so no segment is making and first != 0 implies borrows: or and and answer alike"
+        code: "if (first == 0) or borrows.not then return 0"
+    )
+    (
+        equivalent
+        where: "viewingMethodPrefix"
+        op: "delete"
+        nth: 23
+        why: "past argIsFresh first != 0 implies borrows; first 0 answers 0 - 1, which wraps to the largest u64, and cutAtMethod returns at k >= dst.length as at k == 0"
+        code: "if (first == 0) or borrows.not then return 0"
+    )
+    (
+        equivalent
+        where: "captureValueReceiver"
+        op: "delete"
+        nth: 5
+        why: "dottedBaseTid already minted the receiver's temporary under the same receiverIsValue test for the callee's base, so ownedValueReceiver mints nothing here"
+        code: "ownedValueReceiver :st :ast :unitDecl :call"
+    )
+    (
+        equivalent
+        where: "captureValueReceiver"
+        op: "delete"
+        nth: 6
+        why: "with rpins empty the next lines return zero too, after moving no pins"
+        code: "return ztypes.tid"
+    )
+    (
+        equivalent
+        where: "captureValueReceiver"
+        op: "delete"
+        nth: 9
+        why: "falling through, movePins of the emptied rpins moves nothing, so only the answer can change (the later pins.length exit also asks valueIsLent, so it may be the receiver's type); but the callee's result pins nothing here, and receiverResultPath, the answer's only reader, returns at its own resultPins test before reading it"
+        code: "return ztypes.tid"
+    )
+    (
+        equivalent
+        where: "receiverIsFreshValue"
+        op: "delete"
+        nth: 1
+        why: "both callers test the id first, so nid is never 0 here"
+        code: "if nid.isZero then return false"
+    )
+    (
+        equivalent
+        where: "receiverIsValue"
+        op: "bool"
+        nth: 1
+        why: "the initial value only: `isName = bn.atomid` overwrites it before any read"
+        code: "isName: false"
+    )
+    (
+        equivalent
+        where: "valueReceiverPins"
+        op: "notadd"
+        nth: 3
+        why: "dottedBaseTid already called ownedReceiverTemp for this node under the same receiverIsValue test, so either answer mints nothing new"
+        code: "if rpins.length == 0 when (receiverIsValue :st :ast :unitDecl nid: recvNid) then ("
+    )
+    (
+        equivalent
+        where: "valueReceiverPins"
+        op: "eq"
+        nth: 1
+        why: "as notadd 3 of this line: dottedBaseTid already called ownedReceiverTemp for this node under the same receiverIsValue test"
+        code: "if rpins.length == 0 when (receiverIsValue :st :ast :unitDecl nid: recvNid) then ("
+    )
+    (
+        equivalent
+        where: "unnamedReceiverLocal"
+        op: "delete"
+        nth: 1
+        why: "mintReceiverTemp answers a zero name for a zero type, and the tnId.isZero test returns"
+        code: "if recvT.isZero then return"
+    )
+    (
+        equivalent
+        where: "unnamedReceiverLocal"
+        op: "delete"
+        nth: 2
+        why: "mintReceiverTemp answers a zero name for a view-family type, and the tnId.isZero test returns"
+        code: "if (valuechecks.isViewFamilyTid :ast :st tid: recvT) then return"
+    )
+    (
+        equivalent
+        where: "unnamedReceiverLocal"
+        op: "delete"
+        nth: 4
+        why: "past the two guards mintReceiverTemp answers a name newTempName made, never zero"
+        code: "if tnId.isZero then return"
+    )
+    (
+        equivalent
+        where: "mintReceiverTemp"
+        op: "delete"
+        nth: 1
+        why: "both callers exclude a zero type first (unnamedReceiverLocal's own test, ownedReceiverTemp's isReftypeOf)"
+        code: "if recvT.isZero then return zast.nameid"
+    )
+    (
+        equivalent
+        where: "recordTempPins"
+        op: "delete"
+        nth: 6
+        why: "an empty record relays no pin (relayTempPins is its only reader), and each hoisted temporary's vid is new, so none is overwritten"
+        code: "if n == 0 then return"
+    )
+    (
+        equivalent
+        where: "recordTempPins"
+        op: "bool"
+        nth: 1
+        why: "a recorded temp's owned flag is never read: relayTempPins reads start and len only"
+        code: "owned: false"
+    )
+    (
+        equivalent
+        where: "pathLeafMethodId"
+        op: "delete"
+        nth: 2
+        why: "no path here is empty, and for one name the walk from segment 1 does not run and answers zero"
+        code: "if n < 2 then return ztypes.tid"
+    )
+    (
+        equivalent
+        where: "pathLeafMethodId"
+        op: "delete"
+        nth: 6
+        why: "with cur 0 the first segment finds no member of type 0 and the walk answers zero"
+        code: "return ztypes.tid"
+    )
+    (
+        equivalent
+        where: "pathLeafMethodId"
+        op: "edge"
+        nth: 2
+        why: "the body returns at the last segment on both arms, so i never reaches n"
+        code: "for i < n loop {"
+    )
+    (
+        equivalent
+        where: "pathIsReadonly"
+        op: "bool"
+        nth: 1
+        why: "as delete 1 of this line: no caller passes an empty path"
+        code: "if path.length == 0 then return false"
+    )
+    (
+        equivalent
+        where: "pathIsReadonly"
+        op: "bool"
+        nth: 6
+        why: "findLockHolder answers from the entry findLock found, so it is never none here"
+        code: "if lh.none then return false"
+    )
+    (
+        equivalent
+        where: "valueReadsReadonlyPlace"
+        op: "delete"
+        nth: 4
+        why: "on an empty path pathLeafIsMethod is false and pathIsReadonly answers false by its own guard"
+        code: "if path.length == 0 then return false"
+    )
+    (
+        equivalent
+        where: "nameIsReadonly"
+        op: "bool"
+        nth: 1
+        why: "every caller passes the name of a variable in scope, never zero"
+        code: "if name.isZero then return false"
+    )
+    (
+        equivalent
+        where: "nameIsReadonly"
+        op: "delete"
+        nth: 1
+        why: "pathIsReadonly of the name 0 answers false: no variable has name 0"
+        code: "if name.isZero then return false"
+    )
+    (
+        equivalent
+        where: "pinnedMoveError"
+        op: "bool"
+        nth: 1
+        why: "checkMoveMarkerVar and consumeBareArgOwnership pass a variable's name, never empty"
+        code: "if name.length == 0 then return false"
+    )
+    (
+        equivalent
+        where: "pinnedMoveError"
+        op: "bool"
+        nth: 2
+        why: "both callers pass a name whose variable they have just found"
+        code: "if pvo.none then return false"
+    )
+    (
+        equivalent
+        where: "pinnedMoveError"
+        op: "bool"
+        nth: 3
+        why: "the initial value only: the leg that reads it is reached only after it is assigned"
+        code: "phTemp: false"
+    )
+    (
+        equivalent
+        where: "pinnedMoveError"
+        op: "bool"
+        nth: 5
+        why: "findLockHolder answers from the entry findLock found, so it is never none here"
+        code: "if plh.none then return false"
+    )
+    (
+        equivalent
+        where: "keepSourceHint"
+        op: "delete"
+        nth: 6
+        why: "a mono's declaration is cloned from its template's with every field, method and arm row (declCloneType at declMonoType), so it declares copy exactly when its origin does"
+        code: "if og.notZero then ct = og"
+    )
+    (
+        equivalent
+        where: "memberReadIsField"
+        op: "bool"
+        nth: 1
+        why: "nameId is never zero: every caller reads it off a dotted path, whose child the parser and the checker's own rewrites always build as a named atom, or passes a member that resolved"
+        code: "if nameId.isZero then return false"
+    )
+    (
+        equivalent
+        where: "memberReadIsField"
+        op: "delete"
+        nth: 1
+        why: "as bool 1: nameId is never zero"
+        code: "if nameId.isZero then return false"
+    )
+    (
+        equivalent
+        where: "memberReadIsField"
+        op: "delete"
+        nth: 5
+        why: "with md 0 the next line reads the sentinel declaration, kind noneDecl, and returns false"
+        code: "if md.isZero then return false"
+    )
+    (
+        equivalent
+        where: "hoistArg"
+        op: "andor"
+        nth: 5
+        why: "rootless already holds for a call and a control value: rootNameIdOf answers 0 for any node but an atom or a dotted path, so the condition is rootless either way"
+        code: "if isCallArg or isCtl or rootless then hrt = zast.nameid"
+    )
+    (
+        equivalent
+        where: "hoistArg"
+        op: "delete"
+        nth: 22
+        why: "assignId is nonzero only under zc dump, whose output reads no defVariableId; the emitter, zls and the linter check with dumpRows false"
+        code: "if assignId.notZero then st.typing.setDefVariable nid: assignId :vid"
+    )
+    (
+        equivalent
+        where: "hoistRows"
+        op: "notdrop"
+        nth: 1
+        why: "equivalent by behaviour: a compile reserves rows no walk reaches (see delete 1) and a dump loses its synth rows, which only the SQL dump without --canon shows"
+        code: "if st.typing.dumpRows.not then return zast.nodeid"
+    )
+    (
+        equivalent
+        where: "hoistRows"
+        op: "delete"
+        nth: 1
+        why: "equivalent by behaviour: a compile then reserves the synth rows too, placeholder nodes no walk reaches (the emitter, the linter and the canonical dump read only nodes of the program)"
+        code: "if st.typing.dumpRows.not then return zast.nodeid"
+    )
+    (
+        equivalent
+        where: "hoistRows"
+        op: "delete"
+        nth: 4
+        why: "as delete 7: the synth Assignment's type stamp, a typed_nodes row of the SQL dump"
+        code: "stampGate :st nid: assignId tid: argType"
+    )
+    (
+        equivalent
+        where: "hoistRows"
+        op: "notadd"
+        nth: 1
+        why: "as delete 7: only the synth AtomId's SQL-dump type stamp changes"
+        code: "if paramType.notZero then atomT = paramType"
+    )
+    (
+        equivalent
+        where: "hoistRows"
+        op: "delete"
+        nth: 6
+        why: "as delete 7: only the synth AtomId's SQL-dump type stamp changes"
+        code: "if paramType.notZero then atomT = paramType"
+    )
+    (
+        equivalent
+        where: "lockBorrowedArgPath"
+        op: "edge"
+        nth: 1
+        why: "with av empty the drop pops nothing and changes only the answer, and only for a fresh argument (otherwise the path leg below drops it the same way); the caller reads the answer's owned flag for ownsPins, false with no pins, and as hoistArg's ownsStorage, which with no pins to hold leaves its ownership as it was and installs and records nothing"
         code: "if seenVar when av.length > 0 when (valuechecks.pinRootAt pins: av i: 0) != seen then got = ("
+    )
+    (
+        equivalent
+        where: "lockBorrowedArgPath"
+        op: "edge"
+        nth: 2
+        why: "for a path rooted at a name argPinTuple appends the root first and empties the list only when it answers fresh"
+        code: "if fresh.not when src.length > 0 then {"
+    )
+    (
+        equivalent
+        where: "lockBorrowedArgPath"
+        op: "delete"
+        nth: 10
+        why: "av is empty here, so the answer differs from the argument's own flags only for a record that is owned with no pin, which on a path rooted at a variable is an outx member of a receiver that pins nothing (a literal, a number, a bool or a text) and hands back a view that frees nothing: hoistArg's owning stays false either way, and ownsPins matters only for a taking parameter"
+        code: "got = dropArgPins :av"
+    )
+    (
+        equivalent
+        where: "lockBorrowedArgPath"
+        op: "bool"
+        nth: 1
+        why: "a dead write: the draft pin is dropped by hoistArg, which runs next, before anything reads the draft"
+        code: "pinsPush :st path: src shared: true mutable: isViewArg.not"
+    )
+    (
+        equivalent
+        where: "lockBorrowedArgPath"
+        op: "notdrop"
+        nth: 2
+        why: "as bool 1: the draft pin is dropped unread"
+        code: "pinsPush :st path: src shared: true mutable: isViewArg.not"
+    )
+    (
+        equivalent
+        where: "lockBorrowedArgPath"
+        op: "delete"
+        nth: 11
+        why: "as bool 1: the draft pin is dropped unread"
+        code: "pinsPush :st path: src shared: true mutable: isViewArg.not"
+    )
+    (
+        equivalent
+        where: "lockBorrowedArgPath"
+        op: "bool"
+        nth: 2
+        why: "a writer's pin is unshared either way, and for a .view parameter hoistArg installs and records the pin forced shared"
+        code: "pinsAppend pins: av path: src shared: true mutable: isViewArg.not carried: false"
+    )
+    (
+        equivalent
+        where: "lockBorrowedArgPath"
+        op: "bool"
+        nth: 3
+        why: "carried on the argument's own pins reaches only the hoisted temp's record, whose one reader (relayTempPins) adopts with carriedOnly false and installs ignoring it"
+        code: "pinsAppend pins: av path: src shared: true mutable: isViewArg.not carried: false"
+    )
+    (
+        equivalent
+        where: "pinsFromArg"
+        op: "bool"
+        nth: 2
+        why: "as lockBorrowedArgPath bool 5: it runs only when the result keeps the pins, and every leg that pushes them then ignores carried"
+        code: "pinsAppend :pins path: pp.path shared: true mutable: isViewArg.not carried: false"
+    )
+    (
+        equivalent
+        where: "lockFieldArgForCall"
+        op: "bool"
+        nth: 2
+        why: "only a path rooted at no variable differs; the temp's pins it then skips are rooted at that name, which locks nothing, or at the read's own receiver temporary, which nothing else names and which a pinning result adopts through pinsFromArg"
+        code: "if (st.lookupVarId nameId: (src.get i: 0)).none then return false"
+    )
+    (
+        equivalent
+        where: "lockFieldArgForCall"
+        op: "delete"
+        nth: 5
+        why: "as bool 2; the call lock it then queues is on a name that is no local, which tryLock lays no row for"
+        code: "if (st.lookupVarId nameId: (src.get i: 0)).none then return false"
+    )
+    (
+        equivalent
+        where: "moveTakenTempLocks"
+        op: "delete"
+        nth: 4
+        why: "the hoisted temp was just defined in the open scope under a name unique to the run, so its declaration carries its variable"
+        code: "if tkv.isZero then return"
+    )
+    (
+        equivalent
+        where: "lockNonTrivialArg"
+        op: "bool"
+        nth: 8
+        why: "the lock is the call's on the argument's own hoisted temporary, which nothing else names before the call scope releases it"
+        code: "shared: true"
+    )
+    (
+        equivalent
+        where: "lockNonTrivialArg"
+        op: "notdrop"
+        nth: 4
+        why: "as bool 8; marking the temporary mutated feeds only lint rules over parameters, receivers and source locals"
+        code: "mutable: isViewArg.not"
+    )
+    (
+        equivalent
+        where: "moveArmLeavesIntoArgument"
+        op: "delete"
+        nth: 1
+        why: "for a value that is no control value armValueLeaves appends nothing, so neither walk finds a leaf"
+        code: "if (isControlValue :ast nid: arg.operation).not then return"
+    )
+    (
+        equivalent
+        where: "signatureParamsText"
+        op: "edge"
+        nth: 1
+        why: "the slot past the end reads keyAt 0 / valueAt none, the sentinel's row with type 0, which is not kept"
+        code: "for k < ns loop {"
+    )
+    (
+        equivalent
+        where: "signatureParamsText"
+        op: "bool"
+        nth: 1
+        why: "a spelled function type's declaration has only parameter children, so keeping every typed child keeps the same rows"
+        code: "row: st.typing.declRowAt ownerTid: tid membersOnly: true slot: k"
+    )
+    (
+        equivalent
+        where: "spelledAsSignature"
+        op: "delete"
+        nth: 5
+        why: "hasBody holds function types only, so for any other type the last line answers false as this one does"
+        code: "if (st.reg.typetypeOf typeId: tid) != ztypes.ztypetype.functionType then return false"
+    )
+    (
+        equivalent
+        where: "callArgsFold"
+        op: "bool"
+        nth: 1
+        why: "equivalent by behaviour: an auto-called member on a folding literal no longer folds here, which only makes the default scalar's member of the same name demanded, renumbering type ids in the C"
+        code: "if call.isZero then return true"
+    )
+    (
+        equivalent
+        where: "callArgsFold"
+        op: "delete"
+        nth: 1
+        why: "row 0 is the placeholder sentinel, no call, so the function returns true as the guard does"
+        code: "if call.isZero then return true"
+    )
+    (
+        equivalent
+        where: "landLiteralReceiver"
+        op: "delete"
+        nth: 1
+        why: "method is never zero (every caller passes a function-typed member), and for a non-native one the reason of andor 1 holds"
+        code: "if method.isZero or (st.reg.isNativeOf tid: method).not then return ztypes.tid.zero"
+    )
+    (
+        equivalent
+        where: "landLiteralReceiver"
+        op: "delete"
+        nth: 2
+        why: "with no receiver rt and target are 0 and defaulted is false, so the target test returns zero"
+        code: "if recv.isZero then return ztypes.tid.zero"
+    )
+    (
+        equivalent
+        where: "landLiteralReceiver"
+        op: "delete"
+        nth: 13
+        why: "typedefMemberOwner, on the line before, forces the same member of the same owner"
+        code: "forceMemberOf :st :ast parentTypeId: owner nameId: nm"
+    )
+    (
+        equivalent
+        where: "landedResult"
+        op: "delete"
+        nth: 1
+        why: "methodReturnOf of type 0 answers none, so the next line returns result"
+        code: "if landed.isZero then return result"
+    )
+    (
+        equivalent
+        where: "stampArgDisposition"
+        op: "delete"
+        nth: 2
+        why: "equivalent by behaviour: the extra entry is under node 0, which the emitter and zls never look up and the canonical dump skips; only the plain dump (zc dump without --canon) shows its arg_disposition row"
+        code: "if dispNid.isZero then return"
+    )
+    (
+        equivalent
+        where: "bindBoxedArgument"
+        op: "delete"
+        nth: 3
+        why: "equivalent by behaviour: the hoisted value is restamped with its own type, or a literal-typed operation with the box's element type, which only the plain dump's typed_nodes rows show"
+        code: "return"
+    )
+    (
+        equivalent
+        where: "returnedBareFieldName"
+        op: "delete"
+        nth: 4
+        why: "with no member id every later step answers empty: forceMemberOf and memberReadIsField each return at their own zero-name test"
+        code: "if bfcId.isZero then return \"\".string"
+    )
+    (
+        equivalent
+        where: "returnedBareFieldName"
+        op: "delete"
+        nth: 5
+        why: "a strip marker is a keyword no member may be named, or public, a type's unit block and no field: memberReadIsField answers false and the function answers empty"
+        code: "if (isStripMarkerId nameId: bfcId) then return \"\".string"
+    )
+    (
+        equivalent
+        where: "returnedBareFieldName"
+        op: "delete"
+        nth: 7
+        why: "with no parent type, forceMemberOf and memberReadIsField both find no declaration under type 0, and the function answers empty"
+        code: "if bft.isZero then return \"\".string"
+    )
+    (
+        equivalent
+        where: "returnedBareFieldName"
+        op: "delete"
+        nth: 8
+        why: "the returned path was walked before this is asked, and that walk forced the member it looked up; the force here repeats it"
+        code: "forceMemberOf :st :ast parentTypeId: bft nameId: bfcId"
+    )
+    (
+        equivalent
+        where: "returnedBareFieldName"
+        op: "delete"
+        nth: 11
+        why: "a genericParam row -- a parameter, a trie node or a partial -- never has isValtype set (partials are not minted), so the isReftypeOf it falls to answers false"
+        code: "return \"\".string"
+    )
+    (
+        equivalent
+        where: "recordReturnedOwnedLocal"
+        op: "delete"
+        nth: 1
+        why: "the next line returns for type 0: the notype sentinel's row is neither a valtype nor a reftype"
+        code: "if argT.isZero then return"
+    )
+    (
+        equivalent
+        where: "recordReturnedOwnedLocal"
+        op: "delete"
+        nth: 4
+        why: "a control value names no atom, so the fall-through returns at the next line"
+        code: "return"
+    )
+    (
+        equivalent
+        where: "recordReturnedOwnedLocal"
+        op: "delete"
+        nth: 6
+        why: "declFindLocal finds nothing for name 0, so rvid stays zero and the function returns two lines on"
+        code: "if rbnId.isZero then return"
+    )
+    (
+        equivalent
+        where: "recordReturnedOwnedLocal"
+        op: "delete"
+        nth: 10
+        why: "vid 0 is no variable: isBorrowedVar is false, and the variableMoved entry it adds is asked only about real variables"
+        code: "if rvid.isZero then return"
+    )
+    (
+        equivalent
+        where: "lockMethodReceiver"
+        op: "bool"
+        nth: 1
+        why: "the initial strength survives only for a receiver atom that names no variable, and then the result's receiver pin is on nothing or on the unnamed local the receiver became, which no program names, locks or writes"
+        code: "recvShared: true"
+    )
+    (
+        equivalent
+        where: "lockNestedMethodReceiver"
+        op: "bool"
+        nth: 1
+        why: "the initial strength survives only when no receiver lock was laid, and then the result's receiver pin is on nothing or on the unnamed local the receiver value became, which no program names, locks or writes"
+        code: "recvShared: true"
+    )
+    (
+        equivalent
+        where: "lockNestedMethodReceiver"
+        op: "delete"
+        nth: 6
+        why: "the inner binding repeats the outer callableNode, the same view of the same node, and nothing between writes the tree"
+        code: "callableNode: ast.nodes.getView i: call.callable"
+    )
+    (
+        equivalent
+        where: "checkResolvedMethodCall"
+        op: "delete"
+        nth: 13
+        why: "checkNativeTemplateArgs checks an argument only where the callee's parameter is the template's own generic parameter (instanceArgFor answers 0 otherwise); a method reached on a native mono is the mono's member, respecialised by mintMonoMember and substitutedMemberTid, so its parameters are concrete and the regular argument check reports the mismatch"
+        code: "callchecks.checkNativeTemplateArgs :st :ast :call funcId: dro"
+    )
+    (
+        equivalent
+        where: "pinGenericCallResult"
+        op: "bool"
+        nth: 1
+        why: "the receiver path is the empty noRecv, and pinsPush returns for an empty path, so the strength is never read"
+        code: "pinCallResult :st :pool funcId: mid :pins recvPath: noRecv recvShared: true"
+    )
+    (
+        equivalent
+        where: "pinConstructionSources"
+        op: "bool"
+        nth: 1
+        why: "the receiver path is the empty noRecvC, and pinsPush returns for an empty path, so the strength is never read"
+        code: "pinCallResult :st pool: ast.names funcId: cxO :pins recvPath: noRecvC recvShared: true"
+    )
+    (
+        equivalent
+        where: "moveGenericFieldArg"
+        op: "delete"
+        nth: 1
+        why: "genericArgPreHoist, its only caller, has already stamped the same node takeMode, and nothing between changes it"
+        code: "stampArgDisposition :st :ast op: arg.operation own: ztypes.zparamownership.takeMode"
+    )
+    (
+        equivalent
+        where: "moveYieldedValue"
+        op: "delete"
+        nth: 5
+        why: "with no variable the iteration reaches ownsDestroy, which answers false for vid 0; the steps before only read"
+        code: "if from.isZero then continue"
+    )
+    (
+        equivalent
+        where: "moveYieldedValue"
+        op: "delete"
+        nth: 7
+        why: "a nonzero from was found through findLocal of the same name, so d is nonzero"
+        code: "if d.isZero then continue"
+    )
+    (
+        equivalent
+        where: "lastStmtLineIdAt"
+        op: "delete"
+        nth: 1
+        why: "node 0 is the placeholder row, no statement block, so lastStmtLineId answers 0 for it"
+        code: "if oId.isZero then return zast.nodeid"
+    )
+    (
+        equivalent
+        where: "checkImplicitReturn"
+        op: "delete"
+        nth: 7
+        why: "with no tail value every later check is asked about node 0, untyped and no path, and each returns at its own zero test"
+        code: "return"
+    )
+    (
+        equivalent
+        where: "checkImplicitReturn"
+        op: "notadd"
+        nth: 7
+        why: "plain dump only: the tail line's stamp is read afterwards only by implicitReturnValue, which asks whether it is 0, never or null; the typed_nodes row of zc dump without --canon changes"
+        code: "if (valuechecks.isAnyLiteralTid :st tid: argT) then stampGate :st nid: lsid tid: expR"
+    )
+    (
+        equivalent
+        where: "checkImplicitReturn"
+        op: "delete"
+        nth: 16
+        why: "plain dump only: as checkImplicitReturn notadd 7, a literal tail's line keeps the literal's type, which implicitReturnValue reads only as nonzero, not never and not null; the typed_nodes row of zc dump without --canon changes"
+        code: "if (valuechecks.isAnyLiteralTid :st tid: argT) then stampGate :st nid: lsid tid: expR"
+    )
+    (
+        equivalent
+        where: "implicitReturnValue"
+        op: "delete"
+        nth: 4
+        why: "with no inner expression every remaining return answers 0, and the tests between only read"
+        code: "if innerId.isZero then return innerId"
+    )
+    (
+        equivalent
+        where: "consumeProjectionSource"
+        op: "bool"
+        nth: 1
+        why: "consumeProjectionSource hands hoistArg an empty `kept` list as argPins (since the MV31 fix the projection's temporary holds nothing), so hpins is empty, and viewParam, read only as forceShared by installPins and recordTempPins over hpins, reaches no loop iteration"
+        code: "viewParam: false"
+    )
+    (
+        equivalent
+        where: "valueArmsTid"
+        op: "delete"
+        nth: 15
+        why: "looseArm and typedArmsAgree both answer a zero node only when no arm yields a value, and with none valueless every arm then diverges or is untyped (armValueOf), so first, the walked type, is 0 or never: ifExpressionType and caseResultTid take the first completing arm's type, checkDo the body's. The mutant answers 0 and stamps 0, which nodeTypeSet ignores; consumedIfTid (allDiverge) and consumedCaseTid return before on never, armValueOf answers none for 0 and never alike, and checkImplicitReturn reaches valueArmsTid only for a tail typed neither. Since MV21's fix a nested valueless arm answers null, so the stale line stamps that made first a real type are gone."
+        code: "if loose.nid.isZero then return first"
+    )
+    (
+        equivalent
+        where: "pinRootDiesWithCall"
+        op: "bool"
+        nth: 1
+        why: "Every name it is asked about resolves, so vo.none never holds. rootOutlivesCall asks only in its some arm. A held lock's root is a local: zenv.tryLock lays a row only on a local findLocal finds, heldLockPaths spells that local, and a local another holder locks cannot be moved (pinnedMoveError). A value pin is recorded only on a root lookupVarId resolves (lockBorrowedArgPath, hoistTrivialArg, pinProjectionBorrow, the .borrow leg), valueReceiverPins drops a root that names no variable since MV35's fix, adoptTempRoot re-defines a popped temporary a pin names, and a unit's data value or list cannot be borrowed at all. A borrowed local's borrow origin is asked only when it holds no lock, which a local borrowed from a local always does."
+        code: "if vo.none then return false"
+    )
+    (
+        equivalent
+        where: "nameIsSynthVariable"
+        op: "bool"
+        nth: 1
+        why: "lockRootPhrase asks it only for roots that resolve: firstDyingRoot's answer (pinRootDiesWithCall answers true only past its own vo.none), a held lock row's root (zenv.tryLock lays rows only on a local findLocal finds), and a record root that resolved where it was recorded. The one root that named nothing, a unit's data value reached by an auto-call (yield washer.nm, S3), is dropped by valueReceiverPins since MV35's fix."
+        code: "if vo.none then return false"
+    )
+    (
+        equivalent
+        where: "captureValueReceiver"
+        op: "delete"
+        nth: 7
+        why: "In the leg for a callee whose result pins nothing, the moved pins are read only by takeValueReceiver's lockReceiverPins (receiverResultPath returns first when resultPins is false), which runs only when the receiver's root is no variable. A receiver whose own walk left pins and whose root is no variable is a value at fieldChainBase (a call, a control value, a method's result; implementation labels are no segments since MV4's fix), so receiverHoldsValue holds and both versions move the pins; a receiver rooted at a static (a unit's data value, a list, a type or a unit) leaves none."
+        code: "if (receiverHoldsValue :st :ast :unitDecl nid: rcv).not then return ztypes.tid"
+    )
+    (
+        equivalent
+        where: "pinCallResult"
+        op: "bool"
+        nth: 3
+        why: "A non-carried pin on a temporary the result would adopt is laid only by an argument walk run with calleePins (lockNonTrivialArg's pinTemp), and every walk takes calleePins from resultPins of the callee pinCallResult asks: walkCallArgsHoist and the generic walk from the same function or its instance (copyReturnMarkers), a construction through a written or native create from that create (walkAsCtor false; the generic leg through writtenFunction since MV9's fix). A synthesised create moves or copies each owned field (none lockish), and one with a borrowed or viewed field goes to pinConstructionResult. So every non-carried pin in this leg is on a variable, which adoptTempRoot leaves alone."
+        code: "adoptKeptTemps :st :pool :pins carriedOnly: true"
+    )
+    (
+        equivalent
+        where: "pathLeafMethodId"
+        op: "delete"
+        nth: 15
+        why: "On the last segment both answer zero (the loop ends); the mutant differs only by going on from the same type past an intermediate segment that is no declared child. Each member of a path appendValueTuple spells is the member the checked read resolved on the type before it (checkResolvedMember stamps it from declMemberOf; a public alias is spelled by its member through aliasInternalIdOf since MV26's fix), or on what the method before it returns (methodReturnOf), so declChildOfId finds it. The only reads that are no declared child are numeric conversions (n.u32.orPanic), and the numeric type they are read off declares none of the result's members, so the walk past one finds nothing either."
+        code: "return ztypes.tid"
+    )
+    (
+        equivalent
+        where: "pathIsReadonly"
+        op: "delete"
+        nth: 8
+        why: "The mutant also answers true for a name whose innermost lock is EXCLUSIVE and held by itself, and no binding holds one: the readonly self-lock (takeReadonlySelfLock) is SHARED; a pin rooted at the binding itself arises only at a re-point (b = b.self2, b = pick s: b, through an if or a block), where appendFollowedPin replaces it by what the binding already holds since MV1's fix; and a new binding cannot name itself (used before it is initialised)."
+        code: "if lk != ztypes.zlockstate.shared then return false"
+    )
+    (
+        equivalent
+        where: "pinnedMoveError"
+        op: "bool"
+        nth: 6
+        why: "Both callers (checkMoveMarkerVar, consumeBareArgOwnership) ask nameIsReadonly first, which takes a SHARED lock a name holds on itself, so this line is reached only for an EXCLUSIVE lock held by the binding itself, and no binding holds one: the readonly self-lock is SHARED, and a re-point at the binding itself keeps what it held (appendFollowedPin, MV1's fix) instead of locking itself."
+        code: "if plh == (ztypes.zlockholder.var pvo) then return false"
+    )
+    (
+        equivalent
+        where: "pinnedMoveError"
+        op: "delete"
+        nth: 14
+        why: "Both callers (checkMoveMarkerVar, consumeBareArgOwnership) ask nameIsReadonly first, which takes a SHARED lock a name holds on itself, so this line is reached only for an EXCLUSIVE lock held by the binding itself, and no binding holds one: the readonly self-lock is SHARED, and a re-point at the binding itself keeps what it held (appendFollowedPin, MV1's fix) instead of locking itself."
+        code: "if plh == (ztypes.zlockholder.var pvo) then return false"
+    )
+    (
+        equivalent
+        where: "spelledAsSignature"
+        op: "delete"
+        nth: 3
+        why: "Without the generic-origin test an instance's function type falls to the hasBody lookup. The only instance function hasBody records is cloneMethodInto's clone of a template's function field, set inside declIsFnptrFieldId, whose declaration is marked fnptrField, so the first line has answered true already. Every other instance (a function or method instance, a type instance) has no hasBody entry or is no function type, and answers false as the deleted line does. A generic unit instance's function has no generic origin."
+        code: "if (st.reg.genericOriginOf :tid).notZero then return false"
+    )
+    (
+        equivalent
+        where: "genericArgPreHoist"
+        op: "delete"
+        nth: 3
+        why: "genericArgPreHoist is reached only from lockGenericValueArg, which returns before it for a valtype unless its parameter is .borrow or .view (valtypeArgOwn), so isHold there means a reftype argument; argOwnershipOf then sets isTake too (a .hold parameter takes a reftype as .take does, MV15's fix), and the next line overwrites holdMode with takeMode."
+        code: "if aow.isHold then dispVal = ztypes.zparamownership.holdMode"
+    )
+    (
+        equivalent
+        where: "carryPinsIntoDraft"
+        op: "bool"
+        nth: 1
+        why: "the carried flag of a projection draft pin is read by no one: a value record pins reach a call pin list only through joinValueReceiver, which runs only when resultPins holds, where pinCallResult pushes every pin whatever its flag; a taken argument locks are read back off its temporary lock rows by carryHeldLocks, which marks them carried itself; and a merged pin carried is read by no one (mergedPin, coversCarried)"
+        code: "carried: true"
+    )
+    (
+        equivalent
+        where: "listValueMember"
+        op: "delete"
+        nth: 2
+        why: "a static list value type is always an instance of staticlist minted by getOrMintSpec (or a partial, which owns no members), and mintMonoMembers types each member it copies after forcing every template member (conform.forceAllMembers), so declChildOfId already answers what the force would; both callers force the member again before reading it (the member read of checkStaticListMember, constantMemberTid), so the clone nativeMethodForInstance makes is made there"
+        code: "forceMemberOf :st :ast parentTypeId: gt nameId: cnId"
+    )
+    (
+        equivalent
+        where: "memberDeclaresReceiver"
+        op: "delete"
+        nth: 3
+        why: "with gorig 0 the next lines ask declChildOfId of parent 0, which answers none: type 0 has no declaration (declSetType and setMemberType write declByTypeId only at nonzero ids), and a pended row under parent 0 needs a setMemberType with parent 0, which no caller makes (each passes the type it declares or mints, or tests its owner notZero first), so the none arm returns false as the guard does"
+        code: "if gorig.isZero then return false"
+    )
+    (
+        equivalent
+        where: "viewKeepsNothing"
+        op: "bool"
+        nth: 1
+        why: "every name asked is the root of a lock row a live variable holds (the returned local, a view on its chain, or what its w.take carried in the same return); tryLock lays a row only on a root that resolves, a scope close drops the rows laid in it, and a locked root cannot be taken or dropped (refused, the take not recorded), so lookupVarId never answers none there"
+        code: "if vo.none then return false"
+    )
+    (
+        equivalent
+        where: "callHandsBackBorrow"
+        op: "notadd"
+        nth: 4
+        why: "two halves: with rt nonzero the edit skips the second leg, which never says yes where the first said no (a resolved dotted callable is stamped with the member found on the receiver type, or an instance or clone of it carrying the same return marker, copyReturnMarkers); with rt 0 the second leg asks declChildOfId of parent 0, which answers none (no setMemberType caller passes parent 0), and returns false as the guard does"
+        code: "if rt.isZero then return false"
+    )
+    (
+        equivalent
+        where: "callHandsBackBorrow"
+        op: "delete"
+        nth: 7
+        why: "with rt 0 the next line asks declChildOfId of parent 0, which answers none: no declaration and no pended row is under type 0 (declByTypeId is written only at nonzero ids, and no setMemberType caller passes parent 0), so the none arm returns false as the guard does"
+        code: "if rt.isZero then return false"
+    )
+    (
+        equivalent
+        where: "valueArmsTid"
+        op: "delete"
+        nth: 10
+        why: "the valueless leg is reached only for a control value in a consumed position, and the null it answers is refused there (a binding, an argument, an interpolation, a tail) or by the arms around it, so no accepted program reaches it and a refused one has no C and no dump; in a refused one no later check reads the node own stamp: an enclosing armValueOf reads the null valueArmsTid answers before lastStmtType is asked, and lastStmtType reads statement lines"
+        code: "stampGate :st :nid tid: nt"
+    )
+    (
+        equivalent
+        where: "pinGenericCallResult"
+        op: "delete"
+        nth: 1
+        why: "mid is 0 only when checkGenericCall minted no instance, and then the call answers no type or null (every return before the instance is stamped answers 0), so its result reaches no destination that installs or reads its pins: a value of no type is skipped (checkTypedCallArg, checkReturnCarries), one typed null is refused as producing no value; the carried pins the mutant pushes sit on a record nothing reads"
+        code: "if mid.isZero then return"
+    )
+    (
+        equivalent
+        where: "checkStaticListMember"
+        op: "delete"
+        nth: 22
+        why: "equivalent by behaviour: without it a typedef element read off a static list, which does not fold, marks the list reached, so the C gains the list as an unused static array; the diagnostics, the canonical dump and the run are the same"
+        code: "takeListBase :st :dp"
+    )
+    (
+        equivalent
+        where: "checkTransferMarker"
+        op: "notadd"
+        nth: 13
+        why: "equivalent by behaviour: noteDropReleasedTemps never runs, so a .drop that releases the last borrow of an unnamed temporary leaves it to the block end; the C destroys the temporary there instead of at the drop, and the diagnostics, the canonical dump and the run (ASan clean) are the same"
+        code: "if (isDropMarkerId nameId: cnId) then noteDropReleasedTemps :st dropNid: dp.nid"
+    )
+    (
+        equivalent
+        where: "checkTransferMarker"
+        op: "delete"
+        nth: 19
+        why: "equivalent by behaviour: as the notadd of this line, noteDropReleasedTemps never runs and the C destroys the temporary at the block end instead of at the drop; the diagnostics, the canonical dump and the run are the same"
+        code: "if (isDropMarkerId nameId: cnId) then noteDropReleasedTemps :st dropNid: dp.nid"
+    )
+    (
+        equivalent
+        where: "holdUnnamedLocal"
+        op: "delete"
+        nth: 2
+        why: "equivalent by behaviour: unnamedLocalOfNode is read only by the emitter, as the tag of a hoisted receiver owed destroy; an untagged temporary is destroyed at the block end instead of at the .drop that released its last borrow, and the diagnostics, the canonical dump and the run are the same"
+        code: "st.typing.unnamedLocalOfNode.set key: recvNid value: tnId"
+    )
+    (
+        equivalent
+        where: "noteDropReleasedTemps"
+        op: "delete"
+        nth: 6
+        why: "equivalent by behaviour: the temporary still held at the first drop leaves heldTemps, so the second drop does not destroy it and the block end does; the diagnostics, the canonical dump and the run (ASan clean) are the same"
+        code: "kept.append nm"
+    )
+    (
+        equivalent
+        where: "noteDropReleasedTemps"
+        op: "delete"
+        nth: 7
+        why: "equivalent by behaviour: neither drop destroys its temporary and the block end frees both; the diagnostics, the canonical dump and the run (ASan clean) are the same"
+        code: "st.typing.dropTemps.append (ztyping.droptemp :dropNid temp: nm)"
+    )
+    (
+        equivalent
+        where: "markVarMutated"
+        op: "notadd"
+        nth: 1
+        why: "for zc: variableMutated is read only by the lint rules L020, L022 and L027 of zl, which a mutation run does not rebuild; tests/fixtures/zl_full/lock_entry_points_mutate.z (usage zl_full_l020_l027_lock_entry_points) catches it when zl is built from the mutant"
+        code: "if nameId.isZero then return"
+    )
+    (
+        equivalent
+        where: "markVarMutated"
+        op: "delete"
+        nth: 4
+        why: "for zc: variableMutated is read only by the lint rules L020, L022 and L027 of zl, which a mutation run does not rebuild; tests/fixtures/zl_full/lock_entry_points_mutate.z (usage zl_full_l020_l027_lock_entry_points) catches it when zl is built from the mutant"
+        code: "st.typing.variableMutated.add item: mk"
+    )
+    (
+        equivalent
+        where: "lockCallArg"
+        op: "notadd"
+        nth: 1
+        why: "for zc: variableMutated is read only by the lint rules L020, L022 and L027 of zl, which a mutation run does not rebuild; tests/fixtures/zl_full/lock_entry_points_mutate.z (usage zl_full_l020_l027_lock_entry_points) catches it when zl is built from the mutant"
+        code: "if mutable then markVarMutated :st :nameId"
+    )
+    (
+        equivalent
+        where: "lockCallArg"
+        op: "delete"
+        nth: 1
+        why: "for zc: variableMutated is read only by the lint rules L020, L022 and L027 of zl, which a mutation run does not rebuild; tests/fixtures/zl_full/lock_entry_points_mutate.z (usage zl_full_l020_l027_lock_entry_points) catches it when zl is built from the mutant"
+        code: "if mutable then markVarMutated :st :nameId"
+    )
+    (
+        equivalent
+        where: "lockCallPath"
+        op: "delete"
+        nth: 4
+        why: "for zc: variableMutated is read only by the lint rules L020, L022 and L027 of zl, which a mutation run does not rebuild; tests/fixtures/zl_full/lock_entry_points_mutate.z (usage zl_full_l020_l027_lock_entry_points) catches it when zl is built from the mutant"
+        code: "markVarMutated :st nameId: root"
+    )
+    (
+        equivalent
+        where: "lockCallArgPath"
+        op: "notadd"
+        nth: 2
+        why: "for zc: variableMutated is read only by the lint rules L020, L022 and L027 of zl, which a mutation run does not rebuild; tests/fixtures/zl_full/lock_entry_points_mutate.z (usage zl_full_l020_l027_lock_entry_points) catches it when zl is built from the mutant"
+        code: "if mutable then markVarMutated :st nameId: root"
+    )
+    (
+        equivalent
+        where: "lockCallArgPath"
+        op: "delete"
+        nth: 4
+        why: "for zc: variableMutated is read only by the lint rules L020, L022 and L027 of zl, which a mutation run does not rebuild; tests/fixtures/zl_full/lock_entry_points_mutate.z (usage zl_full_l020_l027_lock_entry_points) catches it when zl is built from the mutant"
+        code: "if mutable then markVarMutated :st nameId: root"
+    )
+    (
+        equivalent
+        where: "checkWriteLock"
+        op: "delete"
+        nth: 4
+        why: "for zc: variableMutated is read only by the lint rules L020, L022 and L027 of zl, which a mutation run does not rebuild; tests/fixtures/zl_full/field_write_mutates_param.z (usage zl_full_l020_field_write) catches it when zl is built from the mutant"
+        code: "markVarMutated :st nameId: (wp.get i: 0)"
+    )
+    (
+        equivalent
+        where: "returnOwnedLocal"
+        op: "delete"
+        nth: 2
+        why: "for zc: variableMoved is read only by the lint rule L022 of zl, which a mutation run does not rebuild; tests/fixtures/zl_full/returned_owned_copy.z (usage zl_full_l022_returned_copy) catches it when zl is built from the mutant"
+        code: "st.typing.variableMoved.add item: vid"
+    )
+    (
+        equivalent
+        where: "hoistTrivialArg"
+        op: "notadd"
+        nth: 1
+        why: "for zc: the type a literal argument is restamped with is read only by the hover of zls, which a mutation run does not rebuild; the C, the run, the diagnostics and the canonical dump are the same, and lsp_cases/hover_pinned_literal catches it when zls is built from the mutant"
+        code: "if pt.notZero then {"
+    )
+    (
+        equivalent
+        where: "hoistTrivialArg"
+        op: "delete"
+        nth: 3
+        why: "for zc: the type a literal argument is restamped with is read only by the hover of zls, which a mutation run does not rebuild; the C, the run, the diagnostics and the canonical dump are the same, and lsp_cases/hover_pinned_literal catches it when zls is built from the mutant"
+        code: "stampGate :st nid: argNid tid: stamped"
+    )
+    (
+        equivalent
+        where: "landLiteralReceiver"
+        op: "andor"
+        nth: 5
+        why: "for zc: the type a literal receiver lands on is read only by the hover of zls, which a mutation run does not rebuild; the C, the run, the diagnostics and the canonical dump are the same, and lsp_cases/hover_literal_operand_landed_float catches it when zls is built from the mutant"
+        code: "if target.isZero or (valuechecks.isAnyLiteralTid :st tid: target) then return ztypes.tid.zero"
+    )
+    (
+        equivalent
+        where: "landLiteralReceiver"
+        op: "delete"
+        nth: 8
+        why: "for zc: the type a literal receiver lands on is read only by the hover of zls, which a mutation run does not rebuild; the C, the run, the diagnostics and the canonical dump are the same, and lsp_cases/hover_literal_operand_landed_float catches it when zls is built from the mutant"
+        code: "if target.isZero or (valuechecks.isAnyLiteralTid :st tid: target) then return ztypes.tid.zero"
+    )
+    (
+        equivalent
+        where: "bindBoxedArgument"
+        op: "notadd"
+        nth: 1
+        why: "for zc: the boxed type a trivial box value is stamped with is read only by the hover of zls, which a mutation run does not rebuild; the C, the run, the diagnostics and the canonical dump are the same, and lsp_cases/hover_boxed_literal_typed catches it when zls is built from the mutant"
+        code: "if iid.notZero then stampGate :st nid: iid tid: argT"
+    )
+    (
+        equivalent
+        where: "bindBoxedArgument"
+        op: "delete"
+        nth: 5
+        why: "for zc: the boxed type a trivial box value is stamped with is read only by the hover of zls, which a mutation run does not rebuild; the C, the run, the diagnostics and the canonical dump are the same, and lsp_cases/hover_boxed_literal_typed catches it when zls is built from the mutant"
+        code: "if iid.notZero then stampGate :st nid: iid tid: argT"
+    )
+    (
+        equivalent
+        where: "pinPayloadOfArm"
+        op: "delete"
+        nth: 6
+        why: "for zc: the argument disposition stamped on a refused arm payload is read only by the hover of zls, which a mutation run does not rebuild; the C, the run, the diagnostics and the canonical dump are the same, and lsp_cases/hover_refused_view_arm_payload catches it when zls is built from the mutant"
+        code: "return"
     )
 }
