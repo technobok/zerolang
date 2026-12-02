@@ -6929,13 +6929,16 @@ hoistTrivialArg: function {
     }
 }
 
-# moveArmLeavesIntoArgument -- `f s: (if c then w else ..)` with a taking `s`:
-# an arm that yields a bare local moves it into the argument on that arm's
-# path, as `f s: w` does, its locks following it where that move sends them.
-moveArmLeavesIntoArgument: function {
+# moveArmLeavesInto -- `f s: (if c then w else ..)` with a taking `s`, and
+# the same value in a field a construction fills or in an owned arm's
+# payload: an arm that yields a bare local moves it into the slot on that
+# arm's path, as `f s: w` does, its locks following it where that move sends
+# them, and an arm that reads a field is refused (moveArmFieldLeaves).
+moveArmLeavesInto: function {
     st: zenv.ZSymbolTable
     ast: Ast
-    arg: argref
+    # the value moved
+    nid: zast.nodeid
     # what could keep an arm's moved local past the call, zero when none
     keeper: zast.nodeid
     # the call's result holds the value
@@ -6945,10 +6948,10 @@ moveArmLeavesIntoArgument: function {
     # where the value goes, as a refusal names it
     into: movedinto
 } is {
-    if (isControlValue :ast nid: arg.operation).not then return
-    moveArmFieldLeaves :st :ast nid: arg.operation :into
+    if (isControlValue :ast :nid).not then return
+    moveArmFieldLeaves :st :ast :nid :into
     leaves: ListVal zast.nodeid
-    armValueLeaves :st :ast nid: arg.operation into: leaves
+    armValueLeaves :st :ast :nid into: leaves
     for each lf: leaves loop {
         from: armLeafLocal :st :ast nid: lf
         if from.notZero when (armLeafReadsRef :st nid: lf) then {
@@ -7894,8 +7897,10 @@ checkResolvedMethodCall: function {
 
 # movePayloadIntoArm -- an owned arm stores its payload OWNED: a bare-name
 # reftype payload moves in, its locks with it, which the value being built
-# keeps as a construction keeps a moved-in field's (pushCarriedPins); any other
-# payload's locks come in its record (composeChildRecord). A non-owned arm pins
+# keeps as a construction keeps a moved-in field's (pushCarriedPins), and so
+# does the local an `if` or a `match` payload's arm yields, on that arm's path
+# (moveArmLeavesInto); any other payload's locks come in its record
+# (composeChildRecord). A non-owned arm pins
 # its payload instead (pinPayloadOfArm), whatever its family: it holds a
 # pointer to a valtype as to a reftype, as a `.view` parameter does.
 movePayloadIntoArm: function {
@@ -7920,6 +7925,7 @@ movePayloadIntoArm: function {
         return
     }
     if (st.reg.isReftypeOf tid: vt).not then return
+    into: movedinto field: zast.nameid arm: armId marker: zast.nameid
     carry: List ztyping.PinPath
     bn: zast.atomNameIdOf n: (ast.nodes.getView i: op)
     if bn.notZero then {
@@ -7935,7 +7941,7 @@ movePayloadIntoArm: function {
                 keeper: zast.nodeid
                 calleePins: true
                 pins: carry
-                into: (movedinto field: zast.nameid arm: armId marker: zast.nameid)
+                :into
                 :nodeid
                 :lineno
                 :colno
@@ -7944,15 +7950,12 @@ movePayloadIntoArm: function {
         }
     }
     # any other value is new, or is refused as a field handed to a `.take`
-    # parameter is
-    if bn.isZero then (
-        refuseMovingField
-        :st
-        :ast
-        n: (ast.nodes.getView i: op)
-        :vt
-        into: (movedinto field: zast.nameid arm: armId marker: zast.nameid)
-    )
+    # parameter is; an `if` or a `match` moves the local an arm yields, and
+    # refuses a field an arm reads, as it does handed to a field
+    if bn.isZero then {
+        refuseMovingField :st :ast n: (ast.nodes.getView i: op) :vt :into
+        moveArmLeavesInto :st :ast nid: op keeper: zast.nodeid calleePins: true pins: carry :into
+    }
     pushCarriedPins :st pins: carry
 }
 
@@ -8194,7 +8197,7 @@ genericArgPreHoist: function {
     if aow.isTake.not then return keeper
     if bnId.isZero then moveGenericFieldArg :st :ast :arg :opN :vt
     keeper = callchecks.methodKeeperOf :st :call :funcId
-    moveArmLeavesIntoArgument :st :ast :arg :keeper :calleePins :pins into: takeParameter
+    moveArmLeavesInto :st :ast nid: arg.operation :keeper :calleePins :pins into: takeParameter
     return keeper
 }
 
