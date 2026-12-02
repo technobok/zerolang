@@ -25,6 +25,7 @@ public: unit {
     :ZSymbolTable
     :ValueDraft
     :openpos
+    :restoremark
     :divkind
     :walkjob
     :looprun
@@ -361,6 +362,18 @@ openscope: record {
     path: bool
     # where the releases it made begin in the table's releasedRows
     relMark: u64
+    # where the roots a value carries, noted while it is open, begin in
+    # carriedRoots: a path's own are set aside as it closes (setAsideCarried)
+    carriedMark: u64
+}
+
+# restoremark -- where a statement's paths begin to note what their closes
+# give back to the statement: the lock rows laid again (restoredRows) and the
+# carried roots set aside (carriedAside), each as a length, for the statement's
+# end (settleRestoredLocks).
+restoremark: record {
+    rows: u64
+    carried: u64
 }
 
 # one scope entry, flattened for the SQL dump. It is a snapshot: entries are
@@ -565,10 +578,18 @@ ValueState: class {
     # unnamed locals a binding held when their line ended, until a `.drop`
     # releases the last hold
     heldTemps: ListVal zast.nameid
-    # a holder carried its locks out on the line being walked, into the value it
-    # moved into (carryHeldLocks): the line's end asks which unnamed locals those
-    # locks alone held (releaseCarriedHolds)
-    carriedOut: bool
+    # the roots of the locks a value on the lines being walked keeps for
+    # whatever receives it, though the holder that laid them let go: a holder's,
+    # carried out with its value (carryHeldLocks), and what a block's value keeps
+    # as the block ends, its dying locals' locks among them
+    # (recordHandedBackLocks). No row says so until the value lands, so a
+    # temporary they name stays held until the line that receives the value
+    # ends (releaseCarriedHolds)
+    carriedRoots: ListVal zast.nameid
+    # the carried roots of a path that has closed, which the paths after it do
+    # not see: the statement the paths belong to takes them back at its end
+    # (setAsideCarried, settleRestoredLocks)
+    carriedAside: ListVal zast.nameid
     # the dotted node currently being walked as a CALL'S CALLABLE, 0 outside
     # one. `Type.arm` is the same path whether an argument follows it or not,
     # so the arm read cannot tell a construction from a bare read on its own
@@ -999,7 +1020,8 @@ newWalkState: function out WalkState is {
             )
             callArgNode: zast.nodeid
             heldTemps: ListVal zast.nameid
-            carriedOut: false
+            carriedRoots: ListVal zast.nameid
+            carriedAside: ListVal zast.nameid
             calleeDottedNid: zast.nodeid
             memberBaseNid: zast.nodeid
             pins: List ztyping.PinPath
@@ -1308,6 +1330,7 @@ ZSymbolTable: class {
             unconditional: false
             path: false
             relMark: t.releasedRows.length
+            carriedMark: t.walk.value.carriedRoots.length
         )
         if t.mode.genericWalk then t.scopeHidden.add item: f
         t.curScope = f
@@ -1332,6 +1355,7 @@ ZSymbolTable: class {
             unconditional: false
             path: false
             relMark: t.releasedRows.length
+            carriedMark: t.walk.value.carriedRoots.length
         )
     }
 
@@ -1602,7 +1626,20 @@ ZSymbolTable: class {
         # a holder that died here held its locks to here: a temporary only it
         # locked lets go of its own now
         if droppedTempLock then t.releaseUnheldTemps
+        t.setAsideCarried :fr
         return top
+    }
+
+    # setAsideCarried -- the scope `fr` has closed, its own releases asked.
+    # When it ran on some paths only, what a value on it carries (carriedRoots
+    # from its mark on) is that path's: the paths after it do not see it, and
+    # the statement the path belongs to takes it back at its end
+    # (settleRestoredLocks), where the paths join.
+    setAsideCarried: function {t: this fr: openscope.view} is {
+        if fr.path.not then return
+        for t.walk.value.carriedRoots.length > fr.carriedMark loop {
+            t.walk.value.carriedAside.append t.walk.value.carriedRoots.pop
+        }
     }
 
     # heldTempNamed -- `nameId` is a temporary a line kept to its block's end
@@ -1618,9 +1655,10 @@ ZSymbolTable: class {
 
     # releaseUnheldTemps -- every temporary a line kept (heldTemps) that nothing
     # locks any more releases its own locks, in turn freeing the temporaries only
-    # it held: a temporary lives no longer than the holds on it (Q1). Asked after
-    # a holder lets go -- a release (releaseCascade), the close of the scope it
-    # was bound in.
+    # it held: a temporary lives no longer than the holds on it (Q1). A value
+    # on its way to what receives it holds what it carries (carriedRoots). Asked
+    # after a holder lets go -- a release (releaseCascade), the close of the scope
+    # it was bound in, a line whose value nothing receives.
     releaseUnheldTemps: function {t: this} is {
         if t.walk.value.heldTemps.length == 0 then return
         # one path, re-aimed at each temporary in turn
@@ -1634,7 +1672,7 @@ ZSymbolTable: class {
                 nm: t.walk.value.heldTemps.get i: k
                 k = k + 1
                 tv: t.lookupVarId nameId: nm
-                if tv.some then {
+                if tv.some when (t.walk.value.carriedRoots.contains item: nm).not then {
                     p.set i: 0 val: nm
                     th: ztypes.zlockholder.var tv
                     if (t.isPathLocked path: p).not when (t.holdsAnyLock holder: th) then {
@@ -3340,10 +3378,15 @@ ZSymbolTable: class {
         }
     }
 
-    # restoreMark -- where the next row a path's close lays again is noted,
-    # for the statement the path belongs to (releaseIfSpent)
-    restoreMark: function {t: this.view} out u64 is {
-        return t.restoredRows.length
+    # restoreMark -- where the next row a path's close lays again, and the
+    # next carried root it sets aside, are noted, for the statement the path
+    # belongs to (settleRestoredLocks)
+    restoreMark: function {t: this.view} out restoremark is {
+        return (
+            restoremark
+            rows: t.restoredRows.length
+            carried: t.walk.value.carriedAside.length
+        )
     }
 
     # releaseIfSpent -- the lock row `id` that a path's close laid again goes

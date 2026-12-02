@@ -2939,13 +2939,26 @@ recordArmValueLocks: function {st: zenv.ZSymbolTable ast: Ast.view lineId: zast.
 # over the locks it holds: they end with the scope, and what binds the value
 # keeps them instead, after what its own walk keeps (the record). An OWNED local
 # moves out with its locks: what binds it owns it, as it owns an `outx` result.
-# A value read out of a readonly path stays readonly (handBackReadonly).
+# A value read out of a readonly path stays readonly (handBackReadonly). What
+# the value keeps locked holds until what binds it lays it (carriedRoots).
 recordHandedBackLocks: function {st: zenv.ZSymbolTable ast: Ast.view valNid: zast.nodeid} is {
     if valNid.isZero then return
     handBackLocalLocks :st :ast :valNid
     handBackFieldReadPlace :st :ast :valNid
     followDyingReferences :st nid: valNid
     handBackReadonly :st :ast :valNid
+    carryValuePins :st nid: valNid
+}
+
+# carryValuePins -- the value at `nid` is on its way to what binds it: what it
+# keeps locked holds until then (carriedRoots).
+carryValuePins: function {st: zenv.ZSymbolTable nid: zast.nodeid} is {
+    vp: valuePinsOf :st :nid
+    k: u64
+    for k < vp.len loop {
+        st.walk.value.carriedRoots.append (valuePinRoot :st i: vp.start.u64 + k)
+        k = k + 1
+    }
 }
 
 # handBackReadonly -- recordHandedBackLocks for a value read out of a readonly
@@ -4839,9 +4852,9 @@ pinsAppendOne: function {
 
 # carryHeldLocks -- a lock-holding value moves into a call whose result will
 # hold it (an `outx` callee, a construction): its locks join the call's pins
-# as CARRIED, and leave the value. Whatever receives the result lays them
-# again; the line's end releases what they alone held when nothing did
-# (releaseCarriedHolds). Answers whether the value held any.
+# as CARRIED, and leave the value. They hold until whatever receives the result
+# lays them again (carriedRoots); the line's end releases what they alone held
+# when nothing did (releaseCarriedHolds). Answers whether the value held any.
 carryHeldLocks: function {
     # the symbol table the value's rows leave
     st: zenv.ZSymbolTable
@@ -4854,16 +4867,18 @@ carryHeldLocks: function {
     holder: ztypes.zlockholder.var from
     st.heldLockPaths :holder dst: held
     if held.length == 0 then return false
-    for each hp: held loop (
-        pinsAppend
-        :pins
-        path: hp.path
-        shared: hp.shared
-        mutable: hp.mutable
-        carried: true
-    )
+    for each hp: held loop {
+        (
+            pinsAppend
+            :pins
+            path: hp.path
+            shared: hp.shared
+            mutable: hp.mutable
+            carried: true
+        )
+        st.walk.value.carriedRoots.append (hp.path.get i: 0)
+    }
     st.releaseHeldLocks :holder
-    st.walk.value.carriedOut = true
     return true
 }
 

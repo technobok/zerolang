@@ -1190,12 +1190,18 @@ entryIdIn: function {ids: (ListVal ztypes.entryid).view id: ztypes.entryid} out 
 }
 
 # settleRestoredLocks -- once an `if`, a `match`, a loop or a `do` a `break`
-# left is done: a lock row one of its paths released, which that path's close
-# laid again for the others (restored from `since`), goes after all when its
-# holder is spent here -- moved out on some path, so nothing reads it again.
-settleRestoredLocks: function {st: zenv.ZSymbolTable since: u64} is {
+# left is done, its paths join. What a value on each path carries, set aside
+# as that path closed (setAsideCarried), is carried again: the statement's
+# value is one of theirs. A lock row one of its paths released, which that
+# path's close laid again for the others (restored from `since`), goes after
+# all when its holder is spent here -- moved out on some path, so nothing reads
+# it again.
+settleRestoredLocks: function {st: zenv.ZSymbolTable since: zenv.restoremark} is {
+    for st.walk.value.carriedAside.length > since.carried loop {
+        st.walk.value.carriedRoots.append st.walk.value.carriedAside.pop
+    }
     any: false
-    k: since
+    k: since.rows
     for k < st.restoredRows.length loop {
         id: st.restoredRows.get i: k
         k = k + 1
@@ -3329,8 +3335,7 @@ checkStmtLine: function {
     if sline.statementline then innerId = sline.statementline
     dk: zenv.divkind.none
     ul0: st.walk.value.lineUnnamedLocals.length
-    carriedBefore: st.walk.value.carriedOut
-    st.walk.value.carriedOut = false
+    carriedFrom: st.walk.value.carriedRoots.length
     tailLine: last and (st.tailBlock == blockId) and blockId.notZero
     if tailLine then forwardTail :st :ast :innerId
     # only a block's last line can be its value: a statement block's is not
@@ -3379,25 +3384,24 @@ checkStmtLine: function {
     if yields when dk == zenv.divkind.none then moves.moveYieldedLocals :st :ast lineId: slnId
     valuechecks.recordTempHoldingLine :st lineId: slnId from: ul0
     if discarded when dk == zenv.divkind.none then recordDiscard :st :ast :innerId
-    releaseCarriedHolds :st :discarded before: carriedBefore
+    releaseCarriedHolds :st :discarded from: carriedFrom
     # a line is no scope of pins: each value on it kept its own to its record
     if st.walk.value.draft.holds then panic msg: "ztypecheck: a statement line left pins pending"
     if dk > 0 then st.markUnreachable kind: dk
     if dk == zenv.divkind.cont then st.recordLoopTakes leaving: false
 }
 
-# releaseCarriedHolds -- a line has ended. A holder that carried its locks out
-# on it (carryHeldLocks) handed them to the value it moved into. When nothing
-# receives the line's value, that value is gone, and its locks with it unless a
-# binding or an argument on the line laid them again: a temporary only they held
-# lets go in turn. A line whose value its block yields leaves the question to
-# the line that receives the block (`before`: what that line carried so far).
-releaseCarriedHolds: function {st: zenv.ZSymbolTable discarded: bool before: bool} is {
-    if discarded when st.walk.value.carriedOut then {
-        st.walk.value.carriedOut = false
-        st.releaseUnheldTemps
-    }
-    st.walk.value.carriedOut = st.walk.value.carriedOut or before
+# releaseCarriedHolds -- a line has ended. A value on it kept the locks it
+# carried (carriedRoots from `from` on) for whatever receives it. When nothing
+# receives the line's value, a binding or an argument on the line laid them
+# again or nothing will: they go, and a temporary only they held lets go in
+# turn. A line whose value its block yields leaves them to the line that
+# receives the block.
+releaseCarriedHolds: function {st: zenv.ZSymbolTable discarded: bool from: u64} is {
+    if discarded.not then return
+    if st.walk.value.carriedRoots.length == from then return
+    for st.walk.value.carriedRoots.length > from loop st.walk.value.carriedRoots.pop
+    st.releaseUnheldTemps
 }
 
 # noteStatementBlocks -- the row `innerId` of a line whose value nothing
