@@ -3218,10 +3218,11 @@ armLeafIsAddress: function {
     return (localnames.nodeIsRefBorrowResult :prog :ctx n: (prog.ast.nodes.getView i: leaf))
 }
 
-# parkArmLeaf -- the temporary an owned arm value `leaf`, of type `tid`, of a
+# parkArmLeaf -- the temporary an arm value `leaf`, of type `tid`, of a
 # reference control value is parked in: declared zero by the statement around
 # the value (or by the outermost one, inside nested arms), destroyed where the
-# checker's temporary owes it, and answered by name for the arm to assign.
+# checker's temporary owes it -- an owned value's; a place's has none -- and
+# answered by name for the arm to assign.
 parkArmLeaf: function {
     prog: Program.view
     ctx: Ctx
@@ -3254,7 +3255,8 @@ parkArmLeaf: function {
 
 # armRefLeaf -- an arm of a reference control value, as the address its pointer
 # takes: a place arm's own address (a pointer local already is one), or a zeroed
-# temporary the statement releases, assigned the arm's value, and its address.
+# temporary the statement releases, assigned the arm's value -- an owned one, or
+# a place's that has no address -- and its address.
 # The address is cast to the value's plain pointer type, so a place read through a
 # readonly pointer and a temporary meet in one type.
 armRefLeaf: function {
@@ -3271,6 +3273,8 @@ armRefLeaf: function {
     # a Set or Map value is its own reference: a place arm yields the pointer, an
     # owned one parks it
     heap: isHeapPtrCollection :prog :ctx tid: lt
+    cvo: prog.typing.companionHeldLeaves.get key: lf
+    if cvo.some then return (companionArmLeaf :prog :ctx leaf: lf tid: lt cv: cvo :text :facts)
     if heap when (values.armLeafIsPlace :prog :ctx :n) then return (
         stating
         :facts
@@ -3289,7 +3293,15 @@ armRefLeaf: function {
                 text: "((\{ct}*)(\{text}))"
             )
         }
-        return (stating :facts from: (addrFacts e: textF) text: "((\{ct}*)&(\{text}))")
+        # a place seen as a protocol (`c.m`) is a value made over the place, with
+        # no address of its own: it is held as an owned arm value is, in a
+        # temporary that owes nothing, since the checker parks no place
+        if (canTakeAddress f: textF) then return (
+            stating
+            :facts
+            from: (addrFacts e: textF)
+            text: "((\{ct}*)&(\{text}))"
+        )
     }
     # declared zero by the statement and assigned where the arm runs
     nm: parkArmLeaf :prog :ctx leaf: lf tid: lt
@@ -3297,6 +3309,32 @@ armRefLeaf: function {
         return (stating :facts from: callFacts text: "(\{nm} = \{text}, \{nm})")
     }
     return (stating :facts from: callFacts text: "(\{nm} = \{text}, &\{nm})")
+}
+
+# companionArmLeaf -- an arm of a reference control value a borrow is
+# re-pointed at whose value the borrow's companion `cv` keeps (the checker's
+# companionHeldLeaves): the value runs into the temporary it is parked in first
+# -- it may read the borrow, which may still refer to the companion -- then the
+# companion frees what it held and takes it, and the arm answers the
+# companion's address (a Set or Map value, the companion itself).
+companionArmLeaf: function {
+    prog: Program.view
+    ctx: Ctx
+    leaf: zast.nodeid
+    tid: ztypes.tid
+    cv: ztypes.vid
+    text: StringView
+    facts: exprfacts.borrow
+} out String is {
+    nm: parkArmLeaf :prog :ctx :leaf :tid
+    cn: values.companionCName known: ctx.known :prog :cv
+    ctid: chaseAggregateTypedef :prog :ctx tid: (prog.reg.variableTypeOf id: cv)
+    steps: "\{nm} = \{text}, "
+    dc: stmtblocks.destroyCallC :prog :ctx tid: ctid nm: cn.stringView
+    if dc.length > 0 then steps.append "\{dc}, "
+    addr: "&"
+    if (isHeapPtrCollection :prog :ctx :tid) then addr = ""
+    return (stating :facts from: callFacts text: "(\{steps}\{cn} = \{nm}, \{addr}\{cn})")
 }
 
 # orderRowOperand -- one operand of an operator's row, in the form

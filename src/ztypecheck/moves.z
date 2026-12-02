@@ -373,10 +373,11 @@ carryPinsIntoDraft: function {st: zenv.ZSymbolTable pins: (List ztyping.PinPath)
 
 # pinProjectedBase -- an implementation label read off `base` projects a borrow
 # of the base: the value it makes points at the base, so it pins it -- a
-# variable by its name, and a value no name holds by the temporary its read
-# holds it in, which then lives as long as the pin, as for a field read off it
-# (fieldReadPin). What the base itself keeps locked stays locked, and the
-# projection owns none of it: what binds it borrows.
+# variable by its name, a field by its path, as the field read alone pins it
+# (fieldReadPin), and a value no name holds by the temporary its read holds it
+# in, which then lives as long as the pin, as for a field read off it. What the
+# base itself keeps locked stays locked, and the projection owns none of it:
+# what binds it borrows.
 pinProjectedBase: function {st: zenv.ZSymbolTable ast: Ast.view base: zast.nodeid} is {
     root: zast.atomNameIdOf n: (ast.nodes.getView i: base)
     if root.notZero then {
@@ -390,11 +391,25 @@ pinProjectedBase: function {st: zenv.ZSymbolTable ast: Ast.view base: zast.nodei
         return
     }
     btn: st.walk.value.tempNameOf.get key: base
-    if btn.none then return
-    fp: ListVal zast.nameid
-    holdUnnamedLocal :st recvNid: base tnId: btn dst: fp
+    if btn.some then {
+        fp: ListVal zast.nameid
+        holdUnnamedLocal :st recvNid: base tnId: btn dst: fp
+        st.walk.value.draft.owned = false
+        (
+            pinsAppend
+            pins: st.walk.value.draft.pins
+            path: fp
+            shared: false
+            mutable: true
+            carried: false
+        )
+        return
+    }
+    fpins: List ztyping.PinPath
+    fieldReadPin :st :ast vt: (walkTypeOf :st nid: base) nid: base writes: true dst: fpins
+    if fpins.length == 0 then return
     st.walk.value.draft.owned = false
-    pinsAppend pins: st.walk.value.draft.pins path: fp shared: false mutable: true carried: false
+    for fpins.length > 0 loop st.walk.value.draft.pins.append fpins.pop
 }
 
 # readBorrowedField -- a read of the field `cnId` of `bt` off a VALUE no
@@ -3795,24 +3810,26 @@ valueArmsTid: function {
 # recordControlPlaceLeaves -- the arms of a control value (an `if`, a `match`, a
 # block, a `with`) that read storage something else owns -- a local of an
 # enclosing scope, a borrowed local the arm declared (a reference into storage
-# outside it), a field, an element a call hands back -- by the node id of the
-# arm's value. The emitter reads them: such a value is a reference to that
-# storage on that arm's path, not a value of its own. An owned local the arm
-# itself declared is the arm's own value and is not one of these; nor is a leaf
-# a destination moves (armLeafMoves).
+# outside it), a field, an element a call hands back, or a projection of one
+# of these (projectedSource) -- by the node id of the arm's value.
+# The emitter reads them: such a value is a reference to that storage on that
+# arm's path, not a value of its own. An owned local the arm itself declared is
+# the arm's own value and is not one of these; nor is a leaf a destination moves
+# (armLeafMoves).
 recordControlPlaceLeaves: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid} is {
     leaves: ListVal zast.nodeid
     armValueLeaves :st :ast :nid into: leaves
     for each lf: leaves loop {
-        ln: ast.nodes.getView i: lf
+        pn: projectedSource :st :ast nid: lf
+        ln: ast.nodes.getView i: pn
         place: false
         if (zast.atomNameIdOf n: ln).notZero then {
-            local: armLeafLocal :st :ast nid: lf
-            place = local.notZero or (armLeafBorrowed :st nid: lf)
+            local: armLeafLocal :st :ast nid: pn
+            place = local.notZero or (armLeafBorrowed :st nid: pn)
             # what binds the value reads the local, on the paths that do not
             # move it: another path's move does not spend it (holderIsSpent)
             if local.notZero then st.walk.value.yieldedPlaces.add item: local
-        } else if (localFieldPath :st :ast n: ln) or (referenceFieldPath :st :ast nid: lf) then {
+        } else if (localFieldPath :st :ast n: ln) or (referenceFieldPath :st :ast nid: pn) then {
             place = true
         } else if (armFieldTemp :st :ast vt: (walkTypeOf :st nid: lf) leaf: lf).notZero then {
             # a field of a temporary the value's receiver adopts (adoptArmTemps)
@@ -3825,6 +3842,60 @@ recordControlPlaceLeaves: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nod
         if place then st.typing.armLeafPlaces.add item: lf
     }
     parkOwnedArmLeaves :st :ast :leaves
+}
+
+# projectedSource -- the node whose storage the arm value `nid` reads: `nid`
+# itself, or the source a projection views -- the base an implementation label
+# is read off (`c` in `c.m`, dottedseg.label), the source a borrowing projection
+# is made over (`c` in `P c`, `xs` in `Bytes xs`). A projection is its source
+# seen as another type, with no storage of its own, so it is a place exactly
+# when its source is one.
+projectedSource: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid
+} out zast.nodeid is {
+    n: ast.nodes.getView i: nid
+    if n.dottedpath then {
+        mem: dottedMemberId :st :ast :nid child: n.child
+        if (segmentOf :st :nid parent: n.parent :mem) == dottedseg.label then return n.parent
+        return nid
+    }
+    cid: callNodeIdOf :n
+    if cid.isZero then return nid
+    ck: st.typing.callKind.get key: cid
+    if ck.some when (
+        (ck == zast.callkind.typedefBorrow) or (ck == zast.callkind.protocolBorrow)
+    ) then return (argRefAt :ast nid: (zast.callArgAt :ast nid: cid i: 0)).operation
+    return nid
+}
+
+# projectionMakesValue -- the arm value `nid` is a protocol value made over its
+# source (projectedSource): an implementation label read or a protocol's
+# borrowing projection, a header that refers to the source and owns nothing. A
+# typedef's projection makes none: it is its source, under another name.
+projectionMakesValue: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid
+} out bool is {
+    if (projectedSource :st :ast :nid) == nid then return false
+    return (st.reg.typetypeOf typeId: (walkTypeOf :st :nid)) == ztypes.ztypetype.protocolType
+}
+
+# companionArmLeaves -- the arm values of the control value at `nid`, when it is
+# a reference (armsYieldAPlace), that hold a value of their own on their arm's
+# path, onto `into`: an owned value parked for the arm (parkOwnedArmLeaves), and
+# a protocol value made over a place (projectionMakesValue). The statement that
+# reads the value releases what holds them as it ends; a borrow re-pointed at
+# the value keeps them in its companion instead.
+companionArmLeaves: function {
+    st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid into: ListVal zast.nodeid
+} is {
+    if (armsYieldAPlace :st :ast :nid).not then return
+    leaves: ListVal zast.nodeid
+    armValueLeaves :st :ast :nid into: leaves
+    for each lf: leaves loop {
+        if (armLeafStaysPlace :st :lf).not or (projectionMakesValue :st :ast nid: lf) then {
+            into.append lf
+        }
+    }
 }
 
 # parkOwnedArmLeaves -- when ANY arm of a value `if` or `match` yields a place,
@@ -3856,6 +3927,22 @@ parkedArmTemp: function {st: zenv.ZSymbolTable ast: Ast lf: zast.nodeid} is {
     if lt.isZero then return
     ownedReceiverTemp :st :ast recvT: lt recvNid: lf
     if st.recording then st.typing.parkedArmLeaves.add item: lf
+}
+
+# releaseParkedTemp -- the value the arm `leaf` is parked for moves out of its
+# temporary (into a re-pointed borrow's companion): the temporary owns nothing
+# where it dies. A scope still open that binds it sees it moved; one that has
+# popped listed it already, and that listing reads moved now
+# (retireTempListing).
+releaseParkedTemp: function {st: zenv.ZSymbolTable leaf: zast.nodeid} is {
+    tn: st.walk.value.tempNameOf.get key: leaf
+    if tn.none then return
+    if (st.lookupVarId nameId: tn).some then {
+        st.invalidate nameId: tn loc: optionval.none ztypes.zsrcpos
+        return
+    }
+    pt: (st.typing.tempOf.get key: leaf).or d: ztypes.vid
+    if pt.notZero then st.retireTempListing vid: pt
 }
 
 # looseArm -- among untyped literal arms, the one whose type they take: a float

@@ -2676,6 +2676,7 @@ checkRepoint: function {
     seen: ListVal ztypes.vid
     for each bp: bpins loop moves.appendFollowedPin :st p: bp dst: xpins :seen holder: xVid
     if (refuseRepointOutlives :st :ast :rasgn :xVid pins: xpins) then return
+    if (holdArmsInCompanion :st :ast :rasgn :xVid dst: xpins).not then return
     releaseKeepingReadonly :st :ast :xVid
     (
         installPins
@@ -2692,6 +2693,40 @@ checkRepoint: function {
     st.reg.setVariableBorrowOrigin id: xVid origin: (pinRootAt pins: xpins i: 0)
     checkNarrowedTargetWrite :st :ast :rasgn
     st.typing.repoints.add item: rasgn.nid
+}
+
+# holdArmsInCompanion -- `x = v` with `v` a reference control value some arm
+# of which holds a value of its own (moves.companionArmLeaves): a value the
+# statement would release as it ends, while `x` goes on referring to it. Such a
+# value is kept in `x`'s companion (mintRepointCompanion), as an owned value `x`
+# is re-pointed at is: on that arm's path the companion frees what it held and
+# takes the value, and the temporary it was parked in owns nothing. The old
+# value goes on that path and is out of `x`'s reach on the others, so the
+# companion's locks go; `x` locks the companion beside what the arms pin
+# (`dst`). False when refused: `x` can have no companion.
+holdArmsInCompanion: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    rasgn: reasgref
+    xVid: ztypes.vid
+    dst: List ztyping.PinPath
+} out bool is {
+    held: ListVal zast.nodeid
+    moves.companionArmLeaves :st :ast nid: rasgn.value into: held
+    if held.length == 0 then return true
+    cv: (st.typing.repointCompanion.get key: xVid).or d: ztypes.vid
+    if cv.isZero then cv = mintRepointCompanion :st :ast borrowVid: xVid
+    if cv.isZero then {
+        reportRepointMode :st :ast :rasgn vmode: "an owned"
+        return false
+    }
+    releaseCascade :st holder: ztypes.zlockholder.var cv
+    for each lf: held loop {
+        moves.releaseParkedTemp :st leaf: lf
+        if st.recording then st.typing.companionHeldLeaves.set key: lf value: cv
+    }
+    companionPin :st :xVid :cv :dst
+    return true
 }
 
 # refuseRepointReadonly -- a writable borrowed target re-pointed at a readonly
