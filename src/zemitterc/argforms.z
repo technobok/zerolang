@@ -112,7 +112,8 @@ stampIsStr: function {prog: Program.view known: KnownNames.view nid: zast.nodeid
 # operand, an argument to a by-value parameter, a payload, a condition, an
 # interpolation part, the right side of a reassignment. A pointer-held valtype
 # atom (a `.view` parameter, a pointer receiver) and a reference-returning
-# call's valtype result (`xs.getMut i: 0` over a ListVal) are loaded here;
+# call's result (`xs.getMut i: 0` over a ListVal, a function's `outx T.borrow`)
+# are loaded here;
 # every other expression is emitExpr's text unchanged. The positions that want the POINTER
 # -- a receiver, a dotted base, an argument to a pointer parameter -- keep
 # asking emitExpr and pathIsPointer. The cheap tests come first so the common
@@ -128,7 +129,7 @@ valueExprC: function {
     if (ptrHeldValtype :prog :ctx :n) then {
         return (stating :facts from: (values.operandFacts e: eF place: true) text: "(*\{e})")
     }
-    if (refValtypeResult :prog :ctx :n) then {
+    if (refCallResult :prog :ctx :n) then {
         return (stating :facts from: (values.operandFacts e: eF place: true) text: "(*\{e})")
     }
     return (stating :facts from: eF text: e)
@@ -193,15 +194,34 @@ valueAtomNid: function {n: astnode.view} out zast.nodeid is {
     }
 }
 
-# refValtypeResult -- the node is a reference-returning call whose result is a
-# VALTYPE: a `T*` in the C, where a by-value position wants the `T`.
-refValtypeResult: function {
-    prog: Program.view
-    ctx: Ctx
-    n: astnode.view
-} out bool is {
-    if (localnames.nodeIsRefBorrowResult :prog :ctx :n).not then return false
-    return (prog.reg.isValtypeOf tid: (stampIdOf :prog nid: (interpPartNodeId :n)))
+# refCallResult -- the node is a reference-returning call's result: a `T*` in
+# the C, where a by-value position wants the `T`. A valtype's is read by copy;
+# a reftype's reaches a by-value position only as a lent value with nothing to
+# destroy, which the checker lets an owner copy (borrowedValueText), so it is
+# loaded the same way.
+refCallResult: function {prog: Program.view ctx: Ctx n: astnode.view} out bool is {
+    return (localnames.nodeIsRefBorrowResult :prog :ctx :n)
+}
+
+# valueLoadsPointer -- valueExprC loads the node's pointer: a pointer-held
+# valtype atom or a reference-returning call's result. A position that wants
+# the pointer reads such a node as written (emitExpr) instead.
+valueLoadsPointer: function {prog: Program.view ctx: Ctx n: astnode.view} out bool is {
+    if (ptrHeldValtype :prog :ctx :n) then return true
+    return (refCallResult :prog :ctx :n)
+}
+
+# heldPointerArgWith -- the argument `argNid` of a position that holds it by
+# pointer (a borrowed reftype field), when valueExprC would load its pointer
+# (valueLoadsPointer): the argument as written, its facts stated into `facts`;
+# "" for any other argument, whose text the position builds itself.
+heldPointerArgWith: function {
+    prog: Program.view ctx: Ctx argNid: zast.nodeid facts: exprfacts.borrow
+} out String is {
+    if argNid.isZero then return String
+    n: prog.ast.nodes.getView i: argNid
+    if (valueLoadsPointer :prog :ctx :n).not then return String
+    return (emitExprWith :prog :ctx :n :facts)
 }
 
 # isStringyTid -- tid is canonical String or StringView.
@@ -1385,13 +1405,11 @@ passMethodArg: function {
 } is {
     ctx.order.lastArgByPtr = ptr.byref
     # the value text LOADED a pointer-held valtype or a reference-returning
-    # call's valtype result (valueExprC); a parameter that takes the pointer
-    # reads the argument as written instead
+    # call's result (valueExprC); a parameter that takes the pointer reads the
+    # argument as written instead
     if ptr.ptra when ptr.byref.not when avNd.notZero then {
         avn: prog.ast.nodes.getView i: avNd
-        if (ptrHeldValtype :prog :ctx n: avn) or (refValtypeResult :prog :ctx n: avn) then {
-            av = emitExprWith :prog :ctx n: avn facts: avF
-        }
+        if (valueLoadsPointer :prog :ctx n: avn) then av = emitExprWith :prog :ctx n: avn facts: avF
     }
     # an implementer standing in for a spec parameter is passed as its box: its
     # source's own temporary is spelled inside it, so it takes no other hoist,
@@ -2344,31 +2362,7 @@ metaCreateFieldText: function {
     av: String
     avF: exprfacts
     if (boundArgId :prog :call param: fnameId).notZero then {
-        av = ctorArgByLabelWith :prog :ctx :call label: fnameId facts: avF
-        # a borrowed reftype field is a pointer; a source stored INLINE
-        # (the receiver's own field, a field of a parameter) is passed
-        # by address
-        ffidL: fids.get i: fi
-        if (prog.typing.declIsBorrowedFieldId parentTypeId: et nameId: fnameId) when (
-            borrowedFieldHeldByPointer
-            :prog
-            :ctx
-            fid: ffidL
-        ) when (argIsPointerByLabel :prog :ctx :call label: fnameId).not then {
-            avMF: exprfacts
-            avM: (
-                emitByrefArgWith
-                :prog
-                :ctx
-                av: av.stringView
-                :avF
-                pid: ffidL
-                argNid: (boundArgNode :prog :call param: fnameId)
-                facts: avMF
-            )
-            av = avM.take
-            avF = avMF
-        }
+        return (metaCreateArgWith :prog :ctx :call :et :fnameId ffid: (fids.get i: fi) :facts)
     } else if (prog.typing.isSingletonType tid: (fids.get i: fi)) then {
         # a field of a numeric parameter's singleton type takes no argument:
         # it holds its default, the type's one value
@@ -2405,6 +2399,33 @@ metaCreateFieldText: function {
             av = values.zeroValueC :prog :ctx tid: ffid
         }
         avF = values.literalFacts
+    }
+    return (stating :facts from: avF text: av)
+}
+
+# metaCreateArgWith -- the labelled argument of a `meta.create` field, its facts
+# stated into `facts`. A borrowed reftype field is a pointer: a source valueExprC
+# would load is read as written (heldPointerArgWith), and one stored INLINE (the
+# receiver's own field, a field of a parameter) is passed by address.
+metaCreateArgWith: function {
+    prog: Program.view
+    ctx: Ctx
+    call: zast.callrow.view
+    et: ztypes.tid
+    # the field's name, interned
+    fnameId: zast.nameid
+    # what `fnameId` is declared as in `et`
+    ffid: ztypes.tid
+    facts: exprfacts.borrow
+} out String is {
+    argNid: boundArgNode :prog :call param: fnameId
+    avF: exprfacts
+    av: String
+    heldByPtr: callorder.fieldIsReftypePtr :prog :ctx owner: et :fnameId :ffid
+    if heldByPtr then av = heldPointerArgWith :prog :ctx :argNid facts: avF
+    if av.length == 0 then av = ctorArgByLabelWith :prog :ctx :call label: fnameId facts: avF
+    if heldByPtr when (argIsPointerByLabel :prog :ctx :call label: fnameId).not then {
+        return (emitByrefArgWith :prog :ctx av: av.stringView :avF pid: ffid :argNid :facts)
     }
     return (stating :facts from: avF text: av)
 }
@@ -2649,17 +2670,9 @@ userFnArgTextWith: function {
         )
     }
     # a pointer-held valtype handed to a BY-VALUE parameter is loaded, and so
-    # is a reference-returning call's valtype result; every parameter that
-    # wants the pointer has answered above
-    if (ptrHeldValtype :prog :ctx n: argOpNode) then {
-        return (
-            stating
-            :facts
-            from: (values.operandFacts e: avF place: true)
-            text: "(*\{atomVarId})"
-        )
-    }
-    if (refValtypeResult :prog :ctx n: argOpNode) then {
+    # is a reference-returning call's result; every parameter that wants the
+    # pointer has answered above
+    if (valueLoadsPointer :prog :ctx n: argOpNode) then {
         return (
             stating
             :facts
