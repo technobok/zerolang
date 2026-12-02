@@ -2939,11 +2939,36 @@ recordArmValueLocks: function {st: zenv.ZSymbolTable ast: Ast.view lineId: zast.
 # over the locks it holds: they end with the scope, and what binds the value
 # keeps them instead, after what its own walk keeps (the record). An OWNED local
 # moves out with its locks: what binds it owns it, as it owns an `outx` result.
+# A value read out of a readonly path stays readonly (handBackReadonly).
 recordHandedBackLocks: function {st: zenv.ZSymbolTable ast: Ast.view valNid: zast.nodeid} is {
     if valNid.isZero then return
     handBackLocalLocks :st :ast :valNid
     handBackFieldReadPlace :st :ast :valNid
     followDyingReferences :st nid: valNid
+    handBackReadonly :st :ast :valNid
+}
+
+# handBackReadonly -- recordHandedBackLocks for a value read out of a readonly
+# path (valueReadsReadonlyPlace), judged where its names still resolve: where
+# the value lands, a name the block declared is gone (`b: { r: o; r.p }`, `o`
+# a `.view`), so the value's record carries its readonly marker, which the
+# destination reads as the marker of what it binds (armLeafMarker).
+handBackReadonly: function {st: zenv.ZSymbolTable ast: Ast.view valNid: zast.nodeid} is {
+    if (valueReadsReadonlyPlace :st :ast nid: valNid vt: (walkTypeOf :st nid: valNid)).not then {
+        return
+    }
+    vp: valuePinsOf :st nid: valNid
+    (
+        st.setValuePins
+        nid: valNid
+        vp: (
+            ztyping.valuepins
+            start: vp.start
+            len: vp.len
+            owned: vp.owned
+            marker: ztypes.zparamownership.viewMode
+        )
+    )
 }
 
 # handBackFieldReadPlace -- recordHandedBackLocks for a value that is a reftype
