@@ -13,18 +13,24 @@
 #             per changed file against its row of the arch baseline
 #   fixtures  the runner's fixtures kind (case lists, L023) when a fixture
 #             changed
+#   stale     the rows of tests/known/mutants that no longer read at the
+#             mutant they name (mutreport.staleOf), in the list of each
+#             changed source file that has one and in each changed list: a
+#             stale row counts for nothing, and only a full mutation run
+#             would name it
 # A file of a unit family (src/<unit>.z beside a folder src/<unit>/, or a file
 # of that folder) is not counted against its own old copy: a move shifts a
 # finding between the family's files, so the arch kind judges the family's
 # rows. Prints one line per problem and `pregate OK` when there is none; ALL
-# of it, since a FORMAT line stands above the last. A subunit of zgate.
+# of it, since a FORMAT line stands above the last. `zgate stale` runs the
+# stale kind over every list. A subunit of zgate.
 
 # docCode -- the doc rules the doc ratchet counts
 docCode: list { "L016" "L024" "L025" } out staticlist StringView
 
 # runPregate -- the pregate subcommand
 runPregate: function {g: Gate.view} out i32 is {
-    files: changedZFiles :g
+    files: changedFiles :g suffix: ".z"
     bad: u64
     families: List String
     srcs: List String
@@ -44,22 +50,23 @@ runPregate: function {g: Gate.view} out i32 is {
     }
     if fixtures then bad = bad + (fixturesCheck :g)
     if srcs.length > 0 then bad = bad + (a007Check :g :srcs)
+    bad = bad + (staleCheck :g :srcs changed: (changedFiles :g suffix: ".zd"))
     for each fam: families loop print "FAMILY  \{fam}: counts are the arch kind's to judge (make test)"
     if bad > 0 then return 1
     print "pregate OK (\{files.length} .z files)"
     return 0
 }
 
-# changedZFiles -- the .z files changed against HEAD, tracked or new, that
-# exist, sorted
-changedZFiles: function {g: Gate.view} out List String is {
+# changedFiles -- the files whose names end in `suffix` changed against
+# HEAD, tracked or new, that exist, sorted
+changedFiles: function {g: Gate.view suffix: StringView} out List String is {
     l: List String
     for each words: changeListers loop {
         c: captured :g argv: (gitArgv repo: g.repo.stringView :words) cwd: "" tag: "changed"
         for each ln: c.text.stringView.lines loop {
-            name: ln.string
-            if ln.endsWith ".z" when (io.exists path: "\{g.repo}/\{ln}") when (l.contains item: name
-            ).false then l.append name.take
+            if ln.endsWith suffix then {
+                if (io.exists path: "\{g.repo}/\{ln}") then appendNew :l item: ln.string
+            }
         }
     }
     l.sort
@@ -287,6 +294,75 @@ a007Check: function {g: Gate.view srcs: (List String).view} out u64 is {
         }
     }
     return bad
+}
+
+# staleCheck -- the stale kind: the list of equivalent mutants of each source
+# file of `srcs` that has one, and each list among the changed files
+# `changed`, checked once (checkList); answers how many fail
+staleCheck: function {
+    g: Gate.view srcs: (List String).view changed: (List String).view
+} out u64 is {
+    lists: List String
+    for each f: srcs loop {
+        kr: mutreport.knownRel rel: f.stringView
+        if (io.exists path: "\{g.repo}/\{kr}") then appendNew l: lists item: kr.take
+    }
+    for each f: changed loop {
+        if f.stringView.startsWith mutreport.knownDir then appendNew l: lists item: f.copy
+    }
+    bad: u64
+    for each l: lists loop bad = bad + (checkList :g file: l.stringView)
+    return bad
+}
+
+# appendNew -- `item` appended to `l` unless `l` holds it already
+appendNew: function {l: (List String).borrow item: String.take} is {
+    if (l.contains :item).not then l.append item.take
+}
+
+# runStale -- the stale subcommand: every list of equivalent mutants checked
+# against its source file as it reads now (checkList); answers 1 when one fails
+runStale: function {g: Gate.view} out i32 is {
+    ls: io.listDir path: "\{g.repo}/\{mutreport.knownDir}"
+    if ls.err then {
+        print "STALE   \{mutreport.knownDir} cannot be read"
+        return 1
+    }
+    lists: List String
+    for each e: ls loop {
+        if e.stringView.endsWith ".zd" then lists.append "\{mutreport.knownDir}\{e}"
+    }
+    lists.sort
+    bad: u64
+    for each l: lists loop bad = bad + (checkList :g file: l.stringView)
+    if bad > 0 then return 1
+    print "stale OK (\{lists.length} lists of equivalent mutants)"
+    return 0
+}
+
+# checkList -- the list of equivalent mutants `file` (a path from the
+# repository) against the one source file of src named as it is; answers 1,
+# with its stale rows shown, when a row no longer reads at the mutant it names
+# or no single source file has its name
+checkList: function {g: Gate.view file: StringView} out u64 is {
+    base: path.baseName p: file
+    name: base.stringView
+    if (name.endsWith suffix: ".zd") then name = name.substring from: 0 to: name.length - 3
+    srcs: List String
+    for each s: (srcFiles :g) loop {
+        sb: path.baseName p: s.stringView
+        if sb.stringView == "\{name}.z" then srcs.append s.copy
+    }
+    if srcs.length != 1 then {
+        print "STALE   \{file}: \{srcs.length} source files of src are named \{name}.z, not one"
+        return 1
+    }
+    src: srcs.get i: 0
+    stale: mutreport.staleOf repo: g.repo.stringView rel: src.stringView
+    if stale.length == 0 then return 0
+    print "STALE   \{file}: rows that no longer read at the mutant they name in \{src}"
+    for each row: stale loop print "          \{row}"
+    return 1
 }
 
 # srcFiles -- src's .z files and its subunits' files, as paths from the

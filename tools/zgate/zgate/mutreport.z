@@ -32,11 +32,26 @@ Equivalent: class {
 
 # knownPath -- the list of equivalent mutants of the run's file
 knownPath: function {r: Run.view} out String is {
-    base: path.baseName p: r.rel.stringView
+    return (knownPathOf repo: r.repo.stringView rel: r.rel.stringView)
+}
+
+# knownPathOf -- the list of equivalent mutants of `rel`, a source file of the
+# repository at `repo`
+knownPathOf: function {repo: StringView rel: StringView} out String is {
+    return "\{repo}/\{knownRel :rel}"
+}
+
+# knownRel -- the list of equivalent mutants of the source file `rel`, from the
+# repository: in knownDir, named as the file is
+knownRel: function {rel: StringView} out String is {
+    base: path.baseName p: rel
     name: base.stringView
     if (name.endsWith suffix: ".z") then name = name.substring from: 0 to: name.length - 2
-    return "\{r.repo}/tests/known/mutants/\{name}.zd"
+    return "\{knownDir}\{name}.zd"
 }
+
+# knownDir -- where the lists of equivalent mutants live, from the repository
+knownDir: "tests/known/mutants/"
 
 # readKnown -- the rows of the list at `path`; none when there is no file
 readKnown: function {path: StringView} out List Equivalent is {
@@ -63,9 +78,14 @@ rowCode: function {row: zd.Entry.view} out String is {
 
 # siteCode -- the line site `i` is on, trimmed, as a row's `code` spells it
 siteCode: function {r: Run.view i: u64} out String is {
-    ln: (r.sites.get :i).line
-    if (ln == 0) or (ln > r.lines.length) then return "".string
-    return (r.lines.get i: ln - 1).stringView.trim.string
+    return (lineCode lines: r.lines line: (r.sites.get :i).line)
+}
+
+# lineCode -- line `line` of `lines`, trimmed, as a row's `code` spells it;
+# "" when there is no such line
+lineCode: function {lines: (List String).view line: u64} out String is {
+    if (line == 0) or (line > lines.length) then return "".string
+    return (lines.get i: line - 1).stringView.trim.string
 }
 
 # whereOf -- the function line `line` of the run's file is in: the nearest
@@ -182,25 +202,80 @@ whyOf: function {r: Run.view known: (List Equivalent).view i: u64 where: StringV
 # staleRows -- the rows `known` whose `code` no longer reads at the mutant they
 # name, or that name none: the function was edited since they were written
 staleRows: function {r: Run.view known: (List Equivalent).view} out List String is {
+    return (staleRowsIn lines: r.lines sites: r.sites :known)
+}
+
+# staleOf -- staleRows of the list of equivalent mutants of `rel`, a source
+# file of the repository at `repo`, against the file as it reads now: its
+# sites are listed from its text, and nothing is built. None when it has no
+# list.
+staleOf: function {repo: StringView rel: StringView} out List String is {
+    known: readKnown path: (knownPathOf :repo :rel).stringView
+    full: "\{repo}/\{rel}"
+    text: zjobs.slurp path: full.stringView
+    return (
+        staleRowsIn
+        lines: (covdata.sourceLines path: full.stringView)
+        sites: (mutsites.enumerate text: text.stringView)
+        :known
+    )
+}
+
+# staleRowsIn -- the rows `known` stale against the lines `lines` of a file
+# and its sites `sites` (mutsites.enumerate of its text), each as `where op
+# nth: code`, then what the line names now: the same line under another nth
+# (the function gained or lost an edit before it), the line the key reads
+# now, or no mutant at all
+staleRowsIn: function {
+    lines: (List String).view
+    sites: (List mutsites.Site).view
+    known: (List Equivalent).view
+} out List String is {
     stale: List String
-    ws: lineFunctions lines: r.lines
-    keys: siteKeys :ws sites: r.sites
+    ws: lineFunctions :lines
+    keys: siteKeys :ws :sites
+    at: MapRV String v: u64
+    i: u64
+    for i < keys.length loop {
+        at.set key: (keys.get :i).copy value: i
+        i = i + 1
+    }
     for each e: known loop {
         if e.code.length == 0 then continue
-        want: "\{e.where}\t\{e.op}\t\{e.nth}"
-        found: false
-        fresh: false
-        i: u64
-        for i < keys.length loop {
-            if (keys.get :i).stringView == want.stringView then {
-                found = true
-                fresh = e.code.stringView == (siteCode :r :i).stringView
-            }
-            i = i + 1
-        }
-        if found.not or fresh.not then stale.append "\{e.where} \{e.op} \{e.nth}: \{e.code}"
+        k: at.get key: "\{e.where}\t\{e.op}\t\{e.nth}"
+        now: String
+        if k.some then now = lineCode :lines line: (sites.get i: k).line
+        if k.some when now == e.code then continue
+        row: "\{e.where} \{e.op} \{e.nth}: \{e.code}"
+        moved: movedNth :lines :sites :keys :e
+        if moved > 0 then {
+            stale.append "\{row} -- the same line is nth \{moved} now"
+        } else if k.some then {
+            stale.append "\{row} -- the line reads now: \{now}"
+        } else stale.append "\{row} -- no such mutant now"
     }
     return stale
+}
+
+# movedNth -- the nth under which the row `e`'s line stands now: the first
+# site of its function and kind whose line reads its `code`; 0 when none does
+movedNth: function {
+    lines: (List String).view
+    sites: (List mutsites.Site).view
+    keys: (List String).view
+    e: Equivalent.view
+} out u64 is {
+    prefix: "\{e.where}\t\{e.op}\t"
+    i: u64
+    for i < keys.length loop {
+        rest: (keys.get :i).stringView.stripPrefix prefix
+        if rest.some when (lineCode :lines line: (sites.get :i).line) == e.code then {
+            n: rest.parseU64
+            if n.ok then return n
+        }
+        i = i + 1
+    }
+    return 0
 }
 
 # percent -- `part` of `whole` in tenths of a percent, written `12.3%`

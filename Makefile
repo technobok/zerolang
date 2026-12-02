@@ -192,8 +192,12 @@ bin/zgate: bin/zc $(wildcard tools/zgate/*.z tools/zgate/*/*.z) src/zjobs.z src/
 # built: without it those kinds count nothing and every ratchet reads zero. The
 # usage kind runs each driver from bin/, bin/zls and bin/zgate among them, and
 # one of its cases links with the vendored tcc. ci-corpus, test-clang and
-# test-tcc run the usage kind too, so they build the same drivers.
+# test-tcc run the usage kind too, so they build the same drivers. First,
+# `zgate stale`: every row of tests/known/mutants still reads at the mutant it
+# names (a stale row counts for nothing, and only a full mutation run would
+# name it).
 test: bin/zc bin/zl bin/zls bin/zgate $(BUILDDIR)/ztestrunner $(BUILDDIR)/tcc
+	bin/zgate stale
 	$(BUILDDIR)/ztestrunner --zc bin/zc --cc $(CC) --root . --jobs $(NPROC)
 
 # doc-check -- the doccode kind alone: every zerolang example in docs/*.pdoc and
