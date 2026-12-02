@@ -2607,8 +2607,7 @@ armLeafMarker: function {
     }
     if (armLeafLocal :st :ast nid: leaf).notZero then return rom
     vp: valuePinsOf :st nid: leaf
-    if borrowing.not when vp.owned.not when (valuechecks.isViewFamilyTid :ast :st tid: vt
-    ).not then return rom
+    if borrowing.not when (lentCopyKeepsNoPins :st :ast :vt owned: vp.owned) then return rom
     return (readonlyMarker a: vp.marker b: rom)
 }
 
@@ -2636,10 +2635,7 @@ armLeafPins: function {
     if borrowing when (refuseArmFieldOfDyingStorage :st :ast :vt :leaf :verb) then return false
     if borrowing then fieldReadPin :st :ast :vt nid: leaf :writes :dst
     vp: valuePinsOf :st nid: leaf
-    # a lent view's copy views what it viewed: it hands its pins on as an
-    # owned value does
-    if borrowing.not when vp.owned.not when (valuechecks.isViewFamilyTid :ast :st tid: vt
-    ).not then return false
+    if borrowing.not when (lentCopyKeepsNoPins :st :ast :vt owned: vp.owned) then return false
     pinned: armRecordPins :st :ast :leaf :vp :verb :dst
     return pinned and vp.owned
 }
@@ -3348,6 +3344,19 @@ borrowedValueText: function {
     return txt
 }
 
+# lentCopyKeepsNoPins -- a value of type `vt` whose record says it is lent
+# (`owned` false), stored in an owner -- a `.take` parameter, a constructor
+# field, an arm, an owned name -- is copied there, or refused when its type has
+# something to destroy (borrowedValueText): the copy keeps no lock on its
+# source. A VIEW is the exception: its copy views what it viewed, so its pins
+# go wherever a copy of it does.
+lentCopyKeepsNoPins: function {
+    st: zenv.ZSymbolTable ast: Ast vt: ztypes.tid owned: bool
+} out bool is {
+    if owned then return false
+    return (valuechecks.isViewFamilyTid :ast :st tid: vt).not
+}
+
 # dottedLendsResult -- the method a dotted path auto-calls declares a borrow
 # return, so reading the path hands back a view INTO its base. This is the path
 # form of what `callHandsBackBorrow` answers for a call that is written as one:
@@ -3552,8 +3561,9 @@ refuseBorrowedMove: function {
 }
 
 # borrowedMoveError -- the refusal of moving the borrowed value `n`, spelt `text`,
-# `verb` into storage that owns what it holds. A field and a value a call lends
-# are not borrowed names, so each is refused for its own reason.
+# `verb` into storage that owns what it holds. A field, a value a call lends
+# and any other expression (a field read off a call's result) are not borrowed
+# names, so each is refused for its own reason.
 borrowedMoveError: function {
     st: zenv.ZSymbolTable ast: Ast.view n: astnode.view text: StringView verb: StringView
 } is {
@@ -3563,6 +3573,8 @@ borrowedMoveError: function {
         mbv = "Cannot move field '\{text}' \{verb}: a field stays in its owner for as long as the owner lives; copy it (`.copy`), or exchange it for another value with `swap`"
     } else if (callHandsBackBorrow :st :ast :n) then {
         mbv = "Cannot move '\{text}' \{verb}: the call lends a value that its source still owns; copy it (`.copy`)"
+    } else if (zast.atomNameIdOf :n).isZero then {
+        mbv = "Cannot move borrowed value '\{text}' \{verb}: it is read out of storage that something else owns; copy it (`.copy`)"
     }
     # a borrowed BOX is a call, not a name: what makes one that owns is the
     # source's marker
@@ -6798,10 +6810,9 @@ lockNonTrivialArg: function {
         callHolds = lockFieldArgForCall :st :ast :call :arg :isViewArg
     }
     hadPending: av.length > 0
-    # an OWNED value holding locks (a construction, an `outx` result); a
-    # borrowed one is refused at a taking slot on its own account -- but a view
-    # is moved as a copy that views what it viewed, lent or owned
-    ownsPins: hadPending and (ar.owned or (valuechecks.isViewFamilyTid :ast :st tid: vt))
+    # an OWNED value holding locks (a construction, an `outx` result); a lent
+    # one is copied into a taking slot and keeps none (lentCopyKeepsNoPins)
+    ownsPins: hadPending and (lentCopyKeepsNoPins :st :ast :vt owned: ar.owned).not
     tnm: (
         hoistArg
         :ast

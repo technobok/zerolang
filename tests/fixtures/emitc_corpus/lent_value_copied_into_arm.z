@@ -1,0 +1,57 @@
+# A lent value whose type has nothing to destroy is copied into a union arm
+# that owns its payload, as it is into any other owner: the arm holds a copy
+# of its own, freed with the value built, and keeps no lock on the source. A
+# list's `get`, a function's and a method's `outx T.borrow` lend the value; a
+# `.view` parameter of a value type holds a pointer. Each source changes after
+# the copy is made, and each copy keeps the value it read.
+Leaf: class {
+    n: i64
+}
+
+Pt: record {
+    x: i64
+}
+
+Bag: class {
+    it: Leaf
+} as {
+    first: function {t: this} outx Leaf.borrow is {
+        return t.it
+    }
+}
+
+U: union {
+    leaf: Leaf
+    pt: Pt
+}
+
+firstOf: function {b: Bag.borrow} outx Leaf.borrow is {
+    return b.it
+}
+
+keep: function {x: (Option Leaf).take} is {
+    match x case some then print "keep \{x.n}" case none then null
+}
+
+ptArm: function {p: Pt.view} out U is {
+    return (U.pt p)
+}
+
+main: function is {
+    xs: List Leaf
+    xs.append (Leaf n: 1)
+    o: Option.some (xs.get i: 0)
+    u: U.leaf (xs.get i: 0)
+    xs.append (Leaf n: 2)
+    match o case some then print "list \{o.n} of \{xs.length}" case none then null
+    match u case leaf then print "union \{u.n}" case pt then null
+    b: Bag it: (Leaf n: 3)
+    f: Option.some (firstOf :b)
+    m: Option.some b.first
+    b.it = Leaf n: 4
+    match f case some then print "function \{f.n}" case none then null
+    match m case some then print "method \{m.n} beside \{b.it.n}" case none then null
+    keep x: Option.some (firstOf :b)
+    p: ptArm p: (Pt x: 5)
+    match p case leaf then null case pt then print "view \{p.x}"
+}
