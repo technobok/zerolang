@@ -7965,9 +7965,14 @@ movePayloadIntoArm: function {
 # reference into its payload's source, as a non-owned field does: a payload
 # that names a variable or a field of one is pinned for the life of the value
 # built at the arm's strength -- EXCLUSIVE for `.borrow`, SHARED for `.view` --
-# its owner keeps it, and nothing is moved. A value that names no storage -- a
-# call's result, a literal, a constant, a function's name -- has nothing for
-# the arm to point at, and is refused, as a marker on it is.
+# its owner keeps it, and nothing is moved. A value a call lends (`b.first`,
+# `(firstOf :b)`) is neither a place nor a temporary: it is a reference into
+# what its record pins, and that record, which the value built keeps
+# (composePayloadRecord), holds the lend's source for as long; the written
+# path names a method, not storage, and is not pinned again. A value that
+# names no storage -- an owned call's result, a literal, a constant, a
+# function's name -- has nothing for the arm to point at, and is refused, as a
+# marker on it is.
 pinPayloadOfArm: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -7979,6 +7984,13 @@ pinPayloadOfArm: function {
     lineno: u32
     colno: u32
 } is {
+    own: ztypes.zparamownership.borrowMode
+    if armView then own = ztypes.zparamownership.viewMode
+    if (callHandsBackBorrow :st :ast n: (ast.nodes.getView i: op)) then {
+        stampArgDisposition :st :ast :op :own
+        st.walk.value.draft.owned = true
+        return
+    }
     pth: ListVal zast.nameid
     {
         pn: ast.nodes.getView i: op
@@ -8009,8 +8021,6 @@ pinPayloadOfArm: function {
         )
         return
     }
-    own: ztypes.zparamownership.borrowMode
-    if armView then own = ztypes.zparamownership.viewMode
     stampArgDisposition :st :ast :op :own
     pinsPush :st path: pth shared: true mutable: armView.not
     st.walk.value.draft.owned = true
