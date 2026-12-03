@@ -4633,7 +4633,7 @@ segmentOf: function {
         nameId: mem
     ) then return dottedseg.label
     if (memberReadIsField :st parentNid: parent nameId: mem) then return dottedseg.field
-    if (readReturnsBorrow :st :nid) then return dottedseg.viewing
+    if (readReturnsBorrow :st :nid :parent :mem) then return dottedseg.viewing
     return dottedseg.making
 }
 
@@ -4768,14 +4768,57 @@ passesFreshValue: function {st: zenv.ZSymbolTable.view ast: Ast.view n: astnode.
     }
 }
 
-# readReturnsBorrow -- the dotted read `nid` calls a function whose result
-# keeps what it was handed locked: a view of its base, not a value of its own
-readReturnsBorrow: function {st: zenv.ZSymbolTable.view nid: zast.nodeid} out bool is {
+# readReturnsBorrow -- the dotted read `nid`, of member `mem` off the node
+# `parent`, hands back a view of its base, not a value of its own: it calls a
+# function whose result keeps what it was handed locked, or it is the identity
+# `.stringView` of a StringView, which hands back the base itself (an instance
+# reads it so, as the written-out program reads the bare base)
+readReturnsBorrow: function {
+    st: zenv.ZSymbolTable.view
+    nid: zast.nodeid
+    parent: zast.nodeid
+    mem: zast.nameid
+} out bool is {
     rdo: st.typing.refDecl.get key: nid
-    if rdo.none then return false
+    if rdo.none then return (readIsViewIdentity :st :nid :parent :mem)
     fid: st.typing.declTypeOf declId: rdo
     if (st.reg.typetypeOf typeId: fid) != ztypes.ztypetype.functionType then return false
     return (resultPins :st funcId: fid)
+}
+
+# readIsViewIdentity -- the dotted read `nid` is `.stringView` read off a value
+# that already is the view it converts to: in an instance whose type parameter
+# a StringView fills, the conversion is the identity (memberaccess), and its
+# value is its base's, of its base's own type.
+readIsViewIdentity: function {
+    st: zenv.ZSymbolTable.view
+    nid: zast.nodeid
+    parent: zast.nodeid
+    mem: zast.nameid
+} out bool is {
+    if mem != zast.wellKnown.slot.wkStringView then return false
+    vt: walkTypeOf :st :nid
+    return vt.notZero and (vt == (walkTypeOf :st nid: parent))
+}
+
+# pinViewIdentityBase -- the identity `.stringView` at `nid` (readIsViewIdentity)
+# is its base, a view: what binds it keeps the base's place locked SHARED, as a
+# view of it does, through the base's own path cut where a method hands back a
+# view of its base (cutAtMethod). An ARGUMENT position locks through the call's
+# own leg instead.
+pinViewIdentityBase: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    nid: zast.nodeid
+    base: zast.nodeid
+} is {
+    if nid == st.walk.value.callArgNode then return
+    tup: ListVal zast.nameid
+    appendValueTuple :st :ast n: (ast.nodes.getView i: base) dst: tup
+    cutAtMethod :st :ast recv: base dst: tup
+    if tup.length == 0 then return
+    if (st.lookupVarId nameId: (tup.get i: 0)).none then return
+    pinsPush :st path: tup shared: true mutable: false
 }
 
 # movePins -- every pin of `from` onto the end of `dst`, in order; `from` is
