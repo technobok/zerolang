@@ -636,37 +636,20 @@ lockTransientReceiver: function {
     if atup.length == 0 then return
     arv: st.lookupVarId nameId: (atup.get i: 0)
     if arv.none then return
-    if atup.length == 1 then {
-        (
-            lockCallArg
-            :st
-            pool: ast.names
-            nameId: (atup.get i: 0)
-            callId: holderId
-            :shared
-            mutable: shared.not
-            :nodeid
-            :lineno
-            :colno
-            probe: true
-        )
-    } else {
-        (
-            lockCallPath
-            :st
-            :ast
-            pool: ast.names
-            path: atup
-            callId: holderId
-            :shared
-            mutable: shared.not
-            spelledAt: (zast.nodeIdOf n: recv)
-            :nodeid
-            :lineno
-            :colno
-            probe: true
-        )
-    }
+    (
+        lockCallPath
+        :st
+        :ast
+        pool: ast.names
+        path: atup
+        callId: holderId
+        mutable: shared.not
+        spelledAt: (zast.nodeIdOf n: recv)
+        :nodeid
+        :lineno
+        :colno
+        probe: true
+    )
 }
 
 # lockAutoCallReceiver -- lockTransientReceiver for a zero-argument auto-call:
@@ -4306,49 +4289,61 @@ dottedReceiverNodeId: function {ast: Ast.view n: astnode.view} out zast.nodeid i
 # is what the unmutated-parameter and viewable-local rules read. A name with no
 # variable behind it is silently ignored: not every name in a body is a binding.
 markVarMutated: function {st: zenv.ZSymbolTable nameId: zast.nameid} is {
-    if nameId.isZero then return
     vo: st.lookupVarId :nameId
-    if vo.some then {
-        mk: vo
-        st.typing.variableMutated.add item: mk
-    }
+    if vo.some then st.typing.variableMutated.add item: vo
 }
 
-# lockCallArg -- the call-scoped lock a parameter or receiver takes on its
-# argument's root for the call's duration (the symtab appends the lock overlay
-# entry in the open call scope; it vanishes when the scope pops): SHARED when
-# `shared` asks it and the callee only reads, EXCLUSIVE when it may write
-# through the reference (`mutable`). An argument's lock is `queued`: it starts
-# with the call, once every argument is walked (layArgLocks).
+# lockCallArg -- the lock a call takes on an argument or a receiver for its
+# duration (the symtab appends the lock overlay entries in the open call scope;
+# they vanish when the scope pops), on the local `root` or on the path of the
+# fields `tail` read off it: EXCLUSIVE when the callee may write through the
+# reference (`mutable`), SHARED when it only reads. A path's strict prefixes are
+# locked SHARED, as intents, which never block the leaf they were taken for.
+# What refuses a prefix is an exclusive lock at or above it, and that refuses
+# the leaf too, so the leaf's refusal is the one report: it names both paths
+# whole.
 lockCallArg: function {
     st: zenv.ZSymbolTable
     pool: zast.StringPool.view
-    nameId: zast.nameid
+    root: zast.nameid
+    tail: ListViewVal zast.nameid
     callId: zast.nodeid
-    shared: bool
     mutable: bool
     nodeid: zast.nodeid
     lineno: u32
     colno: u32
-    # check the lock without laying it (zenv tryLock's `probe`)
+    # false for a lock that is EXCLUSIVE though nothing writes through it: a
+    # pin of the receiver's value (lockReceiverPins)
+    shared: true
+    # check the locks without laying them (zenv tryLock's `probe`)
     probe: false
-    queued: false
 } is {
-    if mutable then markVarMutated :st :nameId
-    if queued then {
-        segFrom: st.argLockSegs.length
-        st.argLockSegs.append nameId
-        st.queueArgLock :callId :segFrom isPath: false :shared :mutable :nodeid :lineno :colno
-        return
-    }
+    if mutable then markVarMutated :st nameId: root
     h: ztypes.zlockholder.call callId
-    clk: ztypes.zlockstate.exclusive
-    if shared when mutable.not then clk = ztypes.zlockstate.shared
+    end: u64
+    for end < tail.length loop {
+        (
+            st.tryLock
+            :pool
+            :root
+            tail: (tail.slice from: 0 to: end)
+            lockType: ztypes.zlockstate.shared
+            lockScope: ztypes.zlockscope.intent
+            holder: h
+            mutable: false
+            :probe
+        )
+        end = end + 1
+    }
+    lk: ztypes.zlockstate.exclusive
+    if shared when mutable.not then lk = ztypes.zlockstate.shared
     r: (
-        st.tryLockLocal
+        st.tryLock
         :pool
-        root: nameId
-        lockType: clk
+        :root
+        :tail
+        lockType: lk
+        lockScope: ztypes.zlockscope.target
         holder: h
         :mutable
         :probe
@@ -4356,60 +4351,67 @@ lockCallArg: function {
     if r.length > 0 then addError :st :nodeid :lineno :colno e: zast.err.ownerError msg: r
 }
 
+# queueArgName -- the bare name `nameId` -- argument `arg` of `call`, or the
+# temporary it is hoisted into -- is locked for the call's duration, from the
+# call's start (layArgLocks).
+queueArgName: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    call: callref
+    arg: argref
+    nameId: zast.nameid
+    mutable: bool
+} is {
+    an: ast.nodes.getView i: arg.operation
+    whole: ListVal zast.nameid
+    (
+        st.queueArgLock
+        callId: call.nid
+        root: nameId
+        tail: whole.listView
+        :mutable
+        nodeid: (zast.nodeIdOf n: an)
+        lineno: (nodeLine n: an)
+        colno: (nodeCol n: an)
+    )
+}
+
 # layArgLocks -- the call starts: lay the locks its arguments queued from
 # `mark` up, in argument order, each checked against what is live now -- the
 # pins of the values the arguments evaluated to, and the call's earlier
 # arguments.
 layArgLocks: function {st: zenv.ZSymbolTable pool: zast.StringPool.view mark: u64} is {
-    n: st.argLocks.length
-    if n <= mark then return
-    p: ListVal zast.nameid
+    tail: ListVal zast.nameid
     k: mark
-    for k < n loop {
+    for k < st.argLocks.length loop {
         q: st.argLocks.get i: k
         k = k + 1
-        if q.isPath then {
-            p.resize to: 0
-            p.extendView from: (st.argLockSegs.slice from: q.segFrom to: q.segTo)
-            (
-                lockCallArgPath
-                :st
-                :pool
-                path: p
-                callId: q.callId
-                mutable: q.mutable
-                nodeid: q.nodeid
-                lineno: q.lineno
-                colno: q.colno
-            )
-        } else {
-            (
-                lockCallArg
-                :st
-                :pool
-                nameId: (st.argLockSegs.get i: q.segFrom)
-                callId: q.callId
-                shared: q.shared
-                mutable: q.mutable
-                nodeid: q.nodeid
-                lineno: q.lineno
-                colno: q.colno
-            )
-        }
+        tail.resize to: 0
+        tail.extendView from: (st.argLockSegs.slice from: q.segFrom to: q.segTo)
+        (
+            lockCallArg
+            :st
+            :pool
+            root: q.root
+            tail: tail.listView
+            callId: q.callId
+            mutable: q.mutable
+            nodeid: q.nodeid
+            lineno: q.lineno
+            colno: q.colno
+        )
     }
     st.dropArgLocks :mark
 }
 
-# lockCallPath -- call-scoped path lock over a full receiver tuple: SHARED
-# on the strict prefixes, reader/writer kind on the leaf. The prefixes are
-# intent locks, so they never block the leaf they were taken for.
+# lockCallPath -- lockCallArg on a receiver's whole path, root first. A receiver
+# the callee may write through is refused when the path passes a readonly field.
 lockCallPath: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
     pool: zast.StringPool.view
     path: (ListVal zast.nameid).view
     callId: zast.nodeid
-    shared: bool
     # the callee may write through the reference
     mutable: bool
     # the node the path was read off (checkFrozenWrite's spelledAt)
@@ -4417,184 +4419,36 @@ lockCallPath: function {
     nodeid: zast.nodeid
     lineno: u32
     colno: u32
-    # check the locks without laying them (zenv tryLock's `probe`)
+    # lockCallArg's `shared` and `probe`
+    shared: true
     probe: false
 } is {
-    n: path.length
-    if n == 0 then return
-    root: path.get i: 0
-    if mutable then {
-        # a NESTED receiver (`st.reg.foo`) may write through its path, which
-        # is a mutable use of the ROOT. The third and last lock-taking entry
-        # point, beside lockCallArg (bare names) and installBorrowLocks (path
-        # args).
-        markVarMutated :st nameId: root
-        (
-            checkFrozenWrite
-            :st
-            :ast
-            :path
-            verb: "mutate through"
-            upTo: path.length
-            :spelledAt
-            :nodeid
-            :lineno
-            :colno
-        )
-    }
-    he: ztypes.zlockholder.call callId
-    clk: ztypes.zlockstate.exclusive
-    if shared when mutable.not then clk = ztypes.zlockstate.shared
-    end: 1.u64
-    for end < n loop {
-        rs: (
-            st.tryLock
-            :pool
-            :root
-            tail: (path.slice from: 1 to: end)
-            lockType: ztypes.zlockstate.shared
-            lockScope: ztypes.zlockscope.intent
-            holder: he
-            mutable: false
-            :probe
-        )
-        if rs.length > 0 then {
-            (
-                reportPathConflict
-                :st
-                :pool
-                :path
-                holder: he
-                lockType: clk
-                :mutable
-                :rs
-                :nodeid
-                :lineno
-                :colno
-            )
-            return
-        }
-        end = end + 1
-    }
-    re: (
-        st.tryLock
-        :pool
-        :root
-        tail: (path.slice from: 1 to: n)
-        lockType: clk
-        lockScope: ztypes.zlockscope.target
-        holder: he
-        :mutable
-        :probe
+    if mutable then (
+        checkFrozenWrite
+        :st
+        :ast
+        :path
+        verb: "mutate through"
+        upTo: path.length
+        :spelledAt
+        :nodeid
+        :lineno
+        :colno
     )
-    if re.length > 0 then addError :st :nodeid :lineno :colno e: zast.err.ownerError msg: re
-}
-
-# reportPathConflict -- a call's lock on `path` met a conflict at one of its
-# prefixes: report it once, as the conflict of the whole path when the leaf's
-# own lock meets one (it names both paths), else as the prefix's message `rs`.
-reportPathConflict: function {
-    st: zenv.ZSymbolTable
-    pool: zast.StringPool.view
-    path: (ListVal zast.nameid).view
-    holder: ztypes.zlockholder
-    lockType: ztypes.zlockstate
-    mutable: bool
-    rs: String
-    nodeid: zast.nodeid
-    lineno: u32
-    colno: u32
-} is {
-    rw: (
-        st.tryLock
+    (
+        lockCallArg
+        :st
         :pool
         root: (path.get i: 0)
         tail: (path.slice from: 1 to: path.length)
-        :lockType
-        lockScope: ztypes.zlockscope.target
-        :holder
+        :callId
         :mutable
-        probe: true
+        :nodeid
+        :lineno
+        :colno
+        :shared
+        :probe
     )
-    if rw.length > 0 then {
-        addError :st :nodeid :lineno :colno e: zast.err.ownerError msg: rw
-    } else {
-        addError :st :nodeid :lineno :colno e: zast.err.ownerError msg: rs
-    }
-}
-
-# lockCallArgPath -- the call-scoped lock an argument that is a field path
-# (`o.s`) takes for the call's duration: SHARED intent on each strict prefix,
-# and on the leaf EXCLUSIVE, or SHARED when the callee only reads, held by the
-# CALL, so a later argument that moves or passes the same value meets it. Unlike a nested receiver's lockCallPath it stops at
-# the first conflict, which names both arguments once.
-lockCallArgPath: function {
-    st: zenv.ZSymbolTable
-    pool: zast.StringPool.view
-    path: (ListVal zast.nameid).view
-    callId: zast.nodeid
-    # the callee may write through the reference
-    mutable: bool
-    nodeid: zast.nodeid
-    lineno: u32
-    colno: u32
-    # an argument's lock, laid when the call starts (lockCallArg)
-    queued: false
-} is {
-    n: path.length
-    if n == 0 then return
-    root: path.get i: 0
-    if mutable then markVarMutated :st nameId: root
-    if queued then {
-        segFrom: st.argLockSegs.length
-        st.argLockSegs.extendView from: path.listView
-        st.queueArgLock :callId :segFrom isPath: true shared: true :mutable :nodeid :lineno :colno
-        return
-    }
-    he: ztypes.zlockholder.call callId
-    lk: ztypes.zlockstate.exclusive
-    if mutable.not then lk = ztypes.zlockstate.shared
-    end: 1.u64
-    for end < n loop {
-        rs: (
-            st.tryLock
-            :pool
-            :root
-            tail: (path.slice from: 1 to: end)
-            lockType: ztypes.zlockstate.shared
-            lockScope: ztypes.zlockscope.intent
-            holder: he
-            mutable: false
-        )
-        if rs.length > 0 then {
-            (
-                reportPathConflict
-                :st
-                :pool
-                :path
-                holder: he
-                lockType: lk
-                :mutable
-                :rs
-                :nodeid
-                :lineno
-                :colno
-            )
-            return
-        }
-        end = end + 1
-    }
-    re: (
-        st.tryLock
-        :pool
-        :root
-        tail: (path.slice from: 1 to: n)
-        lockType: lk
-        lockScope: ztypes.zlockscope.target
-        holder: he
-        :mutable
-    )
-    if re.length > 0 then addError :st :nodeid :lineno :colno e: zast.err.ownerError msg: re
 }
 
 # takenHere -- the location stamp an ownership-transfer overlay carries (pop
@@ -5719,12 +5573,12 @@ lockReceiverPins: function {
             pool: ast.names
             path: p.path
             callId: call.nid
-            shared: p.shared
             mutable: p.mutable
             spelledAt: zast.nodeid.zero
             nodeid: call.nid
             lineno: call.lineno
             colno: call.colno
+            shared: p.shared
         )
     }
 }
@@ -6959,16 +6813,14 @@ lockFieldArgForCall: function {
     appendValueTuple :st :ast n: opN dst: src
     if (st.lookupVarId nameId: (src.get i: 0)).none then return false
     (
-        lockCallArgPath
-        :st
-        pool: ast.names
-        path: src
+        st.queueArgLock
         callId: call.nid
+        root: (src.get i: 0)
+        tail: (src.slice from: 1 to: src.length)
         mutable: isViewArg.not
         nodeid: arg.nid
         lineno: arg.lineno
         colno: arg.colno
-        queued: true
     )
     return true
 }
@@ -7163,21 +7015,15 @@ lockNonTrivialArg: function {
             st.walk.value.pinnedTempPending.set key: tvo value: true
         }
     }
-    if hadPending.not when isLockish when byRef or valByPointer then {
-        (
-            lockCallArg
-            :st
-            pool: ast.names
-            nameId: tnm
-            callId: call.nid
-            shared: true
-            mutable: isViewArg.not
-            nodeid: (zast.nodeIdOf n: (ast.nodes.getView i: arg.operation))
-            lineno: (nodeLine n: (ast.nodes.getView i: arg.operation))
-            colno: (nodeCol n: (ast.nodes.getView i: arg.operation))
-            queued: true
-        )
-    }
+    if hadPending.not when isLockish when byRef or valByPointer then (
+        queueArgName
+        :st
+        :ast
+        :call
+        :arg
+        nameId: tnm
+        mutable: isViewArg.not
+    )
 }
 
 # movedViewPlacePin -- a view moved into a `.take` slot is a copy that views
@@ -7267,19 +7113,7 @@ hoistTrivialArg: function {
                 )
             } else {
                 if isLockish then {
-                    (
-                        lockCallArg
-                        :st
-                        pool: ast.names
-                        nameId: bnId
-                        callId: call.nid
-                        shared: true
-                        mutable: isViewArg.not
-                        nodeid: (zast.nodeIdOf n: (ast.nodes.getView i: arg.operation))
-                        lineno: (nodeLine n: (ast.nodes.getView i: arg.operation))
-                        colno: (nodeCol n: (ast.nodes.getView i: arg.operation))
-                        queued: true
-                    )
+                    queueArgName :st :ast :call :arg nameId: bnId mutable: isViewArg.not
                     # the call's result keeps this pin
                     if calleePins when byRef or valByPointer then {
                         pinsAppendOne :pins nameId: bnId shared: true mutable: isViewArg.not
@@ -8065,13 +7899,14 @@ lockMethodReceiver: function {
             recvTid: st.lookup nameId: rroId
             if recvTid.some then {
                 recvShared = callReadsReceiver :st mid: dro nid: call.callable
+                whole: ListVal zast.nameid
                 (
                     lockCallArg
                     :st
                     pool: ast.names
-                    nameId: rroId
+                    root: rroId
+                    tail: whole.listView
                     callId: call.nid
-                    shared: recvShared
                     mutable: recvShared.not
                     nodeid: call.nid
                     lineno: call.lineno
@@ -8122,7 +7957,6 @@ lockNestedMethodReceiver: function {
                     pool: ast.names
                     path: rtupC
                     callId: call.nid
-                    shared: recvShared
                     mutable: recvShared.not
                     spelledAt: rpidN
                     nodeid: call.nid

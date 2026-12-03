@@ -423,14 +423,11 @@ queuedarglock: record {
     callId: zast.nodeid
     # the local the path is rooted at, as the argument resolved it
     declId: ztypes.declid
-    # the path, root first, as the range [segFrom, segTo) of the table's
-    # argLockSegs: one segment for a bare name
+    # the name the path starts at, and the fields read off it as the range
+    # [segFrom, segTo) of the table's argLockSegs: none for a bare name
+    root: zast.nameid
     segFrom: u64
     segTo: u64
-    # a field path (lockCallArgPath) rather than a bare name (lockCallArg)
-    isPath: bool
-    # the strength asked for
-    shared: bool
     # the callee may write through the reference
     mutable: bool
     # where the argument is, for the report
@@ -1300,7 +1297,7 @@ ZSymbolTable: class {
     entryDump: List ZEntryDumpRow
     # the argument locks of the calls whose arguments are being walked, in
     # argument order: a call's run is from the length it found up. Their paths'
-    # segments, back to back
+    # fields, back to back
     argLocks: ListVal queuedarglock
     argLockSegs: ListVal zast.nameid
     # the walk's modes, saved and restored as one value
@@ -3111,29 +3108,30 @@ ZSymbolTable: class {
 
     # queueArgLock -- hold an argument's call lock until the call starts: the
     # arguments after it are evaluated first, and a call nested in one has
-    # finished before this call begins. The caller has appended the path's
-    # segments to argLockSegs from `segFrom` up.
+    # finished before this call begins.
     queueArgLock: function {
         t: this
         callId: zast.nodeid
-        segFrom: u64
-        isPath: bool
-        shared: bool
+        # the local the argument's path starts at
+        root: zast.nameid
+        # the fields read off it, empty for a bare name
+        tail: ListViewVal zast.nameid
         mutable: bool
         nodeid: zast.nodeid
         lineno: u32
         colno: u32
     } is {
+        segFrom: t.argLockSegs.length
+        t.argLockSegs.extendView from: tail
         (
             t.argLocks.append
             from: (
                 queuedarglock
                 :callId
-                declId: (t.findLocal nameId: (t.argLockSegs.get i: segFrom))
+                declId: (t.findLocal nameId: root)
+                :root
                 :segFrom
                 segTo: t.argLockSegs.length
-                :isPath
-                :shared
                 :mutable
                 :nodeid
                 :lineno
