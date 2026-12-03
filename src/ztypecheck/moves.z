@@ -2338,7 +2338,7 @@ checkReturnCarries: function {
     for each p: rpins loop roots.append (p.path.get i: 0)
     seen: ListVal ztypes.vid
     for each rt: roots loop {
-        if badPn.isZero then badPn = paramReachedFrom :st :ast nameId: rt :seen
+        if badPn.isZero then badPn = paramReachedFrom :st nameId: rt :seen
     }
     if badPn.notZero then {
         pn: zast.nameTextAt :ast ref: badPn
@@ -5084,39 +5084,26 @@ pinRootDiesWithCall: function {
     if isParam when (holdsBorrows :st :vid self: nameId).not then return false
     st.heldLockPaths holder: ztypes.zlockholder.var vid dst: held
     if held.length > 0 then return (heldRootsDieWithCall :st :ast :held :seen self: nameId)
-    bo: st.reg.variableBorrowOriginOf id: vid
-    if bo.isZero or (bo == nameId) then return false
-    return (pinRootDiesWithCall :st :ast nameId: bo :seen)
+    return (pinRootDiesWithCall :st :ast nameId: (st.reg.variableBorrowOriginOf id: vid) :seen)
 }
 
 # paramReachedFrom -- the parameter a pin rooted at `nameId` keeps locked: the
-# root itself, or through a borrowed local, a hoisted temporary or an owned
-# view -- which holds no storage, only what it keeps locked -- a parameter what
-# it holds is rooted at (as pinRootDiesWithCall follows them, to the chain's
-# end); zero when none. A variable in `seen` was reached before.
+# root itself, or one that what the root holds locked is rooted at, to the
+# chain's end; zero when none. A variable in `seen` was reached before. Asked of
+# roots that do not die with the call (pinRootDiesWithCall), so the chain to a
+# parameter is of references and views alone.
 paramReachedFrom: function {
-    st: zenv.ZSymbolTable ast: Ast nameId: zast.nameid seen: ListVal ztypes.vid
+    st: zenv.ZSymbolTable.view nameId: zast.nameid seen: ListVal ztypes.vid
 } out zast.nameid is {
     vid: (st.lookupVarId :nameId).or d: ztypes.vid
-    if vid.isZero then return zast.nameid
     if (seen.contains item: vid) then return zast.nameid
     seen.append vid
     if (st.reg.variableOriginOf id: vid) == ztypes.zvarorigin.param then return nameId
-    if (st.reg.variableOwnershipOf id: vid) != ztypes.zownership.borrowed when (
-        valuechecks.isViewFamilyTid
-        :ast
-        :st
-        tid: (st.reg.variableTypeOf id: vid)
-    ).not then return zast.nameid
     held: List ztyping.PinPath
     st.heldLockPaths holder: ztypes.zlockholder.var vid dst: held
-    roots: ListVal zast.nameid
-    for each hp: held loop roots.append (hp.path.get i: 0)
-    for each r: roots loop {
-        if r != nameId then {
-            pr: paramReachedFrom :st :ast nameId: r :seen
-            if pr.notZero then return pr
-        }
+    for each hp: held loop {
+        pr: paramReachedFrom :st nameId: (hp.path.get i: 0) :seen
+        if pr.notZero then return pr
     }
     return zast.nameid
 }
@@ -5136,14 +5123,6 @@ heldRootsDieWithCall: function {
         if r != self when (pinRootDiesWithCall :st :ast nameId: r :seen) then return true
     }
     return false
-}
-
-# nameIsSynthVariable -- the name is a variable the checker made (an unnamed
-# local), which a diagnostic calls "a temporary" rather than by name.
-nameIsSynthVariable: function {st: zenv.ZSymbolTable.view nameId: zast.nameid} out bool is {
-    vo: st.lookupVarId :nameId
-    if vo.none then return false
-    return (st.holderIsTemporary vid: vo)
 }
 
 # temporaryHint -- what releases a lock a compiler temporary holds: whatever
@@ -5190,9 +5169,9 @@ lockRootPhrase: function {
     # it: a scope that has closed since no longer resolves the name
     rootVid: ztypes.vid.zero
 } out String is {
-    if rootVid.notZero then {
-        if (st.holderIsTemporary vid: rootVid) then return "a temporary".string
-    } else if (nameIsSynthVariable :st :nameId) then return "a temporary".string
+    vid: rootVid
+    if vid.isZero then vid = (st.lookupVarId :nameId).or d: ztypes.vid
+    if (st.holderIsTemporary :vid) then return "a temporary".string
     return "'\{zast.nameTextAt :ast ref: nameId}'"
 }
 
