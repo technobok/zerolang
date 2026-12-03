@@ -40,7 +40,7 @@ nodeIsRefBorrowResult: function {
     ctx: Ctx
     n: astnode.view
 } out bool is {
-    f: refBorrowCalleeFid :prog :ctx :n
+    f: refBorrowCalleeFid :prog :n
     if f.isZero then return false
     r: stampIdOf :prog nid: (interpPartNodeId :n)
     ft: f
@@ -172,42 +172,19 @@ fnReturnsRefBorrow: function {
 
 # refBorrowCalleeFid -- the CALLEE behind a borrow-returning binding RHS, or 0.
 # Only a declared `.borrow`/`.view` RETURN makes the binding a reference; a
-# plain field read answers 0 and keeps its shallow-copy leg.
+# plain field read answers 0 and keeps its shallow-copy leg. A call's callable
+# carries its callee's stamp, whether it is a name or a member read.
 refBorrowCalleeFid: function {
     prog: Program.view
-    ctx: Ctx.view
     n: astnode.view
 } out ztypes.tid is {
     match (
         n
     ) case statementline then {
-        return (refBorrowCalleeFid :prog :ctx n: (prog.ast.nodes.getView i: n.statementline))
+        return (refBorrowCalleeFid :prog n: (prog.ast.nodes.getView i: n.statementline))
     } case call then {
         cid: stampIdOf :prog nid: (interpPartNodeId n: (prog.ast.nodes.getView i: n.callable))
         if (prog.typing.returnsReference tid: cid) then return cid
-        ch8: callorder.aliasChildName :prog n: (prog.ast.nodes.getView i: n.callable)
-        if ch8.length == 0 then return ztypes.tid.zero
-        recvTid: (
-            memberreads.dottedReceiverStampId
-            :prog
-            callable: (prog.ast.nodes.getView i: n.callable)
-        )
-        recvTid = (
-            callorder.typedefMethodOwner
-            :prog
-            :ctx
-            tid: recvTid
-            mnId: (aliasChildNameId :prog n: (prog.ast.nodes.getView i: n.callable))
-        )
-        mf8: (
-            (
-                prog.typing.declChildOfId
-                parentTypeId: recvTid
-                nameId: (aliasChildNameId :prog n: (prog.ast.nodes.getView i: n.callable))
-            ).or
-            d: ztypes.tid.zero
-        )
-        if (prog.typing.returnsReference tid: mf8) then return mf8
         return ztypes.tid.zero
     } case dottedpath then {
         # a zero-arg method auto-call reads as a dotted path
@@ -308,7 +285,7 @@ tmplRefResult: function {
     ctx: Ctx
     n: astnode.view
 } out bool is {
-    fid: refBorrowCalleeFid :prog :ctx :n
+    fid: refBorrowCalleeFid :prog :n
     if fid.isZero then return false
     if (tmplRowOfClass pieces: ctx.pieces cls: (fnDeclScopeTid :prog :fid)) == 0 then return false
     return (nodeIsRefBorrowResult :prog :ctx :n)
@@ -335,7 +312,7 @@ valueStructRefNode: function {
     # the result's type first: it is one stamp read, and most calls fail it
     rt: stampIdOf :prog nid: (interpPartNodeId :n)
     if (refHeldByValue :prog :ctx tid: rt).not then return zast.nodeid
-    fid: refBorrowCalleeFid :prog :ctx :n
+    fid: refBorrowCalleeFid :prog :n
     if fid.isZero then return zast.nodeid
     # a native reference (`getMut`) keeps its own pointer spelling
     if (prog.reg.isNativeOf tid: fid) then return zast.nodeid
@@ -710,7 +687,7 @@ bindAliasCType: function {
     nameVid: ztypes.vid
 } out String is {
     ctText: "\{ct}"
-    rbf8: refBorrowCalleeFid :prog :ctx n: avn
+    rbf8: refBorrowCalleeFid :prog n: avn
     if rbf8.notZero when (fnReturnsRefBorrow :prog :ctx fid: rbf8 retTid: ltid) then {
         ctText = refPtrC :prog tid: rbf8 base: ct
         ctx.stmt.ptrVids.append nameVid
@@ -792,7 +769,7 @@ emitWithLocal: function {
         return
     }
     wvC: wv.string
-    wrb: refBorrowCalleeFid :prog :ctx n: (prog.ast.nodes.getView i: n.value)
+    wrb: refBorrowCalleeFid :prog n: (prog.ast.nodes.getView i: n.value)
     if wrb.notZero when (fnReturnsRefBorrow :prog :ctx fid: wrb retTid: wsid) then {
         wctP: refPtrC :prog tid: wrb base: wc.stringView
         wc = wctP.take
