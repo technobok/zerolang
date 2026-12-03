@@ -434,25 +434,36 @@ readBorrowedField: function {
     if fmo.some then st.walk.value.draft.marker = fmo
 }
 
-# readPlainField -- the read `dp` of the field `cnId`, of the plain value type
-# `ft` (valuechecks.isPlainValue), read as a value, is a copy: a fresh value
-# that aliases nothing, so it keeps none of what its base keeps -- no lock, no
-# readonly marker, not the ownership of an `outx` result it was read off. Read
-# as the base of another member (memberBaseNid), it is the place that member
-# reads through -- an implementation label sees it as the protocol, a method
-# as its receiver -- and keeps its base's record for that read.
-readPlainField: function {
+# readFieldValue -- the read `dp` of the field `cnId`, of type `ft`, read as a
+# value. The field is not the value it is read off, and owns none of what that
+# value owns. Of a plain value type (valuechecks.isPlainValue) it is a copy: a
+# fresh value that aliases nothing, which keeps nothing its base keeps -- no
+# lock, no readonly marker. Of a reftype it stays in its owner, and what binds
+# it borrows it: the locks an owned base keeps -- an `outx` result's on its
+# inputs -- come with the value it is part of (carried), and the place it is
+# in is the binding's own pin (placePins). A view's copy views what its base
+# viewed, and keeps its base's record. Read as the base of another member
+# (memberBaseNid), the field is the place that member reads through -- an
+# implementation label sees it as the protocol, a method as its receiver --
+# and keeps its base's record for that read.
+readFieldValue: function {
     st: zenv.ZSymbolTable
     ast: Ast
     dp: dpref
     cnId: zast.nameid
     ft: ztypes.tid
 } is {
-    # a record that holds nothing has nothing to clear (most reads)
+    # a record that holds nothing has nothing to change (most reads)
     if st.walk.value.draft.holds.not then return
     if st.walk.value.memberBaseNid == dp.nid then return
     if (memberReadIsField :st parentNid: dp.parent nameId: cnId).not then return
-    if (valuechecks.isPlainValue :st :ast tid: ft) then st.walk.value.draft.clear
+    if (valuechecks.isPlainValue :st :ast tid: ft) then {
+        st.walk.value.draft.clear
+        return
+    }
+    if st.walk.value.draft.owned.not or (st.reg.isReftypeOf tid: ft).not then return
+    st.walk.value.draft.owned = false
+    for each kp: st.walk.value.draft.pins.iterateMut loop kp.carried = true
 }
 
 # projectionSourceBorrows -- a projection (`Speaker d`, `Bytes.create from: d`)
@@ -2446,12 +2457,21 @@ pinsOfValue: function {
         :dst
     )
     vp: valuePinsOf :st :nid
-    if vp.len > 0 then {
-        appendRecordPins :st :vp :dst
-    } else if borrowing then {
-        placePins :st :ast :vt :nid :dst
-    }
+    appendRecordPins :st :vp :dst
+    if borrowing when (recordNamesNoPlace :st :vp) then placePins :st :ast :vt :nid :dst
     return (pinread owned: vp.owned marker: vp.marker)
+}
+
+# recordNamesNoPlace -- the record `vp` says nothing of the place its value is
+# read from: it holds no pin, or only locks that came with the value
+# (carried), such as the ones an `outx` result a field is read off keeps.
+recordNamesNoPlace: function {st: zenv.ZSymbolTable.view vp: ztyping.valuepins} out bool is {
+    k: u64
+    for k < vp.len loop {
+        if (st.walk.value.pins.get i: vp.start.u64 + k).carried.not then return false
+        k = k + 1
+    }
+    return true
 }
 
 # returnedPins -- what a returned value keeps locked, onto `dst` for the return
