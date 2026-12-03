@@ -115,7 +115,7 @@ NAMES    := $(filter-out $(SKIP),$(basename $(notdir $(EXAMPLES))))
 .PHONY: all check complexity-report style-lint-fast style-lint test doc-check arch-check emitted-check ci ci-gates ci-legs gate-guards gate-same-c ci-corpus fuzz fuzz-ci fuzz-known fuzz-recheck fuzz-reduce fuzz-gen fuzz-gen-ci fuzz-gen-known coverage coverage-check coverage-known mutate \
 	test-math-arm64 test-sqlite-arm64 test-mingw test-tcc-mingw test-msvc-wine test-msvc-corpus ci-windows windows-guest windows-due test-math-noasm test-portable-scalars math-asm-guard \
 	bench-math bench-math-kernels test-clang test-tcc test-tcc-heavy readable-check build \
-	tcc zc zl zls regen-goldens regen-fmt-goldens regen-matrix matrix-guard regen-constparity constparity-guard regen-math-asm \
+	tcc zc zl zls regen-goldens regen-fmt-goldens regen-picodoc regen-matrix matrix-guard regen-constparity constparity-guard regen-math-asm \
 	fmt-raw-guard regen-lsp-goldens bump-seed test-bootstrap install docs warn-check pedantic-check perf \
 	perf-strict pre-push perf-elision \
 	shim-guard thread-tsan-guard sqlite-decls-guard mode-parity \
@@ -1031,6 +1031,21 @@ regen-goldens: out/zlexer out/zparser
 		$(BUILDDIR)/zparser --program $$d main > tests/fixtures/parser_program/$$name.expected; \
 	done
 	@echo "regenerated lexer/parser/program goldens via $(BUILDDIR)/zlexer + $(BUILDDIR)/zparser"
+
+# The Picodoc parser's dump tool, behind the picodoc goldens.
+out/picodoc: bin/zc tests/unit/picodoc_dump.z $(wildcard lib/system/*.z) $(wildcard lib/system/system/*.z lib/system/math/*.z)
+	@mkdir -p $(BUILDDIR)
+	bin/zc picodoc_dump --src tests/unit --system lib/system --emit-c $(BUILDDIR)/picodoc.c
+	$(CC) $(CFLAGS) -o $(BUILDDIR)/picodoc $(BUILDDIR)/picodoc.c $(call ZLINKOF,$(BUILDDIR)/picodoc.c) -lm
+
+# regen-picodoc -- rewrite the Picodoc goldens; review the diff.
+regen-picodoc: out/picodoc
+	@for f in tests/fixtures/picodoc/*.pdoc; do \
+		name=$$(basename $$f .pdoc); \
+		$(BUILDDIR)/picodoc $$f > tests/fixtures/picodoc/$$name.expected; \
+	done
+	@$(BUILDDIR)/picodoc --recovery tests/fixtures/picodoc/reference.pdoc > tests/fixtures/picodoc/reference.recovery
+	@echo "regenerated the Picodoc goldens"
 
 # The formatter's dump tool, behind the fmt goldens and fmt-raw-guard.
 out/zfmt: bin/zc tests/unit/zfmt_dump.z src/zfmt.z src/zfmtcursor.z src/zdoc.z $(wildcard lib/system/*.z) $(wildcard lib/system/system/*.z lib/system/math/*.z)
