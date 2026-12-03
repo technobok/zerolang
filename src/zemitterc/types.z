@@ -671,27 +671,41 @@ nativeNoArgCallC: function {
 # {Impl}_{label}_create(&f) (a borrowed fat pointer; for a facet, the copy its
 # one create makes). Only an as-block implementation LABEL materializes; a stored
 # protocol or facet field (p: SomeProto) is a by-value value accessed directly,
-# so the read is gated on the implementation row. Empty when the member is not the
-# label.
+# so the read is gated on the implementation row. Empty when the member `mnId`
+# of `bstamp` is not the label. A protocol's projection keeps its base's
+# address, so a base no name holds is read off the temporary the checker keeps
+# it in (values.callBaseTemp). A facet's copies its base, and a temporary of the
+# statement holds one with no address for the copy (argforms.addressableText).
 protocolProjectionRead: function {
     prog: Program.view
     ctx: Ctx
-    mn2: StringView
+    mnId: zast.nameid
     bn2: StringView
-    bn2v: ztypes.vid
+    bn2F: exprfacts
+    # `bn2` is the pointer to the base, not the base
+    byPtr: bool
     bstamp: ztypes.tid
-    # the protocol
-    mco: ztypes.tid
 } out String is {
+    mco: prog.typing.declChildOfId parentTypeId: bstamp nameId: mnId
+    if mco.none then return String
+    if (prog.reg.typetypeOf typeId: mco).isInterface.not then return String
+    mn2: zast.nameTextAt ast: prog.ast ref: mnId
     clab: boxLabelFor :prog :ctx implTid: bstamp protoTid: mco
-    if (clab.stringView == mn2).not then return String
+    if clab != mn2 then return String
     noteBorrowBoxUse reach: ctx.reach implTid: bstamp protoTid: mco
-    ib: ctxCnameView :ctx tid: bstamp
     # a data value is already the pointer the create takes (isStaticHandle)
-    if (
-        (isPtrVid :ctx vid: bn2v) or (argforms.isStaticHandle :prog tid: bstamp)
-    ) then return "\{ib}_\{mn2}_create(\{bn2})"
-    return "\{ib}_\{mn2}_create(&\{bn2})"
+    isPtr: byPtr or (argforms.isStaticHandle :prog tid: bstamp)
+    isFacet: (prog.reg.typetypeOf typeId: mco) == ztypes.ztypetype.facetType
+    arg: bn2.string
+    if isPtr.not when isFacet then {
+        plF: exprfacts
+        pl: argforms.addressableText :prog :ctx e: bn2 eF: bn2F tid: bstamp facts: plF
+        arg = "&\{pl}"
+    } else if isPtr.not then {
+        arg = "&\{bn2}"
+    }
+    ib: ctxCnameView :ctx tid: bstamp
+    return "\{ib}_\{mn2}_create(\{arg})"
 }
 
 # markerReadsFieldValue -- the base of a move marker is a field path whose
