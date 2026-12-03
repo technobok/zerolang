@@ -5883,11 +5883,12 @@ pushCarriedPins: function {st: zenv.ZSymbolTable pins: (List ztyping.PinPath).vi
     if anyC then st.walk.value.draft.owned = true
 }
 
-# frozenFieldAt -- the position of the first segment of a path, up to `upTo`,
-# declared `view` or `hold`, or 0 (the root is no field). The contents of such a field are readonly for the
-# instance's whole life; the slot rule (static or not) is the other axis and is
-# decided at the declaration. Walks segment by segment, since the frozen field
-# may be nested (`b.inner.name`) or read off what a method returns (`b.me.it`).
+# frozenFieldAt -- the position of the first segment of a path, before `upTo`,
+# declared `view` or `hold`, or 0 (the root is no field). The contents of such a
+# field are readonly for the instance's whole life; the slot rule (static or
+# not) is the other axis and is decided at the declaration. Walks segment by
+# segment, since the frozen field may be nested (`b.inner.name`) or read off what
+# a method returns (`b.me.it`).
 #
 # `upTo` is what separates writing THROUGH a frozen field from writing the
 # field itself: an assignment passes the strict prefix, because assigning the
@@ -5898,22 +5899,10 @@ frozenFieldAt: function {
     path: (ListVal zast.nameid).view
     upTo: u64
 } out u64 is {
-    n: upTo
-    if n > path.length then n = path.length
-    if n < 2 then return 0
-    cur: ztypes.tid
-    {
-        ro: st.lookup nameId: (path.get i: 0)
-        match (
-            ro
-        ) case some then {
-            cur = ro
-        } case none then {
-            return 0
-        }
-    }
+    if upTo < 2 then return 0
+    cur: (st.lookup nameId: (path.get i: 0)).or d: ztypes.tid
     i: 1.u64
-    for i < n loop {
+    for i < upTo loop {
         seg: path.get :i
         oo: st.typing.declOwnershipOfId parentTypeId: cur nameId: seg
         if oo.some then {
@@ -5921,13 +5910,8 @@ frozenFieldAt: function {
             if oo == ztypes.zparamownership.holdMode then return i
         }
         co: st.typing.declChildOfId parentTypeId: cur nameId: seg
-        match (
-            co
-        ) case some then {
-            cur = segmentWalkType :st seg: co
-        } case none then {
-            return 0
-        }
+        if co.none then return 0
+        cur = segmentWalkType :st seg: co
         i = i + 1
     }
     return 0
@@ -5962,40 +5946,19 @@ pathLeafMethodId: function {
     st: zenv.ZSymbolTable.view
     path: (ListVal zast.nameid).view
 } out ztypes.tid is {
-    n: path.length
-    if n < 2 then return ztypes.tid
-    cur: ztypes.tid
-    {
-        ro: st.lookup nameId: (path.get i: 0)
-        match (
-            ro
-        ) case some then {
-            cur = ro
-        } case none then {
-            return ztypes.tid
-        }
-    }
-    last: n - 1
+    if path.length < 2 then return ztypes.tid
+    cur: (st.lookup nameId: (path.get i: 0)).or d: ztypes.tid
+    leaf: ztypes.tid
     i: 1.u64
-    for i < n loop {
-        co: st.typing.declChildOfId parentTypeId: cur nameId: (path.get :i)
-        match (
-            co
-        ) case some then {
-            if i == last then {
-                tt: st.reg.typetypeOf typeId: co
-                if tt == ztypes.ztypetype.functionType then return co
-                return ztypes.tid
-            }
-            # an INTERMEDIATE method continues from what it returns:
-            # `e.value.copy` walks entry -> value's return (String) -> copy
-            cur = segmentWalkType :st seg: co
-        } case none then {
-            return ztypes.tid
-        }
+    for i < path.length loop {
+        leaf = (st.typing.declChildOfId parentTypeId: cur nameId: (path.get :i)).or d: ztypes.tid
+        # an INTERMEDIATE method continues from what it returns: `e.value.copy`
+        # walks entry -> value's return (String) -> copy
+        cur = segmentWalkType :st seg: leaf
         i = i + 1
     }
-    return ztypes.tid
+    if (st.reg.typetypeOf typeId: leaf) != ztypes.ztypetype.functionType then return ztypes.tid
+    return leaf
 }
 
 # pathIsReadonly -- true when a value path may only be read: it passes through
