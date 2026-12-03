@@ -7504,7 +7504,8 @@ checkReturnedValue: function {
 # a valtype receiver is passed by reference exactly as a class is, so a
 # `{:this}` method on a `.view` record parameter conflicts with the parameter's
 # readonly self-lock the same way a class method does. Answers whether that
-# lock was SHARED -- the strength the result's pin keeps on the receiver.
+# lock was SHARED (true when nothing was locked) -- the strength the result's
+# pin keeps on the receiver.
 lockMethodReceiver: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
@@ -7513,38 +7514,32 @@ lockMethodReceiver: function {
     # the receiver atom's name id, zero when the receiver is not a bare atom
     rroId: zast.nameid
 } out bool is {
+    if rroId.isZero then return (lockNestedMethodReceiver :st :ast :call :dro)
     recvShared: true
-    if rroId.notZero then {
-        recvVid: st.lookupVarId nameId: rroId
-        if recvVid.some then {
-            recvTid: st.lookup nameId: rroId
-            if recvTid.some then {
-                recvShared = callReadsReceiver :st mid: dro nid: call.callable
-                whole: ListVal zast.nameid
-                (
-                    lockCallArg
-                    :st
-                    pool: ast.names
-                    root: rroId
-                    tail: whole.listView
-                    callId: call.nid
-                    mutable: recvShared.not
-                    nodeid: call.nid
-                    lineno: call.lineno
-                    colno: call.colno
-                )
-            }
-        }
+    if (st.lookupVarId nameId: rroId).some then {
+        recvShared = callReadsReceiver :st mid: dro nid: call.callable
+        whole: ListVal zast.nameid
+        (
+            lockCallArg
+            :st
+            pool: ast.names
+            root: rroId
+            tail: whole.listView
+            callId: call.nid
+            mutable: recvShared.not
+            nodeid: call.nid
+            lineno: call.lineno
+            colno: call.colno
+        )
     }
-    if rroId.isZero then recvShared = lockNestedMethodReceiver :st :ast :call :dro
     return recvShared
 }
 
 # lockNestedMethodReceiver -- the receiver is not a bare name (st.reg.map.get
 # ...), so the root-name lock cannot see it: lock the full receiver tuple for
-# the call; the immediate receiver type (the stamped parent) drives the
-# reader/writer kind. Answers whether the lock was SHARED (true when nothing
-# was locked).
+# the call, shared or exclusive as callReadsReceiver answers; a path rooted at
+# no variable locks nothing, nor does a path of one name (`(p.take).m`). Answers
+# whether the lock was SHARED (true when nothing was locked).
 lockNestedMethodReceiver: function {
     # the symbol table the lock row is laid in
     st: zenv.ZSymbolTable
@@ -7556,36 +7551,24 @@ lockNestedMethodReceiver: function {
     dro: ztypes.tid
 } out bool is {
     recvShared: true
-    # Nested receiver (st.reg.map.get ...): the root-name
-    # block above cannot see it. Lock the full receiver
-    # tuple; the immediate receiver type (the stamped
-    # parent) drives the reader/writer kind.
-    rtupC: ListVal zast.nameid
     callableNode: ast.nodes.getView i: call.callable
-    methodReceiverTuple :st :ast n: callableNode dst: rtupC
-    if rtupC.length > 1 then {
-        rvoN: st.lookupVarId nameId: (rtupC.get i: 0)
-        if rvoN.some then {
-            callableNode: ast.nodes.getView i: call.callable
-            rpidN: dottedReceiverNodeId :ast n: callableNode
-            rvtN: walkTypeOf :st nid: rpidN
-            if rvtN.notZero then {
-                recvShared = callReadsReceiver :st mid: dro nid: call.callable
-                (
-                    lockCallPath
-                    :st
-                    :ast
-                    pool: ast.names
-                    path: rtupC
-                    callId: call.nid
-                    mutable: recvShared.not
-                    spelledAt: rpidN
-                    nodeid: call.nid
-                    lineno: call.lineno
-                    colno: call.colno
-                )
-            }
-        }
+    path: ListVal zast.nameid
+    methodReceiverTuple :st :ast n: callableNode dst: path
+    if path.length > 1 when (st.lookupVarId nameId: (path.get i: 0)).some then {
+        recvShared = callReadsReceiver :st mid: dro nid: call.callable
+        (
+            lockCallPath
+            :st
+            :ast
+            pool: ast.names
+            :path
+            callId: call.nid
+            mutable: recvShared.not
+            spelledAt: (dottedReceiverNodeId :ast n: callableNode)
+            nodeid: call.nid
+            lineno: call.lineno
+            colno: call.colno
+        )
     }
     return recvShared
 }
