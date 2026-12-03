@@ -6805,7 +6805,8 @@ hoistTrivialArg: function {
 # the same value in a field a construction fills or in an owned arm's
 # payload: an arm that yields a bare local moves it into the slot on that
 # arm's path, as `f s: w` does, its locks following it where that move sends
-# them, and an arm that reads a field is refused (moveArmFieldLeaves).
+# them, and an arm that reads storage something else owns -- a field, an element
+# a call hands back -- is refused (refuseBorrowedArms).
 moveArmLeavesInto: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -6821,7 +6822,8 @@ moveArmLeavesInto: function {
     into: movedinto
 } is {
     if (isControlValue :ast :nid).not then return
-    moveArmFieldLeaves :st :ast :nid :into
+    verb: movedIntoText :ast :into
+    refuseBorrowedArms :st :ast :nid verb: verb.stringView
     leaves: ListVal zast.nodeid
     armValueLeaves :st :ast :nid into: leaves
     for each lf: leaves loop {
@@ -6846,21 +6848,6 @@ moveArmLeavesInto: function {
             if partial then markLeafTakeMaybe :st :ast leaf: lf
             st.typing.armLeafMoves.add item: lf
         }
-    }
-}
-
-# moveArmFieldLeaves -- an arm of a taken value that reads storage something else
-# owns -- a field, an element a call hands back -- is refused, as the same value
-# written alone is; `into` is where the value goes.
-moveArmFieldLeaves: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid into: movedinto} is {
-    leaves: ListVal zast.nodeid
-    armBorrowedLeaves :st :ast :nid into: leaves
-    if leaves.length == 0 then return
-    verb: movedIntoText :ast :into
-    for each lf: leaves loop {
-        ln: ast.nodes.getView i: lf
-        lt: walkTypeOf :st nid: lf
-        refuseBorrowedMove :st :ast n: ln vt: lt verb: verb.stringView
     }
 }
 
@@ -8068,35 +8055,19 @@ genericArgPreHoist: function {
     calleePins: bool
     arg: argref
 } out zast.nodeid is {
-    if aow.isTake or aow.isLockish or aow.isHold then {
+    if aow.isTake or aow.isLockish then {
         dispVal: ztypes.zparamownership.borrowMode
         if aow.isViewArg then dispVal = ztypes.zparamownership.viewMode
-        if aow.isHold then dispVal = ztypes.zparamownership.holdMode
         if aow.isTake then dispVal = ztypes.zparamownership.takeMode
         stampArgDisposition :st :ast op: arg.operation own: dispVal
     }
     keeper: zast.nodeid
     if aow.isTake.not then return keeper
     into: takingParameter holdParam: aow.isHold
-    if bnId.isZero then moveGenericFieldArg :st :ast :arg :opN :vt :into
+    if bnId.isZero then refuseMovingField :st :ast n: opN :vt :into
     keeper = callchecks.methodKeeperOf :st :call :funcId
     moveArmLeavesInto :st :ast nid: arg.operation :keeper :calleePins :pins :into
     return keeper
-}
-
-# moveGenericFieldArg -- a path handed to a generic call's taking parameter
-# (`into`): a field is refused as a borrowed value, and one that owns nothing
-# moves through checkFieldMove.
-moveGenericFieldArg: function {
-    st: zenv.ZSymbolTable
-    ast: Ast.view
-    arg: argref
-    opN: astnode.view
-    vt: ztypes.tid
-    into: movedinto
-} is {
-    stampArgDisposition :st :ast op: arg.operation own: ztypes.zparamownership.takeMode
-    refuseMovingField :st :ast n: opN :vt :into
 }
 
 # movedinto -- where a moved value goes, as a refusal names it: the field a
@@ -8196,11 +8167,9 @@ moveYieldedValue: function {st: zenv.ZSymbolTable ast: Ast valueNid: zast.nodeid
     }
     for each lf: leaves loop {
         from: armLeafLocal :st :ast nid: lf
-        if from.isZero then continue
-        d: st.findLocal nameId: (zast.atomNameIdOf n: (ast.nodes.getView i: lf))
-        if d.isZero then continue
-        if (st.innermostOpenIs scope: (st.typing.declParentOf declId: d)).not then continue
         if (st.ownsDestroy vid: from).not then continue
+        d: st.findLocal nameId: (zast.atomNameIdOf n: (ast.nodes.getView i: lf))
+        if (st.innermostOpenIs scope: (st.typing.declParentOf declId: d)).not then continue
         partial: armLeafIsPartial :st :ast :leaves :from
         st.invalidateDeclAs declId: d loc: takenHere maybe: partial
         st.typing.armLeafMoves.add item: lf
