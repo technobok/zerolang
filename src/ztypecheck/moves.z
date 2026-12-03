@@ -7064,18 +7064,9 @@ takenBareName: function {ast: Ast.view nid: zast.nodeid} out zast.nameid is {
     return (zast.atomNameIdOf n: (ast.nodes.getView i: vn.parent))
 }
 
-# callReceiverId -- the receiver node of the dotted call `call` (`4` in
-# `4 + w`, `"ab"` in `"ab".substring ...`), 0 when the callee is not dotted.
-callReceiverId: function {ast: Ast.view call: callref} out zast.nodeid is {
-    cb: ast.nodes.getView i: call.callable
-    if cb.dottedpath then return cb.parent
-    return zast.nodeid
-}
-
 # callArgsFold -- every argument of the call `call` has a compile-time value; true
 # for no call.
 callArgsFold: function {st: zenv.ZSymbolTable.view ast: Ast.view call: zast.nodeid} out bool is {
-    if call.isZero then return true
     cn: ast.nodes.getView i: call
     match (
         cn
@@ -7118,8 +7109,7 @@ landLiteralReceiver: function {
     instance: ztypes.tid
     call: zast.nodeid
 } out ztypes.tid is {
-    if method.isZero or (st.reg.isNativeOf tid: method).not then return ztypes.tid.zero
-    if recv.isZero then return ztypes.tid.zero
+    if (st.reg.isNativeOf tid: method).not then return ztypes.tid.zero
     rt: walkTypeOf :st nid: recv
     target: valuechecks.literalLandingTid :st :ast :rt :method :instance
     folds: (st.typing.nodeConstAt nid: recv).isConst
@@ -7155,7 +7145,6 @@ landLiteralReceiver: function {
     # that is decided: the emitter reads it and resolves nothing itself
     nm: (st.typing.decls.get i: (st.typing.declIdOfType typeId: method)).name
     owner: memberaccess.typedefMemberOwner :st :ast bt: target cnId: nm
-    forceMemberOf :st :ast parentTypeId: owner nameId: nm
     stdtypes.markMemberUsed :st ownerTid: owner nameId: nm
     if defaulted.not then return ztypes.tid.zero
     return (st.typing.declTypeOf declId: (st.typing.declMemberIdOf parentTypeId: owner nameId: nm))
@@ -7707,15 +7696,11 @@ checkResolvedMethodCall: function {
     st.popTo marker: mcm
     mres: ztypes.tid
     mro: conform.methodReturnOf reg: st.reg typing: st.typing mid: dro
+    recv: dottedReceiverNodeId :ast n: (ast.nodes.getView i: call.callable)
     if mro.some then {
         # a self-type return reached on an instance is the instance, as the
         # dotted auto-call answers it
-        recvTid: (
-            walkTypeOf
-            :st
-            nid: (dottedReceiverNodeId :ast n: (ast.nodes.getView i: call.callable))
-        )
-        mres = selfReturnOnInstance :st :recvTid ret: mro
+        mres = selfReturnOnInstance :st recvTid: (walkTypeOf :st nid: recv) ret: mro
         setmr: mres
         stampGate :st nid: call.nid tid: setmr
     }
@@ -7723,7 +7708,7 @@ checkResolvedMethodCall: function {
         landLiteralReceiver
         :st
         :ast
-        recv: (callReceiverId :ast :call)
+        :recv
         method: dro
         instance: ztypes.tid.zero
         call: call.nid
@@ -7731,7 +7716,7 @@ checkResolvedMethodCall: function {
     mres = (
         landedResult
         :st
-        recv: (callReceiverId :ast :call)
+        :recv
         landed: landedC
         result: mres
         stampNid: call.nid
@@ -7923,6 +7908,7 @@ checkGenericFnCall: function {
     }
     st.typing.callKind.set key: call.nid value: zast.callkind.regular
     callableNode: ast.nodes.get i: call.callable
+    recv: dottedReceiverNodeId :ast n: callableNode
     midG: genericCallInstance :st :ast :call
     # a refused binding says all there is to say: the receiver lands nowhere
     landedG: ztypes.tid
@@ -7930,7 +7916,7 @@ checkGenericFnCall: function {
         landLiteralReceiver
         :st
         :ast
-        recv: (callReceiverId :ast :call)
+        :recv
         method: dro
         instance: midG
         call: call.nid
@@ -7938,7 +7924,7 @@ checkGenericFnCall: function {
     gfr = (
         landedResult
         :st
-        recv: (callReceiverId :ast :call)
+        :recv
         landed: landedG
         result: gfr
         stampNid: call.nid
