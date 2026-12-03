@@ -1,0 +1,1327 @@
+# picodoc -- Picodoc markup, parsed. A Document holds the tree of every file
+# read into it: the markup file, and later the files it includes. The parser
+# knows the syntax and no macro: whether a macro exists, and which arguments it
+# takes, is decided by the reader of the tree.
+#
+#   doc: picodoc.Document.create
+#   root: doc.parse source: "[== Title]".string path: "page.pdoc"
+#   print doc.dump id: root
+#
+# The parser reports every error and reads on. Most errors are repaired where
+# they are. A call or a string that is never closed is not: the parser goes back
+# and continues at the first blank line after the outermost open call, so the
+# rest of the file is read as if that call were not there.
+
+# Public interface -- the definitions other units may reference; all other
+# top-level definitions are private to this unit.
+public: unit {
+    :Document
+    :SourceFile
+    :nodeid
+    :node
+    :filerow
+    :textrow
+    :callrow
+    :argumentrow
+    :place
+    :position
+    :nodespan
+    :textspan
+    :bodyform
+    :faultkind
+    :problem
+}
+
+# nodeid -- a row of Document.nodes. 0 is no node.
+nodeid: typedef u32 as {
+    # identity by row
+    ==: function {t: this.view rhs: nodeid} out bool is {
+        return t.u32 == rhs.u32
+    }
+    # the sentinel test
+    isZero: function {t: this.view} out bool is {
+        return t.u32 == 0
+    }
+    # the opposite of `isZero`: the id names a node
+    notZero: function {t: this.view} out bool is {
+        return t.u32 != 0
+    }
+    # no node
+    zero: nodeid 0
+}
+
+# place -- a range of bytes in a source file
+place: record {
+    # a row of Document.files
+    file: u64
+    from: u64
+    to: u64
+}
+
+# position -- a place's start as a reader counts it, 1-based; a column is one
+# character
+position: record {
+    line: u64
+    column: u64
+}
+
+# nodespan -- a node's children, as a window into Document.kids
+nodespan: record {
+    first: u64
+    count: u64
+}
+
+# textspan -- a window into Document.text
+textspan: record {
+    from: u64
+    size: u64
+}
+
+# bodyform -- how a body or the value of an argument is written
+bodyform: variant {
+    # there is none
+    absent: null
+    # the whole content of a file
+    whole: null
+    # text and calls inside the brackets
+    bracketed: null
+    # the paragraph after the brackets
+    paragraph: null
+    # a string in single quotes, its escapes and calls read
+    quoted: null
+    # a string in three quotes or more
+    raw: null
+    # a value without quotes
+    plain: null
+    # a value that is one macro call
+    nested: null
+}
+
+# filerow -- one file
+filerow: record {
+    at: place
+    body: nodespan
+}
+
+# textrow -- a run of text, its indentation already removed
+textrow: record {
+    at: place
+    text: textspan
+}
+
+# callrow -- a macro call
+callrow: record {
+    # its brackets; a paragraph body lies after them
+    at: place
+    # 0 when the bracket has no name after it, which is an error
+    name: zast.nameid
+    arguments: nodespan
+    form: bodyform
+    body: nodespan
+}
+
+# argumentrow -- an argument of a call. `body:` is the call's body instead.
+argumentrow: record {
+    at: place
+    name: zast.nameid
+    form: bodyform
+    value: nodespan
+}
+
+# node -- one node of the tree
+node: variant {
+    # row 0, which no tree holds
+    absent: null
+    file: filerow
+    # text as it is written
+    text: textrow
+    # the character an escape sequence stands for. It is apart from the text
+    # around it because it never has a meaning of its own: `\x7C` ends no table
+    # cell, and `\n` no paragraph
+    escape: textrow
+    call: callrow
+    argument: argumentrow
+}
+
+# faultkind -- what is wrong in a file; a payload is the macro or argument at fault
+faultkind: variant {
+    missingName: null
+    colonAfterName: zast.nameid
+    unknownEscape: null
+    badCharacter: null
+    missingValue: zast.nameid
+    badPlainValue: zast.nameid
+    repeatedArgument: zast.nameid
+    bodyNotString: null
+    secondBody: zast.nameid
+    textAfterBody: zast.nameid
+    argumentAfterBody: zast.nameid
+    nestedParagraph: zast.nameid
+    paragraphAfterValue: null
+    emptyParagraph: zast.nameid
+    unmatchedBracket: null
+    unclosedCall: zast.nameid
+    unclosedString: null
+    longDelimiter: null
+    tooDeep: zast.nameid
+}
+
+# problem -- one error and where it is
+problem: record {
+    at: place
+    fault: faultkind
+}
+
+# SourceFile -- one file a Document holds
+SourceFile: class {
+    # as the caller named it
+    path: String
+    source: String
+    # where each line starts, the first at 0
+    lineStarts: ListVal u64
+    # the bytes that continue a character, which columns do not count
+    continuations: ListVal u64
+} as {
+    # index -- find the lines and the continuation bytes of the source
+    index: function {t: this} is {
+        t.lineStarts.append from: 0
+        i: u64
+        for i < t.source.length loop {
+            b: (t.source.stringView.byteAt :i).or d: 0
+            if b == ascii.lf then t.lineStarts.append from: i + 1
+            if (b & 192) == 128 then t.continuations.append from: i
+            i = i + 1
+        }
+    }
+}
+
+# Document -- the tree of one document, over every file read into it
+Document: class {
+    nodes: (ListVal node i: nodeid)
+    # every node's children, end to end
+    kids: ListVal nodeid
+    # the names of macros and arguments
+    names: zast.StringPool
+    # the text of every text and escape node, end to end
+    text: String
+    files: List SourceFile
+    # in the order of their places
+    problems: ListVal problem
+    # interned first, so that the parser knows a `body:` by its id
+    bodyName: zast.nameid
+} as {
+    # an empty document
+    create: function {} out this is {
+        names: zast.StringPool.createEmpty
+        bodyName: names.set s: "body"
+        d: (
+            meta.create
+            nodes: (ListVal node i: nodeid)
+            kids: ListVal nodeid
+            :names
+            text: String
+            files: List SourceFile
+            problems: ListVal problem
+            :bodyName
+        )
+        d.nodes.append from: node.absent
+        return d
+    }
+
+    # parse -- read `source` into the document as the file `path`, which only
+    # names it; the file's node
+    parse: function {t: this source: String.take path: StringView} out nodeid is {
+        r: (
+            Reader
+            :source
+            file: t.files.length
+            pos: 0
+            pieces: ListVal piece
+            arguments: ListVal nodeid
+            open: ListVal opening
+            doubtful: ListVal problem
+            depth: 0
+            calls: 0
+            lastCall: ListVal u64
+            inParagraph: false
+            paragraphDepth: 0
+            resumed: false
+            stopped: false
+            tooDeep: false
+        )
+        body: r.wholeFile doc: t
+        size: r.source.length
+        f: (
+            SourceFile
+            path: path.string
+            source: String
+            lineStarts: ListVal u64
+            continuations: ListVal u64
+        )
+        f.source swap r.source
+        f.index
+        t.files.append f.take
+        at: place file: t.files.length - 1 from: 0 to: size
+        return (t.nodes.append from: node.file (filerow :at :body))
+    }
+
+    # report -- add a problem, in the order of the places
+    report: function {t: this at: place fault: faultkind} is {
+        i: t.problems.length
+        for i > 0 loop {
+            p: t.problems.get i: i - 1
+            if p.at.file < at.file then break
+            if p.at.file == at.file when p.at.from <= at.from then break
+            i = i - 1
+        }
+        t.problems.insert from: (problem :at :fault) at: i
+    }
+
+    # dropFrom -- forget the problems at or after offset `from` of `file`, which
+    # is about to be read again from there
+    dropFrom: function {t: this file: u64 from: u64} is {
+        n: t.problems.length
+        for n > 0 loop {
+            p: t.problems.get i: n - 1
+            if (p.at.file != file) or (p.at.from < from) then break
+            n = n - 1
+        }
+        t.problems.resize to: n
+    }
+
+    # textOf -- the text `span` names
+    textOf: function {t: this.view span: textspan} outx StringView is {
+        return (t.text.substring from: span.from to: span.from + span.size)
+    }
+
+    # nameOf -- the text of a macro's or an argument's name
+    nameOf: function {t: this.view name: zast.nameid} outx String.view is {
+        return (zast.poolTextAt pool: t.names ref: name)
+    }
+
+    # kidAt -- child `i` of `span`
+    kidAt: function {t: this.view span: nodespan i: u64} out nodeid is {
+        return (t.kids.get i: span.first + i)
+    }
+
+    # positionOf -- where `at` starts, for a report
+    positionOf: function {t: this.view at: place} out position is {
+        f: t.files.get i: at.file
+        line: countBelow offsets: f.lineStarts at: at.from + 1
+        start: f.lineStarts.get i: line - 1
+        before: countBelow offsets: f.continuations at: start
+        skipped: (countBelow offsets: f.continuations at: at.from) - before
+        return (position :line column: at.from - start - skipped + 1)
+    }
+
+    # messageOf -- what is wrong at a problem's place
+    messageOf: function {t: this.view p: problem} out String is {
+        return (describe doc: t fault: p.fault)
+    }
+
+    # dump -- the tree below node `id`, a line for each node: its position, what
+    # it is and, for text, the text. A child is indented below its parent, and
+    # a call's arguments come before its body.
+    dump: function {t: this.view id: nodeid} out String is {
+        buf: String
+        dumpNode doc: t :id indent: 0 :buf
+        return buf
+    }
+}
+
+# countBelow -- how many of the ascending `offsets` are less than `at`
+countBelow: function {offsets: (ListVal u64).view at: u64} out u64 is {
+    low: u64
+    high: offsets.length
+    for low < high loop {
+        middle: low + high / 2
+        if (offsets.get i: middle) < at then low = middle + 1 else high = middle
+    }
+    return low
+}
+
+# describe -- what a fault is, as a report prints it
+describe: function {doc: Document.view fault: faultkind} out String is {
+    f: fault
+    match (
+        f
+    ) case missingName then {
+        return "'[' is not followed by the name of a macro; write \\[ for a literal bracket".string
+    } case colonAfterName then {
+        return "a colon follows the macro name '\{(
+            doc.nameOf
+            name: f
+        )}'; remove it, or write \\: for a literal colon"
+    } case unknownEscape then {
+        return "unknown escape sequence; write \\\\ for a literal backslash".string
+    } case badCharacter then {
+        return "this escape sequence is not a character that HTML can contain".string
+    } case missingValue then {
+        return "the argument '\{doc.nameOf name: f}' has no value; write \"\" for an empty value"
+    } case badPlainValue then {
+        return "the value of '\{doc.nameOf name: f}' needs quotes"
+    } case repeatedArgument then {
+        return "the argument '\{doc.nameOf name: f}' is given more than once"
+    } case bodyNotString then {
+        return "the value of 'body' must be a string".string
+    } case secondBody then {
+        return "'\{doc.nameOf name: f}' already has a body; write \\: for a literal colon"
+    } case textAfterBody then {
+        return "text follows the body of '\{doc.nameOf name: f}'; write \\\" for a literal quote"
+    } case argumentAfterBody then {
+        return "an argument follows the body of '\{(
+            doc.nameOf
+            name: f
+        )}'; write the body as body: \"...\""
+    } case nestedParagraph then {
+        return "the paragraph body of '\{(
+            doc.nameOf
+            name: f
+        )}' is inside another one; write the outer body inside its brackets"
+    } case paragraphAfterValue then {
+        return "a call that is the value of an argument cannot have a paragraph body".string
+    } case emptyParagraph then {
+        return "'\{doc.nameOf name: f}' has a colon after it, but no paragraph follows"
+    } case unmatchedBracket then {
+        return "']' closes nothing; write \\] for a literal bracket".string
+    } case unclosedCall then {
+        return "'[\{doc.nameOf name: f}' is never closed"
+    } case unclosedString then {
+        return "this string is never closed".string
+    } case longDelimiter then {
+        return "the string ends with more quotes than it starts with".string
+    } case tooDeep then {
+        return "'[\{(
+            doc.nameOf
+            name: f
+        )}' holds calls nested more than \{maxDepth} deep; a ']' may be missing"
+    }
+}
+
+# ---- dump -----------------------------------------------------------------
+
+# dumpNode -- one node and its children, for Document.dump
+dumpNode: function {doc: Document.view id: nodeid indent: u64 buf: String} is {
+    n: doc.nodes.get i: id
+    match (
+        n
+    ) case absent then null case file then {
+        dumpHead :doc at: n.at :indent :buf
+        buf.append "file\n"
+        dumpKids :doc span: n.body indent: indent + 1 :buf
+    } case text then {
+        dumpHead :doc at: n.at :indent :buf
+        buf.append "text "
+        dumpText s: (doc.textOf span: n.text) :buf
+    } case escape then {
+        dumpHead :doc at: n.at :indent :buf
+        buf.append "escape "
+        dumpText s: (doc.textOf span: n.text) :buf
+    } case call then {
+        dumpHead :doc at: n.at :indent :buf
+        buf.append "[\{doc.nameOf name: n.name}] \{formName form: n.form}\n"
+        dumpKids :doc span: n.arguments indent: indent + 1 :buf
+        dumpKids :doc span: n.body indent: indent + 1 :buf
+    } case argument then {
+        dumpHead :doc at: n.at :indent :buf
+        buf.append "\{doc.nameOf name: n.name}: \{formName form: n.form}\n"
+        dumpKids :doc span: n.value indent: indent + 1 :buf
+    }
+}
+
+# dumpHead -- the indentation and the position a node's line starts with
+dumpHead: function {doc: Document.view at: place indent: u64 buf: String} is {
+    buf.append ("  ".repeated n: indent)
+    p: doc.positionOf :at
+    buf.append "\{p.line}:"
+    buf.append "\{p.column} "
+}
+
+# dumpKids -- the nodes of `span`, in order
+dumpKids: function {doc: Document.view span: nodespan indent: u64 buf: String} is {
+    i: u64
+    for i < span.count loop {
+        dumpNode :doc id: (doc.kidAt :span :i) :indent :buf
+        i = i + 1
+    }
+}
+
+# dumpText -- a text on one line, in quotes
+dumpText: function {s: StringView buf: String} is {
+    buf.append "\""
+    for each b: s.byteView loop {
+        if b == ascii.lf then {
+            buf.append "\\n"
+        } else if b == ascii.ht then {
+            buf.append "\\t"
+        } else if b == ascii.cr then {
+            buf.append "\\r"
+        } else {
+            if (b == ascii.doubleQuote) or (b == 0c\\) then buf.append "\\"
+            buf.appendByte :b
+        }
+    }
+    buf.append "\"\n"
+}
+
+# formName -- a form as the dump prints it
+formName: function {form: bodyform} out StringView is {
+    f: form
+    match (
+        f
+    ) case absent then {
+        return "absent"
+    } case whole then {
+        return "whole"
+    } case bracketed then {
+        return "bracketed"
+    } case paragraph then {
+        return "paragraph"
+    } case quoted then {
+        return "quoted"
+    } case raw then {
+        return "raw"
+    } case plain then {
+        return "plain"
+    } case nested then {
+        return "nested"
+    }
+}
+
+# ---- reading --------------------------------------------------------------
+
+# maxDepth -- how deep calls may be nested
+maxDepth: 64
+
+# piece -- a part of the content being read: a node, or a run of the source that
+# becomes a text node when the content ends, its indentation known by then
+piece: record {
+    # zero for a run of the source
+    id: nodeid
+    from: u64
+    to: u64
+}
+
+# opening -- a call or a string that is not closed yet
+opening: record {
+    at: u64
+    name: zast.nameid
+    isString: bool
+}
+
+# written -- a body or a value, read
+written: record {
+    form: bodyform
+    nodes: nodespan
+}
+
+# Draft -- a call being read
+Draft: class {
+    from: u64
+    # after the `]`
+    to: u64
+    name: zast.nameid
+    arguments: nodespan
+    form: bodyform
+    body: nodespan
+    # the body is a string that no `body:` names, so nothing may follow it
+    closed: bool
+    # something follows the body although nothing may, which is reported once
+    late: bool
+}
+
+# noNodes -- the empty nodespan
+noNodes: function {} out nodespan is {
+    return (nodespan first: 0 count: 0)
+}
+
+# isNameByte -- a byte the name of a macro or an argument may hold
+isNameByte: function {b: u8} out bool is {
+    if (ascii.isLetter :b) or (ascii.isDigit :b) then return true
+    for each p: "!#$%&*+-./<=>?@^_|~".byteView loop if p == b then return true
+    return false
+}
+
+# Reader -- one parse of one file
+Reader: class {
+    source: String
+    # the row of Document.files the file is to have
+    file: u64
+    pos: u64
+    # the content being read, the innermost last
+    pieces: ListVal piece
+    # the arguments of the calls being read, the innermost last
+    arguments: ListVal nodeid
+    open: ListVal opening
+    # faults that a missing `]` also causes: reported when the outermost call
+    # ends, and forgotten when it never does
+    doubtful: ListVal problem
+    # how many of `open` are calls
+    depth: u64
+    # how many calls have ended
+    calls: u64
+    # the last call that had an argument of each name, by name id
+    lastCall: ListVal u64
+    inParagraph: bool
+    # the calls open around the paragraph body being read: a blank line in a call
+    # inside it does not end it
+    paragraphDepth: u64
+    # the parser has gone back over an unclosed call: a `]` that closes nothing
+    # may close a call in the part it skipped
+    resumed: bool
+    # an open call or string reached the end of the file, or `tooDeep`
+    stopped: bool
+    tooDeep: bool
+} as {
+    # the byte at offset `i`, 0 past the end
+    byteAt: function {t: this.view i: u64} out u8 is {
+        return ((t.source.stringView.byteAt :i).or d: 0)
+    }
+
+    # the byte at the cursor, 0 past the end
+    peek: function {t: this.view} out u8 is {
+        return (t.byteAt i: t.pos)
+    }
+
+    # the whole file is read
+    atEnd: function {t: this.view} out bool is {
+        return t.pos >= t.source.length
+    }
+
+    # a range of this file
+    placeOf: function {t: this.view from: u64 to: u64} out place is {
+        return (place file: t.file :from :to)
+    }
+
+    # report a fault in this file at offset `from`
+    report: function {t: this.view doc: Document from: u64 fault: faultkind} is {
+        doc.report at: (t.placeOf :from to: from + 1) :fault
+    }
+
+    # step past white space, line ends included
+    skipSpace: function {t: this} is {
+        for (ascii.isSpace b: t.peek) loop t.pos = t.pos + 1
+    }
+
+    # blankEnd -- the first offset from `i` on that is no white space within a
+    # line, at most `to`. A carriage return counts, as part of a line end.
+    blankEnd: function {t: this.view i: u64 to: u64} out u64 is {
+        e: i
+        for e < to loop {
+            b: t.byteAt i: e
+            if (ascii.isSpace :b).not then break
+            if b == ascii.lf then break
+            e = e + 1
+        }
+        return e
+    }
+
+    # lineIsBlank -- only white space stands between offset `i` and the end of
+    # its line
+    lineIsBlank: function {t: this.view i: u64} out bool is {
+        e: t.blankEnd :i to: t.source.length
+        return (e == t.source.length) or ((t.byteAt i: e) == ascii.lf)
+    }
+
+    # nameEnd -- where the name that starts at offset `i` ends; `i` when there
+    # is none
+    nameEnd: function {t: this.view i: u64} out u64 is {
+        e: i
+        for e < t.source.length loop {
+            if (isNameByte b: (t.byteAt i: e)).not then break
+            e = e + 1
+        }
+        return e
+    }
+
+    # internName -- the source from `from` to `to`, as a name
+    internName: function {t: this.view doc: Document from: u64 to: u64} out zast.nameid is {
+        if from == to then return zast.nameid.zero
+        return (doc.names.set s: (t.source.substring :from :to))
+    }
+
+    # ---- the content of a file, a body or a string ----
+
+    # keepText -- the source from `from` to the cursor is text
+    keepText: function {t: this from: u64} is {
+        if t.pos > from then t.pieces.append from: (piece id: nodeid.zero :from to: t.pos)
+    }
+
+    # keepNode -- the node `id` is part of the content
+    keepNode: function {t: this id: nodeid} is {
+        t.pieces.append from: (piece :id from: 0 to: 0)
+    }
+
+    # wholeFile -- the content of the file, however many calls in it are never
+    # closed
+    wholeFile: function {t: this doc: Document} out nodespan is {
+        for t.atEnd.not loop {
+            t.content :doc
+            if t.stopped then t.resume :doc
+        }
+        return (t.close :doc base: 0 form: bodyform.whole)
+    }
+
+    # content -- text, escapes and calls, up to the `]` of the call around them.
+    # A paragraph body also ends before a blank line.
+    content: function {t: this doc: Document} is {
+        from: t.pos
+        for t.stopped.not loop {
+            if t.atEnd then {
+                t.keepText :from
+                t.stopped = t.open.length > 0
+                return
+            }
+            b: t.peek
+            if b == ascii.bracketOpen then {
+                t.keepText :from
+                t.textCall :doc
+                from = t.pos
+            } else if b == 0c\\ then {
+                t.keepText :from
+                t.escape :doc
+                from = t.pos
+            } else if b == ascii.bracketClose then {
+                t.keepText :from
+                if t.depth > 0 then return
+                t.strayBracket :doc
+                from = t.pos
+            } else if t.endsParagraph then {
+                t.keepText :from
+                return
+            } else t.pos = t.pos + 1
+        }
+    }
+
+    # endsParagraph -- the cursor is at the line end before a blank line that
+    # ends the paragraph body being read
+    endsParagraph: function {t: this.view} out bool is {
+        if t.inParagraph.not or (t.depth != t.paragraphDepth) then return false
+        if t.peek != ascii.lf then return false
+        return (t.lineIsBlank i: t.pos + 1)
+    }
+
+    # strayBracket -- a `]` outside every call
+    strayBracket: function {t: this doc: Document} is {
+        if t.resumed.not then t.report :doc from: t.pos fault: faultkind.unmatchedBracket
+        t.pos = t.pos + 1
+    }
+
+    # resume -- go back over the outermost open call, and continue at the first
+    # blank line after its start. What lies after that line is read again, so
+    # its problems are forgotten first.
+    resume: function {t: this doc: Document} is {
+        first: t.open.get i: 0
+        to: first.at
+        for to < t.source.length loop {
+            if (t.byteAt i: to) == ascii.lf when (t.lineIsBlank i: to + 1) then break
+            to = to + 1
+        }
+        doc.dropFrom file: t.file from: to
+        if t.tooDeep then {
+            t.report :doc from: first.at fault: faultkind.tooDeep first.name
+        } else t.reportOpen :doc :to
+        t.open.resize to: 0
+        t.arguments.resize to: 0
+        t.doubtful.resize to: 0
+        t.depth = 0
+        t.inParagraph = false
+        t.stopped = false
+        t.tooDeep = false
+        t.resumed = true
+        t.pos = to
+    }
+
+    # reportOpen -- report what is never closed and starts before `to`. An
+    # unclosed string takes the brackets after it as text, so then the string
+    # alone is at fault.
+    reportOpen: function {t: this.view doc: Document to: u64} is {
+        last: t.open.get i: t.open.length - 1
+        if last.isString then {
+            around: t.open.get i: t.open.length - 2
+            if around.at < to then t.report :doc from: last.at fault: faultkind.unclosedString
+            return
+        }
+        for each o: t.open loop {
+            if o.isString.not when o.at < to then {
+                t.report :doc from: o.at fault: faultkind.unclosedCall o.name
+            }
+        }
+    }
+
+    # escape -- the escape sequence at the cursor
+    escape: function {t: this doc: Document} is {
+        from: t.pos
+        code: t.escapeCode
+        if code < 0 then {
+            t.report :doc :from fault: faultkind.unknownEscape
+            t.pos = from + 1
+            return
+        }
+        c: code.u32.orPanic
+        if (c == 0) or (c > 1114111) or ((c >= 55296) and (c <= 57343)) then {
+            t.report :doc :from fault: faultkind.badCharacter
+            return
+        }
+        start: doc.text.length
+        json.appendCodepoint buf: doc.text cp: c
+        text: textspan from: start size: doc.text.length - start
+        row: textrow at: (t.placeOf :from to: t.pos) :text
+        t.keepNode id: (doc.nodes.append from: node.escape row)
+    }
+
+    # escapeCode -- the character the escape sequence at the cursor stands for,
+    # the cursor moved past it; -1 when there is no such sequence
+    escapeCode: function {t: this} out i64 is {
+        b: t.byteAt i: t.pos + 1
+        t.pos = t.pos + 2
+        for each p: "\\\"[]:".byteView loop if p == b then return b
+        if b == 0cn then return 10
+        if b == 0ct then return 9
+        if b == 0cx then return (t.hexCode digits: 2)
+        if b == 0cu then return (t.hexCode digits: 6)
+        return -1
+    }
+
+    # hexCode -- the number `digits` hex digits at the cursor write; -1 when
+    # fewer stand there
+    hexCode: function {t: this digits: u64} out i64 is {
+        code: i64
+        i: u64
+        for i < digits loop {
+            b: t.peek
+            if (ascii.isHexDigit :b).not then return -1
+            d: b.i64 - 48
+            if (ascii.isDigit :b).not then d = (ascii.lower :b).i64 - 87
+            code = code * 16 + d
+            t.pos = t.pos + 1
+            i = i + 1
+        }
+        return code
+    }
+
+    # ---- calls ----
+
+    # textCall -- a call in text, and the paragraph a colon after it attaches
+    textCall: function {t: this doc: Document} is {
+        pieces: t.pieces.length
+        nodes: doc.nodes.length
+        kids: doc.kids.length
+        c: t.call :doc
+        if t.stopped.not when t.colonEndsLine then t.paragraphBody :doc :c
+        if t.stopped then {
+            t.pieces.resize to: pieces
+            doc.nodes.resize to: nodes
+            doc.kids.resize to: kids
+        } else t.keepNode id: (t.callNode :doc :c)
+    }
+
+    # colonEndsLine -- the cursor is at a colon with nothing after it on its line
+    colonEndsLine: function {t: this.view} out bool is {
+        if t.peek != ascii.colon then return false
+        return (t.lineIsBlank i: t.pos + 1)
+    }
+
+    # callNode -- the node of a call that is read
+    callNode: function {t: this.view doc: Document c: Draft.view} out nodeid is {
+        row: (
+            callrow
+            at: (t.placeOf from: c.from to: c.to)
+            name: c.name
+            arguments: c.arguments
+            form: c.form
+            body: c.body
+        )
+        return (doc.nodes.append from: node.call row)
+    }
+
+    # paragraphBody -- the paragraph after the colon at the cursor is the body of
+    # `c`. Where it cannot be, the colon stays in the text.
+    paragraphBody: function {t: this doc: Document c: Draft} is {
+        if c.form.absent.not then {
+            t.report :doc from: t.pos fault: faultkind.secondBody c.name
+            return
+        }
+        if t.inParagraph then {
+            t.report :doc from: t.pos fault: faultkind.nestedParagraph c.name
+            return
+        }
+        colon: t.pos
+        t.pos = t.blankEnd i: colon + 1 to: t.source.length
+        base: t.pieces.length
+        if t.atEnd.not when (t.lineIsBlank i: t.pos + 1).not then {
+            t.pos = t.pos + 1
+            t.inParagraph = true
+            t.paragraphDepth = t.depth
+            t.content :doc
+            t.inParagraph = false
+            if t.stopped then return
+        }
+        c.form = bodyform.paragraph
+        c.body = t.close :doc :base form: bodyform.paragraph
+        if c.body.count == 0 then t.report :doc from: colon fault: faultkind.emptyParagraph c.name
+    }
+
+    # call -- the macro call at the cursor, up to its `]`
+    call: function {t: this doc: Document} out Draft is {
+        from: t.pos
+        to: t.nameEnd i: from + 1
+        name: t.internName :doc from: from + 1 :to
+        c: (
+            Draft
+            :from
+            :to
+            :name
+            arguments: noNodes
+            form: bodyform.absent
+            body: noNodes
+            closed: false
+            late: false
+        )
+        t.pos = to
+        t.open.append from: (opening at: from :name isString: false)
+        t.depth = t.depth + 1
+        if t.depth > maxDepth then {
+            t.tooDeep = true
+            t.stopped = true
+            return c
+        }
+        t.checkName :doc :c
+        base: t.arguments.length
+        for t.stopped.not loop {
+            t.skipSpace
+            if t.atEnd then {
+                t.stopped = true
+            } else if t.peek == ascii.bracketClose then {
+                t.endCall :doc :c :base
+                return c
+            } else t.callPart :doc :c
+        }
+        return c
+    }
+
+    # checkName -- the name just read is there, and no colon follows it
+    checkName: function {t: this doc: Document c: Draft.view} is {
+        if c.name.isZero then {
+            t.report :doc from: c.from fault: faultkind.missingName
+        } else if t.peek == ascii.colon then {
+            t.doubt fault: faultkind.colonAfterName c.name
+            t.pos = t.pos + 1
+        }
+    }
+
+    # endCall -- the `]` of `c`, whose arguments are those from `base` on
+    endCall: function {t: this doc: Document c: Draft base: u64} is {
+        t.pos = t.pos + 1
+        c.to = t.pos
+        t.open.pop
+        t.depth = t.depth - 1
+        t.calls = t.calls + 1
+        c.arguments = nodespan first: doc.kids.length count: t.arguments.length - base
+        i: base
+        for i < t.arguments.length loop {
+            id: t.arguments.get :i
+            t.checkRepeated :doc :id
+            doc.kids.append from: id
+            i = i + 1
+        }
+        t.arguments.resize to: base
+        if t.depth == 0 then {
+            for each p: t.doubtful loop doc.report at: p.at fault: p.fault
+            t.doubtful.resize to: 0
+        }
+    }
+
+    # checkRepeated -- no argument before `id` in the call that just ended has
+    # its name
+    checkRepeated: function {t: this doc: Document id: nodeid} is {
+        n: doc.nodes.get i: id
+        match (
+            n
+        ) case argument then {
+            k: n.name.u64
+            if k >= t.lastCall.length then t.lastCall.resize to: doc.names.length
+            if (t.lastCall.get i: k) == t.calls then {
+                doc.report at: n.at fault: faultkind.repeatedArgument n.name
+            }
+            t.lastCall.set i: k val: t.calls
+        } else null
+    }
+
+    # callPart -- an argument of `c`, or its body
+    callPart: function {t: this doc: Document c: Draft} is {
+        to: t.nameEnd i: t.pos
+        if to > t.pos when (t.byteAt i: to) == ascii.colon then {
+            t.argument :doc :c :to
+        } else if c.form.absent.not then {
+            t.late :c fault: faultkind.textAfterBody c.name
+            base: t.pieces.length
+            t.content :doc
+            t.pieces.resize to: base
+        } else if t.peek == ascii.doubleQuote then {
+            t.bodyString :doc :c
+            c.closed = true
+        } else {
+            base: t.pieces.length
+            t.content :doc
+            c.form = bodyform.bracketed
+            if t.stopped.not then c.body = t.close :doc :base form: bodyform.bracketed
+        }
+    }
+
+    # doubt -- a fault at the cursor that a missing `]` also causes
+    doubt: function {t: this fault: faultkind} is {
+        t.doubtful.append from: (problem at: (t.placeOf from: t.pos to: t.pos + 1) :fault)
+    }
+
+    # late -- something at the cursor follows the body of `c`
+    late: function {t: this c: Draft fault: faultkind} is {
+        if c.late.not then t.doubt :fault
+        c.late = true
+    }
+
+    # bodyString -- the string at the cursor is the body of `c`
+    bodyString: function {t: this doc: Document c: Draft} is {
+        w: t.string :doc
+        c.form = w.form
+        c.body = w.nodes
+    }
+
+    # argument -- the argument at the cursor, whose name ends at `to`
+    argument: function {t: this doc: Document c: Draft to: u64} is {
+        from: t.pos
+        name: t.internName :doc :from :to
+        if c.closed then t.late :c fault: faultkind.argumentAfterBody c.name
+        t.pos = to + 1
+        t.skipSpace
+        if t.atEnd then return
+        if name == doc.bodyName then {
+            t.namedBody :doc :c :from
+            return
+        }
+        w: t.value :doc :name :from
+        if t.stopped then return
+        row: argumentrow at: (t.placeOf :from to: t.pos) :name form: w.form value: w.nodes
+        t.arguments.append from: (doc.nodes.append from: node.argument row)
+    }
+
+    # namedBody -- the value of the `body:` at offset `from`, which is a string
+    namedBody: function {t: this doc: Document c: Draft from: u64} is {
+        if t.peek == ascii.bracketClose then {
+            t.report :doc :from fault: faultkind.missingValue doc.bodyName
+            return
+        }
+        if c.form.absent.not then {
+            t.report :doc :from fault: faultkind.repeatedArgument doc.bodyName
+        }
+        if t.peek == ascii.doubleQuote then {
+            t.bodyString :doc :c
+            return
+        }
+        t.report :doc from: t.pos fault: faultkind.bodyNotString
+        base: t.pieces.length
+        t.content :doc
+        c.form = bodyform.bracketed
+        if t.stopped.not then c.body = t.close :doc :base form: bodyform.bracketed
+    }
+
+    # value -- the value at the cursor, of the argument `name` at offset `from`
+    value: function {t: this doc: Document name: zast.nameid from: u64} out written is {
+        b: t.peek
+        if b == ascii.doubleQuote then return (t.string :doc)
+        if b == ascii.bracketOpen then return (t.nestedValue :doc)
+        return (t.plainValue :doc :name :from)
+    }
+
+    # nestedValue -- a call as the value of an argument
+    nestedValue: function {t: this doc: Document} out written is {
+        c: t.call :doc
+        if t.stopped then return (written form: bodyform.absent nodes: noNodes)
+        if t.colonEndsLine then {
+            t.report :doc from: t.pos fault: faultkind.paragraphAfterValue
+            t.pos = t.pos + 1
+        }
+        first: doc.kids.length
+        doc.kids.append from: (t.callNode :doc :c)
+        return (written form: bodyform.nested nodes: (nodespan :first count: 1))
+    }
+
+    # plainValue -- a value without quotes, which holds the characters of a name
+    # only. `class: id: main` gives `class` no value: a word with a colon and
+    # white space after it is the next argument.
+    plainValue: function {t: this doc: Document name: zast.nameid from: u64} out written is {
+        none: written form: bodyform.absent nodes: noNodes
+        to: t.nameEnd i: t.pos
+        next: t.byteAt i: to
+        ends: (to == t.source.length) or (ascii.isSpace b: next) or (next == ascii.bracketClose)
+        if to > t.pos when ends then {
+            base: t.pieces.length
+            start: t.pos
+            t.pos = to
+            t.keepText from: start
+            return (written form: bodyform.plain nodes: (t.close :doc :base form: bodyform.plain))
+        }
+        nextIsArgument: (next == ascii.colon) and (ascii.isSpace b: (t.byteAt i: to + 1))
+        if ends or nextIsArgument then {
+            t.report :doc :from fault: faultkind.missingValue name
+            return none
+        }
+        t.report :doc from: t.pos fault: faultkind.badPlainValue name
+        for t.atEnd.not loop {
+            b: t.peek
+            if (
+                (ascii.isSpace :b) or (b == ascii.bracketOpen) or (b == ascii.bracketClose)
+            ) then break
+            t.pos = t.pos + 1
+        }
+        return none
+    }
+
+    # ---- strings ----
+
+    # string -- the string at the cursor
+    string: function {t: this doc: Document} out written is {
+        from: t.pos
+        for t.peek == ascii.doubleQuote loop t.pos = t.pos + 1
+        quotes: t.pos - from
+        if quotes == 2 then return (written form: bodyform.quoted nodes: noNodes)
+        t.open.append from: (opening at: from name: zast.nameid.zero isString: true)
+        base: t.pieces.length
+        f: bodyform.quoted
+        if quotes == 1 then {
+            t.quotedContent :doc
+        } else {
+            f = bodyform.raw
+            t.rawContent :doc :quotes
+        }
+        if t.stopped then return (written form: f nodes: noNodes)
+        t.open.pop
+        return (written form: f nodes: (t.close :doc :base form: f))
+    }
+
+    # quotedContent -- text, escapes and calls up to the closing quote
+    quotedContent: function {t: this doc: Document} is {
+        from: t.pos
+        for t.stopped.not loop {
+            b: t.peek
+            if t.atEnd then {
+                t.stopped = true
+            } else if b == ascii.doubleQuote then {
+                t.keepText :from
+                t.pos = t.pos + 1
+                return
+            } else if b == 0c\\ then {
+                t.keepText :from
+                t.escape :doc
+                from = t.pos
+            } else if b == ascii.bracketOpen then {
+                t.keepText :from
+                c: t.call :doc
+                if t.stopped.not then t.keepNode id: (t.callNode :doc :c)
+                from = t.pos
+            } else t.pos = t.pos + 1
+        }
+    }
+
+    # rawContent -- text up to a run of `quotes` quotes. A shorter run is text.
+    rawContent: function {t: this doc: Document quotes: u64} is {
+        from: t.pos
+        for t.atEnd.not loop {
+            start: t.pos
+            for t.peek == ascii.doubleQuote loop t.pos = t.pos + 1
+            run: t.pos - start
+            if run >= quotes then {
+                if run > quotes then t.report :doc from: start fault: faultkind.longDelimiter
+                end: t.pos
+                t.pos = start
+                t.keepText :from
+                t.pos = end
+                return
+            }
+            if run == 0 then t.pos = t.pos + 1
+        }
+        t.stopped = true
+    }
+
+    # ---- white space ----
+
+    # close -- the pieces from `base` on are one content, written as `form`: the
+    # white space the form leaves out is cut, and each run becomes a text node
+    close: function {t: this doc: Document base: u64 form: bodyform} out nodespan is {
+        isString: form.quoted or form.raw
+        cut: u64
+        if isString then {
+            cut = t.stringIndent :base
+        } else if form.bracketed or form.paragraph then {
+            t.trimEnd :base
+            if form.paragraph then cut = t.paragraphIndent :base
+        }
+        first: doc.kids.length
+        i: base
+        for i < t.pieces.length loop {
+            p: t.pieces.get :i
+            id: p.id
+            if id.isZero then id = (
+                t.textNode
+                :doc
+                :p
+                :cut
+                lineStart: (t.startsLine :base :i)
+                emptyLines: isString
+            )
+            if id.notZero then doc.kids.append from: id
+            i = i + 1
+        }
+        t.pieces.resize to: base
+        return (nodespan :first count: doc.kids.length - first)
+    }
+
+    # startsLine -- piece `i` of the content at `base` is the first on its line
+    startsLine: function {t: this.view base: u64 i: u64} out bool is {
+        if i == base then return true
+        p: t.pieces.get i: i - 1
+        if p.id.notZero then return false
+        return (t.byteAt i: p.to - 1) == ascii.lf
+    }
+
+    # trimEnd -- cut the white space the content at `base` ends with
+    trimEnd: function {t: this base: u64} is {
+        if t.pieces.length == base then return
+        last: t.pieces.length - 1
+        p: t.pieces.get i: last
+        if p.id.notZero then return
+        for p.to > p.from loop {
+            if (ascii.isSpace b: (t.byteAt i: p.to - 1)).not then break
+            p.to = p.to - 1
+        }
+        t.pieces.set i: last val: p
+    }
+
+    # paragraphIndent -- how much indentation every line of the content at `base`
+    # shares
+    paragraphIndent: function {t: this.view base: u64} out u64 is {
+        if t.pieces.length == base then return 0
+        p: t.pieces.get i: base
+        return (t.sharedIndent :base from: p.from to: (t.blankEnd i: p.from to: p.to))
+    }
+
+    # stringIndent -- apply a string's rules for line ends to the content at
+    # `base`: a blank first line goes, and so does a blank last line. The white
+    # space before the closing quotes is the indentation to cut from every line,
+    # and 0 is cut when a line does not start with it.
+    stringIndent: function {t: this base: u64} out u64 is {
+        if t.pieces.length == base then return 0
+        p: t.pieces.get i: base
+        e: t.blankEnd i: p.from to: p.to
+        if p.id.isZero when e < p.to then {
+            if (t.byteAt i: e) == ascii.lf then p.from = e + 1
+            t.pieces.set i: base val: p
+        }
+        last: t.pieces.length - 1
+        q: t.pieces.get i: last
+        if q.id.notZero then return 0
+        k: q.to
+        for k > q.from loop {
+            b: t.byteAt i: k - 1
+            if (ascii.isSpace :b).not then return 0
+            if b == ascii.lf then break
+            k = k - 1
+        }
+        if k == q.from then return 0
+        end: q.to
+        q.to = k - 1
+        if (t.endsCrlf from: q.from to: k) then q.to = k - 2
+        t.pieces.set i: last val: q
+        shared: t.sharedIndent :base from: k to: end
+        if shared < (end - k) then return 0
+        return shared
+    }
+
+    # sharedIndent -- how much of the white space from `from` to `to` every line
+    # of the content at `base` starts with. A blank line does not count, and a
+    # line that starts with a call or an escape has no indentation.
+    sharedIndent: function {t: this.view base: u64 from: u64 to: u64} out u64 is {
+        shared: to - from
+        i: base
+        for i < t.pieces.length loop {
+            p: t.pieces.get :i
+            lineStart: t.startsLine :base :i
+            if p.id.notZero when lineStart then return 0
+            q: p.from
+            for q < p.to loop {
+                if lineStart then shared = t.sharedWith :from :shared line: q to: p.to
+                q = t.lineEnd i: q to: p.to
+                lineStart = true
+            }
+            i = i + 1
+        }
+        return shared
+    }
+
+    # sharedWith -- how many of the `shared` bytes at `from` the line at `line`
+    # starts with; all of them when it is blank
+    sharedWith: function {t: this.view from: u64 shared: u64 line: u64 to: u64} out u64 is {
+        e: t.blankEnd i: line :to
+        if e < to when (t.byteAt i: e) == ascii.lf then return shared
+        n: u64
+        for n < shared while (line + n) < e loop {
+            if (t.byteAt i: from + n) != (t.byteAt i: line + n) then break
+            n = n + 1
+        }
+        return n
+    }
+
+    # lineEnd -- where the line after the one at `i` starts, at most `to`
+    lineEnd: function {t: this.view i: u64 to: u64} out u64 is {
+        e: i
+        for e < to loop {
+            e = e + 1
+            if (t.byteAt i: e - 1) == ascii.lf then break
+        }
+        return e
+    }
+
+    # textNode -- the run `p` as a text node, `cut` bytes of indentation taken off
+    # each line and each line end written as one line feed; no node when nothing
+    # is left. `emptyLines` drops the white space of a blank line.
+    textNode: function {
+        t: this.view doc: Document p: piece cut: u64 lineStart: bool emptyLines: bool
+    } out nodeid is {
+        start: doc.text.length
+        from: p.from
+        atStart: lineStart
+        q: p.from
+        for q < p.to loop {
+            next: t.lineEnd i: q to: p.to
+            if atStart then q = t.lineText i: q to: next :cut :emptyLines
+            if doc.text.length == start then from = q
+            if (t.endsCrlf from: q to: next) then {
+                doc.text.append (t.source.substring from: q to: next - 2)
+                doc.text.append "\n"
+            } else doc.text.append (t.source.substring from: q to: next)
+            atStart = true
+            q = next
+        }
+        if doc.text.length == start then return nodeid.zero
+        text: textspan from: start size: doc.text.length - start
+        row: textrow at: (t.placeOf :from to: p.to) :text
+        return (doc.nodes.append from: node.text row)
+    }
+
+    # endsCrlf -- the source from `from` to `to` ends with a Windows line end
+    endsCrlf: function {t: this.view from: u64 to: u64} out bool is {
+        if (to - from) < 2 then return false
+        return ((t.byteAt i: to - 2) == ascii.cr) and ((t.byteAt i: to - 1) == ascii.lf)
+    }
+
+    # lineText -- where the text of the line from `i` to `to` starts
+    lineText: function {t: this.view i: u64 to: u64 cut: u64 emptyLines: bool} out u64 is {
+        e: t.blankEnd :i :to
+        blank: (e < to) and ((t.byteAt i: e) == ascii.lf)
+        if blank then {
+            if emptyLines then return e
+            return i
+        }
+        return i + cut
+    }
+}

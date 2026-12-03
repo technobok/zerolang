@@ -1,0 +1,120 @@
+# picodoc_dump -- the Picodoc parser's dump tool: `picodoc_dump FILE` prints the
+# parsed tree of FILE and then its problems, for the picodoc goldens.
+# `picodoc_dump --recovery FILE` takes each `]` that closes a call out of FILE in
+# turn, with an error added at the end, and counts how the parser reports the
+# two: it must report the missing bracket once and still find the added error.
+
+public: unit {
+    :main
+}
+
+# dumpWord -- the options, read by slot (zast.Vocab)
+dumpWord: list {
+    recovery: "--recovery"
+} out staticlist StringView
+
+# sourceOf -- the text of the file at `path`
+sourceOf: function {path: StringView} out String is {
+    r: io.readText :path
+    match (
+        r
+    ) case ok then {
+        return r.take
+    } case err then {
+        panic msg: "picodoc_dump: cannot read the file"
+    }
+}
+
+# dumpFile -- the tree and the problems of the file at `path`
+dumpFile: function {path: StringView} is {
+    doc: picodoc.Document.create
+    root: doc.parse source: (sourceOf :path) :path
+    tree: doc.dump id: root
+    print tree.stringView.trimEnd
+    for each p: doc.problems loop print (problemLine :doc :p)
+}
+
+# problemLine -- a problem without the path, which depends on the caller
+problemLine: function {doc: picodoc.Document.view p: picodoc.problem} out String is {
+    at: doc.positionOf at: p.at
+    l: "\{at.line}:"
+    l.append "\{at.column} error: "
+    l.append (doc.messageOf :p)
+    return l
+}
+
+# planted -- the error added at the end of each changed file
+planted: "\n\nlast \\q\n"
+
+# Tally -- what the recovery test counts
+Tally: class {
+    brackets: u64
+    # the missing bracket was reported, and nothing else was
+    once: u64
+    # it was reported on the line where its call starts
+    inPlace: u64
+    # the error added at the end was found
+    found: u64
+}
+
+# tryWithout -- parse `source` without the `]` of the call `c`, counted in `n`
+tryWithout: function {source: StringView c: picodoc.callrow line: u64 n: Tally} is {
+    closing: c.at.to - 1
+    changed: (source.substring from: 0 to: closing).string
+    changed.append (source.substring from: closing + 1 to: source.length)
+    size: changed.length
+    changed.append planted
+    doc: picodoc.Document.create
+    doc.parse source: changed.take path: ""
+    missing: u64
+    inPlace: false
+    found: false
+    for each p: doc.problems loop {
+        if p.at.from >= size then {
+            found = true
+        } else {
+            missing = missing + 1
+            inPlace = (doc.positionOf at: p.at).line == line
+        }
+    }
+    n.brackets = n.brackets + 1
+    if missing == 1 then n.once = n.once + 1
+    if missing == 1 when inPlace then n.inPlace = n.inPlace + 1
+    if found then n.found = n.found + 1
+}
+
+# tryRecovery -- the recovery test over the file at `path`
+tryRecovery: function {path: StringView} is {
+    source: sourceOf :path
+    doc: picodoc.Document.create
+    doc.parse source: source.copy :path
+    n: Tally brackets: 0 once: 0 inPlace: 0 found: 0
+    for each row: doc.nodes loop {
+        match (
+            row
+        ) case call then {
+            line: (doc.positionOf at: row.at).line
+            tryWithout source: source.stringView c: row :line :n
+        } else null
+    }
+    print "\{n.brackets} closing brackets taken out in turn"
+    print "\{n.once} reported once"
+    print "\{n.inPlace} reported on the line of their call"
+    print "\{n.found} with the later error found"
+}
+
+# main -- dump a file, or run the recovery test over it
+main: function is {
+    words: zast.Vocab.create block: dumpWord
+    argv: os.args
+    if argv.length == 3 when (
+        (words.slotOf text: (argv.get i: 1).stringView) == dumpWord.slot.recovery
+    ) then {
+        tryRecovery path: (argv.get i: 2).stringView
+    } else if argv.length == 2 then {
+        dumpFile path: (argv.get i: 1).stringView
+    } else {
+        io.eprintln "usage: picodoc_dump [--recovery] FILE"
+        os.exit code: 2
+    }
+}
