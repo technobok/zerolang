@@ -3592,8 +3592,7 @@ checkWith: function {
         }
         vid: st.reg.newVariable ztypeId: vt ownership: own
         # the borrow origin, as a plain binding records it: what this alias is
-        # a reference INTO. A for-loop over an iterator alias reads it back to
-        # learn how strongly the alias pins the container it walks.
+        # a reference INTO
         if wpins.length > 0 then (
             st.reg.setVariableBorrowOrigin
             id: vid
@@ -3739,9 +3738,8 @@ bindForBorrowedElement: function {
     ast: Ast
     cond: argref
     elem: ztypes.tid
-    # the element is a reference into the container's storage (an OptionView's
-    # payload), not a view value of its own
-    aliasesStorage: bool
+    # the element may only be read (bindForIteration)
+    readonly: bool
     # what the header keeps locked (bindForIteration)
     fpins: List ztyping.PinPath
 } is {
@@ -3757,8 +3755,10 @@ bindForBorrowedElement: function {
     # the container's lock, so the element carries it: the
     # reference the loop hands out points into the
     # container's storage, and a write through the
-    # container reallocates it. The `with` form leaves
-    # nothing pending here -- its binding took the lock.
+    # container reallocates it. A walk of an iterator binding
+    # (`for e: it`) pins that binding instead: `e` holds `it`,
+    # `it` holds `xs`, and reassigning `it` while `e` lives is
+    # refused.
     st.walk.value.draft.dropPins
     if fpins.length > 0 then {
         fcn: ast.nodes.getView i: cond.operation
@@ -3777,25 +3777,7 @@ bindForBorrowedElement: function {
             colno: fcl
         )
     }
-    # THE `with` FORM: a header that names an iterator binding pins that
-    # binding, so the element locks the iterator it came from -- `e` holds
-    # `it`, `it` holds `xs`, and reassigning `it` while `e` lives is refused.
-    iterNm: forElementIteratorName :ast nid: cond.operation
-    # The element is a reference derived from the lock its
-    # holder has on the container, so it inherits that
-    # lock's strength: a SHARED pin (a `view` iterator
-    # receiver) yields READONLY elements, an exclusive one
-    # yields writable ones. An element that is a view value of
-    # its own (`split`'s StringView) points into nothing it could
-    # write: it holds the pins, as a view bound by a let does, and
-    # stays an ordinary binding. The binding-free form knows its
-    # own strength; a walk of an iterator binding -- `for each
-    # e: it`, or the plain `for e: it.call`, whose pins are the
-    # call's on the iterator -- asks the binding.
-    elr: false
-    if fpins.length > 0 when (pinsAllShared pins: fpins) then elr = true
-    if elr.not then elr = iterElementIsReadonly :st iterName: iterNm
-    if elr when aliasesStorage then {
+    if readonly then {
         erm: readonlySelfLock :st :ast name: nmId :vid
         if erm.length > 0 then {
             ecn: ast.nodes.getView i: cond.operation
@@ -4532,8 +4514,7 @@ readonlySelfLock: function {
 
 # forElementIteratorName -- the iterator binding a `for` element came from: the
 # header's value names it (`for each e: it`), or calls it (the plain binding
-# `for e: it.call`). The element's lock and its readonly-ness are the ones that
-# iterator holds. Zero when the value names no iterator binding.
+# `for e: it.call`). Zero when the value names no iterator binding.
 forElementIteratorName: function {ast: Ast.view nid: zast.nodeid} out zast.nameid is {
     n: ast.nodes.getView i: nid
     match (
@@ -4547,29 +4528,6 @@ forElementIteratorName: function {ast: Ast.view nid: zast.nodeid} out zast.namei
     } else {
         return zast.nameid
     }
-}
-
-# iterElementIsReadonly -- ask an iterator BINDING what strength of lock it
-# holds on the container it walks. A `view` iterator receiver pins SHARED, so
-# the elements it hands out may only be read; an exclusive pin yields writable
-# ones. Unlike pathIsReadonly this is not a self-lock question -- the holder is
-# the iterator and the locked path is the container it recorded as its borrow
-# origin.
-iterElementIsReadonly: function {
-    st: zenv.ZSymbolTable.view
-    iterName: zast.nameid
-} out bool is {
-    if iterName.isZero then return false
-    ivo: st.lookupVarId nameId: iterName
-    if ivo.none then return false
-    cnd: st.reg.variableBorrowOriginOf id: ivo
-    if cnd.isZero then return false
-    clk: st.findLock nameId: cnd
-    if clk.none then return false
-    if clk != ztypes.zlockstate.shared then return false
-    clh: st.findLockHolder nameId: cnd
-    if clh.none then return false
-    return clh == (ztypes.zlockholder.var ivo)
 }
 
 # isAnyLiteralTid -- a literal's pseudo-type, numeric or textliteral: a value
