@@ -5341,9 +5341,25 @@ captureValueReceiver: function {
     if (receiverHoldsValue :st :ast :unitDecl nid: rcv).not then return ztypes.tid
     movePins from: rpins dst: pins
     # a lent value owns nothing, and the pins it left stand for it; one that
-    # owns its storage (an `outx` result) is kept as well
-    if pins.length > 0 when (valueIsLent :st :ast nid: rcv) then return ztypes.tid
+    # owns its storage (an `outx` result), or a part of it, is kept as well
+    if pins.length > 0 when (lentOwnsNothing :st :ast nid: rcv) then return ztypes.tid
     return (walkTypeOf :st nid: rcv)
+}
+
+# lentOwnsNothing -- the value at `nid` is lent (valueIsLent) on every path of
+# it: what it reads belongs to something else, and the pins its walk left
+# stand for it. A control value with a place arm is lent, but an arm that
+# yields a value of its own parks that value in a temporary
+# (parkOwnedArmLeaves) that no name holds: what keeps the control value keeps
+# its unnamed local, and the parked value lives as long as that.
+lentOwnsNothing: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid} out bool is {
+    if (valueIsLent :st :ast :nid).not then return false
+    leaves: ListVal zast.nodeid
+    armValueLeaves :st :ast :nid into: leaves
+    for each lf: leaves loop {
+        if (armLeafStaysPlace :st :lf).not then return false
+    }
+    return true
 }
 
 # receiverIsFreshValue -- a receiver path rooted in a variable that passes a
@@ -5524,8 +5540,9 @@ valueReceiverPins: function {
     if rpins.length > 0 then {
         movePins from: rpins dst: pins
         # a lent value owns nothing, and the pins it left stand for it; one
-        # that owns its storage (an `outx` result) is kept as well
-        if (valueIsLent :st :ast nid: recvNid) then return
+        # that owns its storage (an `outx` result), or a part of it, is kept as
+        # well
+        if (lentOwnsNothing :st :ast nid: recvNid) then return
     }
     valueReceiverPath :st :ast :recvT :recvNid dst: path
 }
