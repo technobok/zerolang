@@ -6144,8 +6144,8 @@ checkFieldMove: function {st: zenv.ZSymbolTable ast: Ast.view n: astnode.view} i
 }
 
 # movedFieldPath -- `n`, less a move marker, is a field read through names:
-# `h.p`, `h.p.take`, `this.a.b` -- and not a method or a constant reached the
-# same way, such as `name.copy`.
+# `h.p`, `h.p.take`, `this.a.b`, `(h.borrow).p` -- and not a method or a
+# constant reached the same way, such as `name.copy`.
 movedFieldPath: function {st: zenv.ZSymbolTable.view ast: Ast.view n: astnode.view} out bool is {
     match (
         n
@@ -6154,11 +6154,25 @@ movedFieldPath: function {st: zenv.ZSymbolTable.view ast: Ast.view n: astnode.vi
         cid: dottedMemberId :st :ast nid: n.nodeid child: n.child
         if (isMoveMarkerId nameId: cid) then return (movedFieldPath :st :ast n: p)
         if (memberReadIsField :st parentNid: n.parent nameId: cid).not then return false
-        if p.atomid then return true
-        return (movedFieldPath :st :ast n: p)
+        return (fieldBaseIsNamed :st :ast n: p)
     } else {
         return false
     }
+}
+
+# fieldBaseIsNamed -- the node `n` a field is read off is a name, a field read
+# through names (movedFieldPath), or a `.borrow` of either: a borrow hands on
+# the storage it marks, so `(h.borrow).p` reads the field `h.p` is.
+fieldBaseIsNamed: function {st: zenv.ZSymbolTable.view ast: Ast.view n: astnode.view} out bool is {
+    if n.atomid then return true
+    match (
+        n
+    ) case dottedpath then {
+        if (zast.markerKindOfLeaf :ast leaf: n.child).borrowMarker then {
+            return (fieldBaseIsNamed :st :ast n: (ast.nodes.getView i: n.parent))
+        }
+    } else null
+    return (movedFieldPath :st :ast :n)
 }
 
 # dottedMemberId -- the member the dotted path `nid` reads: the internal member
