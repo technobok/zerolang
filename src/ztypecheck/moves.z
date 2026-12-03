@@ -3449,6 +3449,14 @@ callHandsBackBorrow: function {st: zenv.ZSymbolTable ast: Ast.view n: astnode.vi
     }
 }
 
+# lendsElement -- the value at `nid` hands back an element a call lends: such a
+# call (callHandsBackBorrow), or a control value one of whose arms yields one of
+# a plain value type (lendingArmValues).
+lendsElement: function {st: zenv.ZSymbolTable ast: Ast.view nid: zast.nodeid} out bool is {
+    if (st.typing.lendingArmValues.has item: nid) then return true
+    return (callHandsBackBorrow :st :ast n: (ast.nodes.getView i: nid))
+}
+
 # localFieldPath -- `n` is a field read through names rooted in a local
 # (movedFieldPath): not an arm or a constant reached through a type.
 localFieldPath: function {st: zenv.ZSymbolTable ast: Ast.view n: astnode.view} out bool is {
@@ -3897,6 +3905,7 @@ valueArmsTid: function {
 recordControlPlaceLeaves: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid} is {
     leaves: ListVal zast.nodeid
     armValueLeaves :st :ast :nid into: leaves
+    lent: ListVal zast.nodeid
     for each lf: leaves loop {
         pn: projectedSource :st :ast nid: lf
         ln: ast.nodes.getView i: pn
@@ -3916,10 +3925,27 @@ recordControlPlaceLeaves: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nod
             place = true
         } else if (callHandsBackBorrow :st :ast n: ln) then {
             place = true
+            lent.append from: lf
         }
         if place then st.typing.armLeafPlaces.add item: lf
     }
+    noteLendingArms :st :ast :nid :lent
     parkOwnedArmLeaves :st :ast :leaves
+}
+
+# noteLendingArms -- the arm values `lent` of the control value `nid` are
+# elements a call lends (callHandsBackBorrow). One of a plain value type is the
+# one place of such a value a binding names, as `c: xs.getMut i: 0` names it:
+# it and the value are recorded as lending (lendingArmValues).
+noteLendingArms: function {
+    st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid lent: (ListVal zast.nodeid).view
+} is {
+    for each lf: lent loop {
+        if (valuechecks.isPlainValue :st :ast tid: (walkTypeOf :st nid: lf)) then {
+            st.typing.lendingArmValues.add item: lf
+            st.typing.lendingArmValues.add item: nid
+        }
+    }
 }
 
 # projectedSource -- the node whose storage the arm value `nid` reads: `nid`

@@ -2542,15 +2542,15 @@ ternaryOperand: function {prog: Program.view n: astnode.view} out bool is {
 
 # controlValueIsReference -- an `if`, a `match`, a block or a `with` used as a
 # value one of whose arms (a block's or a `with`'s one body) is a place
-# (armLeafIsPlace), of a type whose copy is not that place: a class or a union
-# whose payload lives in its header (argforms.isReftypeParam, the question a
-# borrowed parameter asks), or a type that owns something. What it yields is
-# storage something else owns on that arm's path, so it is emitted as a
-# reference to the arm's value (emitControlRef) rather than as a value of its
-# own. A copy would lose every write through the binding -- a binding of a
-# reftype place is a second name for it, whatever the type owns, as `d: j` is
-# -- and every use of an owning copy would free it. A view, a protocol and the
-# other value-natives share what they refer to with their copy.
+# (armLeafIsPlace), of a type whose copy is not that place (copyIsNotPlace).
+# What it yields is storage something else owns on that arm's path, so it is
+# emitted as a reference to the arm's value (emitControlRef) rather than as a
+# value of its own. A copy would lose every write through the binding -- a
+# binding of a reftype place is a second name for it, whatever the type owns,
+# as `d: j` is -- and every use of an owning copy would free it. A value of any
+# other type is a reference only when an arm yields an element a call lends
+# (the checker's lendingArmValues), which a binding names as it names
+# `c: xs.getMut i: 0`; its other places are copied, as `c: h.n` copies one.
 controlValueIsReference: function {
     prog: Program.view
     ctx: Ctx.view
@@ -2561,11 +2561,9 @@ controlValueIsReference: function {
     nid: zast.nodeIdOf :n
     vt: bindingStampOf :prog nid: (controlValueStampNid :prog :n)
     if vt.isZero then return false
-    owns: argforms.isReftypeParam :prog :ctx tid: vt
-    if owns.not then owns = vt == ctx.known.strTid
-    if owns.not then owns = isHeapPtrCollection :prog :ctx tid: vt
-    if owns.not then owns = types.ownsResources :prog :ctx tid: vt
-    if owns.not then return false
+    if (copyIsNotPlace :prog :ctx tid: vt).not then {
+        return (prog.typing.lendingArmValues.has item: nid)
+    }
     blocks: ListVal zast.nodeid
     ztypecheck.controlArmBlocks ast: prog.ast :nid into: blocks
     place: false
@@ -2579,6 +2577,33 @@ controlValueIsReference: function {
         ) then place = true
     }
     return place
+}
+
+# copyIsNotPlace -- a copy of a value of type `tid` is not the place it was read
+# from: a class or a union whose payload lives in its header
+# (argforms.isReftypeParam, the question a borrowed parameter asks), or a type
+# that owns something. A view, a protocol and the other value-natives share
+# what they refer to with their copy, and a plain value's copy is its own.
+copyIsNotPlace: function {prog: Program.view ctx: Ctx.view tid: ztypes.tid} out bool is {
+    if (argforms.isReftypeParam :prog :ctx :tid) then return true
+    if tid == ctx.known.strTid then return true
+    if (isHeapPtrCollection :prog :ctx :tid) then return true
+    return (types.ownsResources :prog :ctx :tid)
+}
+
+# armLeafRefers -- the arm value `n`, of type `tid`, is storage the reference
+# control value it is an arm of refers to on that arm's path: a place
+# (armLeafIsPlace) when a copy of `tid` is not that place (copyIsNotPlace);
+# else only an element a call lends, or a value that is a reference to one
+# (lendingArmValues). A field or a local of such a type is copied.
+armLeafRefers: function {
+    prog: Program.view
+    ctx: Ctx.view
+    n: astnode.view
+    tid: ztypes.tid
+} out bool is {
+    if (copyIsNotPlace :prog :ctx :tid) then return (armLeafIsPlace :prog :ctx :n)
+    return (prog.typing.lendingArmValues.has item: (argforms.armValueNode :prog :n))
 }
 
 # armLeafNode -- the node the arm body `blockId` yields: its last line's value, or
