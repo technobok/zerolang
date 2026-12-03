@@ -564,66 +564,34 @@ methodHasThisReceiver: function {st: zenv.ZSymbolTable.view mid: ztypes.tid} out
     return (st.reg.hasThisParamName tid: mid)
 }
 
-# lockTransientReceiver -- a receiver that locks for ONE expression's duration:
-# a zero-argument auto-call, or a binop's left operand, which is the receiver
-# of the operator method (a binop is the call form of a one-argument method).
-# Neither form opens a scope to pop, so a lock would be released as soon as it
-# was taken: its only effect is the conflict check against locks outstanding
-# elsewhere, and it is taken as a PROBE, which checks and lays no row. `shared`
-# is what the METHOD's receiver marker decided. A binop is the hottest path
-# there is.
-lockTransientReceiver: function {
-    ast: Ast.view
-    st: zenv.ZSymbolTable
-    # the receiver expression
-    recv: astnode.view
-    # the node holding the lock: the auto-call's dotted path, or the binop
-    holderId: zast.nodeid
-    shared: bool
-    nodeid: zast.nodeid
-    lineno: u32
-    colno: u32
-} is {
-    atup: ListVal zast.nameid
-    appendValueTuple :st :ast n: recv dst: atup
-    if atup.length == 0 then return
-    arv: st.lookupVarId nameId: (atup.get i: 0)
-    if arv.none then return
-    (
-        lockCallPath
-        :st
-        :ast
-        pool: ast.names
-        path: atup
-        callId: holderId
-        mutable: shared.not
-        spelledAt: (zast.nodeIdOf n: recv)
-        :nodeid
-        :lineno
-        :colno
-        probe: true
-    )
-}
-
-# lockAutoCallReceiver -- lockTransientReceiver for a zero-argument auto-call:
-# the receiver is the dotted path's base, the holder the path itself.
+# lockAutoCallReceiver -- the receiver of the zero-argument auto-call `dp` locks
+# for ONE expression's duration. The call opens no scope to pop, so a lock would
+# be released as soon as it was taken: its only effect is the conflict check
+# against locks outstanding elsewhere, and it is taken as a PROBE, which checks
+# and lays no row. `shared` is what the METHOD's receiver marker decided.
 lockAutoCallReceiver: function {
     ast: Ast.view
     st: zenv.ZSymbolTable
     dp: dpref
     shared: bool
 } is {
-    recvN: ast.nodes.getView i: dp.parent
+    atup: ListVal zast.nameid
+    appendValueTuple :st :ast n: (ast.nodes.getView i: dp.parent) dst: atup
+    if atup.length == 0 then return
+    if (st.lookupVarId nameId: (atup.get i: 0)).none then return
     (
-        lockTransientReceiver
-        :ast
+        lockCallPath
         :st
-        recv: recvN
-        holderId: dp.nid
-        :shared
+        :ast
+        pool: ast.names
+        path: atup
+        callId: dp.nid
+        mutable: shared.not
+        spelledAt: dp.parent
         nodeid: dp.nid
         lineno: dp.lineno
         colno: dp.colno
+        probe: true
     )
 }
 
