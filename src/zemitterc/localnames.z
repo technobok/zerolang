@@ -284,7 +284,7 @@ aliasBaseOf: function {
     if (rhsIsBorrowGet :prog :ctx n: avn) then {
         return (aliasbase node: n.value place: false)
     }
-    if (rhsIsBorrowedFieldRead :prog :ctx abind: n n: avn) then {
+    if (rhsIsBorrowedFieldRead :prog :ctx vid: (defVid :prog nid: n.nodeid) n: avn) then {
         return (aliasbase node: n.value place: true)
     }
     vsr: valueStructRefNode :prog :ctx n: avn
@@ -531,9 +531,14 @@ bindingVarIsBorrowed: function {
     prog: Program.view
     n: zast.assignmentrow.view
 } out bool is {
-    bv: defVid :prog nid: n.nodeid
-    if bv.isZero then return false
-    return (prog.reg.variableOwnershipOf id: bv) == ztypes.zownership.borrowed
+    return (varIsBorrowed :prog vid: (defVid :prog nid: n.nodeid))
+}
+
+# varIsBorrowed -- the CHECKER made `vid` a borrow: the variable a binding or a
+# `with` binds, where the rule was decided.
+varIsBorrowed: function {prog: Program.view vid: ztypes.vid} out bool is {
+    if vid.isZero then return false
+    return (prog.reg.variableOwnershipOf id: vid) == ztypes.zownership.borrowed
 }
 
 # rhsIsBorrowedFieldRead -- the binding RHS is a plain member READ off a value
@@ -545,18 +550,19 @@ bindingVarIsBorrowed: function {
 # own VARIABLE like the bare-name shape beside it, so the two cannot disagree.
 # A borrowed field the C holds by pointer is aliased whatever it is read off --
 # a call's result included: the binding is a second name for what it points at.
+# A plain binding and a `with` (withBorrowsPlace) ask it alike.
 rhsIsBorrowedFieldRead: function {
     prog: Program.view
     ctx: Ctx
-    # the binding, whose variable says whether it borrows
-    abind: zast.assignmentrow.view
+    # the binding's variable, which says whether it borrows
+    vid: ztypes.vid
     n: astnode.view
 } out bool is {
     match (
         n
     ) case statementline then {
         sfr: prog.ast.nodes.getView i: n.statementline
-        return (rhsIsBorrowedFieldRead :prog :ctx :abind n: sfr)
+        return (rhsIsBorrowedFieldRead :prog :ctx :vid n: sfr)
     } case dottedpath then {
         dn: prog.ast.nodes.getView i: n.nodeid
         rtn: prog.ast.nodes.getView i: n.parent
@@ -566,7 +572,7 @@ rhsIsBorrowedFieldRead: function {
             :ctx
             :n
         ).not then return false
-        if (bindingVarIsBorrowed :prog n: abind).not then return false
+        if (varIsBorrowed :prog :vid).not then return false
         fpid: interpPartNodeId n: (prog.ast.nodes.getView i: n.parent)
         fco: (
             prog.typing.declChildOfId
@@ -713,21 +719,27 @@ bindAliasCType: function {
 }
 
 # withBorrowsPlace -- a `with` binding the checker made a borrow (the unmarked
-# default for a new name) of a reftype, whose value is a place: a bare name, or
+# default for a new name) of a reftype, whose value is a place: a bare name, a
+# member read off a value (rhsIsBorrowedFieldRead, as for a plain binding), or
 # an element a List hands back by pointer (rhsIsBorrowGet) -- the binding is a
 # second name for that storage, as a plain binding's is. The decision is the
-# checker's, read off the binding's own variable.
+# checker's, read off the binding's own variable. A member read whose C is no
+# place -- a protocol or facet field builds a fat pointer -- names no storage.
 withBorrowsPlace: function {
     prog: Program.view
     ctx: Ctx
     n: zast.withrow.view
     vid: ztypes.vid
+    # `&` may be taken of the value's C as it stands
+    place: bool
 } out bool is {
-    if vid.isZero then return false
+    if (varIsBorrowed :prog :vid).not then return false
+    if (prog.reg.isReftypeOf tid: (prog.reg.variableTypeOf id: vid)).not then return false
     wv: prog.ast.nodes.getView i: n.value
-    if (nodeIsBareAtom n: wv).not when (rhsIsBorrowGet :prog :ctx n: wv).not then return false
-    if (prog.reg.variableOwnershipOf id: vid) != ztypes.zownership.borrowed then return false
-    return (prog.reg.isReftypeOf tid: (prog.reg.variableTypeOf id: vid))
+    if (nodeIsBareAtom n: wv) then return true
+    if (rhsIsBorrowGet :prog :ctx n: wv) then return true
+    if place.not then return false
+    return (rhsIsBorrowedFieldRead :prog :ctx :vid n: wv)
 }
 
 # emitWithLocal -- the header's C local for a `with` value that lives in the
@@ -741,6 +753,8 @@ emitWithLocal: function {
     wnm: StringView
     wct: StringView
     wv: StringView
+    # `&` may be taken of `wv` as it stands
+    wvPlace: bool
     ind: StringView
     buf: String.borrow
 } is {
@@ -762,11 +776,11 @@ emitWithLocal: function {
         bindBorrowAlias narrow: ctx.narrow vid: (defVid :prog nid: n.nodeid) nm: wnm
         return
     }
-    # `with v: src` over a name the checker made a borrow: a second name for the
-    # place, as a binding's is (emitBorrowAliasBind). A struct copy shared the
-    # source's buffers and lost every write through `v`.
+    # `with v: src` over a name or a field read the checker made a borrow: a
+    # second name for the place, as a binding's is (emitBorrowAliasBind). A
+    # struct copy shared the source's buffers and lost every write through `v`.
     wvid: defVid :prog nid: n.nodeid
-    if (withBorrowsPlace :prog :ctx :n vid: wvid) then {
+    if (withBorrowsPlace :prog :ctx :n vid: wvid place: wvPlace) then {
         addrP: "&"
         if (pathIsPointer :prog :ctx n: (prog.ast.nodes.getView i: n.value)) then addrP = ""
         preludeNeed :ctx memb: "@typeof"
