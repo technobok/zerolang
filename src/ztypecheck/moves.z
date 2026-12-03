@@ -5263,7 +5263,6 @@ takeValueReceiver: function {
 # copied into the call, so it holds nothing of what it was read off: a field
 # read off a borrowed element (`(xs.get i: 0).n`) leaves no pin on `xs`.
 receiverPinsNothing: function {ast: Ast st: zenv.ZSymbolTable recvT: ztypes.tid} out bool is {
-    if recvT.isZero then return false
     if (valuechecks.isAnyLiteralTid :st tid: recvT) then return true
     if (numerics.isNumericTid :st tid: recvT) then return true
     if recvT == st.typing.boolTid then return true
@@ -5274,7 +5273,6 @@ receiverPinsNothing: function {ast: Ast st: zenv.ZSymbolTable recvT: ztypes.tid}
 # (`hk.f v: x`): a call through it reads the field and passes no receiver.
 calleeIsFieldFunction: function {st: zenv.ZSymbolTable.view nid: zast.nodeid} out bool is {
     md: (st.typing.refDecl.get key: nid).or d: ztypes.declid
-    if md.isZero then return false
     return (st.typing.decls.get i: md).fnptrField
 }
 
@@ -5302,16 +5300,10 @@ receiverResultPath: function {
         st.reg.thisParamNameIdOf
         tid: funcId
     ).isZero then return
-    rcvT: walkTypeOf :st nid: (dottedReceiverNodeId :ast n: (ast.nodes.getView i: call.callable))
-    if (receiverPinsNothing :ast :st recvT: rcvT) then return
+    rcv: dottedReceiverNodeId :ast n: (ast.nodes.getView i: call.callable)
+    if (receiverPinsNothing :ast :st recvT: (walkTypeOf :st nid: rcv)) then return
     methodReceiverTuple :st :ast n: (ast.nodes.getView i: call.callable) :dst
-    (
-        cutAtMethod
-        :st
-        :ast
-        recv: (dottedReceiverNodeId :ast n: (ast.nodes.getView i: call.callable))
-        :dst
-    )
+    cutAtMethod :st :ast recv: rcv :dst
     if dst.length > 0 then {
         rvb: st.lookupVarId nameId: (dst.get i: 0)
         if rvb.none then for dst.length > 0 loop dst.pop
@@ -5324,7 +5316,7 @@ receiverResultPath: function {
         :st
         :ast
         :rvT
-        recvNid: (dottedReceiverNodeId :ast n: (ast.nodes.getView i: call.callable))
+        recvNid: rcv
         :rvPins
         path: dst
         :pins
@@ -5430,9 +5422,9 @@ fieldReadBase: function {
     cur: nid
     for cur.notZero loop {
         n: ast.nodes.getView i: cur
-        if n.dottedpath.not then return cur
+        if n.dottedpath.not then break
         mem: dottedMemberId :st :ast nid: cur child: n.child
-        if (memberReadIsField :st parentNid: n.parent nameId: mem).not then return cur
+        if (memberReadIsField :st parentNid: n.parent nameId: mem).not then break
         cur = n.parent
     }
     return cur
@@ -5496,16 +5488,12 @@ receiverIsValue: function {
     unitDecl: ztypes.declid
     nid: zast.nodeid
 } out bool is {
-    isName: false
-    isPath: false
     bn: ast.nodes.get i: nid
-    isName = bn.atomid
-    isPath = bn.dottedpath
-    if isName then return (
+    if bn.atomid then return (
         (memberaccess.baseRunsCall :st :ast :nid) or (st.typing.numericParamRead.get key: nid).some
     )
     if (valuechecks.namesTypeApplication :st :ast :unitDecl :nid) then return false
-    if isPath.not then return true
+    if bn.dottedpath.not then return true
     if (st.typing.dpTaggedParent.get key: nid).some then return true
     if (isTakenValue :ast :nid) then return true
     rdo: st.typing.refDecl.get key: nid
@@ -5636,11 +5624,8 @@ unnamedReceiverLocal: function {
     # receives the local's path
     dst: ListVal zast.nameid
 } is {
-    if recvT.isZero then return
-    if (valuechecks.isViewFamilyTid :ast :st tid: recvT) then return
     tnId: mintReceiverTemp :st :ast :recvT :recvNid
-    if tnId.isZero then return
-    holdUnnamedLocal :st :recvNid :tnId :dst
+    if tnId.notZero then holdUnnamedLocal :st :recvNid :tnId :dst
 }
 
 # holdUnnamedLocal -- the temporary `tnId` holding the value at `recvNid` is
@@ -5669,7 +5654,6 @@ mintReceiverTemp: function {
     recvT: ztypes.tid
     recvNid: zast.nodeid
 } out zast.nameid is {
-    if recvT.isZero then return zast.nameid
     if (valuechecks.isViewFamilyTid :ast :st tid: recvT) then return zast.nameid
     # ONE VALUE, ONE TEMPORARY. A receiver is reached twice -- as the base of
     # its dotted path, and by the call leg that pins its result -- and a second
@@ -5766,33 +5750,27 @@ recordTempPins: function {
     st: zenv.ZSymbolTable
     vid: ztypes.vid
     pins: (List ztyping.PinPath).view
-    onlyRoot: zast.nameid
     forceShared: bool
 } is {
+    if pins.length == 0 then return
     start: st.walk.value.pins.length
     for each p: pins loop {
-        if onlyRoot.isZero or ((p.path.get i: 0) == onlyRoot) then {
-            sh: p.shared or forceShared
-            mu: p.mutable and forceShared.not
-            st.walk.value.pinRoots.append ztypes.vid
-            st.walk.value.pins.append (
-                ztyping.PinPath
-                path: p.path.copy
-                shared: sh
-                mutable: mu
-                carried: p.carried
-            )
-        }
+        st.walk.value.pinRoots.append ztypes.vid
+        st.walk.value.pins.append (
+            ztyping.PinPath
+            path: p.path.copy
+            shared: p.shared or forceShared
+            mutable: p.mutable and forceShared.not
+            carried: p.carried
+        )
     }
-    n: st.walk.value.pins.length - start
-    if n == 0 then return
     (
         st.walk.value.tempPins.set
         key: vid
         value: (
             ztyping.valuepins
             start: start.u32.orPanic
-            len: n.u32.orPanic
+            len: pins.length.u32.orPanic
             owned: false
             marker: ztypes.zparamownership.noneMode
         )
@@ -6538,7 +6516,7 @@ hoistArg: function {
                 lineno: ln
                 colno: co
             )
-            recordTempPins :st :vid pins: hpins onlyRoot: hrt forceShared: viewParam
+            recordTempPins :st :vid pins: hpins forceShared: viewParam
         }
     }
     if assignId.notZero then st.typing.setDefVariable nid: assignId :vid
