@@ -4585,7 +4585,8 @@ appendNamedTuple: function {
     } case dottedpath then {
         appendNamedTuple :st :ast n: (ast.nodes.getView i: n.parent) :dst
         cid: dottedMemberId :st :ast nid: n.nodeid child: n.child
-        if cid.notZero when (isStripMarkerId nameId: cid).not then dst.append cid
+        if cid.isZero or (isStripMarkerId nameId: cid) then return
+        if (readIsViewIdentity :st nid: n.nodeid parent: n.parent mem: cid).not then dst.append cid
     } else null
 }
 
@@ -4843,6 +4844,29 @@ readReturnsBorrow: function {
     fid: st.typing.declTypeOf declId: rdo
     if (st.reg.typetypeOf typeId: fid) != ztypes.ztypetype.functionType then return false
     return (resultPins :st funcId: fid)
+}
+
+# viewIdentityBase -- the node the value `nid` is: its base when `nid` is the
+# identity `.stringView` (readIsViewIdentity), through each one; `nid` itself
+# otherwise.
+viewIdentityBase: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid
+} out zast.nodeid is {
+    n: ast.nodes.getView i: nid
+    match (
+        n
+    ) case dottedpath then {
+        if (
+            readIsViewIdentity
+            :st
+            :nid
+            parent: n.parent
+            mem: (dottedMemberId :st :ast :nid child: n.child)
+        ) then return (viewIdentityBase :st :ast nid: n.parent)
+        return nid
+    } else {
+        return nid
+    }
 }
 
 # readIsViewIdentity -- the dotted read `nid` is `.stringView` read off a value
@@ -7190,10 +7214,20 @@ hoistAndLockArg: function {
     into: movedinto
     arg: argref
 } is {
-    trivial: argIsTrivial :ast op: (ast.nodes.getView i: arg.operation)
+    # the identity `.stringView` hands over its base itself, which the call
+    # moves or locks as the written-out program's argument
+    pa: (
+        argref
+        nid: arg.nid
+        name: arg.name
+        operation: (viewIdentityBase :st :ast nid: arg.operation)
+        lineno: arg.lineno
+        colno: arg.colno
+    )
+    trivial: argIsTrivial :ast op: (ast.nodes.getView i: pa.operation)
     # a bare name that is no variable -- a function it auto-calls, a type it
     # constructs -- hands over a value no name holds: a temporary like a call's
-    if trivial when (atomReadsNoVariable :st :ast op: arg.operation :vt) then trivial = false
+    if trivial when (atomReadsNoVariable :st :ast op: pa.operation :vt) then trivial = false
     if trivial then {
         (
             hoistTrivialArg
@@ -7211,7 +7245,7 @@ hoistAndLockArg: function {
             :keeper
             :calleePins
             :into
-            :arg
+            arg: pa
         )
     } else {
         (
@@ -7229,7 +7263,7 @@ hoistAndLockArg: function {
             :pins
             :keeper
             :calleePins
-            :arg
+            arg: pa
         )
     }
 }
