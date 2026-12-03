@@ -2668,18 +2668,21 @@ checkRepoint: function {
         (isView and (isAddressableTarget :ast :st nid: rasgn.value).not)
     )
     # a `.view` result is readonly, and so is a `.hold` one, frozen: as a
-    # binding of either is (readonlyByMarker)
-    roV: (
+    # binding of either is (readonlyByMarker). A borrow is readonly as well
+    # where it refers to a place it may only read; an owned value, which the
+    # companion holds, refers to none
+    ro: (
         (rread.marker == ztypes.zparamownership.viewMode) or
         (rread.marker == ztypes.zparamownership.holdMode)
     )
+    if owned.not when (refersToReadonlyPlace pins: bpins) then ro = true
     st.walk.value.draft.owned = false
     st.walk.value.draft.marker = ztypes.zparamownership.noneMode
+    if (refuseRepointReadonly :st :ast :rasgn :xVid :lvt :ro) then return
     if owned then {
         repointOwned :st :ast :rasgn :xVid pins: bpins :isView
         return
     }
-    if (refuseRepointReadonly :st :ast :rasgn :xVid :lvt pins: bpins :roV) then return
     # a REFERENCE that dies before `x` -- a borrowed local of an arm `x` is
     # re-pointed in -- owns nothing: `x` borrows what it borrows instead, as a
     # value the arm hands back does (followDyingReferences)
@@ -2741,30 +2744,34 @@ holdArmsInCompanion: function {
 }
 
 # refuseRepointReadonly -- a writable borrowed target re-pointed at a readonly
-# borrow (`roV`, or a pin that may not write) would write through storage it
-# may only read. A readonly view writes through nothing, whatever it borrows; a
-# window does. A carried pin is a lock that came with a value the borrow reads,
-# not a place it refers to, and makes it readonly no more than that value's
-# own locks make the value readonly. true when it refused.
+# value (`ro`) would write through storage it may only read. A readonly view
+# writes through nothing, whatever it borrows; a window does. true when it
+# refused.
 refuseRepointReadonly: function {
     st: zenv.ZSymbolTable
     ast: Ast
     rasgn: reasgref
     xVid: ztypes.vid
     lvt: ztypes.tid
-    pins: (List ztyping.PinPath).view
-    roV: bool
+    ro: bool
 } out bool is {
+    if ro.not then return false
     if (isViewFamilyTid :ast :st tid: lvt) when (stdtypes.isMutableViewTid :ast :st tid: lvt
     ).not then return false
     if (moves.nameIsReadonly :st name: (st.localNameOfVar vid: xVid)) then return false
-    ro: roV
-    for each rp: pins loop {
-        if rp.mutable.not when rp.carried.not then ro = true
-    }
-    if ro.not then return false
     reportRepointMode :st :ast :rasgn vmode: "a readonly"
     return true
+}
+
+# refersToReadonlyPlace -- a borrow pinning `pins` refers to a place it may
+# only read: a pin that may not write. A carried pin is a lock that came with a
+# value the borrow reads, not a place it refers to, and makes it readonly no
+# more than that value's own locks make the value readonly.
+refersToReadonlyPlace: function {pins: (List ztyping.PinPath).view} out bool is {
+    for each rp: pins loop {
+        if rp.mutable.not when rp.carried.not then return true
+    }
+    return false
 }
 
 # releaseKeepingReadonly -- a re-point releases what the borrowed `xVid` held;
