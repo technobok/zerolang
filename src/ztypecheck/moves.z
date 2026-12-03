@@ -2962,16 +2962,13 @@ mergePins: function {pins: (List ztyping.PinPath).view dst: List ztyping.PinPath
 # that lock already keeps every other holder off the longer path, so locking
 # it as well adds nothing, and would set the one holder against itself. A
 # shorter path locked shared is taken exclusive when an exclusive pin lies under
-# it (mergedPin), and then covers that pin as well. That a covered pin came
-# with a moved value goes onto its cover (coversCarried).
+# it (mergedPin), and then covers that pin as well.
 pinPathCovered: function {pins: (List ztyping.PinPath).view i: u64} out bool is {
     p: pins.get :i
-    px: p.shared.not or p.mutable
     j: u64
     for j < pins.length loop {
         q: pins.get i: j
-        qx: q.shared.not or q.mutable or px
-        if qx when q.path.length < p.path.length when (
+        if (p.shared and q.shared).not when q.path.length < p.path.length when (
             zenv.isPrefix
             p: q.path.listView
             whole: p.path.listView
@@ -2993,50 +2990,28 @@ pinPathSeenBefore: function {pins: (List ztyping.PinPath).view i: u64} out bool 
     return false
 }
 
-# mergedPin -- pin `i` joined with every later pin on its path, and taken
-# exclusive when an exclusive pin of the set lies under its path: one arm's read
-# of `o` beside another's write of `o.f` is locked as one write of `o`, the
-# stronger of the two, which the longer pin then lies under (pinPathCovered).
+# mergedPin -- pin `i` joined with every pin on its path, and taken exclusive
+# when an exclusive pin of the set lies under it: one arm's read of `o` beside
+# another's write of `o.f` is locked as one write of `o`, the stronger of the
+# two. It then covers every pin under it (pinPathCovered), and is carried when
+# one of them is.
 mergedPin: function {pins: (List ztyping.PinPath).view i: u64} out ztyping.PinPath is {
     p: pins.get :i
-    sh: p.shared
-    mu: p.mutable
-    ca: p.carried
-    k: i + 1
-    for k < pins.length loop {
-        r: pins.get i: k
-        if (zenv.pathsEqual a: r.path.listView b: p.path.listView) then {
-            sh = sh and r.shared
-            mu = mu or r.mutable
-            ca = ca or r.carried
+    shared: true
+    mutable: false
+    carried: false
+    anyCarried: false
+    for each r: pins loop {
+        if (zenv.isPrefix p: p.path.listView whole: r.path.listView) then {
+            onPath: r.path.length == p.path.length
+            shared = shared and r.shared
+            mutable = mutable or (onPath and r.mutable)
+            carried = carried or (onPath and r.carried)
+            anyCarried = anyCarried or r.carried
         }
-        k = k + 1
     }
-    for each r: pins loop {
-        if r.shared.not or r.mutable when r.path.length > p.path.length when (
-            zenv.isPrefix
-            p: p.path.listView
-            whole: r.path.listView
-        ) then sh = false
-    }
-    if sh.not or mu then ca = ca or (coversCarried :pins path: p.path.listView)
-    return (ztyping.PinPath path: p.path.copy shared: sh and mu.not mutable: mu carried: ca)
-}
-
-# coversCarried -- a pin of `pins` that came with a moved value lies under
-# `path`, which the set locks exclusive and so covers it (pinPathCovered): the
-# cover keeps what the covered pin carried.
-coversCarried: function {
-    pins: (List ztyping.PinPath).view path: ListViewVal zast.nameid
-} out bool is {
-    for each r: pins loop {
-        if r.carried when r.path.length > path.length when (
-            zenv.isPrefix
-            p: path
-            whole: r.path.listView
-        ) then return true
-    }
-    return false
+    carried = carried or (anyCarried and shared.not)
+    return (ztyping.PinPath path: p.path.copy :shared :mutable :carried)
 }
 
 # readonlyMarker -- the marker of a value whose arms are marked `a` and `b`:
