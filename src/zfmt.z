@@ -54,8 +54,9 @@ slotkind: list {
 
     # the base of a value marker that was written in parentheses,
     # `(mk).copy`. There the pair is not layout: it forces the base's call, so
-    # the marker applies to the result (zast.callsBeforeMarker). Below every
-    # shape rank, so every shape keeps it
+    # the marker applies to the result (zast.callsBeforeMarker). The parent of
+    # a path that ends in a marker, `(o.borrow).p`, takes it too: a marker ends
+    # its path (markerEndsPath). Below every shape rank, so every shape keeps it
     called: 0
 
     # a string interpolation hole. Above every shape rank, like `line`, so the
@@ -79,6 +80,18 @@ slotkind: list {
 # Only the hole already has delimiters on both sides.
 pairsOnBreak: function {slot: u8} out bool is {
     return slot < slotkind.hole
+}
+
+# markerEndsPath -- the path `parent` ends in a marker, and a marker ends its
+# path (zparser's endPathAfter): `.child` continues it only when `parent` is
+# written in parentheses of its own, `(o.borrow).p`. The friend handle alone
+# reads on past its marker, `x.private.borrow`.
+markerEndsPath: function {ast: zast.Ast.view parent: zast.nodeid child: zast.nodeid} out bool is {
+    pk: zast.markerKindOf :ast n: (ast.nodes.getView i: parent)
+    if pk.unmarked then return false
+    if pk.privateMarker.not then return true
+    ck: zast.markerKindOfLeaf :ast leaf: child
+    return (ck.borrowMarker or ck.viewMarker).not
 }
 
 # the outcome of formatting one source: the text, or why it was refused
@@ -1161,7 +1174,9 @@ Builder: class {
         }
     }
 
-    # visitPath -- `parent.child`, never broken
+    # visitPath -- `parent.child`, never broken. The parent keeps a pair of
+    # its own where the tree needs one: the base of a value marker written in
+    # one, `(mk).copy`, and a path a marker ends, `(o.borrow).p`
     visitPath: function {t: this id: zast.nodeid} out u32 is {
         n: t.node :id
         xs: ListVal u32
@@ -1170,7 +1185,8 @@ Builder: class {
         ) case dottedpath then {
             pslot: slotkind.tight
             called: zast.callsBeforeMarker ast: t.ast parent: n.parent child: n.child
-            if called then pslot = slotkind.called
+            ended: markerEndsPath ast: t.ast parent: n.parent child: n.child
+            if called or ended then pslot = slotkind.called
             xs.append (t.visitValue id: n.parent slot: pslot wrapped: false)
             xs.append (t.tok tt: zlexer.toktype.dotTok)
             childTt: zlexer.toktype.refIdTok
