@@ -2552,10 +2552,10 @@ fieldPlacePin: function {
 # bound alone would pin -- a local of an enclosing scope, a field, what a call
 # hands back (its record) -- so the binding is a second name for whichever the
 # arm that ran yields. The arms' pins are one set: a path two arms pin is locked
-# once, at the stronger strength. The value is readonly when any arm's is
-# (armLeafMarker), and then the destination writes through none of its arms. It
-# is owned only when an arm hands back an `outx` result and none hands back a
-# place.
+# once, at the stronger strength. A borrowed value is readonly when any arm's is
+# (armLeafMarker), and then the destination writes through none of its arms. The
+# value is owned only when an arm hands back an `outx` result and none hands
+# back a place.
 pinsOfArms: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -2571,8 +2571,10 @@ pinsOfArms: function {
     leaves: ListVal zast.nodeid
     armValueLeaves :st :ast :nid into: leaves
     marker: ztypes.zparamownership.noneMode
-    for each mf: leaves loop {
-        marker = readonlyMarker a: marker b: (armLeafMarker :st :ast :vt leaf: mf :borrowing)
+    if borrowing then {
+        for each mf: leaves loop {
+            marker = readonlyMarker a: marker b: (armLeafMarker :st :ast :vt leaf: mf)
+        }
     }
     aw: writes and (marker == ztypes.zparamownership.noneMode)
     owned: false
@@ -2589,25 +2591,15 @@ pinsOfArms: function {
     return (pinread owned: owned and place.not :marker)
 }
 
-# armLeafMarker -- the marker the arm value `leaf` gives the destination:
-# readonly (`.view`) when a destination `borrowing` it is a second name for a
-# place read out of a readonly path, as `b: h.p` is (valueReadsReadonlyPlace);
-# else what the value's walk recorded, when armLeafPins counts that record.
+# armLeafMarker -- the marker the arm value `leaf` gives a destination that
+# borrows it: readonly (`.view`) when the value is a place read out of a readonly
+# path, as `b: h.p` is (valueReadsReadonlyPlace); else what the value's walk
+# recorded.
 armLeafMarker: function {
-    st: zenv.ZSymbolTable
-    ast: Ast
-    vt: ztypes.tid
-    leaf: zast.nodeid
-    borrowing: bool
+    st: zenv.ZSymbolTable ast: Ast vt: ztypes.tid leaf: zast.nodeid
 } out ztypes.zparamownership is {
-    rom: ztypes.zparamownership.noneMode
-    if borrowing when (valueReadsReadonlyPlace :st :ast nid: leaf :vt) then {
-        rom = ztypes.zparamownership.viewMode
-    }
-    if (armLeafLocal :st :ast nid: leaf).notZero then return rom
-    vp: valuePinsOf :st nid: leaf
-    if borrowing.not when (lentCopyKeepsNoPins :st :ast :vt owned: vp.owned) then return rom
-    return (readonlyMarker a: vp.marker b: rom)
+    if (valueReadsReadonlyPlace :st :ast nid: leaf :vt) then return ztypes.zparamownership.viewMode
+    return (valuePinsOf :st nid: leaf).marker
 }
 
 # armLeafPins -- what the arm value `leaf` hands the destination, onto `dst`: a
