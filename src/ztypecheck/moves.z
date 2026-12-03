@@ -5677,7 +5677,6 @@ relayTempPins: function {st: zenv.ZSymbolTable pool: zast.StringPool.view vid: z
         :pool
         pins: run
         :vid
-        onlyRoot: zast.nameid
         forceShared: false
         nodeid: zast.nodeid
         lineno: 0
@@ -6338,45 +6337,32 @@ hoistArg: function {
     )
     tnId: st.newTempName pool: ast.names
     st.defineTemp nameId: tnId :vid
-    # the hoisted temp is the user-written hoist made explicit: it borrows
-    # its source path for the call scope (SHARED prefixes, leaf kind from
-    # the side channel), so aliasing between arguments -- or with a live
+    # the hoisted temp is the user-written hoist made explicit: it borrows what
+    # its value's walk left pinned for the call scope (SHARED prefixes, the
+    # leaf as each pin says), so aliasing between arguments -- or with a live
     # view of the source -- conflicts exactly as the call-scoped locking
-    # algorithm in ownership.pdoc requires. A path the call holds itself
-    # (`callHolds`) is the argument's one lock, and the temp lays none
-    # install only when the consumed side-channel path belongs to THIS
-    # argument (its root atom): a stale residue from receiver evaluation
-    # must stay drained-without-locks, or it would double the call's own
-    # receiver locks under a temp holder. A temp that owns its value holds the
-    # locks the value keeps, as a borrowing one does
-    if (hown == ztypes.zownership.borrowed) or owning then {
-        # a value no variable roots keeps what its own walk left, whatever each
-        # pin is rooted at
-        hrt: zast.nameid
-        if (argHasNoRoot :st :ast nid: argId).not then {
-            hrt = rootNameIdOf :ast n: (ast.nodes.getView i: argId)
-        }
-        if callHolds.not then {
-            # A `.view` parameter only reads its argument, so the hoisted temp
-            # locks the source SHARED -- exactly as the bare-name leg already
-            # did via `isViewArg`. Without this a PATH-shaped argument
-            # (`f xs: h.items`) took an exclusive lock and was refused off any
-            # readonly holder, while the identical value hoisted to a local by
-            # hand was accepted.
-            (
-                valuechecks.installPins
-                :st
-                pool: ast.names
-                pins: hpins
-                :vid
-                onlyRoot: hrt
-                forceShared: viewParam
-                nodeid: argId
-                lineno: ln
-                colno: co
-            )
-            recordTempPins :st :vid pins: hpins forceShared: viewParam
-        }
+    # algorithm in ownership.pdoc requires. A temp that owns its value holds
+    # the locks the value keeps, as a borrowing one does. A path the call holds
+    # itself (`callHolds`) is the argument's one lock, and the temp lays none
+    if callHolds.not when (hown == ztypes.zownership.borrowed) or owning then {
+        # A `.view` parameter only reads its argument, so the hoisted temp
+        # locks the source SHARED -- exactly as the bare-name leg already
+        # did via `isViewArg`. Without this a PATH-shaped argument
+        # (`f xs: h.items`) took an exclusive lock and was refused off any
+        # readonly holder, while the identical value hoisted to a local by
+        # hand was accepted.
+        (
+            valuechecks.installPins
+            :st
+            pool: ast.names
+            pins: hpins
+            :vid
+            forceShared: viewParam
+            nodeid: argId
+            lineno: ln
+            colno: co
+        )
+        recordTempPins :st :vid pins: hpins forceShared: viewParam
     }
     if st.recording then st.typing.tempOf.set key: argId value: vid
     if consumes then st.invalidate nameId: tnId loc: takenHere
