@@ -2689,6 +2689,7 @@ checkRepoint: function {
     xpins: List ztyping.PinPath
     seen: ListVal ztypes.vid
     for each bp: bpins loop moves.appendFollowedPin :st p: bp dst: xpins :seen holder: xVid
+    pinParkedArms :st :ast nid: rasgn.value dst: xpins
     if (refuseRepointOutlives :st :ast :rasgn :xVid pins: xpins) then return
     if (holdArmsInCompanion :st :ast :rasgn :xVid dst: xpins).not then return
     releaseKeepingReadonly :st :ast :xVid
@@ -2707,6 +2708,58 @@ checkRepoint: function {
     st.reg.setVariableBorrowOrigin id: xVid origin: (pinRootAt pins: xpins i: 0)
     checkNarrowedTargetWrite :st :ast :rasgn
     st.typing.repoints.add item: rasgn.nid
+}
+
+# pinParkedArms -- `x = (if c then o else mk).f`: `x` refers to a part of the value
+# the arm that ran yields, and an arm that makes one parks it in a temporary of
+# the statement's. `x` keeps that temporary locked, as it keeps the one holding
+# the value of `x = (mk).f`: it lives to the end of its block, and a re-point of an
+# `x` that outlives the block is refused (refuseRepointOutlives). An arm may
+# itself be a field read off another control value. What an arm of `v` itself
+# makes is the companion's (holdArmsInCompanion).
+pinParkedArms: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    # the value, one of its arms', or what either is read off
+    nid: zast.nodeid
+    # `x` refers to a part of the value at `nid`
+    part: false
+    dst: List ztyping.PinPath
+} is {
+    owner: partOwner :st :ast :nid
+    if owner.notZero then {
+        pinParkedArms :st :ast nid: owner part: true :dst
+        return
+    }
+    leaves: ListVal zast.nodeid
+    moves.armValueLeaves :st :ast :nid into: leaves
+    for each lf: leaves loop {
+        parked: (st.walk.value.tempNameOf.get key: lf).or d: zast.nameid
+        if (moves.armLeafStaysPlace :st :lf) then {
+            pinParkedArms :st :ast nid: lf :dst
+        } else if part when parked.notZero then {
+            # the scope of an `if` has closed on it
+            moves.adoptTempRoot :st pool: ast.names root: parked
+            pp: ListVal zast.nameid
+            moves.holdUnnamedLocal :st recvNid: lf tnId: parked dst: pp
+            moves.pinsAppend pins: dst path: pp shared: true mutable: true carried: false
+        }
+    }
+}
+
+# partOwner -- the value the one at `nid` is a part of: what a field the value
+# stores, or an implementation label, is read off. Zero for any other value; a
+# borrowed field's (`.borrow`, `.view`) is among them, for what it refers to is
+# no part of the value that holds it.
+partOwner: function {st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid} out zast.nodeid is {
+    n: ast.nodes.getView i: nid
+    if n.dottedpath.not then return zast.nodeid
+    mem: moves.dottedMemberId :st :ast :nid child: n.child
+    owner: walkTypeOf :st nid: n.parent
+    if (st.typing.declIsBorrowedFieldId parentTypeId: owner nameId: mem) then return zast.nodeid
+    seg: moves.segmentOf :st :nid parent: n.parent :mem
+    if (seg == moves.dottedseg.field) or (seg == moves.dottedseg.label) then return n.parent
+    return zast.nodeid
 }
 
 # holdArmsInCompanion -- `x = v` with `v` a reference control value some arm

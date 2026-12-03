@@ -1,0 +1,131 @@
+# A borrow re-pointed at a field of an `if` or a `match` one arm of which makes a
+# value refers into that value on its arm's path: the value lives to the end of
+# the block the re-point is written in, whichever way the block is left, and is
+# freed once. A field that borrows (`r.p`) refers to storage the value does not
+# own, so the re-point may be written in an inner block.
+Inner: class {
+    n: i64
+    s: String
+}
+
+Outer: class {
+    f: Inner
+}
+
+Deep: class {
+    g: Outer
+}
+
+Ref: class {
+    p: Inner.view
+}
+
+mkInner: function {n: i64} out Inner is {
+    return (Inner :n s: "inner \{n}, a string on the heap")
+}
+
+mk: function {n: i64} out Outer is {
+    return (Outer f: (mkInner :n))
+}
+
+mkDeep: function {n: i64} out Deep is {
+    return (Deep g: (mk :n))
+}
+
+show: function {i: Inner.view} is {
+    print "\{i.n} \{i.s}"
+}
+
+sameBlock: function {o: Outer c: bool} is {
+    y: mkInner n: 1
+    b: y
+    b = (if c then o else mk n: 4).f
+    z: mk n: 9
+    show i: b
+    show i: z.f
+}
+
+byMatch: function {o: Outer c: bool} is {
+    y: mkInner n: 1
+    b: y
+    b = (match c case true then o case false then mk n: 5).f
+    show i: b
+    b.s = "written through the borrow, on the heap".string
+    show i: b
+}
+
+fieldOfField: function {d: Deep c: bool} is {
+    y: mkInner n: 1
+    b: y
+    b = (if c then d else mkDeep n: 6).g.f
+    show i: b
+}
+
+# the arm moves a local out, and a later re-point leaves the value
+movedLocal: function {o: Outer c: bool} is {
+    y: mkInner n: 1
+    b: y
+    q: mk n: 7
+    b = (if c then o else q.take).f
+    show i: b
+    b = y
+    show i: b
+}
+
+# the value reads the borrow, which refers to the value before it
+readsItself: function {o: Outer c: bool} is {
+    y: mkInner n: 1
+    b: y
+    b = (if c then o else mk n: b.n + 10).f
+    b = (if b.n == 3 then o else mk n: b.n + 10).f
+    show i: b
+}
+
+# each turn makes a value and frees it, however the turn ends
+inLoop: function {o: Outer} out i64 is {
+    i: 0
+    for i < 5 loop {
+        y: mkInner n: 1
+        b: y
+        b = (if i == 1 then o else mk n: 20 + i).f
+        i = i + 1
+        if i == 1 then continue
+        show i: b
+        if i == 4 then return b.n
+    }
+    return 0
+}
+
+parameter: function {o: Outer b: Inner c: bool} is {
+    b = (if c then o else mk n: 8).f
+    show i: b
+}
+
+borrowedField: function {r: Ref y: Inner.view c: bool} is {
+    b: y
+    if y.n == 1 then {
+        b = (if c then r else Ref p: y).p
+    }
+    show i: b
+}
+
+runAll: function {o: Outer c: bool} is {
+    sameBlock :o :c
+    byMatch :o :c
+    d: mkDeep n: 2
+    fieldOfField :d :c
+    movedLocal :o :c
+    readsItself :o :c
+    y: mkInner n: 1
+    parameter :o b: y :c
+    r: Ref p: o.f
+    borrowedField :r :y :c
+}
+
+main: function is {
+    o: mk n: 3
+    runAll :o c: true
+    runAll :o c: false
+    print "\{inLoop :o}"
+    print o.f.s
+}
