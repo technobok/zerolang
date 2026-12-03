@@ -335,12 +335,11 @@ consumeProjectionSource: function {
         return
     }
     if consumes.not then return
-    pbn: zast.nameTextAt :ast ref: (zast.atomNameIdOf n: (ast.nodes.getView i: arg.operation))
-    if pbn.length == 0 then return
-    pbv: st.lookupVarId nameId: (nameIdOf :ast name: pbn.stringView)
-    if pbv.some then {
-        takeHeldLocks :st from: pbv
-        st.invalidate nameId: (nameIdOf :ast name: pbn.stringView) loc: takenHere
+    srcId: zast.atomNameIdOf n: (ast.nodes.getView i: arg.operation)
+    srcVid: st.lookupVarId nameId: srcId
+    if srcVid.some then {
+        takeHeldLocks :st from: srcVid
+        st.invalidate nameId: srcId loc: takenHere
     }
 }
 
@@ -527,17 +526,9 @@ consumeCastFromArg: function {
     vt: ztypes.tid
 } is {
     if (argIsTrivial :ast op: (ast.nodes.getView i: aOpId)) then {
-        bn: zast.nameTextAt :ast ref: (zast.atomNameIdOf n: (ast.nodes.getView i: aOpId))
-        if bn.length > 0 then {
-            bvo: st.lookupVarId nameId: (nameIdOf :ast name: bn.stringView)
-            # only a REFTYPE source transfers. A
-            # valtype owns no heap, so the typedef
-            # takes a copy and the name stays live --
-            # the same guard a returned owned local
-            # carries before it records a move.
-            if bvo.some when (st.reg.isReftypeOf tid: vt) then {
-                st.invalidate nameId: (nameIdOf :ast name: bn.stringView) loc: takenHere
-            }
+        srcId: zast.atomNameIdOf n: (ast.nodes.getView i: aOpId)
+        if (st.reg.isReftypeOf tid: vt) when (st.lookupVarId nameId: srcId).some then {
+            st.invalidate nameId: srcId loc: takenHere
         }
     } else {
         hp: List ztyping.PinPath
@@ -1251,20 +1242,13 @@ refuseBoundMethodReference: function {
     cnId: zast.nameid
 } out bool is {
     if (methodHasThisReceiver :st mid: bt).not then return false
-    rootNm: typeargs.dottedRootName :ast n: (ast.nodes.getView i: dp.parent)
-    baseIsValue: false
-    if rootNm.length > 0 then {
-        rvo: st.lookupVarId nameId: (nameIdOf :ast name: rootNm.stringView)
-        match (
-            rvo
-        ) case some then baseIsValue = true case none then null
-    }
-    if baseIsValue.not then return false
+    rootId: rootNameIdOf :ast n: (ast.nodes.getView i: dp.parent)
+    if (st.lookupVarId nameId: rootId).none then return false
     cn: zast.nameTextAt :ast ref: cnId
     mNm: callchecks.dottedChildName :ast n: (ast.nodes.getView i: dp.parent)
     # composed with append, not interpolation: a dotted path built inline reads
     # to A002 as a composed table key
-    bound: rootNm.copy
+    bound: zast.nameTextCopy :ast ref: rootId
     bound.append "."
     bound.append mNm
     unb: specWrittenName :st :ast tid: (st.reg.ownerTidOf tid: bt)
@@ -1546,26 +1530,16 @@ dottedBaseTid: function {
     if bt.isZero then {
         # an unresolved bare-name base may be a unit-qualified member
         # path (io.stdout): the side map types the base as the UNIT type.
-        ubn: zast.nameTextAt :ast ref: (atomNameId :ast n: (ast.nodes.getView i: dp.parent))
-        if ubn.length > 0 then {
-            ubo: (
-                st.typing.declTypeOf
-                declId: (
-                    st.typing.declFindChild
-                    parentDeclId: st.typing.programRoot
-                    nameId: (nameIdOf :ast name: ubn.stringView)
-                )
+        bt = (
+            st.typing.declTypeOf
+            declId: (
+                st.typing.declFindChild
+                parentDeclId: st.typing.programRoot
+                nameId: (atomNameId :ast n: (ast.nodes.getView i: dp.parent))
             )
-            if ubo.notZero then {
-                bt = ubo
-                ubp: dp.parent
-                if ubp.notZero then {
-                    setub: ubo
-                    stampGate :st nid: ubp tid: setub
-                }
-            }
-        }
+        )
         if bt.isZero then return ztypes.tid.zero
+        stampGate :st nid: dp.parent tid: bt
     }
     # A literal's members are its own type's, looked up there; a member that
     # runs reads the literal where it lands (landLiteralReceiver).
