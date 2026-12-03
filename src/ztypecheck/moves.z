@@ -2006,9 +2006,24 @@ reportReturnedLocalLocks: function {
     held: (List ztyping.PinPath).view
 } out bool is {
     # a readonly self-lock (a `.hold` binding's own) marks the local itself: it
-    # borrows nothing, and the local moves out whole
+    # borrows nothing, and the local moves out whole. One on a part of the local
+    # is another part's reference to it, which the caller cannot keep locked
     others: List ztyping.PinPath
     for each hp: held loop {
+        if (hp.path.get i: 0) == nameId when hp.path.length > 1 then {
+            rn: zast.nameTextAt :ast ref: nameId
+            rp: zenv.formatPath pool: ast.names path: hp.path.listView
+            (
+                addError
+                :st
+                nodeid: arg.nid
+                lineno: arg.lineno
+                colno: arg.colno
+                e: zast.err.ownerError
+                msg: "Cannot return '\{rn}': one of its parts refers to '\{rp}', which nothing keeps locked once '\{rn}' is returned"
+            )
+            return true
+        }
         if (hp.path.get i: 0) != nameId then others.append (
             ztyping.PinPath
             path: hp.path.copy
@@ -5755,16 +5770,21 @@ pinnedMoveError: function {
     reader: ztypes.vid
     plsn: String
     if (st.argLockQueued nameId: pnid).not then {
-        plk: st.findLock nameId: pnid
-        if plk.none then return false
-        plh: st.findLockHolder nameId: pnid
-        if plh.none then return false
-        # a lock the name holds itself, on a part another of its parts borrows,
-        # moves with it
-        if plh == (ztypes.zlockholder.var pvo) then return false
+        held: st.findLockHeldByOther nameId: pnid self: ztypes.zlockholder.var pvo
+        if held.none then return (
+            selfReferenceMoveError
+            :st
+            :ast
+            :nodeid
+            :lineno
+            :colno
+            :name
+            :into
+        )
+        plh: held.holder
         if plh.var then {
             reader = plh
-            plsn = zenv.zlockstateNameLower t: plk
+            plsn = zenv.zlockstateNameLower t: held.state
         }
     }
     verb: movedIntoText :ast :into
@@ -5795,6 +5815,38 @@ pinnedMoveError: function {
         note: pen
         hint: pht
         width: name.length
+    )
+    return true
+}
+
+# selfReferenceMoveError -- a value one of whose parts refers to another
+# (`w.f = mk b: w.g`, `p.v = p.s.stringView`) cannot be moved: nothing would
+# keep the part locked, and a reference to it would go on pointing into the
+# storage the value left. Reports and returns true when it fires.
+selfReferenceMoveError: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    nodeid: zast.nodeid
+    lineno: u32
+    colno: u32
+    name: StringView
+    # where the value was going, as the refusal names it
+    into: movedinto
+} out bool is {
+    nameId: nameIdOf :ast :name
+    part: ListVal zast.nameid
+    st.ownPartHeld :nameId self: ((st.lookupVarId :nameId).or d: ztypes.vid) dst: part
+    if part.length == 0 then return false
+    verb: movedIntoText :ast :into
+    pp: zenv.formatPath pool: ast.names path: part.listView
+    (
+        addError
+        :st
+        :nodeid
+        :lineno
+        :colno
+        e: zast.err.ownerError
+        msg: "Cannot move '\{name}' \{verb}: one of its parts refers to '\{pp}', which nothing keeps locked once '\{name}' has moved"
     )
     return true
 }
