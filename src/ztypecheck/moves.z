@@ -1424,6 +1424,40 @@ checkTransferMarker: function {
     return (callleg handled: true tid: bt)
 }
 
+# composeBaseRecord -- a member read takes what its base `base` keeps
+# (composeChildRecord). A control value that is a reference (armsYieldAPlace)
+# keeps no record of its own: what it keeps is what the arm that ran hands
+# back (pinsOfArms), as a binding of it keeps, and a member read off it reads
+# that arm's storage.
+composeBaseRecord: function {st: zenv.ZSymbolTable ast: Ast base: zast.nodeid} is {
+    if (isControlValue :ast nid: base).not or (armsYieldAPlace :st :ast nid: base).not then {
+        callchecks.composeChildRecord :st nid: base
+        return
+    }
+    held: List ztyping.PinPath
+    (
+        pinsOfArms
+        :st
+        :ast
+        vt: (walkTypeOf :st nid: base)
+        nid: base
+        borrowing: true
+        writes: true
+        verb: "bind"
+        dst: held
+    )
+    for each p: held loop {
+        st.walk.value.draft.pins.append (
+            ztyping.PinPath
+            path: p.path.copy
+            shared: p.shared
+            mutable: p.mutable
+            carried: p.carried
+        )
+    }
+    st.walk.value.draft.owned = false
+}
+
 # boxMemberDelegates -- a member read off a Box that is its element's: anything
 # but the ownership and access markers and `.copy`, which act on the box.
 boxMemberDelegates: function {nameId: zast.nameid} out bool is {
@@ -1476,7 +1510,7 @@ dottedBaseTid: function {
     st.walk.value.memberBaseNid = outerBase
     # a member read off a value keeps what the value keeps; a method a call
     # calls makes a value of its own, and reads its receiver's record itself
-    if st.walk.value.calleeDottedNid != dp.nid then callchecks.composeChildRecord :st nid: dp.parent
+    if st.walk.value.calleeDottedNid != dp.nid then composeBaseRecord :st :ast base: dp.parent
     st.mode = savedMode
     if baseIsName then valuechecks.readSingletonBase :st :ast :unitDecl base: dp.parent :bt
     # a base refused as a call missing its arguments has no value to read a
@@ -5394,15 +5428,34 @@ captureValueReceiver: function {
 # stand for it. A control value with a place arm is lent, but an arm that
 # yields a value of its own parks that value in a temporary
 # (parkOwnedArmLeaves) that no name holds: what keeps the control value keeps
-# its unnamed local, and the parked value lives as long as that.
+# its unnamed local, and the parked value lives as long as that. A field read
+# off such a control value (`(if c then x else mk).own`) is part of it, and
+# what keeps the field keeps the control value's unnamed local the same way.
 lentOwnsNothing: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid} out bool is {
     if (valueIsLent :st :ast :nid).not then return false
     leaves: ListVal zast.nodeid
-    armValueLeaves :st :ast :nid into: leaves
+    armValueLeaves :st :ast nid: (fieldReadBase :st :ast :nid) into: leaves
     for each lf: leaves loop {
         if (armLeafStaysPlace :st :lf).not then return false
     }
     return true
+}
+
+# fieldReadBase -- the value the field read at `nid` is read off, through every
+# field of its chain (`v` in `v.p.q`); `nid` itself when it reads no field.
+# Walks the tree, building nothing.
+fieldReadBase: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid
+} out zast.nodeid is {
+    cur: nid
+    for cur.notZero loop {
+        n: ast.nodes.getView i: cur
+        if n.dottedpath.not then return cur
+        mem: dottedMemberId :st :ast nid: cur child: n.child
+        if (memberReadIsField :st parentNid: n.parent nameId: mem).not then return cur
+        cur = n.parent
+    }
+    return cur
 }
 
 # receiverIsFreshValue -- a receiver path rooted in a variable that passes a
