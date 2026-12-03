@@ -7213,48 +7213,29 @@ bindBoxedArgument: function {
     if iid.notZero then stampGate :st nid: iid tid: argT
 }
 
-# returnedBareFieldName -- `return <base>.<field>` where the member is a field
+# returnsBareField -- `return <base>.<field>` where the member is a field
 # (memberReadIsField) whose type is a reftype, or generic and may instantiate to
 # one: the bare read escapes a shallow copy of storage the owner still frees.
-# Returns the field name for the diagnostic; "" when the return shape is fine.
-returnedBareFieldName: function {
-    ast: Ast
-    st: zenv.ZSymbolTable
-    nid: zast.nodeid
-} out String is {
+returnsBareField: function {ast: Ast st: zenv.ZSymbolTable nid: zast.nodeid} out bool is {
     arm: declare.rowArmAt :ast :nid
     match (
         arm
     ) case dottedpath then {
         dr: statics.dpRefAt :ast :nid
-        bfcId: dottedMemberId :st :ast :nid child: dr.child
-        if bfcId.isZero then return "".string
-        if (isStripMarkerId nameId: bfcId) then return "".string
-        bft: walkTypeOf :st nid: dr.parent
-        if bft.isZero then return "".string
-        forceMemberOf :st :ast parentTypeId: bft nameId: bfcId
-        if (memberReadIsField :st parentNid: dr.parent nameId: bfcId).not then return "".string
-        bfo: st.typing.declChildOfId parentTypeId: bft nameId: bfcId
-        match (
-            bfo
-        ) case some then {
-            if (st.reg.typetypeOf typeId: bfo) == ztypes.ztypetype.genericParam then {
-                if (
-                    flow.genericFieldMayBeReftype
-                    :ast
-                    :st
-                    ownerTid: bft
-                    fieldTid: bfo
-                ) then return (zast.nameTextCopy :ast ref: bfcId)
-                return "".string
-            }
-            if (st.reg.isReftypeOf tid: bfo) then return (zast.nameTextCopy :ast ref: bfcId)
-            return "".string
-        } case none then {
-            return "".string
-        }
+        field: dottedMemberId :st :ast :nid child: dr.child
+        if (memberReadIsField :st parentNid: dr.parent nameId: field).not then return false
+        owner: walkTypeOf :st nid: dr.parent
+        ft: (st.typing.declChildOfId parentTypeId: owner nameId: field).or d: ztypes.tid
+        if (st.reg.typetypeOf typeId: ft) == ztypes.ztypetype.genericParam then return (
+            flow.genericFieldMayBeReftype
+            :ast
+            :st
+            ownerTid: owner
+            fieldTid: ft
+        )
+        return (st.reg.isReftypeOf tid: ft)
     } else {
-        return "".string
+        return false
     }
 }
 
@@ -7282,8 +7263,7 @@ reportReturnedBareField: function {
     arg: argref
 } is {
     if st.walk.fn.currentReturnMarker.isReference then return
-    bfn: returnedBareFieldName :ast :st nid: arg.operation
-    if bfn.length == 0 then return
+    if (returnsBareField :ast :st nid: arg.operation).not then return
     fieldN: ast.nodes.getView i: arg.operation
     txt: String
     exprTextOf :ast n: fieldN dst: txt
@@ -7342,21 +7322,10 @@ recordReturnedOwnedLocal: function {
     arg: argref
     argT: ztypes.tid
 } is {
-    if argT.isZero then return
     if (st.reg.isReftypeOf tid: argT).not then return
-    if (isControlValue :ast nid: arg.operation) then {
-        returnArmLocals :st :ast nid: arg.operation
-        return
-    }
-    rbnId: zast.atomNameIdOf n: (ast.nodes.getView i: arg.operation)
-    if rbnId.isZero then return
-    rvv: st.lookupVarId nameId: rbnId
-    rvid: ztypes.vid
-    if rvv.some then {
-        rvid = rvv
-    }
-    if rvid.isZero then return
-    returnOwnedLocal :st :ast nid: arg.operation vid: rvid tid: argT
+    if (isControlValue :ast nid: arg.operation) then returnArmLocals :st :ast nid: arg.operation
+    vo: st.lookupVarId nameId: (zast.atomNameIdOf n: (ast.nodes.getView i: arg.operation))
+    if vo.some then returnOwnedLocal :st :ast nid: arg.operation vid: vo tid: argT
 }
 
 # refuseReturnedArms -- an arm that yields a field read is refused as a returned
