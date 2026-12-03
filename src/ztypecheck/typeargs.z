@@ -3535,6 +3535,73 @@ writtenPartialBase: function {
     return bt
 }
 
+# checkArmPayload -- the argument a generic arm is built from: the type it names
+# for an arm with no payload (`isNullPay`), else the type of the value, which is
+# moved into the arm `armnId` of `dtp`. Zero when the value has no type; it is then
+# reported as the value it is.
+checkArmPayload: function {
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    ast: Ast
+    farg: argref
+    dtp: ztypes.tid
+    armnId: zast.nameid
+    isNullPay: bool
+} out ztypes.tid is {
+    if isNullPay then {
+        # a name, a unit-qualified path (optionval.none ztypes.zlockstate) or an
+        # instantiation ((array t: i64 to: 2)) as a whole
+        etn: paramTypeBaseNameId :ast op: (ast.nodes.getView i: farg.operation)
+        return (
+            ztypes.tid.create
+            from: (typeArgTid :st :ast :unitDecl opId: farg.operation baseId: etn)
+        )
+    }
+    errP: st.typing.reportCount
+    argTid: (
+        valuechecks.checkMovedValueAt
+        :st
+        :unitDecl
+        :ast
+        nid: farg.operation
+        owning: true
+    )
+    if argTid.isZero then {
+        if st.typing.reportCount == errP then (
+            valuechecks.reportUnresolvedValue
+            :st
+            :unitDecl
+            :ast
+            nid: farg.operation
+        )
+        return ztypes.tid.zero
+    }
+    # the value built keeps what its payload keeps
+    (
+        callchecks.composePayloadRecord
+        :st
+        :ast
+        nid: farg.operation
+        tid: argTid
+        :dtp
+        armId: armnId
+    )
+    materialisedTid: valuechecks.materialiseLiteral :ast :st t: argTid
+    (
+        moves.movePayloadIntoArm
+        :st
+        :ast
+        op: farg.operation
+        vt: materialisedTid
+        nodeid: farg.nid
+        lineno: farg.lineno
+        colno: farg.colno
+        :dtp
+        armId: armnId
+    )
+    return materialisedTid
+}
+
 # checkGenericTypeCall -- the callable named a GENERIC type, so the call is an
 # instantiation: bind the type arguments, mint the mono, and answer its id.
 checkGenericTypeCall: function {
@@ -3559,6 +3626,7 @@ checkGenericTypeCall: function {
         isNullPay: conform.isNullTid reg: st.reg tid: payId
         subT: ztypes.tid
         argFound: false
+        errP: st.typing.reportCount
         kArgIter: u64
         for kArgIter < call.nargs loop {
             fargId: zast.callArgAt :ast nid: call.nid i: kArgIter
@@ -3566,49 +3634,7 @@ checkGenericTypeCall: function {
             farg: argRefAt :ast nid: fargId
             if farg.nid.notZero when argFound.not then {
                 argFound = true
-                if isNullPay then {
-                    # the argument names the payload type: a name, a
-                    # unit-qualified path (optionval.none ztypes.zlockstate) or
-                    # an instantiation ((array t: i64 to: 2)) as a whole
-                    etn: paramTypeBaseNameId :ast op: (ast.nodes.getView i: farg.operation)
-                    subT = (
-                        ztypes.tid.create
-                        from: (typeArgTid :st :ast :unitDecl opId: farg.operation baseId: etn)
-                    )
-                } else {
-                    argTid: (
-                        valuechecks.checkMovedValueAt
-                        :st
-                        :unitDecl
-                        :ast
-                        nid: farg.operation
-                        owning: true
-                    )
-                    # the value built keeps what its payload keeps
-                    (
-                        callchecks.composePayloadRecord
-                        :st
-                        :ast
-                        nid: farg.operation
-                        tid: argTid
-                        :dtp
-                        armId: armnId
-                    )
-                    materialisedTid: valuechecks.materialiseLiteral :ast :st t: argTid
-                    subT = materialisedTid
-                    (
-                        moves.movePayloadIntoArm
-                        :st
-                        :ast
-                        op: farg.operation
-                        vt: materialisedTid
-                        nodeid: farg.nid
-                        lineno: farg.lineno
-                        colno: farg.colno
-                        :dtp
-                        armId: armnId
-                    )
-                }
+                subT = checkArmPayload :st :unitDecl :ast :farg :dtp :armnId :isNullPay
             }
         }
         # the type written with its arguments, one still a parameter
@@ -3622,6 +3648,11 @@ checkGenericTypeCall: function {
         # written with its arguments and still the template: the application
         # was refused where it is written
         if (armBaseIsApplication :ast :call) then return (callleg handled: true tid: ztypes.tid)
+        # an argument with no type builds no instance: it was reported where it
+        # stands
+        if subT.isZero when st.typing.reportCount != errP then {
+            return (callleg handled: true tid: ztypes.tid)
+        }
         if subT.notZero then {
             sleg: (
                 instantiate.mintSumArmInstance
