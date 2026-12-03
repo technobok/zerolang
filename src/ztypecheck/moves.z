@@ -988,6 +988,7 @@ checkMoveMarkerVar: function {
 } out bool is {
     relBlocked: false
     if (isMoveMarkerId nameId: cnId) then {
+        mvInto: movedinto field: zast.nameid arm: zast.nameid marker: cnId
         # Readonly first: a `view` parameter is both readonly and
         # non-owned, and readonly is the rule the author has to
         # satisfy. A `hold` binding IS owned, so only this leg
@@ -1002,7 +1003,7 @@ checkMoveMarkerVar: function {
                 lineno: dp.lineno
                 colno: dp.colno
                 name: mkRoot
-                into: (movedinto field: zast.nameid arm: zast.nameid marker: cnId)
+                into: mvInto
             )
         }
         if relBlocked.not when (
@@ -1013,12 +1014,13 @@ checkMoveMarkerVar: function {
             lineno: dp.lineno
             colno: dp.colno
             name: mkRoot
-            into: (movedinto field: zast.nameid arm: zast.nameid marker: cnId)
+            into: mvInto
         ) then relBlocked = true
         if relBlocked.not when (isBorrowedVar :st vid: mvo) then {
             relBlocked = true
             mtbKeep: keepSourceHint :st :ast name: mkRoot
-            mtb: "Cannot move borrowed variable '\{mkRoot}' with '.take' — borrowed names stay bound to their source for the full scope\{mtbKeep}"
+            mtbWith: movedIntoText :ast into: mvInto
+            mtb: "Cannot move borrowed variable '\{mkRoot}' \{mtbWith} — borrowed names stay bound to their source for the full scope\{mtbKeep}"
             (
                 addError
                 :st
@@ -1350,7 +1352,7 @@ checkTransferMarker: function {
         stampGate :st nid: dp.nid tid: bt
         return (callleg handled: true tid: bt)
     }
-    if (isMoveMarkerId nameId: cnId) then takeMarkerOnField :st :ast :dp
+    if (isMoveMarkerId nameId: cnId) then moveMarkerOnField :st :ast :dp marker: cnId
     mkRootId: zast.atomNameIdOf n: (ast.nodes.getView i: dp.parent)
     # a numeric literal is an atom too, and names no variable
     notVariable: mkRootId.isZero or (isNumericLiteralNameAt :ast ref: mkRootId)
@@ -6215,16 +6217,21 @@ readonlyMoveError: function {
     addError :st :nodeid :lineno :colno e: zast.err.ownerError msg: rmm
 }
 
-# takeMarkerOnField -- `h.p.take`. A field is borrowed from its owner whatever
-# owns the owner, and changes only by `swap`, so a take of one that owns what it
-# holds moves a borrowed value and is refused in the words a borrowed name's
-# `.take` gets. A field that owns nothing -- a number, a record, a view -- hands
-# on its value, and answers to checkFieldMove.
-takeMarkerOnField: function {st: zenv.ZSymbolTable ast: Ast.view dp: dpref} is {
+# moveMarkerOnField -- `h.p.take` or `h.p.hold`, the move marker `marker`. A
+# field is borrowed from its owner whatever owns the owner, and changes only by
+# `swap`, so a move of one that owns what it holds moves a borrowed value and is
+# refused in the words a borrowed name's move gets, naming the marker written. A
+# field that owns nothing -- a number, a record, a view -- hands on its value,
+# and answers to checkFieldMove.
+moveMarkerOnField: function {st: zenv.ZSymbolTable ast: Ast.view dp: dpref marker: zast.nameid} is {
     fieldN: ast.nodes.getView i: dp.parent
     if (movedFieldPath :st :ast n: fieldN) then {
-        ft: walkTypeOf :st nid: dp.parent
-        if (refuseBorrowedMove :st :ast n: fieldN vt: ft verb: "with '.take'") then return
+        bt: borrowedValueText :st :ast n: fieldN vt: (walkTypeOf :st nid: dp.parent) byPins: true
+        if bt.length > 0 then {
+            verb: movedIntoText :ast into: (movedinto field: zast.nameid arm: zast.nameid :marker)
+            borrowedMoveError :st :ast n: fieldN text: bt.stringView verb: verb.stringView
+            return
+        }
     }
     checkFieldMove :st :ast n: (ast.nodes.getView i: dp.nid)
 }
