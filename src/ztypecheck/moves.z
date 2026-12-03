@@ -7940,34 +7940,22 @@ pinGenericCallResult: function {
 # the RESULT holds -- a reference into an argument -- so which spelling reached
 # the create, the bare type name, `T.create`, or a generic type's applied or
 # inferred instance, cannot change it. The binding stays owned; only the sources
-# are pinned.
+# are pinned. A type with no `create` is an application a template's walk reads
+# (`(holder :t) val: v`), which pins nothing: each instance's walk builds its own.
 pinConstructionSources: function {
     st: zenv.ZSymbolTable ast: Ast.view tid: ztypes.tid pins: (List ztyping.PinPath).view
 } is {
     cxO: st.typing.declChildOfId parentTypeId: tid nameId: zast.wellKnown.slot.wkCreate
-    match (
-        cxO
-    ) case some then {
+    if cxO.none then return
+    cxPins: st.typing.funcPins.has item: cxO
+    if cxPins.not when (typeHasNonOwnedField :st :ast :tid) then {
+        # a create that does not say `outx this` on a type declaring a
+        # non-owned field is the SYNTHESISED one (a written one is
+        # refused): the construction pins as `outx this` would
+        pinConstructionResult :st pool: ast.names :pins
+    } else {
         noRecvC: ListVal zast.nameid
-        cxPins: st.typing.funcPins.has item: cxO
-        if cxPins.not when (typeHasNonOwnedField :st :ast :tid) then {
-            # a create that does not say `outx this` on a type declaring a
-            # non-owned field is the SYNTHESISED one (a written one is
-            # refused): the construction pins as `outx this` would
-            pinConstructionResult :st pool: ast.names :pins
-        } else {
-            pinCallResult :st pool: ast.names funcId: cxO :pins recvPath: noRecvC recvShared: true
-        }
-    } case none then {
-        # no `create` written: the construction IS the constructor, and a
-        # type declaring a non-owned field is built `outx this` -- every
-        # borrowed-field argument stays pinned under the result
-        if (typeHasNonOwnedField :st :ast :tid) then (
-            pinConstructionResult
-            :st
-            pool: ast.names
-            :pins
-        )
+        pinCallResult :st pool: ast.names funcId: cxO :pins recvPath: noRecvC recvShared: true
     }
 }
 
