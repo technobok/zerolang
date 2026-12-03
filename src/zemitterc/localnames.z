@@ -88,12 +88,10 @@ refPtrC: function {prog: Program.view tid: ztypes.tid base: StringView} out Stri
     return "\{base}*"
 }
 
-# returnsValueStructRef -- a user function's `.borrow` return of a String or a
-# List-family container: types held BY VALUE whose struct is only a header over
-# a buffer. A copy of the header shares the buffer until a write through it
-# reallocates, and a List header copy never sees the appends made through it,
-# so the reference is a pointer. A `.view` return is only read through, and its
-# copy stays a valid window for as long as the checker pins the source.
+# returnsValueStructRef -- a user function's `.borrow` return of a type held BY
+# VALUE whose copy is not the reference (refHeldByValue), so the reference is a
+# pointer. A `.view` return is only read through, and its copy stays a valid
+# window for as long as the checker pins the source.
 returnsValueStructRef: function {
     prog: Program.view
     ctx: Ctx.view
@@ -101,13 +99,31 @@ returnsValueStructRef: function {
     retTid: ztypes.tid
 } out bool is {
     if (prog.typing.returnMarkerOf tid: fid) == ztypes.zparamownership.viewMode then return false
-    return (memberreads.isValueStructTid :prog :ctx tid: retTid)
+    return (refHeldByValue :prog :ctx tid: retTid)
 }
 
-# fnReturnsRefBorrow -- the function hands back a REFERENCE to a user reftype:
-# its declared return carries `.borrow`/`.view` and names a reftype. Such a
-# return is a `T*` in C -- returning the struct by value hands the caller a COPY,
-# so a write through it is silently lost.
+# refHeldByValue -- `tid` is held BY VALUE, so a copy of it is not a reference
+# to it. A String or a List-family container is a header over a buffer: the
+# copy shares the buffer until a write through it reallocates, and a List
+# header copy never sees the appends made through it. A valtype with children
+# -- a record's fields, a variant's payload, a sized str's or array's elements
+# -- is copied whole, and a write to a child through the copy is lost. A
+# scalar or an ordinal variant has no child to write, and its copy reads what
+# the reference would while the checker pins the source.
+refHeldByValue: function {prog: Program.view ctx: Ctx.view tid: ztypes.tid} out bool is {
+    if (memberreads.isValueStructTid :prog :ctx :tid) then return true
+    tt: prog.reg.typetypeOf typeId: tid
+    if tt == ztypes.ztypetype.variantType then return (narrowfacts.isOrdinalVariant :prog :tid).not
+    if tt != ztypes.ztypetype.recordType then return false
+    if (prog.reg.isNativeOf :tid).not then return true
+    return (isSizedNative :prog :ctx :tid)
+}
+
+# fnReturnsRefBorrow -- the function hands back a REFERENCE: its declared
+# return carries `.borrow`/`.view` and names a reftype, or carries `.borrow` and
+# names a type held by value (returnsValueStructRef). Such a return is a `T*` in
+# C -- returning the struct by value hands the caller a COPY, so a write through
+# it is silently lost.
 #
 # Natives are excluded deliberately. `String` is a reftype and `is native`
 # (lib/system/system.z:590), and `out String.borrow` already works: the struct
@@ -318,7 +334,7 @@ valueStructRefNode: function {
     }
     # the result's type first: it is one stamp read, and most calls fail it
     rt: stampIdOf :prog nid: (interpPartNodeId :n)
-    if (memberreads.isValueStructTid :prog :ctx tid: rt).not then return zast.nodeid
+    if (refHeldByValue :prog :ctx tid: rt).not then return zast.nodeid
     fid: refBorrowCalleeFid :prog :ctx :n
     if fid.isZero then return zast.nodeid
     # a native reference (`getMut`) keeps its own pointer spelling

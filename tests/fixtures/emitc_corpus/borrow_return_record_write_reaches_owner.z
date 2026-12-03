@@ -1,0 +1,73 @@
+# a user function's `outx T.borrow` over a record hands back the record it
+# names, not a copy of it: a write through the result -- bound, as the
+# receiver of a mutating method, as a borrowed argument, through a protocol
+# -- reaches the owner, and so does an element write through an array's. Read
+# where a value is wanted -- returned by `out`, yielded by an `if` arm -- the
+# result is copied, and a write to the copy stays in the copy.
+pt: record {
+    x: i64
+} as {
+    setx: function {t: this.borrow v: i64} is {
+        t.x = v
+    }
+}
+
+Slot: protocol {
+    slot: function {t: this.borrow} outx pt.borrow
+}
+
+Holder: class {
+    a: pt
+    arr: (array t: i64 to: 2)
+} as {
+    s: Slot.implement
+    slot: function {t: this.borrow} outx pt.borrow is {
+        return t.a
+    }
+}
+
+geta: function {h: Holder.borrow} outx pt.borrow is {
+    return h.a
+}
+
+getarr: function {h: Holder.borrow} outx (array t: i64 to: 2).borrow is {
+    return h.arr
+}
+
+bump: function {p: pt.borrow} is {
+    p.x = p.x + 100
+}
+
+poke: function {s: Slot.borrow} is {
+    r: s.slot
+    r.x = r.x + 1
+}
+
+copyOf: function {h: Holder.borrow} out pt is {
+    return (geta :h)
+}
+
+main: function is {
+    h: Holder a: (pt x: 1) arr: (array t: i64 to: 2)
+    {
+        r: geta :h
+        r.x = 9
+    }
+    print "bound \{h.a.x}"
+    (geta :h).setx v: 10
+    print "receiver \{h.a.x}"
+    bump p: (geta :h)
+    print "argument \{h.a.x}"
+    poke s: h
+    print "protocol \{h.a.x}"
+    {
+        ar: getarr :h
+        ar.set i: 1 item: 7
+    }
+    print "array \{h.arr.get i: 1}"
+    c: copyOf :h
+    c.x = 0
+    v: if c.x == 0 then geta :h else pt x: 0
+    v.x = 5
+    print "copies \{c.x} \{v.x} \{h.a.x}"
+}
