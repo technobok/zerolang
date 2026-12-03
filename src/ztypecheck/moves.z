@@ -5850,7 +5850,6 @@ valueReadsReadonlyPlace: function {
     if (readRootIsLive :st :ast :nid).not then return false
     path: ListVal zast.nameid
     appendValueTuple :st :ast n: (ast.nodes.getView i: nid) dst: path
-    if path.length == 0 then return false
     if (pathLeafIsMethod :st :path) then return false
     return (pathIsReadonly :st :path)
 }
@@ -5877,7 +5876,6 @@ readRootIsLive: function {st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nod
 # a `hold` binding and a payload narrowed from either each hold a readonly lock
 # on their own name, so this answers "may this binding only be read?".
 nameIsReadonly: function {st: zenv.ZSymbolTable.view name: zast.nameid} out bool is {
-    if name.isZero then return false
     rop: ListVal zast.nameid
     rop.append name
     return (pathIsReadonly :st path: rop)
@@ -5900,43 +5898,40 @@ pinnedMoveError: function {
     # where the value was going, as the refusal names it
     into: movedinto
 } out bool is {
-    if name.length == 0 then return false
     pnid: nameIdOf :ast :name
     pvo: st.lookupVarId nameId: pnid
     if pvo.none then return false
-    byCall: st.argLockQueued nameId: pnid
-    phn: String
-    php: String
-    phTemp: false
+    # the variable that locks it, and how; zero when a call does
+    reader: ztypes.vid
     plsn: String
-    if byCall.not then {
+    if (st.argLockQueued nameId: pnid).not then {
         plk: st.findLock nameId: pnid
         if plk.none then return false
         plh: st.findLockHolder nameId: pnid
         if plh.none then return false
-        # A holder that is the binding itself is the readonly case, which
-        # readonlyMoveError words better.
+        # a lock the name holds itself, on a part another of its parts borrows,
+        # moves with it
         if plh == (ztypes.zlockholder.var pvo) then return false
-        if plh.call then {
-            byCall = true
-        } else {
-            phn = st.formatVarHolder pool: ast.names vid: plh
-            php = st.varHolderPhrase pool: ast.names vid: plh
-            phTemp = st.holderIsTemporary vid: plh
+        if plh.var then {
+            reader = plh
             plsn = zenv.zlockstateNameLower t: plk
         }
     }
-    pm: String
-    pht: String
     verb: movedIntoText :ast :into
-    if byCall then {
-        # the enclosing call already holds a reference to the value: the
-        # callee would read it beside the moved-out copy
-        pm = "Cannot move '\{name}' \{verb}: this call already passes '\{name}'"
-        pht = "the callee would hold '\{name}' beside the value moved out of it; bind or copy the value first"
-    } else {
+    # the enclosing call already holds a reference to the value: the callee
+    # would read it beside the moved-out copy
+    pm: "Cannot move '\{name}' \{verb}: this call already passes '\{name}'"
+    pht: "the callee would hold '\{name}' beside the value moved out of it; bind or copy the value first"
+    if reader.notZero then {
+        php: st.varHolderPhrase pool: ast.names vid: reader
         pm = "Cannot move '\{name}' \{verb}: \{plsn} lock held by \{php}"
-        pht = movedReaderHint phn: phn.stringView :name temporary: phTemp
+        phn: st.formatVarHolder pool: ast.names vid: reader
+        pht = (
+            movedReaderHint
+            phn: phn.stringView
+            :name
+            temporary: (st.holderIsTemporary vid: reader)
+        )
     }
     pen: String
     (
@@ -5967,10 +5962,7 @@ keepSourceHint: function {st: zenv.ZSymbolTable.view ast: Ast.view name: StringV
         if vt == (stdTidPeek :ast typing: st.typing wk: zast.wellKnown.slot.tyStringView) then {
             return "; a StringView has no owned copy: '.string' makes an owned String (allocates)".string
         }
-        ct: vt
-        og: st.reg.genericOriginOf tid: vt
-        if og.notZero then ct = og
-        cm: st.typing.declMemberIdOf parentTypeId: ct nameId: zast.wellKnown.slot.wkCopy
+        cm: st.typing.declMemberIdOf parentTypeId: vt nameId: zast.wellKnown.slot.wkCopy
         if cm.notZero or (st.reg.typetypeOf typeId: vt).isValueFamily then {
             return "; copy with '.copy' to keep the source".string
         }
@@ -6096,13 +6088,11 @@ memberReadIsField: function {
     parentNid: zast.nodeid
     nameId: zast.nameid
 } out bool is {
-    if nameId.isZero then return false
     pt: walkTypeOf :st nid: parentNid
     if (zenv.isImplementationLabelOf ty: st.typing reg: st.reg tid: pt :nameId) then {
         return false
     }
     md: st.typing.declMemberIdOf parentTypeId: pt :nameId
-    if md.isZero then return false
     if (st.typing.decls.get i: md).kind.fieldDecl.not then return false
     return (st.typing.isAsConstDecl declId: md).not
 }
