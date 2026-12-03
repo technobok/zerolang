@@ -838,6 +838,34 @@ foldedLoopOf: function {
     return (prog.typing.foldedLoopAt :nid)
 }
 
+# armTargetIsRef -- `target` is the pointer a reference control value run as
+# statements assigns (values.emitControlPtrExpr), which an arm gives an address.
+armTargetIsRef: function {ctx: Ctx.view target: StringView} out bool is {
+    if ctx.narrow.armRefCv == 0 then return false
+    rn: "_cv\{ctx.narrow.armRefCv - 1}"
+    return target == rn
+}
+
+# armAssignExpr -- the C of the value `n` an arm assigns to `target`: the place an
+# `if` or a `match` of its own arms parked when `target` takes an address
+# (values.armNestsOwnedControl), else the value.
+armAssignExpr: function {
+    prog: Program.view
+    ctx: Ctx
+    n: astnode.view
+    target: StringView
+    facts: exprfacts.borrow
+} out String is {
+    if (armTargetIsRef :ctx :target) when (values.armNestsOwnedControl :prog :ctx :n) then return (
+        values.emitControlRef
+        :prog
+        :ctx
+        n: (prog.ast.nodes.getView i: (argforms.armValueNode :prog :n))
+        :facts
+    )
+    return (emitExprWith :prog :ctx :n :facts)
+}
+
 # appendArmAssign -- an arm's value assigned to the local its control value binds,
 # `target = v;`, loaded where its C is a pointer to it (armNeedsValueDeref) --
 # or, when the target is the pointer a reference control value builds
@@ -852,14 +880,11 @@ appendArmAssign: function {
     ind: StringView
     buf: String.borrow
 } is {
-    if ctx.narrow.armRefCv > 0 then {
-        rn: "_cv\{ctx.narrow.armRefCv - 1}"
-        if target == rn then {
-            raF: exprfacts
-            ra: argforms.armRefLeaf :prog :ctx :n text: vx textF: vxF facts: raF
-            buf.append "\{ind}\{target} = \{ra};\n"
-            return
-        }
+    if (armTargetIsRef :ctx :target) then {
+        raF: exprfacts
+        ra: argforms.armRefLeaf :prog :ctx :n text: vx textF: vxF facts: raF
+        buf.append "\{ind}\{target} = \{ra};\n"
+        return
     }
     if (armNeedsValueDeref :prog :ctx :n) then {
         buf.append "\{ind}\{target} = (*\{vx});\n"
@@ -5341,7 +5366,7 @@ emitBranchAssign: function {
         }
         marked: linemarks.open :prog :ctx :n :buf
         vx2F: exprfacts
-        vx2: emitExprWith :prog :ctx :n facts: vx2F
+        vx2: armAssignExpr :prog :ctx :n :target facts: vx2F
         # an argument the value hoisted is declared in the arm, which runs it
         # only when selected, and freed at the arm's end
         listFreesMark: tmp.listFrees.length
@@ -5377,7 +5402,7 @@ emitBranchLastAssign: function {
         return false
     }
     vxF: exprfacts
-    vx: emitExprWith :prog :ctx n: sx facts: vxF
+    vx: armAssignExpr :prog :ctx n: sx :target facts: vxF
     # an argument the value hoisted is declared here, inside the branch; the
     # block's flush frees it
     flushArgHoists :ctx :ind :tmp :buf

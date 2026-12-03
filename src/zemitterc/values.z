@@ -450,6 +450,26 @@ armTakeLeaf: function {prog: Program.view n: astnode.view} out zast.nodeid is {
     }
 }
 
+# armNestsOwnedControl -- the arm `n` of a reference control value yields another
+# `if`, `match`, `with` or block whose arms all make values of their own: each
+# parks its value in the temporary the checker minted for it, so the arm refers to
+# what the one that ran parked, as it does to a place.
+armNestsOwnedControl: function {
+    prog: Program.view
+    ctx: Ctx.view
+    n: astnode.view
+} out bool is {
+    value: prog.ast.nodes.getView i: (argforms.armValueNode :prog :n)
+    isCtl: value.ifexpr or value.caseexpr or value.doexpr or value.withexpr
+    if isCtl.not or (controlValueIsReference :prog :ctx n: value) then return false
+    return (
+        copyIsNotPlace
+        :prog
+        :ctx
+        tid: (bindingStampOf :prog nid: (controlValueStampNid :prog n: value))
+    )
+}
+
 # armValueExpr -- an if arm's value as one C expression, loaded where its C
 # is a pointer to it (stmtblocks.armNeedsValueDeref) -- or, for the arm of a
 # reference chain, as written, which armRefLeaf reads as the address. An arm
@@ -464,6 +484,13 @@ armValueExpr: function {
     ref: false
     facts: exprfacts.borrow
 } out String is {
+    if ref when (armNestsOwnedControl :prog :ctx :n) then return (
+        emitControlRef
+        :prog
+        :ctx
+        n: (prog.ast.nodes.getView i: (argforms.armValueNode :prog :n))
+        :facts
+    )
     vxF: exprfacts
     vx: emitExprWith :prog :ctx :n facts: vxF
     if ref.not when (stmtblocks.armNeedsValueDeref :prog :ctx :n) then {
