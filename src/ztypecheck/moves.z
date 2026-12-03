@@ -5421,54 +5421,26 @@ resultPins: function {st: zenv.ZSymbolTable.view funcId: ztypes.tid} out bool is
     return (st.typing.returnsReference tid: funcId)
 }
 
-# ownedValueReceiver -- a receiver that owns what it holds and that no name
-# binds is a temporary of the checker's EVEN WHEN the call's result keeps
-# nothing: the emitter hoists it so the call runs once, and frees it, and
-# every value the emitter frees is a variable of the checker's. A receiver rooted in
-# a variable names its storage already, unless the path ends in a fresh value
-# (`grid.pop.length`), which nothing names either.
-ownedValueReceiver: function {
-    st: zenv.ZSymbolTable
-    ast: Ast
-    unitDecl: ztypes.declid
-    call: callref
-} is {
-    rpn: dottedReceiverNodeId :ast n: (ast.nodes.getView i: call.callable)
-    if rpn.isZero then return
-    if (receiverIsValue :st :ast :unitDecl nid: rpn).not then return
-    if (receiverRootIsVar :st :ast :call) when (
-        receiverIsFreshValue
-        :st
-        :ast
-        nid: rpn
-    ).not then return
-    ownedReceiverTemp :st :ast recvT: (walkTypeOf :st nid: rpn) recvNid: rpn
-}
-
 # takeValueReceiver -- a method call's receiver, before its arguments are
 # walked: one that is not a variable is evaluated first, so what its value keeps
 # locked is taken now, before the argument walk drains it, and held locked
 # across the arguments. The receiver's type when the result will keep an
-# unnamed local of it (captureValueReceiver); zero otherwise. A concrete and a
-# generic method take their receiver the same way.
+# unnamed local of it (captureValueReceiver); zero otherwise, as for a dotted
+# base that names a type and so is no value. A concrete and a generic method
+# take their receiver the same way.
 takeValueReceiver: function {
     st: zenv.ZSymbolTable
     ast: Ast
     unitDecl: ztypes.declid
     call: callref
     funcId: ztypes.tid
-    # false when the dotted base names a type, which passes no receiver
-    recvVal: bool
     pins: List ztyping.PinPath
 } out ztypes.tid is {
-    if recvVal.not then return ztypes.tid
     # a receiver that is a `.view` result is read-only: a method that writes its
     # receiver cannot take one, as no `.borrow` can be lent from it
-    rvNid: dottedReceiverNodeId :ast n: (ast.nodes.getView i: call.callable)
-    rvRo: (
-        rvNid.notZero and ((valuePinsOf :st nid: rvNid).marker == ztypes.zparamownership.viewMode)
-    )
-    rvT: captureValueReceiver :st :ast :unitDecl :call :funcId :pins
+    rcv: dottedReceiverNodeId :ast n: (ast.nodes.getView i: call.callable)
+    rvRo: (valuePinsOf :st nid: rcv).marker == ztypes.zparamownership.viewMode
+    rvT: captureValueReceiver :st :ast :unitDecl :call :rcv :funcId :pins
     if rvRo when (callReadsReceiver :st mid: funcId nid: call.nid).not then {
         (
             addError
@@ -5646,42 +5618,33 @@ captureValueReceiver: function {
     ast: Ast
     unitDecl: ztypes.declid
     call: callref
+    # the receiver node
+    rcv: zast.nodeid
     funcId: ztypes.tid
     # receives the pins a borrowed receiver left
     pins: List ztyping.PinPath
 } out ztypes.tid is {
-    rcv: dottedReceiverNodeId :ast n: (ast.nodes.getView i: call.callable)
-    if rcv.isZero then return ztypes.tid
-    if (receiverPinsNothing :ast :st recvT: (walkTypeOf :st nid: rcv)) then return ztypes.tid
-    rpins: List ztyping.PinPath
+    vt: walkTypeOf :st nid: rcv
+    if (receiverPinsNothing :ast :st recvT: vt) then return ztypes.tid
     (
         readValuePins
         :st
         :ast
-        vt: (walkTypeOf :st nid: rcv)
+        :vt
         nid: rcv
         borrowing: true
         writes: (methodReceiverIsView :st mid: funcId).not
         verb: "pass"
-        dst: rpins
+        dst: pins
     )
-    if (resultPins :st :funcId).not then {
-        if rpins.length == 0 then {
-            ownedValueReceiver :st :ast :unitDecl :call
-            return ztypes.tid
-        }
-        if (receiverHoldsValue :st :ast :unitDecl nid: rcv).not then return ztypes.tid
-        movePins from: rpins dst: pins
-        return ztypes.tid
-    }
+    if (resultPins :st :funcId).not then return ztypes.tid
     if (receiverRootIsVar :st :ast :call) when (receiverIsFreshValue :st :ast nid: rcv
     ).not then return ztypes.tid
     if (receiverHoldsValue :st :ast :unitDecl nid: rcv).not then return ztypes.tid
-    movePins from: rpins dst: pins
     # a lent value owns nothing, and the pins it left stand for it; one that
     # owns its storage (an `outx` result), or a part of it, is kept as well
     if pins.length > 0 when (lentOwnsNothing :st :ast nid: rcv) then return ztypes.tid
-    return (walkTypeOf :st nid: rcv)
+    return vt
 }
 
 # lentOwnsNothing -- the value at `nid` is lent (valueIsLent) on every path of
@@ -5725,7 +5688,6 @@ fieldReadBase: function {
 # the place (`a.take`). What the receiver reads is that value, which nothing
 # names, so it is an unnamed local as a call's result is (argIsFresh).
 receiverIsFreshValue: function {st: zenv.ZSymbolTable ast: Ast.view nid: zast.nodeid} out bool is {
-    if nid.isZero then return false
     if (isTakenValue :ast :nid) then return true
     return (argIsFresh :st :ast :nid)
 }
@@ -5860,13 +5822,11 @@ valueReceiverPins: function {
     # (`(a.take).stringView`): the value is then no variable's
     taken: isTakenValue :ast nid: recvNid
     if path.length > 0 when taken.not when (st.lookupVarId nameId: (path.get i: 0)).some then return
-    if (receiverHoldsValue :st :ast :unitDecl nid: recvNid).not then {
-        # a root that names no variable -- a unit's data value, which is static --
-        # keeps nothing locked, as the call form's receiver path does not
-        # (receiverResultPath)
-        for path.length > 0 loop path.pop
-        return
-    }
+    for path.length > 0 loop path.pop
+    # a root that names no variable -- a unit's data value, which is static --
+    # keeps nothing locked, as the call form's receiver path does not
+    # (receiverResultPath)
+    if (receiverHoldsValue :st :ast :unitDecl nid: recvNid).not then return
     rpins: List ztyping.PinPath
     (
         readValuePins
@@ -5881,9 +5841,9 @@ valueReceiverPins: function {
     )
     if (resultPins :st :funcId).not then {
         # nothing keeps the receiver locked, but it is still a value that owns
-        # its storage; a receiver whose own walk left pins owns nothing and
-        # hands those on instead. A field read off a value is part of the
-        # value, which its own read already holds.
+        # its storage: the base of a written read is held already (dottedBaseTid),
+        # the value a `for each` reads its implied `.iterate` off is held here. A
+        # receiver whose own walk left pins owns nothing
         if rpins.length == 0 when (receiverIsValue :st :ast :unitDecl nid: recvNid) then (
             ownedReceiverTemp
             :st
@@ -5893,7 +5853,6 @@ valueReceiverPins: function {
         )
         return
     }
-    for path.length > 0 loop path.pop
     if rpins.length > 0 then {
         movePins from: rpins dst: pins
         # a lent value owns nothing, and the pins it left stand for it; one
@@ -8229,7 +8188,7 @@ checkResolvedMethodCall: function {
     # every dotted call (callBaseNamesType); an infix call is never in it
     recvVal: (st.typing.callBaseNamesType.has item: call.nid).not
     rvPins: List ztyping.PinPath
-    rvT: takeValueReceiver :st :ast :unitDecl :call funcId: dro :recvVal pins: rvPins
+    rvT: takeValueReceiver :st :ast :unitDecl :call funcId: dro pins: rvPins
     pins: (
         callchecks.walkCallArgsHoist
         :st
@@ -8458,7 +8417,7 @@ checkGenericFnCall: function {
     # joins them AS IT IS MINTED, in argument order, so the walk and the
     # instance's own pass write to one list
     rvPinsG: List ztyping.PinPath
-    rvTG: takeValueReceiver :st :ast :unitDecl :call funcId: dro recvVal: true pins: rvPinsG
+    rvTG: takeValueReceiver :st :ast :unitDecl :call funcId: dro pins: rvPinsG
     pinsG: List ztyping.PinPath
     errG: st.typing.reportCount
     gfr: conform.checkGenericCall :st :unitDecl :ast :call funcId: dro pins: pinsG
