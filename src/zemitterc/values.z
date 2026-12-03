@@ -2561,7 +2561,8 @@ ternaryOperand: function {prog: Program.view n: astnode.view} out bool is {
 # as `d: j` is -- and every use of an owning copy would free it. A value of any
 # other type is a reference only when an arm yields an element a call lends
 # (the checker's lendingArmValues), which a binding names as it names
-# `c: xs.getMut i: 0`; its other places are copied, as `c: h.n` copies one.
+# `c: xs.getMut i: 0`, or when a reference return hands it back
+# (refReturnArms); its other places are copied, as `c: h.n` copies one.
 controlValueIsReference: function {
     prog: Program.view
     ctx: Ctx.view
@@ -2572,9 +2573,7 @@ controlValueIsReference: function {
     nid: zast.nodeIdOf :n
     vt: bindingStampOf :prog nid: (controlValueStampNid :prog :n)
     if vt.isZero then return false
-    if (copyIsNotPlace :prog :ctx tid: vt).not then {
-        return (prog.typing.lendingArmValues.has item: nid)
-    }
+    if (copyIsNotPlace :prog :ctx tid: vt).not then return (valueNamesArmPlace :prog :nid)
     blocks: ListVal zast.nodeid
     ztypecheck.controlArmBlocks ast: prog.ast :nid into: blocks
     place: false
@@ -2606,7 +2605,8 @@ copyIsNotPlace: function {prog: Program.view ctx: Ctx.view tid: ztypes.tid} out 
 # control value it is an arm of refers to on that arm's path: a place
 # (armLeafIsPlace) when a copy of `tid` is not that place (copyIsNotPlace);
 # else only an element a call lends, or a value that is a reference to one
-# (lendingArmValues). A field or a local of such a type is copied.
+# (lendingArmValues), or an arm a reference return hands back (refReturnArms).
+# A field or a local of such a type is copied.
 armLeafRefers: function {
     prog: Program.view
     ctx: Ctx.view
@@ -2614,7 +2614,17 @@ armLeafRefers: function {
     tid: ztypes.tid
 } out bool is {
     if (copyIsNotPlace :prog :ctx :tid) then return (armLeafIsPlace :prog :ctx :n)
-    return (prog.typing.lendingArmValues.has item: (argforms.armValueNode :prog :n))
+    return (valueNamesArmPlace :prog nid: (argforms.armValueNode :prog :n))
+}
+
+# valueNamesArmPlace -- the arm value or control value `nid`, of a type whose
+# copy is its own, is a place what receives it names, as the checker
+# recorded: an element a call lends, or a control value yielding one, which a
+# binding names (lendingArmValues); or one a reference return hands back
+# (refReturnArms), which points where the arm that ran points.
+valueNamesArmPlace: function {prog: Program.view nid: zast.nodeid} out bool is {
+    if (prog.typing.lendingArmValues.has item: nid) then return true
+    return (prog.typing.refReturnArms.has item: nid)
 }
 
 # armLeafNode -- the node the arm body `blockId` yields: its last line's value, or

@@ -1792,6 +1792,78 @@ pinsAllParamRooted: function {
     return true
 }
 
+# returnedReferenceRooted -- the value a reference return hands back is rooted
+# at a `.borrow`/`.view` parameter or the receiver: a call where its pins are,
+# a control value where each of its arms is, any other value where the name it
+# starts at is.
+returnedReferenceRooted: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    arg: argref
+    # the returned value's call node, zero when it is no call
+    cid: zast.nodeid
+    rpins: (List ztyping.PinPath).view
+} out bool is {
+    if cid.notZero then return (pinsAllParamRooted :st :ast pins: rpins)
+    if (isControlValue :ast nid: arg.operation) then {
+        if (armsAllParamRooted :st :ast nid: arg.operation).not then return false
+        noteReferenceArms :st :ast nid: arg.operation
+        return true
+    }
+    return (rootIsBorrowedParam :st :ast n: (ast.nodes.get i: arg.operation))
+}
+
+# noteReferenceArms -- a reference return hands back the control value at
+# `nid`, every arm of which is rooted (armsAllParamRooted): the value, the
+# control values nested in its arms and the values its arms yield are each a
+# place the return points at, whatever their type (refReturnArms), so the
+# emitter hands back the address of the one that ran.
+noteReferenceArms: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid} is {
+    st.typing.refReturnArms.add item: nid
+    blocks: ListVal zast.nodeid
+    valuechecks.controlArmBlocks :ast :nid into: blocks
+    for each blk: blocks loop {
+        av: armValueOf :st :ast blockId: blk
+        if (isControlValue :ast nid: av.nid) then {
+            noteReferenceArms :st :ast nid: av.nid
+        } else if av.nid.notZero then {
+            st.typing.refReturnArms.add item: av.nid
+        }
+    }
+}
+
+# armsAllParamRooted -- a reference return of the control value at `nid`
+# points where the arm that ran points, so every arm must be rooted at a
+# `.borrow`/`.view` parameter or the receiver, as its value returned alone
+# must be (armLeafParamRooted).
+armsAllParamRooted: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid} out bool is {
+    leaves: ListVal zast.nodeid
+    armValueLeaves :st :ast :nid into: leaves
+    if leaves.length == 0 then return false
+    for each lf: leaves loop {
+        if (armLeafParamRooted :st :ast :lf).not then return false
+    }
+    return true
+}
+
+# armLeafParamRooted -- the arm value `lf` is rooted at a `.borrow`/`.view`
+# parameter or the receiver: where its pins are, when its walk recorded some (a
+# call's result, a place read through a reference the arm declared); else where
+# the name its field path starts at is, when that name still resolves to the
+# variable the arm read. A value of the arm's own is rooted nowhere.
+armLeafParamRooted: function {st: zenv.ZSymbolTable ast: Ast lf: zast.nodeid} out bool is {
+    vp: valuePinsOf :st nid: lf
+    if vp.len > 0 then {
+        pins: List ztyping.PinPath
+        appendRecordPins :st :vp dst: pins
+        return (pinsAllParamRooted :st :ast :pins)
+    }
+    fields: ListVal zast.nameid
+    base: fieldChainBase :st :ast nid: lf :fields
+    if (armLeafLocal :st :ast nid: base).isZero then return false
+    return (rootOutlivesCall :st :ast rn: (zast.atomNameIdOf n: (ast.nodes.getView i: base)))
+}
+
 # callNodeIdOf -- the id of a call; zero for any other shape.
 callNodeIdOf: function {n: astnode.view} out zast.nodeid is {
     match (
@@ -1868,14 +1940,7 @@ checkReturnRooting: function {
     if argT.isZero then return false
     cid: callNodeIdOf n: (ast.nodes.getView i: arg.operation)
     if st.walk.fn.currentReturnMarker.isReference then {
-        okRef: false
-        # a call, and a control value (what its arms keep, pendReturnedPins), is
-        # rooted where its pins are
-        if cid.notZero or (isControlValue :ast nid: arg.operation) then {
-            okRef = pinsAllParamRooted :st :ast pins: rpins
-        } else {
-            okRef = rootIsBorrowedParam :st :ast n: (ast.nodes.get i: arg.operation)
-        }
+        okRef: returnedReferenceRooted :st :ast :arg :cid :rpins
         if okRef.not then {
             rph: (
                 deadRootPhrase
@@ -3115,13 +3180,14 @@ handBackReadonly: function {st: zenv.ZSymbolTable ast: Ast.view valNid: zast.nod
     )
 }
 
-# handBackFieldReadPlace -- recordHandedBackLocks for a value that is a reftype
-# field read through a reference this scope declared (`b: { r: o; r.p }`): the
-# value is a place in what the reference borrows, so its record keeps the
-# field's path, which followDyingReferences then roots where the reference's
-# borrow is, as it does a view read through the reference.
+# handBackFieldReadPlace -- recordHandedBackLocks for a value that is a field
+# read through a reference this scope declared (`b: { r: o; r.p }`): the value
+# is a place in what the reference borrows, so its record keeps the field's
+# path, which followDyingReferences then roots where the reference's borrow is,
+# as it does a view read through the reference. A value-type field is a place
+# too: what refers to it -- a reference return -- points there, and what copies
+# it keeps nothing (lentCopyKeepsNoPins).
 handBackFieldReadPlace: function {st: zenv.ZSymbolTable ast: Ast.view valNid: zast.nodeid} is {
-    if (st.reg.isReftypeOf tid: (walkTypeOf :st nid: valNid)).not then return
     if (isMarkedMove :ast n: (ast.nodes.getView i: valNid)) then return
     fields: ListVal zast.nameid
     base: fieldChainBase :st :ast nid: valNid :fields

@@ -1,0 +1,102 @@
+# A reference return of an `if` or a `match` over record or variant fields
+# of a `.borrow` parameter hands back the address of the field the arm that
+# ran reads, so a write through the result reaches the owner: an `if`, a
+# `match` whose arms read through a reference the arm declares or call a
+# method that lends a field, a nested `if`, a return held across the free of
+# an owned local, and a variant field read back.
+pt: record {
+    x: i64
+}
+
+kv: variant {
+    one: i64
+    two: i64
+}
+
+step: variant {
+    first: null
+    second: null
+    third: null
+}
+
+Holder: class {
+    a: pt
+    b: pt
+    va: kv
+    vb: kv
+} as {
+    refA: function {t: this.borrow} outx pt.borrow is {
+        return t.a
+    }
+}
+
+byIf: function {h: Holder.borrow c: bool} outx pt.borrow is {
+    return (if c then h.a else h.b)
+}
+
+byMatch: function {h: Holder.borrow s: step} outx pt.borrow is {
+    return (
+        match (
+            s
+        ) case first then {
+            r: h
+            r.a
+        } case second then h.b else h.refA
+    )
+}
+
+nested: function {h: Holder.borrow c: bool d: bool} outx pt.borrow is {
+    return (if c then (if d then h.a else h.b) else h.a)
+}
+
+hoisted: function {h: Holder.borrow c: bool} outx pt.borrow is {
+    note: "made".string
+    print note
+    return (if c then h.a else h.b)
+}
+
+variantArm: function {h: Holder.borrow c: bool} outx kv.borrow is {
+    return (if c then h.va else h.vb)
+}
+
+show: function {h: Holder.view} is {
+    print "\{h.a.x} \{h.b.x}"
+}
+
+main: function is {
+    h: Holder a: (pt x: 1) b: (pt x: 2) va: kv.one 3 vb: kv.two 4
+    {
+        r: byIf :h c: false
+        r.x = 20
+    }
+    show :h
+    {
+        r: byMatch :h s: step.first
+        r.x = 10
+    }
+    show :h
+    {
+        r: byMatch :h s: step.second
+        r.x = 21
+    }
+    show :h
+    {
+        r: byMatch :h s: step.third
+        r.x = 11
+    }
+    show :h
+    {
+        r: nested :h c: true d: false
+        r.x = 22
+    }
+    show :h
+    {
+        r: hoisted :h c: true
+        r.x = 12
+    }
+    show :h
+    {
+        v: variantArm :h c: false
+        match v case one then print "one \{v}" case two then print "two \{v}"
+    }
+}
