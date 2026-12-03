@@ -450,18 +450,25 @@ armTakeLeaf: function {prog: Program.view n: astnode.view} out zast.nodeid is {
     }
 }
 
-# armValueExpr -- an if arm's value as one C expression. An arm that takes a
-# local or a field moves the value out of its source, and only when that arm
-# runs: the source is zeroed inside the expression, so its scope-exit destroy
-# no-ops after this arm and still frees the value after an arm that did not.
+# armValueExpr -- an if arm's value as one C expression, loaded where its C
+# is a pointer to it (stmtblocks.armNeedsValueDeref) -- or, for the arm of a
+# reference chain, as written, which armRefLeaf reads as the address. An arm
+# that takes a local or a field moves the value out of its source, and only
+# when that arm runs: the source is zeroed inside the expression, so its
+# scope-exit destroy no-ops after this arm and still frees the value after an
+# arm that did not.
 armValueExpr: function {
     prog: Program.view
     ctx: Ctx
     n: astnode.view
+    ref: false
     facts: exprfacts.borrow
 } out String is {
     vxF: exprfacts
     vx: emitExprWith :prog :ctx :n facts: vxF
+    if ref.not when (stmtblocks.armNeedsValueDeref :prog :ctx :n) then {
+        return (stating :facts from: (operandFacts e: vxF place: true) text: "(*\{vx})")
+    }
     tn: armTakeLeaf :prog :n
     if tn.isZero then return (stating :facts from: vxF text: vx)
     if (
@@ -2430,6 +2437,9 @@ emitExprShape: function {
             text: "0".string
         )
     } case ifexpr then {
+        if (controlValueIsReference :prog :ctx n: (prog.ast.nodes.getView i: n.nodeid)) then {
+            return (emitControlRef :prog :ctx n: (prog.ast.nodes.getView i: n.nodeid) :facts)
+        }
         # a chain whose every condition folds has ONE live branch: emit its
         # value alone. spec.pdoc, Conditional Compilation, promises the false
         # branch is not emitted, and that promise is not limited to statement
@@ -2442,9 +2452,6 @@ emitExprShape: function {
             n: (prog.ast.nodes.getView i: vfb.stmt)
         ) then {
             return (armValueExpr :prog :ctx n: (prog.ast.nodes.getView i: vfb.stmt) :facts)
-        }
-        if (controlValueIsReference :prog :ctx n: (prog.ast.nodes.getView i: n.nodeid)) then {
-            return (emitControlRef :prog :ctx n: (prog.ast.nodes.getView i: n.nodeid) :facts)
         }
         if (ifIsTernary :prog n: (prog.ast.nodes.getView i: n.nodeid)).not then {
             icx: emitControlExpr :prog :ctx n: (prog.ast.nodes.getView i: n.nodeid)
@@ -2665,8 +2672,10 @@ armLeafIsPlace: function {
 }
 
 # emitControlRef -- a reference control value (controlValueIsReference): `(*p)`,
-# where `p` is the address of the value the arm that ran yields -- a chain of
-# ternaries when every arm is one value, a statement expression otherwise.
+# where `p` is the address of the value the arm that ran yields -- the live
+# arm's alone when every condition of an `if` folds and that arm is one value, a
+# chain of ternaries when every arm is one value, a statement expression
+# otherwise.
 emitControlRef: function {
     prog: Program.view
     ctx: Ctx
@@ -2678,7 +2687,13 @@ emitControlRef: function {
     match (
         n
     ) case ifexpr then {
-        if (ifIsTernary :prog n: (prog.ast.nodes.getView i: n.nodeid)) then {
+        fb: stmtblocks.foldedBranchOf :prog nid: n.nodeid
+        if fb.known when fb.stmt.notZero when (
+            isSimpleValueNode
+            n: (prog.ast.nodes.getView i: fb.stmt)
+        ) then {
+            ptr = foldedArmRef :prog :ctx n: (prog.ast.nodes.getView i: fb.stmt) facts: ptrF
+        } else if (ifIsTernary :prog n: (prog.ast.nodes.getView i: n.nodeid)) then {
             ptr = emitTernaryChain :prog :ctx :n ref: true facts: ptrF
         }
     } else null
@@ -2702,6 +2717,20 @@ emitControlRef: function {
         text: ptr
     )
     return (stating :facts from: (operandFacts e: ptrF place: true) text: "(*\{ptr})")
+}
+
+# foldedArmRef -- the address the live arm `n` of a folded reference `if`
+# yields, as that arm of the chain would yield it (argforms.armRefLeaf): the
+# arm runs on every path, so what it reads is read where the statement reads.
+foldedArmRef: function {
+    prog: Program.view
+    ctx: Ctx
+    n: astnode.view
+    facts: exprfacts.borrow
+} out String is {
+    lvF: exprfacts
+    lv: armValueExpr :prog :ctx :n ref: true facts: lvF
+    return (argforms.armRefLeaf :prog :ctx :n text: lv.stringView textF: lvF :facts)
 }
 
 # emitControlPtrExpr -- a reference control value run as statements ahead of the

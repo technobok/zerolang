@@ -84,7 +84,7 @@ armInPlace: function {
 } out String is {
     mk: openInPlace stmt: ctx.stmt guarded: true
     vxF: exprfacts
-    vx: values.armValueExpr :prog :ctx :n facts: vxF
+    vx: values.armValueExpr :prog :ctx :n :ref facts: vxF
     if (hoistsGrew stmt: ctx.stmt mark: mk) then {
         # the address is taken of the value itself, which may be a place; the
         # hoists the value reads are assigned ahead of it
@@ -305,10 +305,13 @@ ifDiverges: function {
 }
 
 # needsValueDeref -- a pointer-valued expression standing where a VALUE is
-# wanted: a return, a binding's initialiser, a match subject. An as-block
-# method's receiver is a C pointer in EVERY family, so a read of it in one of
-# those positions has to load the pointee; ~50 other sites ask pathIsPointer to
-# choose `->` over `.` or to drop an `&`, and none of them wants the load.
+# wanted: a return, a binding's initialiser, a match subject, a `.copy`'s
+# receiver, an arm's value. Two expressions are C pointers there: a name held
+# through one -- an as-block method's receiver is one in EVERY family, and so
+# is a `.borrow` or `.view` value-type parameter -- and a call that hands back
+# a reference (a `getMut` element). Read in one of those positions, each has
+# to load the pointee; ~50 other sites ask pathIsPointer to choose `->` over
+# `.` or to drop an `&`, and none of them wants the load.
 # A user CLASS is the exception and the gate is not caution: it is the one
 # family passed BY REFERENCE, so its pointer already IS the value, and loading
 # one would copy a struct whose destructor the source still owns -- a double
@@ -321,10 +324,19 @@ needsValueDeref: function {
     n: astnode.view
     tid: ztypes.tid
 } out bool is {
-    if (localnames.nodeIsBareAtom :n).not then return false
-    if (pathIsPointer :prog :ctx :n).not then return false
+    if (localnames.nodeIsBareAtom :n) then {
+        if (pathIsPointer :prog :ctx :n).not then return false
+    } else if (localnames.nodeIsRefBorrowResult :prog :ctx :n).not then return false
     if (valueIsItsPointer :prog :ctx :tid) then return false
     return (argforms.isReftypeParam :prog :ctx :tid).not
+}
+
+# armNeedsValueDeref -- the value an arm yields, `n` (a one-line block or a
+# statement line is looked through), is a pointer-valued expression where its
+# control value wants a value (needsValueDeref).
+armNeedsValueDeref: function {prog: Program.view ctx: Ctx n: astnode.view} out bool is {
+    vn: prog.ast.nodes.getView i: (argforms.armValueNode :prog :n)
+    return (needsValueDeref :prog :ctx n: vn tid: (stampIdOf :prog nid: (zast.nodeIdOf n: vn)))
 }
 
 # varEntrySet -- replace-or-append: one entry per variable (map.set semantics).
@@ -827,8 +839,9 @@ foldedLoopOf: function {
 }
 
 # appendArmAssign -- an arm's value assigned to the local its control value binds,
-# `target = v;` -- or, when the target is the pointer a reference control value
-# builds (emitControlPtrExpr), the arm's address (armRefLeaf).
+# `target = v;`, loaded where its C is a pointer to it (armNeedsValueDeref) --
+# or, when the target is the pointer a reference control value builds
+# (emitControlPtrExpr), the arm's address (armRefLeaf).
 appendArmAssign: function {
     prog: Program.view
     ctx: Ctx
@@ -847,6 +860,10 @@ appendArmAssign: function {
             buf.append "\{ind}\{target} = \{ra};\n"
             return
         }
+    }
+    if (armNeedsValueDeref :prog :ctx :n) then {
+        buf.append "\{ind}\{target} = (*\{vx});\n"
+        return
     }
     buf.append "\{ind}\{target} = \{vx};\n"
 }
@@ -2565,8 +2582,8 @@ emitGenericDissect: function {
 # subject that reading twice would repeat -- a call, a bare name that calls a
 # function -- is evaluated into a temp first: it runs once, and what a call
 # moved is zeroed once. A subject held through a pointer -- a `this`
-# or `.view` parameter -- is loaded, as the tag switch loads it: the test is of
-# the value, and a pointer tested is never null.
+# or `.view` parameter, an element `getMut` lends -- is loaded, as the tag
+# switch loads it: the test is of the value, and a pointer tested is never null.
 matchOrdinalPairRoute: function {
     prog: Program.view
     ctx: Ctx
@@ -2590,13 +2607,18 @@ matchOrdinalPairRoute: function {
         core: prog.ast.nodes.getView i: m.subject
         # a call node, or any subject that reading twice would repeat -- a bare
         # name that calls a function among them -- is read once, into the temp
+        loaded: needsValueDeref :prog :ctx n: core tid: sTid
         if core.call or subjF.once or subjF.stated.not then {
             ct: consts.pairSubjectCType :ctx :prog tid: sTid
             mp: values.tmpNext stmt: ctx.stmt :tmp
-            buf.append "\{ind}\{ct} _mp\{mp} = \{subj};\n"
+            if loaded then {
+                buf.append "\{ind}\{ct} _mp\{mp} = (*\{subj});\n"
+            } else {
+                buf.append "\{ind}\{ct} _mp\{mp} = \{subj};\n"
+            }
             if core.call then emitCallTakeInvalidations :prog :ctx call: core :ind :buf
             subjOnce = "_mp\{mp}"
-        } else if (needsValueDeref :prog :ctx n: core tid: sTid) then {
+        } else if loaded then {
             subjOnce = "(*\{subj})"
         }
         # the temp stands in for the subject exactly when one was built
@@ -3660,6 +3682,7 @@ emitIfBindValue: function {
             if (values.isSimpleValueNode n: bwn) then {
                 bvx: emitExpr :prog :ctx n: bwn
                 flushArgHoists :ctx :ind :tmp :buf
+                if (armNeedsValueDeref :prog :ctx n: bwn) then bvx = "(*\{bvx})"
                 lbf: "\{ind}\{ct} \{nm} = \{bvx};\n"
                 buf.append lbf
                 values.emitArmTakeZero :prog :ctx n: bwn rv: bvx.stringView :ind :buf
@@ -4864,7 +4887,7 @@ refReturnText: function {
 # emitDirectReturn -- a return of the value as it stands, after the cleanup.
 # A reference return hands back the address,
 # not a copy of the struct (without the `&` the caller writes through a
-# temporary); a pointer-held valtype is loaded.
+# temporary).
 emitDirectReturn: function {
     prog: Program.view
     ctx: Ctx
@@ -4877,13 +4900,6 @@ emitDirectReturn: function {
     buf.append cleanup
     rvOut: "\{rv}"
     if ctx.stmt.refBorrowRet then rvOut = refReturnText :prog :ctx :vid :rv
-    if ctx.stmt.refBorrowRet.not when (
-        needsValueDeref
-        :prog
-        :ctx
-        n: (prog.ast.nodes.getView i: vid)
-        tid: (stampIdOf :prog nid: vid)
-    ) then rvOut = "(*\{rv})"
     buf.append "\{ind}return \{rvOut};\n"
 }
 
@@ -4923,6 +4939,15 @@ emitPlainReturn: function {
     retCt: typeRefC :prog :ctx tid: rtid
     isPtr: (ctEndsWithStar ct: retCt.stringView) or (isHeapPtrCollection :prog :ctx tid: rtid)
     trivial: emitplan.isBareCName s: rv.stringView
+    # a value the C holds through a pointer is loaded before it is held across
+    # the frees or returned; a reference return hands back the pointer
+    if ctx.stmt.refBorrowRet.not when (
+        needsValueDeref
+        :prog
+        :ctx
+        n: (prog.ast.nodes.getView i: vid)
+        tid: (stampIdOf :prog nid: vid)
+    ) then rv = "(*\{rv})"
     # the sources the value moves out of -- a taken argument, a narrowed
     # payload's box -- zeroed once the value is in its temp
     moved: String
