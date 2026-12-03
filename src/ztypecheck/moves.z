@@ -393,7 +393,6 @@ pinProjectedBase: function {
             pinsAppendOne
             pins: st.walk.value.draft.pins
             nameId: root
-            shared: false
             mutable: true
         )
         return
@@ -4836,8 +4835,8 @@ valueReceiverPath: function {
 # appendValueTuple spells them, while each member past the root is a field. A
 # member that is a call returning a view of its base (`b.sv`) reads that base,
 # so the path stops there; one that hands back a value of its own (`b.mk`,
-# `k.string`, `k.copy`) reads nothing a name holds, and answers true with dst
-# left empty: the argument is a fresh value, the hoisted temporary its storage.
+# `k.string`, `k.copy`) reads nothing a name holds, and answers true, with no
+# path in dst: the argument is a fresh value, the hoisted temporary its storage.
 argPinTuple: function {
     st: zenv.ZSymbolTable.view
     ast: Ast.view
@@ -4846,10 +4845,7 @@ argPinTuple: function {
 } out bool is {
     match (
         n
-    ) case atomid then {
-        dst.append n.name
-        return false
-    } case dottedpath then {
+    ) case dottedpath then {
         cid: dottedMemberId :st :ast nid: n.nodeid child: n.child
         seg: segmentOf :st nid: n.nodeid parent: n.parent mem: cid
         if (seg == dottedseg.marker) or (seg == dottedseg.label) then return (
@@ -4864,10 +4860,9 @@ argPinTuple: function {
             dst.append cid
             return false
         }
-        if seg == dottedseg.viewing then return false
-        for dst.length > 0 loop dst.pop
-        return true
+        return seg == dottedseg.making
     } else {
+        dst.append (zast.atomNameIdOf :n)
         return false
     }
 }
@@ -4905,9 +4900,7 @@ readReturnsBorrow: function {
 } out bool is {
     rdo: st.typing.refDecl.get key: nid
     if rdo.none then return (readIsViewIdentity :st :nid :parent :mem)
-    fid: st.typing.declTypeOf declId: rdo
-    if (st.reg.typetypeOf typeId: fid) != ztypes.ztypetype.functionType then return false
-    return (resultPins :st funcId: fid)
+    return (resultPins :st funcId: (st.typing.declTypeOf declId: rdo))
 }
 
 # viewIdentityBase -- the node the value `nid` is: its base when `nid` is the
@@ -4995,16 +4988,12 @@ pinsAppend: function {
     pins.append (ztyping.PinPath path: p shared: shared and mutable.not :mutable :carried)
 }
 
-# pinsAppendOne -- pinsAppend for a one-segment path: a bare root name.
-pinsAppendOne: function {
-    pins: List ztyping.PinPath
-    nameId: zast.nameid
-    shared: bool
-    mutable: bool
-} is {
+# pinsAppendOne -- pinsAppend for a one-segment path, a bare root name: SHARED
+# unless the reference may write through itself.
+pinsAppendOne: function {pins: List ztyping.PinPath nameId: zast.nameid mutable: bool} is {
     p: ListVal zast.nameid
     p.append nameId
-    pins.append (ztyping.PinPath path: p shared: shared and mutable.not :mutable carried: false)
+    pins.append (ztyping.PinPath path: p shared: mutable.not :mutable carried: false)
 }
 
 # carryHeldLocks -- a lock-holding value moves into a call whose result will
@@ -5046,38 +5035,17 @@ carryHeldLocks: function {
 # its line's end.
 takeHeldLocks: function {st: zenv.ZSymbolTable from: ztypes.vid} is {
     carried: List ztyping.PinPath
-    if (carryHeldLocks :st :from pins: carried).not then return
-    for each cp: carried loop {
-        st.walk.value.draft.pins.append (
-            ztyping.PinPath
-            path: cp.path.copy
-            shared: cp.shared
-            mutable: cp.mutable
-            carried: true
-        )
-    }
-    st.walk.value.draft.owned = true
+    if (carryHeldLocks :st :from pins: carried) then carryPinsIntoDraft :st pins: carried
 }
 
-# pinsPush / pinsPushOne -- record a pin the pending result keeps. Appended
-# through the full field path: a field list passed as an argument is a
-# non-owning shallow copy whose appends would be lost.
+# pinsPush -- record a pin the pending result keeps.
 pinsPush: function {
     st: zenv.ZSymbolTable
     path: (ListVal zast.nameid).view
     shared: bool
     mutable: bool
 } is {
-    if path.length == 0 then return
-    p: ListVal zast.nameid
-    for each seg: path loop p.append seg
-    st.walk.value.draft.pins.append (
-        ztyping.PinPath
-        path: p
-        shared: shared and mutable.not
-        :mutable
-        carried: false
-    )
+    pinsAppend pins: st.walk.value.draft.pins :path :shared :mutable carried: false
 }
 
 # pinRootDiesWithCall -- whether a returned value's pin rooted at `nameId` points
@@ -5394,70 +5362,29 @@ receiverResultPath: function {
 # keeps is that base, not a path through the method, which no write to the base
 # would meet; at one that makes a value of its own -- `fresh` in
 # `g.fresh.inner` -- nothing a name holds is read, and the path is empty: the
-# receiver is a value, held as an unnamed local.
+# receiver is a value, held as an unnamed local. An implementation label is its
+# base (`c` in `c.m.name`), and cuts as a view of it does.
 cutAtMethod: function {
     st: zenv.ZSymbolTable.view ast: Ast.view recv: zast.nodeid dst: ListVal zast.nameid
 } is {
-    if dst.length <= 1 then return
-    if (argIsFresh :st :ast nid: recv) then {
-        for dst.length > 0 loop dst.pop
-        return
-    }
-    k: viewingMethodPrefix :st :ast nid: recv
-    if (k == 0) or (k >= dst.length) then return
-    for dst.length > k loop dst.pop
-}
-
-# viewingMethodPrefix -- how many names of the dotted read `nid` come before the
-# first member that is a method (`s` before `first` in `s.first.trim`), when that
-# method hands back a view of its base (readReturnsBorrow), or an
-# implementation label, which is its base (`c` before `m` in `c.m.name`); zero
-# when the read passes through no method, or the first one makes a value of its
-# own. Walks the tree, building nothing.
-viewingMethodPrefix: function {
-    st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid
-} out u64 is {
-    # the root counts one name, each member one more, from the leaf down
-    depth: u64
-    cur: nid
+    # the names before the method nearest the root, counted from the leaf down
+    keep: u64
+    cur: recv
     for cur.notZero loop {
         n: ast.nodes.getView i: cur
         par: zast.nodeid
-        match (
-            n
-        ) case dottedpath then {
-            par = n.parent
-        } else null
-        depth = depth + 1
-        cur = par
-    }
-    first: u64
-    borrows: false
-    idx: depth
-    cur = nid
-    for cur.notZero loop {
-        n: ast.nodes.getView i: cur
-        par: zast.nodeid
-        mem: zast.nameid
-        match (
-            n
-        ) case dottedpath then {
-            par = n.parent
-            mem = dottedMemberId :st :ast nid: n.nodeid child: n.child
-        } else null
         seg: dottedseg.marker
-        if par.notZero then seg = segmentOf :st nid: cur parent: par :mem
-        if (
-            (seg == dottedseg.viewing) or (seg == dottedseg.making) or (seg == dottedseg.label)
-        ) then {
-            first = idx
-            borrows = seg != dottedseg.making
+        if n.dottedpath then {
+            par = n.parent
+            mem: dottedMemberId :st :ast nid: cur child: n.child
+            seg = segmentOf :st nid: cur parent: par :mem
         }
-        idx = idx - 1
+        if seg == dottedseg.making then for dst.length > 0 loop dst.pop
+        keep = keep + 1
+        if (seg == dottedseg.viewing) or (seg == dottedseg.label) then keep = 0
         cur = par
     }
-    if (first == 0) or borrows.not then return 0
-    return first - 1
+    for dst.length > keep loop dst.pop
 }
 
 # captureValueReceiver -- a call on a receiver that is a value rather than a
@@ -7006,7 +6933,7 @@ lockNonTrivialArg: function {
     }
     if pinTemp then {
         tnId: tnm
-        pinsAppendOne :pins nameId: tnId shared: isViewArg mutable: isViewArg.not
+        pinsAppendOne :pins nameId: tnId mutable: isViewArg.not
         tvo: st.lookupVarId nameId: tnId
         if tvo.some then {
             st.walk.value.adoptableTemps.set key: tnId value: tvo
@@ -7116,7 +7043,7 @@ hoistTrivialArg: function {
                     queueArgName :st :ast :call :arg nameId: bnId mutable: isViewArg.not
                     # the call's result keeps this pin
                     if calleePins when byRef or valByPointer then {
-                        pinsAppendOne :pins nameId: bnId shared: true mutable: isViewArg.not
+                        pinsAppendOne :pins nameId: bnId mutable: isViewArg.not
                     }
                 }
             }
