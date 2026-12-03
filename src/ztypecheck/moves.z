@@ -915,38 +915,29 @@ checkDropMarkerVar: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
     dp: dpref
-    cnId: zast.nameid
-    mkRoot: StringView
-    blocked: bool
+    rootId: zast.nameid
+    rootVid: ztypes.vid
 } out bool is {
-    relBlocked: blocked
-    if (isDropMarkerId nameId: cnId) then {
-        # the name's own locks -- the readonly lock a `.view` result, a `view`
-        # parameter or a `hold` binding keeps on itself, the lock it holds on
-        # one of its parts that another part borrows -- end with it; only a
-        # lock something else holds on it stops the drop
-        selfH: ztypes.zlockholder.var (
-            (st.lookupVarId nameId: (nameIdOf :ast name: mkRoot)).or
-            d: ztypes.vid
-        )
-        rlk: st.findLockHeldByOther nameId: (nameIdOf :ast name: mkRoot) self: selfH
-        if rlk.some then {
-            relBlocked = true
-            rhn: st.holderPhrase pool: ast.names holder: rlk.holder
-            lsn: zenv.zlockstateNameLower t: rlk.state
-            mrel: "Cannot drop '\{mkRoot}': \{lsn} lock held by \{rhn}"
-            (
-                addError
-                :st
-                nodeid: dp.nid
-                lineno: dp.lineno
-                colno: dp.colno
-                e: zast.err.ownerError
-                msg: mrel
-            )
-        }
-    }
-    return relBlocked
+    # the name's own locks -- the readonly lock a `.view` result, a `view`
+    # parameter or a `hold` binding keeps on itself, the lock it holds on
+    # one of its parts that another part borrows -- end with it; only a
+    # lock something else holds on it stops the drop
+    rlk: st.findLockHeldByOther nameId: rootId self: ztypes.zlockholder.var rootVid
+    if rlk.none then return false
+    root: zast.nameTextAt :ast ref: rootId
+    rhn: st.holderPhrase pool: ast.names holder: rlk.holder
+    lsn: zenv.zlockstateNameLower t: rlk.state
+    mrel: "Cannot drop '\{root}': \{lsn} lock held by \{rhn}"
+    (
+        addError
+        :st
+        nodeid: dp.nid
+        lineno: dp.lineno
+        colno: dp.colno
+        e: zast.err.ownerError
+        msg: mrel
+    )
+    return true
 }
 
 # checkMoveMarkerVar -- `.take` on a name in scope: readonly first (a `view`
@@ -957,56 +948,52 @@ checkMoveMarkerVar: function {
     ast: Ast.view
     dp: dpref
     cnId: zast.nameid
-    mkRoot: StringView
-    mvo: ztypes.vid
+    rootId: zast.nameid
+    rootVid: ztypes.vid
 } out bool is {
-    relBlocked: false
-    if (isMoveMarkerId nameId: cnId) then {
-        mvInto: movedinto field: zast.nameid arm: zast.nameid marker: cnId
-        # Readonly first: a `view` parameter is both readonly and
-        # non-owned, and readonly is the rule the author has to
-        # satisfy. A `hold` binding IS owned, so only this leg
-        # catches it -- moving it out would thaw a frozen cell.
-        if (nameIsReadonly :st name: (nameIdOf :ast name: mkRoot)) then {
-            relBlocked = true
-            (
-                readonlyMoveError
-                :st
-                :ast
-                nodeid: dp.nid
-                lineno: dp.lineno
-                colno: dp.colno
-                name: mkRoot
-                into: mvInto
-            )
-        }
-        if relBlocked.not when (
-            pinnedMoveError
+    root: zast.nameTextAt :ast ref: rootId
+    into: movedinto field: zast.nameid arm: zast.nameid marker: cnId
+    # Readonly first: a `view` parameter is both readonly and
+    # non-owned, and readonly is the rule the author has to
+    # satisfy. A `hold` binding IS owned, so only this leg
+    # catches it -- moving it out would thaw a frozen cell.
+    if (nameIsReadonly :st name: rootId) then {
+        (
+            readonlyMoveError
             :st
             :ast
             nodeid: dp.nid
             lineno: dp.lineno
             colno: dp.colno
-            name: mkRoot
-            into: mvInto
-        ) then relBlocked = true
-        if relBlocked.not when (isBorrowedVar :st vid: mvo) then {
-            relBlocked = true
-            mtbKeep: keepSourceHint :st :ast name: mkRoot
-            mtbWith: movedIntoText :ast into: mvInto
-            mtb: "Cannot move borrowed variable '\{mkRoot}' \{mtbWith} — borrowed names stay bound to their source for the full scope\{mtbKeep}"
-            (
-                addError
-                :st
-                nodeid: dp.nid
-                lineno: dp.lineno
-                colno: dp.colno
-                e: zast.err.ownerError
-                msg: mtb
-            )
-        }
+            name: root.stringView
+            :into
+        )
+        return true
     }
-    return relBlocked
+    if (
+        pinnedMoveError
+        :st
+        :ast
+        nodeid: dp.nid
+        lineno: dp.lineno
+        colno: dp.colno
+        name: root.stringView
+        :into
+    ) then return true
+    if (isBorrowedVar :st vid: rootVid).not then return false
+    mtbKeep: keepSourceHint :st :ast name: root.stringView
+    mtbWith: movedIntoText :ast :into
+    mtb: "Cannot move borrowed variable '\{root}' \{mtbWith} — borrowed names stay bound to their source for the full scope\{mtbKeep}"
+    (
+        addError
+        :st
+        nodeid: dp.nid
+        lineno: dp.lineno
+        colno: dp.colno
+        e: zast.err.ownerError
+        msg: mtb
+    )
+    return true
 }
 
 # memberIsTypeOnly -- the function member `cnId` of `bt` (of type `mo`) belongs
@@ -1272,21 +1259,10 @@ checkTransferMarker: function {
     bt: ztypes.tid
     cnId: zast.nameid
 } out callleg is {
-    # `.take` / `.drop`: ownership transfer markers, not members. The path
-    # carries the base's type; a bare-name source releases its held locks and
-    # invalidates (the taken overlay propagates out of popped scopes).
-    isXferMarker: (isMoveMarkerId nameId: cnId) or (isDropMarkerId nameId: cnId)
-    # nothing below is about anything else, so leave rather than nest it all
-    if isXferMarker.not then return (callleg handled: false tid: ztypes.tid.zero)
-    # a native has no reference form. The compiler supplies the body, and an
-    # inlined one -- a binop, a conversion -- has no C function whose address
-    # there is to take; even a fragment-backed one was not referenced but
-    # CALLED, and typed by a function typedef that was never written. That
-    # left the C compiler reporting a mangled name for a mistake in the path.
-    if (isMoveMarkerId nameId: cnId) when (refuseNativeReference :st :ast :dp :bt) then {
-        return (callleg handled: true tid: ztypes.tid.zero)
-    }
-    if (isMoveMarkerId nameId: cnId) when (refuseBoundMethodReference :st :ast :dp :bt :cnId) then {
+    moving: isMoveMarkerId nameId: cnId
+    dropping: isDropMarkerId nameId: cnId
+    if (moving or dropping).not then return (callleg handled: false tid: ztypes.tid.zero)
+    if moving when (refuseBoundMethodReference :st :ast :dp :bt :cnId) then {
         return (callleg handled: true tid: ztypes.tid.zero)
     }
     # `.drop` is a statement, not a value: it ends a lifetime and hands
@@ -1295,7 +1271,7 @@ checkTransferMarker: function {
     # a line whose value is used -- a block's value line, a function's implied
     # return -- is no statement for this purpose: `x.drop` there yields nothing
     dropIsValue: (dp.nid != st.walk.value.stmtExprNid) or st.mode.stmtDiscarded.not
-    if (isDropMarkerId nameId: cnId) when dropIsValue then {
+    if dropping when dropIsValue then {
         mvs: "'.drop' is a statement, not a value -- it ends a lifetime and produces nothing; use '.take' to move the value into a new name".string
         (
             addError
@@ -1313,15 +1289,15 @@ checkTransferMarker: function {
     # invalidation, no field emptied, no readonly or borrow to refuse. A `.hold`
     # binding is still frozen; that is the binding's, not the source's. Only a
     # reftype is moved.
-    if (isMoveMarkerId nameId: cnId) when (st.reg.isReftypeOf tid: bt).not then {
+    if moving when (st.reg.isReftypeOf tid: bt).not then {
         stampGate :st nid: dp.nid tid: bt
         return (callleg handled: true tid: bt)
     }
-    if (isMoveMarkerId nameId: cnId) then moveMarkerOnField :st :ast :dp marker: cnId
+    if moving then moveMarkerOnField :st :ast :dp marker: cnId
     mkRootId: zast.atomNameIdOf n: (ast.nodes.getView i: dp.parent)
     # a numeric literal is an atom too, and names no variable
     notVariable: mkRootId.isZero or (isNumericLiteralNameAt :ast ref: mkRootId)
-    if (isDropMarkerId nameId: cnId) when notVariable then {
+    if dropping when notVariable then {
         mrv: "'.drop' can only be applied to a variable name".string
         (
             addError
@@ -1338,37 +1314,30 @@ checkTransferMarker: function {
         match (
             mvo
         ) case some then {
-            mkRoot: zast.nameTextAt :ast ref: mkRootId
-            relBlocked: checkMoveMarkerVar :st :ast :dp :cnId mkRoot: mkRoot.stringView :mvo
-            relBlocked = (
-                checkDropMarkerVar
+            blocked: if moving then (
+                checkMoveMarkerVar
                 :st
                 :ast
                 :dp
                 :cnId
-                mkRoot: mkRoot.stringView
-                blocked: relBlocked
-            )
-            if relBlocked.not then {
+                rootId: mkRootId
+                rootVid: mvo
+            ) else checkDropMarkerVar :st :ast :dp rootId: mkRootId rootVid: mvo
+            if blocked.not then {
                 # a `.take` hands the locks to the value it makes
                 # (takeHeldLocks), whose record the place it moves into
                 # installs; a `.drop` releases them
-                if (isMoveMarkerId nameId: cnId) then {
+                if moving then {
                     takeHeldLocks :st from: mvo
                 } else {
-                    mh: ztypes.zlockholder.var mvo
-                    valuechecks.releaseCascade :st holder: mh
-                    if (isDropMarkerId nameId: cnId) then noteDropReleasedTemps :st dropNid: dp.nid
+                    valuechecks.releaseCascade :st holder: ztypes.zlockholder.var mvo
+                    noteDropReleasedTemps :st dropNid: dp.nid
+                    st.recordNamedDestroy nid: dp.nid nameId: mkRootId
                 }
-                if (isDropMarkerId nameId: cnId) then (
-                    st.recordNamedDestroy
-                    nid: dp.nid
-                    nameId: mkRootId
-                )
                 st.invalidate nameId: mkRootId loc: takenHere
             }
         } case none then {
-            if (isDropMarkerId nameId: cnId) then {
+            if dropping then {
                 dfo: walkLookupTyperefById :st scope: st.curScope :ast :unitDecl baseId: mkRootId
                 if dfo.some then {
                     mkRoot: zast.nameTextAt :ast ref: mkRootId
@@ -1386,8 +1355,7 @@ checkTransferMarker: function {
             }
         }
     }
-    setmk: bt
-    stampGate :st nid: dp.nid tid: setmk
+    stampGate :st nid: dp.nid tid: bt
     return (callleg handled: true tid: bt)
 }
 
