@@ -470,7 +470,7 @@ armValueExpr: function {
         return (stating :facts from: (operandFacts e: vxF place: true) text: "(*\{vx})")
     }
     tn: armTakeLeaf :prog :n
-    if tn.isZero then return (stating :facts from: vxF text: vx)
+    if tn.isZero then return (armMovesZeroed :prog :ctx :n vx: vx.take :vxF :facts)
     if (
         movedSourceNeedsZero
         :prog
@@ -499,6 +499,49 @@ armValueExpr: function {
         prefix: pre
     )
     mv: "\{vx} = \{tz}, \{t}"
+    return (stating :facts from: callFacts text: (memberreads.orderWrap prefix: pre call: mv))
+}
+
+# armMovesZeroed -- `vx`, the C of an arm value `n` that is no take of its own: a
+# call whose arguments move locals reads its value into a temp first and then
+# zeroes the locals it moved, as a statement's value does after it runs
+# (stmtblocks.emitValueTakeInvalidations): the destroy at their scope's end
+# no-ops after this arm, and still frees the value after an arm that did not run
+# the call. `vx` itself when it moves none.
+armMovesZeroed: function {
+    prog: Program.view
+    ctx: Ctx
+    n: astnode.view
+    vx: String.take
+    vxF: exprfacts
+    facts: exprfacts.borrow
+} out String is {
+    value: prog.ast.nodes.getView i: (argforms.armValueNode :prog :n)
+    moved: String
+    stmtblocks.emitValueTakeInvalidations :prog :ctx n: value ind: "" buf: moved
+    if moved.length == 0 then return (stating :facts from: vxF text: vx)
+    nid: interpPartNodeId n: value
+    tid: stampIdOf :prog :nid
+    tc: typeRefC :prog :ctx :tid
+    if (isHeapPtrCollection :prog :ctx :tid) then tc = "\{tc}*"
+    pre: String
+    partF: vxF
+    partF.once = true
+    t: (
+        memberreads.orderOnePart
+        :prog
+        :ctx
+        mark: (pendingHoistMark stmt: ctx.stmt)
+        text: vx
+        tf: partF
+        nid: zast.nodeid
+        ctype: tc.stringView
+        constant: false
+        twice: true
+        prefix: pre
+    )
+    zeroes: moved.stringView.replace needle: ";\n" replacement: ", "
+    mv: "\{zeroes}\{t}"
     return (stating :facts from: callFacts text: (memberreads.orderWrap prefix: pre call: mv))
 }
 
