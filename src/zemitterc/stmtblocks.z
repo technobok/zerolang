@@ -2216,9 +2216,10 @@ emitWithBinding: function {
 # emitWithBody -- `with x: <value> do <body>`: the value is bound for the body's
 # duration and destroyed with the block it was bound in, whatever exit the body
 # takes. The binding is emitted into the ENCLOSING C block rather than braces of
-# its own, so that block's flush is where its cleanup belongs -- and inside a
-# loop body that flush runs per iteration. `bindTo` names the local the body's
-# value assigns to, "" when the `with` is a statement and the value is dropped.
+# its own. A statement's temporaries are freed at the `with`'s end all the same:
+# a generator that suspends after it resumes past them. `bindTo` names the local
+# the body's value assigns to, "" when the `with` is a statement and the value is
+# dropped; that value may refer to a temporary, so the enclosing block frees them.
 emitWithBody: function {
     prog: Program.view
     ctx: Ctx
@@ -2231,6 +2232,7 @@ emitWithBody: function {
     tmp: FnTemps
     buf: String.borrow
 } is {
+    lL: tmp.listFrees.length
     emitWithBinding :prog :ctx :n :ind :tmp :buf
     wbody: prog.ast.nodes.getView i: n.body
     if bindTo.length > 0 then {
@@ -2273,14 +2275,12 @@ emitWithBody: function {
     }
     # the value ends with the `with`, though its line joined the enclosing C
     # block: what the checker recorded the `with`'s end destroys is spent here
-    if (blockDiverges :prog :ctx n: wbody).not then (
-        emitScopeDestroy
-        :prog
-        :ctx
-        node: n.nodeid
-        :ind
-        :buf
-    )
+    dv: blockDiverges :prog :ctx n: wbody
+    if bindTo.length == 0 then {
+        closeScopeBlock :prog :ctx :tmp :lL diverged: dv node: n.nodeid :ind :buf
+    } else if dv.not then {
+        emitScopeDestroy :prog :ctx node: n.nodeid :ind :buf
+    }
 }
 
 # emitCaseStmt -- a `match` in statement position, delegated to the shared arm
@@ -2332,20 +2332,15 @@ emitDoStmt: function {
     tmp: FnTemps
     buf: String.borrow
 } is {
-    # the block's lines join the enclosing C block, but its locals end with it:
-    # what the checker recorded its end destroys is spent here -- not when its
-    # last line returned the body's value (a `with` block in return position),
-    # whose return freed them
+    # the block's lines join the enclosing C block, but its temporaries and
+    # locals end with it: a generator that suspends after the block resumes past
+    # them -- not when its last line returned the body's value (a `with` block in
+    # return position), whose return freed them
+    lL: tmp.listFrees.length
     body: prog.ast.nodes.getView i: n.statement
     emitBodyNode :prog :ctx n: body :ind :tmp :buf
-    if (blockDiverges :prog :ctx n: body).not when ctx.stmt.tailReturned.not then (
-        emitScopeDestroy
-        :prog
-        :ctx
-        node: n.nodeid
-        :ind
-        :buf
-    )
+    dv: (blockDiverges :prog :ctx n: body) or ctx.stmt.tailReturned
+    closeScopeBlock :prog :ctx :tmp :lL diverged: dv node: n.nodeid :ind :buf
 }
 
 # emitStmt -- one statement of a function body.

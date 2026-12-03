@@ -1,0 +1,105 @@
+# A block's lines join the C block around it, and a generator that suspends after
+# the block resumes past them: what the block's values keep in temporaries is
+# freed at the block's end, before the `yield`. An `if` with a place arm parks
+# the value its other arm makes in such a temporary.
+Inner: class {
+    n: i64
+    s: String
+}
+
+Outer: class {
+    f: Inner
+}
+
+mk: function {n: i64} out Outer is {
+    return (Outer f: (Inner :n s: "made \{n} on the heap"))
+}
+
+# the whole value, and a field read off it
+Whole: generator { o: Outer } as {
+    call: function out i64 is {
+        i: 0
+        for i < 3 loop {
+            {
+                d: if i == 1 then this.o else mk n: i
+                print d.f.s
+            }
+            yield i
+            i = i + 1
+        }
+    }
+}
+
+Field: generator { o: Outer } as {
+    call: function out i64 is {
+        i: 0
+        for i < 3 loop {
+            {
+                d: (if i == 1 then this.o else mk n: i).f
+                print d.s
+            }
+            yield i
+            i = i + 1
+        }
+    }
+}
+
+# a block in a block, each with a value of its own
+Nested: generator { o: Outer } as {
+    call: function out i64 is {
+        i: 0
+        for i < 3 loop {
+            {
+                {
+                    d: (if i == 1 then this.o else mk n: i).f
+                    print d.s
+                }
+                e: (if i == 2 then this.o else mk n: i + 10).f
+                print e.s
+            }
+            yield i
+            i = i + 1
+        }
+    }
+}
+
+# the block is left by `continue` on one path
+Leaves: generator { o: Outer } as {
+    call: function out i64 is {
+        i: 0
+        for i < 3 loop {
+            {
+                d: (if i == 1 then this.o else mk n: i).f
+                print d.s
+                if i == 0 then {
+                    i = i + 1
+                    continue
+                }
+            }
+            yield i
+            i = i + 1
+        }
+    }
+}
+
+# a `with` statement binds as a block does
+With: generator { o: Outer } as {
+    call: function out i64 is {
+        i: 0
+        for i < 3 loop {
+            with d: (if i == 1 then this.o else mk n: i) do {
+                print d.f.s
+            }
+            yield i
+            i = i + 1
+        }
+    }
+}
+
+main: function is {
+    for each v: (Whole o: (mk n: 30)) loop print "whole \{v}"
+    for each v: (Field o: (mk n: 31)) loop print "field \{v}"
+    for each v: (Nested o: (mk n: 32)) loop print "nested \{v}"
+    for each v: (Leaves o: (mk n: 33)) loop print "leaves \{v}"
+    for each v: (With o: (mk n: 34)) loop print "with \{v}"
+}
