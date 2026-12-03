@@ -2286,7 +2286,7 @@ checkAssignmentIn: function {
             )
         }
         st.defineVar nameId: asgn.name :vid
-        bindGenLocal :st :ast :own :vid nameId: asgn.name value: asgn.value
+        bindGenLocal :st :ast :own :vid nameId: asgn.name value: asgn.value pins: bpins
         boundVid: vid
         st.typing.setDefVariable nid: asgn.nid vid: boundVid
         st.reg.setVariableOrigin id: boundVid origin: ztypes.zvarorigin.local
@@ -4859,7 +4859,8 @@ reportUnresolvedValue: function {
 # later call, so the local is kept in the instance: a field of the local's own
 # type, one per variable, which the emitter binds and reads it through
 # (genLocalFieldOf). A view is a value like any other there. A borrow of a place
-# stays a C local and may not be in scope at a yield (noteGenBorrowBinding); a
+# stays a C local and may not be in scope at a yield (noteGenBorrowBinding), and
+# neither may a view of a value no name holds, whose temporary is a C local; a
 # `yield` value lives in the resume slot.
 bindGenLocal: function {
     st: zenv.ZSymbolTable
@@ -4868,9 +4869,16 @@ bindGenLocal: function {
     vid: ztypes.vid
     nameId: zast.nameid
     value: zast.nodeid
+    # what the local keeps locked
+    pins: (List ztyping.PinPath).view
 } is {
     if st.walk.fn.currentGenTid.isZero then return
     vt: st.reg.variableTypeOf id: vid
+    # an owned value too may keep one: a loop's iterator over it
+    if (keepsStackTemp :st :pins) then {
+        if (valueIsYieldCall :ast nid: value).not then st.noteGenBorrow :nameId
+        return
+    }
     if own == ztypes.zownership.borrowed when (isViewFamilyTid :ast :st tid: vt).not then {
         noteGenBorrowBinding :st :ast :own :nameId :value
         return
@@ -4879,6 +4887,21 @@ bindGenLocal: function {
     nm: zast.nameTextCopy :ast ref: nameId
     fid: mintGenField :st :ast name: nm.stringView tid: vt
     st.typing.genLocalFieldOf.set key: vid value: fid
+}
+
+# keepsStackTemp -- one of `pins` is rooted at a temporary the emitter keeps in a C
+# local: an unnamed value's, not one the generator's instance holds.
+keepsStackTemp: function {
+    st: zenv.ZSymbolTable.view pins: (List ztyping.PinPath).view
+} out bool is {
+    for each p: pins loop {
+        rv: (st.lookupVarId nameId: (p.path.get i: 0)).or d: ztypes.vid
+        if (st.holderIsTemporary vid: rv) when (
+            st.typing.genLocalFieldOf.has
+            key: rv
+        ).not then return true
+    }
+    return false
 }
 
 # noteGenBorrowBinding -- a generator body bound `nameId` to a borrow, which may
