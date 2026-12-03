@@ -150,12 +150,38 @@ borrowProjectionSource: function {st: zenv.ZSymbolTable ast: Ast pjId: ztypes.ti
 
 # pinProjectionBorrow -- a `.borrow` projection borrows its source in place.
 # The from-path's ROOT is the borrow origin (a bare name, or a `.borrow`
-# projection of one), and the projection never hoists.
+# projection of one), and the projection never hoists. Off an `if` or a `match`
+# it keeps what the arms hand back, and the value an arm makes, and is readonly
+# when an arm is.
 pinProjectionBorrow: function {
     st: zenv.ZSymbolTable
     ast: Ast
     arg: argref
 } is {
+    if (moves.isControlValue :ast nid: arg.operation) then {
+        held: List ztyping.PinPath
+        read: (
+            moves.readValuePins
+            :st
+            :ast
+            vt: (walkTypeOf :st nid: arg.operation)
+            nid: arg.operation
+            borrowing: true
+            writes: true
+            verb: "borrow"
+            dst: held
+        )
+        valuechecks.pinParkedArms :st :ast nid: arg.operation part: true dst: held
+        for each p: held loop st.walk.value.draft.pins.append (
+            ztyping.PinPath
+            path: p.path.copy
+            shared: p.shared
+            mutable: p.mutable
+            carried: p.carried
+        )
+        st.walk.value.draft.marker = read.marker
+        return
+    }
     pbr: rootNameIdOf :ast n: (ast.nodes.getView i: arg.operation)
     if pbr.isZero then return
     rootVid: st.lookupVarId nameId: pbr
