@@ -2996,6 +2996,7 @@ handBackFieldReadPlace: function {st: zenv.ZSymbolTable ast: Ast.view valNid: za
     bn: zast.atomNameIdOf n: (ast.nodes.getView i: base)
     if (st.scopeBindsHere nameId: bn).not then return
     rv: (st.lookupVarId nameId: bn).or d: ztypes.vid
+    if rv != ((st.typing.atomVariableId.get key: base).or d: ztypes.vid) then return
     if (st.reg.variableOwnershipOf id: rv) != ztypes.zownership.borrowed then return
     np: ListVal zast.nameid
     np.append bn
@@ -3011,7 +3012,8 @@ handBackLocalLocks: function {st: zenv.ZSymbolTable ast: Ast.view valNid: zast.n
     bn: zast.atomNameIdOf n: (ast.nodes.getView i: valNid)
     if (st.scopeBindsHere nameId: bn).not then return
     hv: st.lookupVarId nameId: bn
-    if hv.some then {
+    # a local of an arm that has closed may share the name of one bound here
+    if hv.some when hv == ((st.typing.atomVariableId.get key: valNid).or d: ztypes.vid) then {
         held: List ztyping.PinPath
         st.heldLockPaths holder: ztypes.zlockholder.var hv dst: held
         movedOut: (st.reg.variableOwnershipOf id: hv) == ztypes.zownership.owned
@@ -3030,14 +3032,41 @@ followDyingReferences: function {st: zenv.ZSymbolTable nid: zast.nodeid} is {
     own: List ztyping.PinPath
     appendRecordPins :st :vp dst: own
     followed: List ztyping.PinPath
+    # the variable each pin of `followed` is rooted at
+    roots: ListVal ztypes.vid
     changed: false
     seen: ListVal ztypes.vid
+    k: u64
     for each p: own loop {
-        if (appendFollowedPin :st :p dst: followed :seen) then changed = true
+        # a pin rooted at a local of an arm that has closed keeps that local: its
+        # name is out of scope here, or names another variable
+        was: st.walk.value.pinRoots.get i: vp.start.u64 + k
+        k = k + 1
+        if was == ((st.lookupVarId nameId: (p.path.get i: 0)).or d: ztypes.vid) then {
+            if (appendFollowedPin :st :p dst: followed :seen) then changed = true
+            for roots.length < followed.length loop {
+                fp: followed.get i: roots.length
+                roots.append ((st.lookupVarId nameId: (fp.path.get i: 0)).or d: ztypes.vid)
+            }
+        } else {
+            (
+                pinsAppend
+                pins: followed
+                path: p.path
+                shared: p.shared
+                mutable: p.mutable
+                carried: p.carried
+            )
+            roots.append was
+        }
     }
     if changed.not then return
     start: st.walk.value.pins.length
-    for each fp: followed loop appendValuePin :st p: fp
+    k = 0
+    for each fp: followed loop {
+        appendRootedPin :st p: fp root: (roots.get i: k)
+        k = k + 1
+    }
     (
         st.setValuePins
         :nid
@@ -7944,8 +7973,12 @@ movedIntoText: function {ast: Ast.view into: movedinto} out String is {
 # appendValuePin -- a copy of pin `p` onto the value-pin arena, with the variable
 # its root names here (none when it names none).
 appendValuePin: function {st: zenv.ZSymbolTable p: ztyping.PinPath.view} is {
-    rv: (st.lookupVarId nameId: (p.path.get i: 0)).or d: ztypes.vid
-    st.walk.value.pinRoots.append rv
+    appendRootedPin :st :p root: ((st.lookupVarId nameId: (p.path.get i: 0)).or d: ztypes.vid)
+}
+
+# appendRootedPin -- appendValuePin with the variable the pin is rooted at
+appendRootedPin: function {st: zenv.ZSymbolTable p: ztyping.PinPath.view root: ztypes.vid} is {
+    st.walk.value.pinRoots.append root
     st.walk.value.pins.append (
         ztyping.PinPath
         path: p.path.copy
