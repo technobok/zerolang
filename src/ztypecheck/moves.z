@@ -2613,6 +2613,20 @@ placePins: function {
     pinsAppend pins: dst path: np shared: true mutable: mw carried: false
 }
 
+# aliasPathPin -- the pin a `with` alias lays on the path its value is read
+# from (`with d: o.p do`), onto `dst`: the alias is a second name for that
+# place, which may write through itself -- unless the path is readonly, which
+# makes the alias a reader of it, pinning it shared, as a binding is
+# (placePins).
+aliasPathPin: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid dst: List ztyping.PinPath
+} is {
+    path: ListVal zast.nameid
+    appendValueTuple :st :ast n: (ast.nodes.getView i: nid) dst: path
+    mw: (pathIsReadonly :st :path).not
+    pinsAppend pins: dst :path shared: true mutable: mw carried: false
+}
+
 # fieldReadPin -- the pin a reftype field read at `nid` places: a field is always
 # borrowed, whatever owns its parent. A value-type field read is a copy, and
 # pins nothing.
@@ -6211,12 +6225,7 @@ pathIsReadonly: function {
     r: path.get i: 0
     rv: st.lookupVarId nameId: r
     if rv.none then return false
-    lk: st.findLock nameId: r
-    if lk.none then return false
-    if lk != ztypes.zlockstate.shared then return false
-    lh: st.findLockHolder nameId: r
-    if lh.none then return false
-    return lh == (ztypes.zlockholder.var rv)
+    return (st.holdsReadonlySelfLock nameId: r self: rv)
 }
 
 # valueReadsReadonlyPlace -- the reftype value at `nid`, of type `vt`, is a
