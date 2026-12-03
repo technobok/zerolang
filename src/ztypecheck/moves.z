@@ -38,9 +38,7 @@ callReadsReceiver: function {
 } out bool is {
     if (methodReceiverIsView :st :mid) then return true
     if (st.reg.thisParamNameIdOf tid: mid).notZero then return false
-    md: (st.typing.refDecl.get key: nid).or d: ztypes.declid
-    if md.isZero then return false
-    return (st.typing.decls.get i: md).fnptrField
+    return (calleeIsFieldFunction :st :nid)
 }
 
 # isMoveMarkerId -- a value-position ownership-transfer marker, by id. `.hold`
@@ -102,12 +100,8 @@ listSlotTid: function {st: zenv.ZSymbolTable} out ztypes.tid is {
 definedAsGenerator: function {
     st: zenv.ZSymbolTable.view ast: Ast.view tid: ztypes.tid
 } out bool is {
-    d: st.typing.declIdOfType typeId: tid
-    if d.isZero then return false
-    dn: (st.typing.decls.get i: d).node
-    if dn.isZero then return false
     isGen: false
-    nop: ast.nodes.getView i: dn
+    nop: ast.nodes.getView i: (st.typing.decls.get i: (st.typing.declIdOfType typeId: tid)).node
     if nop.namedoperation then {
         def: ast.nodes.getView i: nop.operation
         if def.objectdef when def.kind == zast.objectkind.generatorDef then isGen = true
@@ -249,11 +243,8 @@ selfReturnOnInstance: function {
     recvTid: ztypes.tid
     ret: ztypes.tid
 } out ztypes.tid is {
-    if recvTid.isZero then return ret
-    if ret.isZero then return ret
-    roSi: st.reg.genericOriginOf tid: recvTid
-    if roSi.isZero then return ret
-    if ret == roSi then return recvTid
+    origin: st.reg.genericOriginOf tid: recvTid
+    if origin.notZero when ret == origin then return recvTid
     return ret
 }
 
@@ -1094,9 +1085,7 @@ memberDeclaresReceiver: function {
     mo: ztypes.tid
 } out bool is {
     if (methodHasThisReceiver :st mid: mo) then return true
-    gorig: st.reg.genericOriginOf tid: bt
-    if gorig.isZero then return false
-    tmo: st.typing.declChildOfId parentTypeId: gorig nameId: cnId
+    tmo: st.typing.declChildOfId parentTypeId: (st.reg.genericOriginOf tid: bt) nameId: cnId
     match (
         tmo
     ) case some then {
@@ -1633,14 +1622,10 @@ refuseReadUnderPin: function {
     # the root alone answers the common case: no variable holds an EXCLUSIVE
     # lock on it, so there is nothing to overlap and no path to build
     rid: rootNameIdOf :ast n: (ast.nodes.getView i: nid)
-    if rid.isZero then return
-    rd: st.findLocal nameId: rid
-    if rd.isZero then return
-    if (st.hasExclusiveVarLock declId: rd).not then return
+    if (st.hasExclusiveVarLock declId: (st.findLocal nameId: rid)).not then return
     rp: ListVal zast.nameid
     appendValueTuple :st :ast n: (ast.nodes.getView i: nid) dst: rp
-    if rp.length == 0 then return
-    rvo: st.lookupVarId nameId: (rp.get i: 0)
+    rvo: st.lookupVarId nameId: rid
     if rvo.none then return
     xh: st.findExclusiveVarLock path: rp
     if xh.some when (xh == (ztypes.zlockholder.var rvo)).not then {
@@ -1690,9 +1675,7 @@ rootIsBorrowedParam: function {
     ast: Ast
     n: astnode.view
 } out bool is {
-    rn: exprRootNameId :ast :n
-    if rn.isZero then return false
-    return (rootOutlivesCall :st :ast :rn)
+    return (rootOutlivesCall :st :ast rn: (exprRootNameId :ast :n))
 }
 
 # rootOutlivesCall -- the name `rn` a returned reference is rooted at outlives
@@ -1843,7 +1826,6 @@ namesFunction: function {st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.node
         (st.typing.refDecl.get key: (zast.nodeIdOf n: (ast.nodes.getView i: nid))).or
         d: ztypes.declid
     )
-    if rd.isZero then return false
     k: (st.typing.decls.get i: rd).kind
     return k.funcDecl or k.methodDecl
 }
@@ -1874,9 +1856,7 @@ deadRootPhrase: function {
 # none (a literal, a construction, a call), so the report can say so instead
 # of naming a variable that does not exist.
 rootNameTextOf: function {ast: Ast.view n: astnode.view} out String is {
-    rn: exprRootNameId :ast :n
-    if rn.isZero then return String
-    return (zast.nameTextCopy :ast ref: rn)
+    return (zast.nameTextCopy :ast ref: (exprRootNameId :ast :n))
 }
 
 # checkReturnRooting -- what a returned value may point at. A reference return
@@ -2027,7 +2007,6 @@ checkBorrowResultSource: function {
     }
     path: ListVal zast.nameid
     appendValueTuple :st :ast n: (ast.nodes.getView i: arg.operation) dst: path
-    if path.length == 0 then return
     # a no-paren auto-call is a path whose leaf is a method: what it lends is
     # the method's result, judged by the method's own flag
     lm: pathLeafMethodId :st :path
