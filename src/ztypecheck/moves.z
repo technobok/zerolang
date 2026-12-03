@@ -2122,7 +2122,8 @@ viewKeepsNothing: function {
 # and its binding will keep locked; a lock on another local would point at a
 # value that dies with this call, and a plain `out` would hand the caller a
 # value whose locks it cannot see. A returned CALL whose result pins a
-# parameter is judged the same way.
+# parameter is judged the same way, written as a call or as a read that
+# auto-calls one (`a.stringView`).
 checkReturnCarries: function {
     # where a refused return is reported
     st: zenv.ZSymbolTable
@@ -2205,8 +2206,10 @@ checkReturnCarries: function {
     # a returned `if`, `match` or block keeps what its arms hand back
     ctlRet: isControlValue :ast nid: arg.operation
     if (reportReturnKeepsDyingStorage :st :ast :arg :rpins) then return
-    # a returned call: its pending pins are what the result keeps locked
-    if (callNodeIdOf n: an).isZero when ctlRet.not then return
+    # a returned call, or a read that runs one: its pending pins are what the
+    # result keeps locked
+    isCall: (callNodeIdOf n: an).notZero or (readsCallResult :st :ast n: an)
+    if isCall.not when ctlRet.not then return
     if st.walk.fn.currentFnPins then return
     if st.walk.fn.currentReturnMarker.isReference then return
     if rpins.length == 0 then return
@@ -2234,6 +2237,26 @@ checkReturnCarries: function {
             e: zast.err.ownerError
             msg: m3
         )
+    }
+}
+
+# readsCallResult -- the dotted read `n` hands back what a member it calls
+# makes or lends (segmentOf): a method auto-called (`a.stringView`), not a
+# field, a marker or a label, whose value is a place or its base.
+readsCallResult: function {st: zenv.ZSymbolTable.view ast: Ast.view n: astnode.view} out bool is {
+    match (
+        n
+    ) case dottedpath then {
+        seg: (
+            segmentOf
+            :st
+            nid: n.nodeid
+            parent: n.parent
+            mem: (dottedMemberId :st :ast nid: n.nodeid child: n.child)
+        )
+        return (seg == dottedseg.viewing) or (seg == dottedseg.making)
+    } else {
+        return false
     }
 }
 
