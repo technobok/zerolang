@@ -5811,7 +5811,7 @@ pushCarriedPins: function {st: zenv.ZSymbolTable pins: (List ztyping.PinPath).vi
 # declared `view` or `hold`, or 0 (the root is no field). The contents of such a field are readonly for the
 # instance's whole life; the slot rule (static or not) is the other axis and is
 # decided at the declaration. Walks segment by segment, since the frozen field
-# may be nested (`b.inner.name`).
+# may be nested (`b.inner.name`) or read off what a method returns (`b.me.it`).
 #
 # `upTo` is what separates writing THROUGH a frozen field from writing the
 # field itself: an assignment passes the strict prefix, because assigning the
@@ -5848,13 +5848,23 @@ frozenFieldAt: function {
         match (
             co
         ) case some then {
-            cur = co
+            cur = segmentWalkType :st seg: co
         } case none then {
             return 0
         }
         i = i + 1
     }
     return 0
+}
+
+# segmentWalkType -- the type a path walk reads its next segment off, past a
+# segment of type `seg`: what a method returns (conform.methodReturnOf), when
+# the segment is a method, and the segment's own type otherwise. A method's
+# function type declares its parameters, not the members of what it returns:
+# `b.me.it` reads `it` off the Box `me` returns.
+segmentWalkType: function {st: zenv.ZSymbolTable.view seg: ztypes.tid} out ztypes.tid is {
+    if (st.reg.typetypeOf typeId: seg) != ztypes.ztypetype.functionType then return seg
+    return ((conform.methodReturnOf reg: st.reg typing: st.typing mid: seg).or d: ztypes.tid)
 }
 
 # pathLeafIsMethod -- the last segment of a path names a METHOD rather than a
@@ -5901,21 +5911,9 @@ pathLeafMethodId: function {
                 if tt == ztypes.ztypetype.functionType then return co
                 return ztypes.tid
             }
-            # An INTERMEDIATE method continues from what it RETURNS, not from
-            # the function type: `e.value.copy` walks entry -> value's return
-            # (String) -> copy. Reading the segment's own type here dead-ends
-            # on the first method in the path, and the walk then reports that
-            # the leaf is not a method when it is.
-            cur = co
-            mtt: st.reg.typetypeOf typeId: co
-            if mtt == ztypes.ztypetype.functionType then {
-                # what the method's signature declares it returns, whoever
-                # recorded it (conform.methodReturnOf)
-                cur = (
-                    (conform.methodReturnOf reg: st.reg typing: st.typing mid: co).or
-                    d: ztypes.tid
-                )
-            }
+            # an INTERMEDIATE method continues from what it returns:
+            # `e.value.copy` walks entry -> value's return (String) -> copy
+            cur = segmentWalkType :st seg: co
         } case none then {
             return ztypes.tid
         }
