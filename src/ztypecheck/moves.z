@@ -3853,16 +3853,10 @@ isControlValue: function {ast: Ast.view nid: zast.nodeid} out bool is {
 # itself when it is a bare expression. A nested `if` or `match` yields the type
 # its own arms agree on.
 armValueOf: function {st: zenv.ZSymbolTable ast: Ast blockId: zast.nodeid} out armvalue is {
-    none: armvalue nid: zast.nodeid tid: ztypes.tid untyped: false
-    if blockId.isZero then return none
     valId: blockId
     lineId: blockId
-    isBlock: false
-    bn: ast.nodes.get i: blockId
-    isBlock = bn.statement
-    if isBlock then {
+    if (ast.nodes.getView i: blockId).statement then {
         lineId = lastStmtLineIdAt :ast oId: blockId
-        if lineId.isZero then return none
         valId = (
             implicitReturnValue
             reg: st.reg
@@ -3871,14 +3865,16 @@ armValueOf: function {st: zenv.ZSymbolTable ast: Ast blockId: zast.nodeid} out a
             :lineId
             lineType: (walkTypeOf :st nid: lineId)
         )
-        if valId.isZero then return none
+        if valId.isZero then return armvalue
     }
     vt: walkTypeOf :st nid: lineId
-    if (isControlValue :ast nid: valId) then vt = valueArmsTid :st :ast nid: valId first: vt
-    if vt.isZero or ((st.reg.typetypeOf typeId: vt) == ztypes.ztypetype.neverType) then return none
+    if (isControlValue :ast nid: valId) then vt = valueArmsTid :st :ast nid: valId
+    if (
+        vt.isZero or ((st.reg.typetypeOf typeId: vt) == ztypes.ztypetype.neverType)
+    ) then return armvalue
     # a nested `if` or `match` one of whose arms yields nothing yields nothing:
     # no value, typed `null`, so the arms around it see that too (valueArmsTid)
-    if vt == st.typing.nullTypeId then return (armvalue nid: zast.nodeid tid: vt untyped: false)
+    if vt == st.typing.nullTypeId then return (armvalue tid: vt)
     cf: st.typing.nodeConstAt nid: valId
     num: cf.kind.ivalKind or cf.kind.fvalKind
     # a nested `if` or `match` of literal arms yields the literal type itself
@@ -3895,14 +3891,9 @@ armValueOf: function {st: zenv.ZSymbolTable ast: Ast blockId: zast.nodeid} out a
 # float; two arms of different types are refused. An arm that diverges yields
 # no value and is skipped; one that finishes without a value (a `null` body, a
 # binding last, a nested value with such an arm) makes the whole yield `null`,
-# which a value position refuses. The node is restamped with the answer;
-# `first` -- the first arm's type -- when no arm yields a value.
-valueArmsTid: function {
-    st: zenv.ZSymbolTable
-    ast: Ast
-    nid: zast.nodeid
-    first: ztypes.tid
-} out ztypes.tid is {
+# which a value position refuses. The node is restamped with the type its arms
+# yield. 0 when no arm yields a value.
+valueArmsTid: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid} out ztypes.tid is {
     blocks: ListVal zast.nodeid
     valuechecks.controlArmBlocks :ast :nid into: blocks
     arms: ListVal armvalue
@@ -3919,16 +3910,11 @@ valueArmsTid: function {
             valueless = true
         }
     }
-    if valueless then {
-        nt: st.typing.nullTypeId
-        stampGate :st :nid tid: nt
-        return nt
-    }
+    if valueless then return st.typing.nullTypeId
     governing: numerics.typedArmsAgree :st :ast :nid :arms
     if governing.untyped then return governing.tid
     if governing.nid.isZero then {
         loose: looseArm :st :arms
-        if loose.nid.isZero then return first
         # literal arms alone: an integer one beside a float one must be exactly
         # a float
         if (numerics.isFloatLiteralTid :st tid: loose.tid) then (
@@ -8347,7 +8333,7 @@ checkImplicitReturn: function {
         return
     }
     argT: walkTypeOf :st nid: valId
-    if (isControlValue :ast nid: valId) then argT = valueArmsTid :st :ast nid: valId first: argT
+    if (isControlValue :ast nid: valId) then argT = valueArmsTid :st :ast nid: valId
     vn: ast.nodes.get i: valId
     arg: (
         argref
