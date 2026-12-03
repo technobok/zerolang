@@ -1054,8 +1054,13 @@ Builder: class {
         # (`f (k: 1)` does not parse), and neither can two arguments, so those
         # keep the call's own pair below. A forced break is the call's own --
         # a comment around the argument is not the argument breaking -- so
-        # that call breaks one argument per line too.
-        if forced.not when args.length == 1 when (t.soleUnnamedArg n: (t.node :id)) then {
+        # that call breaks one argument per line too. So does a call in written
+        # parentheses whose callable opens with a pair of its own: their two
+        # openers would share a line, and the break after them would read as the
+        # outer pair's kept marker on the next pass.
+        lone: t.soleUnnamedArg n: (t.node :id)
+        if lone when inParens then lone = (t.opensWithPair id: n.callable).not
+        if forced.not when lone then {
             return (t.joinArgs :callable :args :trails sep: t.idSpace)
         }
         # hug the last argument when it alone carries a forced break
@@ -1072,9 +1077,9 @@ Builder: class {
         innerXs.append inner
         if forced then innerXs.append t.idBreak
         body.append (t.d.indent (t.d.concat innerXs))
-        # inside written parentheses the call is a group of its own, so it
-        # stays flat when it fits however the parentheses break
-        if inParens then return (t.d.group (t.d.concat body))
+        # inside written parentheses the call breaks with them: a pair that does
+        # not close on its line opens like a brace
+        if inParens then return (t.d.concat body)
         outer: ListVal u32
         outer.append (t.d.ifBreak brk: t.idOpen flat: 0)
         outer.append (t.d.concat body)
@@ -1152,6 +1157,19 @@ Builder: class {
             aj = aj + 1
         }
         return (t.d.concat xs)
+    }
+
+    # opensWithPair -- whether the path at `id` starts with a call that takes
+    # arguments, which the pair around it delimits: `(T a: b).err`
+    opensWithPair: function {t: this.view id: zast.nodeid} out bool is {
+        n: t.node :id
+        match (
+            n
+        ) case dottedpath then {
+            return (t.node id: n.parent).call or (t.opensWithPair id: n.parent)
+        } else {
+            return false
+        }
     }
 
     # soleUnnamedArg -- whether the call's one argument carries no label, and
@@ -1692,7 +1710,9 @@ Builder: class {
         match innerNode case call then isCall = innerNode.infix.not else null
         core: u32
         if isCall then {
-            core = t.visitCall :id inParens: true kept: false
+            # the subject has lines of its own inside the pair, so the call
+            # stays on one when it fits there
+            core = t.d.group (t.visitCall :id inParens: true kept: false)
         } else {
             core = t.visitValueArm :id wrapped: true
         }
