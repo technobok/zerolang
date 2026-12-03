@@ -6300,7 +6300,7 @@ hoistArg: function {
         :st
         t: argType
     )
-    assignId: hoistRows :ast :st argType: tempType :paramType :ln :co
+    hoistRows :ast :st argType: tempType :paramType :ln :co
     st.walk.value.draft.dropPins
     # A borrow path whose LEAF is a method describes a CALL, and a call's
     # result ownership is its signature's business: `.copy` hands back a fresh
@@ -6350,26 +6350,12 @@ hoistArg: function {
     # receiver locks under a temp holder. A temp that owns its value holds the
     # locks the value keeps, as a borrowing one does
     if (hown == ztypes.zownership.borrowed) or owning then {
-        hrt: rootNameIdOf :ast n: (ast.nodes.getView i: argId)
-        # a CALL's result pins exactly what that call left: every call drains
-        # the side channel before it pushes its own (pinCallResult), so no
-        # residue can stand in for this argument's -- `(s.substring from: 0
-        # to: 4)` and `(pick :l i: 0)` hold their sources as `s.stringView`
-        # does, and a later argument moving or writing them meets the temp
-        isCallArg: (ast.nodes.getView i: argId).call
-        # and so does a control value: what its arms hand back, whatever each
-        # is rooted at
-        isCtl: isControlValue :ast nid: argId
-        # and so does a value no variable roots -- a method or field read off a
-        # call's result (`(xs.get i: 0).stringView`), off a literal, off an
-        # auto-called function, off a method's fresh value (`g.fresh.inner`):
-        # what it keeps is what its own walk left
-        rootless: (
-            hrt.isZero or (st.lookupVarId nameId: hrt).none or (argIsFresh :st :ast nid: argId)
-        )
-        # and every one of them is this argument's: a construction's root is
-        # its type, which names none of what it locks
-        if isCallArg or isCtl or rootless then hrt = zast.nameid
+        # a value no variable roots keeps what its own walk left, whatever each
+        # pin is rooted at
+        hrt: zast.nameid
+        if (argHasNoRoot :st :ast nid: argId).not then {
+            hrt = rootNameIdOf :ast n: (ast.nodes.getView i: argId)
+        }
         if callHolds.not then {
             # A `.view` parameter only reads its argument, so the hoisted temp
             # locks the source SHARED -- exactly as the bare-name leg already
@@ -6392,15 +6378,24 @@ hoistArg: function {
             recordTempPins :st :vid pins: hpins forceShared: viewParam
         }
     }
-    if assignId.notZero then st.typing.setDefVariable nid: assignId :vid
     if st.recording then st.typing.tempOf.set key: argId value: vid
     if consumes then st.invalidate nameId: tnId loc: takenHere
     return tnId
 }
 
+# argHasNoRoot -- no variable's storage roots the argument `nid`: a call's result,
+# a control value, a construction, a literal, a function a bare name auto-calls,
+# a member read off one of them (`(xs.get i: 0).stringView`), or a fresh value at
+# the end of a variable's path (argIsFresh).
+argHasNoRoot: function {st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid} out bool is {
+    root: rootNameIdOf :ast n: (ast.nodes.getView i: nid)
+    if (st.lookupVarId nameId: root).none then return true
+    return (argIsFresh :st :ast :nid)
+}
+
 # hoistRows -- the synth Assignment / AtomId rows a hoisted argument shows as
-# in the dump, stamped with the argument's and the parameter's types; the
-# Assignment's id, 0 for a compile, which reserves no rows.
+# in the dump, stamped with the argument's and the parameter's types. A compile
+# reserves none.
 hoistRows: function {
     ast: Ast
     st: zenv.ZSymbolTable
@@ -6408,8 +6403,8 @@ hoistRows: function {
     paramType: ztypes.tid
     ln: u32
     co: u32
-} out zast.nodeid is {
-    if st.typing.dumpRows.not then return zast.nodeid
+} is {
+    if st.typing.dumpRows.not then return
     # the rows stand for no source text, so they report from no file
     assignId: zast.tableReserve :ast from: zast.nodeid.zero
     atomId: zast.tableReserve :ast from: zast.nodeid.zero
@@ -6435,12 +6430,12 @@ hoistRows: function {
     atomT: argType
     if paramType.notZero then atomT = paramType
     stampGate :st nid: atomId tid: atomT
-    return assignId
 }
 
 # lockBorrowedArgPath -- a reftype argument passed to a locking parameter has
 # its whole value path locked for the call, not just its root: a write through
-# any prefix would move the storage the callee is reading.
+# any prefix would move the storage the callee is reading. Answers whether the
+# argument owns storage beside what it keeps locked.
 lockBorrowedArgPath: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
@@ -6450,64 +6445,40 @@ lockBorrowedArgPath: function {
     # the call's result keeps the lock (an `outx` callee, a construction):
     # only then is the path recorded as a pin
     calleePins: bool
-    # what the argument keeps locked (readValuePins), and its flags; the path
-    # it is read from joins them when it keeps nothing else
+    # what the argument keeps locked (readValuePins), and whether it owns
+    # storage beside (pinread.owned); the path it is read from joins them when
+    # it keeps nothing else
     av: List ztyping.PinPath
-    ar: pinread
-} out pinread is {
+    owned: bool
+} out bool is {
     an: ast.nodes.getView i: arg.operation
     seen: valueTupleRoot :ast n: an
-    if seen.isZero then return ar
+    if seen.isZero then return owned
     # residue left by an EARLIER argument of this call must not stand in for
     # THIS argument's source: keep a pending path only when it is rooted at
-    # this argument's own base. A base that names no variable -- a method read
-    # off a call's result, `(xs.get i: 0).stringView` -- is a value whose
-    # pins are what its own walk left, as hoistArg keeps them
+    # this argument's own base, else the argument is its path alone. A base
+    # that names no variable -- a method read off a call's result,
+    # `(xs.get i: 0).stringView` -- is a value whose pins are what its own walk
+    # left, as hoistArg keeps them
     seenVar: (st.lookupVarId nameId: seen).some
-    got: ar
-    if seenVar when av.length > 0 when (valuechecks.pinRootAt pins: av i: 0) != seen then got = (
-        dropArgPins
-        :av
-    )
+    owns: owned
+    if seenVar when (valuechecks.pinRootAt pins: av i: 0) != seen then {
+        for av.length > 0 loop av.pop
+        owns = false
+    }
     src: ListVal zast.nameid
-    fresh: argPinTuple :st :ast n: an dst: src
-    if fresh.not when src.length > 0 then {
-        rt: src.get i: 0
-        if av.length == 0 then {
-            rvo: st.lookupVarId nameId: rt
-            if rvo.some then {
-                got = dropArgPins :av
-                pinsPush :st path: src shared: true mutable: isViewArg.not
-                pinsAppend pins: av path: src shared: true mutable: isViewArg.not carried: false
-                # the call's result keeps this pin: a path-shaped argument
-                # pins exactly as a bare one does
-                if calleePins then {
-                    pinsAppend :pins path: src shared: true mutable: isViewArg.not carried: false
-                }
-            }
-        } else if calleePins then pinsFromArg :av :pins :isViewArg
+    if (argPinTuple :st :ast n: an dst: src) then return owns
+    if seenVar when av.length == 0 then {
+        pinsAppend pins: av path: src shared: true mutable: isViewArg.not carried: false
     }
-    return got
-}
-
-# dropArgPins -- an argument's pins go, and with them what describes their
-# value: the argument is its path alone.
-dropArgPins: function {av: List ztyping.PinPath} out pinread is {
-    for av.length > 0 loop av.pop
-    return (pinread owned: false marker: ztypes.zparamownership.noneMode)
-}
-
-# pinsFromArg -- the pins an argument's own read left (a call returning a view
-# of its base, `b.sv`), onto `pins`: the call's result keeps them as it would
-# the argument's path
-pinsFromArg: function {
-    av: (List ztyping.PinPath).view
-    pins: List ztyping.PinPath
-    isViewArg: bool
-} is {
-    for each pp: av loop {
-        pinsAppend :pins path: pp.path shared: true mutable: isViewArg.not carried: false
+    # the call's result keeps what the argument does: its path, or the pins its
+    # own read left (a call returning a view of its base, `b.sv`)
+    if calleePins then {
+        for each pp: av loop {
+            pinsAppend :pins path: pp.path shared: true mutable: isViewArg.not carried: false
+        }
     }
+    return owns
 }
 
 # lockFieldArgForCall -- a field read through names (`o.it`) handed to a
@@ -6562,9 +6533,7 @@ moveTakenTempLocks: function {
     arg: argref
 } is {
     if taken.not then return
-    tkd: st.findLocal nameId: tnm
-    tkv: st.typing.declLocalVarOf declId: tkd
-    if tkv.isZero then return
+    tkv: st.typing.declLocalVarOf declId: (st.findLocal nameId: tnm)
     # a `w.take` argument is reported as w
     movedNm: takenNameText :ast nid: arg.operation
     (
@@ -6657,6 +6626,7 @@ lockNonTrivialArg: function {
         verb: "pass"
         dst: av
     )
+    owned: ar.owned
     refuseViewToWriter :st :ast :vt :isLockish :isViewArg :isTake :arg marker: ar.marker
     if isTake then movedViewPlacePin :st :ast :vt nid: arg.operation :av
     # A construction or take parameter consumes the hoisted
@@ -6674,7 +6644,7 @@ lockNonTrivialArg: function {
     pinsLike: byRef or (valByPointer and calleePins)
     callHolds: false
     if isLockish when pinsLike then {
-        ar = lockBorrowedArgPath :st :ast :arg :isViewArg :pins :calleePins :av :ar
+        owned = lockBorrowedArgPath :st :ast :arg :isViewArg :pins :calleePins :av :owned
         callHolds = lockFieldArgForCall :st :ast :call :arg :isViewArg
     } else if isLockish when valByPointer then {
         callHolds = lockFieldArgForCall :st :ast :call :arg :isViewArg
@@ -6682,7 +6652,7 @@ lockNonTrivialArg: function {
     hadPending: av.length > 0
     # an OWNED value holding locks (a construction, an `outx` result); a lent
     # one is copied into a taking slot and keeps none (lentCopyKeepsNoPins)
-    ownsPins: hadPending and (lentCopyKeepsNoPins :st :ast :vt owned: ar.owned).not
+    ownsPins: hadPending and (lentCopyKeepsNoPins :st :ast :vt :owned).not
     tnm: (
         hoistArg
         :ast
@@ -6694,7 +6664,7 @@ lockNonTrivialArg: function {
         viewParam: isViewArg
         argPins: av
         :callHolds
-        ownsStorage: ar.owned
+        ownsStorage: owned
     )
     (
         moveTakenTempLocks
@@ -6709,23 +6679,17 @@ lockNonTrivialArg: function {
         :arg
     )
     # an owned value no name holds, lent to a call whose result keeps it locked:
-    # the result pins the temp, which outlives the call as an unnamed local. A
-    # root that names no variable (`mkList`, auto-called) holds nothing either.
-    argRoot: rootNameIdOf :ast n: (ast.nodes.getView i: arg.operation)
-    rootIsVar: argRoot.notZero and (st.lookupVarId nameId: argRoot).some
-    pinTemp: false
-    if calleePins when isLockish when pinsLike then {
-        # a fresh value at the end of a variable's path is the unnamed local,
-        # not the path
-        pinTemp = rootIsVar.not
-        if rootIsVar then pinTemp = argIsFresh :st :ast nid: arg.operation
-    }
-    if pinTemp then {
-        tnId: tnm
-        pinsAppendOne :pins nameId: tnId mutable: isViewArg.not
-        tvo: st.lookupVarId nameId: tnId
+    # the result pins the temp, which outlives the call as an unnamed local
+    if calleePins when isLockish when pinsLike when (
+        argHasNoRoot
+        :st
+        :ast
+        nid: arg.operation
+    ) then {
+        pinsAppendOne :pins nameId: tnm mutable: isViewArg.not
+        tvo: st.lookupVarId nameId: tnm
         if tvo.some then {
-            st.walk.value.adoptableTemps.set key: tnId value: tvo
+            st.walk.value.adoptableTemps.set key: tnm value: tvo
             # the call's own scope pops before the result is judged, and it must
             # not list a temporary that result keeps locked
             st.walk.value.pinnedTempPending.set key: tvo value: true
@@ -6789,10 +6753,7 @@ hoistTrivialArg: function {
     # parameter boundary (no hoist: restamp its bare node).
     if pt.notZero then {
         argNid: stampNodeId n: (ast.nodes.getView i: arg.operation)
-        if argNid.notZero then {
-            stamped: pt
-            stampGate :st nid: argNid tid: stamped
-        }
+        if argNid.notZero then stampGate :st nid: argNid tid: pt
     }
     # A bare-name reftype argument: a take parameter consumes
     # it (the overlay propagates out on pop); a lock/borrow
@@ -7243,8 +7204,7 @@ stampArgDisposition: function {
 } is {
     dispNid: stampNodeId n: (ast.nodes.getView i: op)
     if dispNid.isZero then return
-    dispVal: own
-    st.typing.argDisposition.set key: dispNid value: dispVal
+    st.typing.argDisposition.set key: dispNid value: own
 }
 
 # bindBoxedArgument -- the box's value argument once its type is known. A
