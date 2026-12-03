@@ -1,0 +1,94 @@
+# variant_match_arm_writes_subject.z -- a match on a variant variable reads it
+# in place, as an `if` narrowing does: a write through the payload the arm
+# narrows it to reaches the variable -- an owned local, a `.borrow` parameter,
+# an element `getMut` lends, `this` -- and the `else` arm's narrowing does the
+# same. In a generator the variable is a state field, and an arm that suspends
+# finds the payload where it left it. The payload read as a value is still a
+# copy: a binding of it, an argument and a match's value write nothing back.
+pt: record {
+    x: i64
+}
+
+shape: variant {
+    dot: pt
+    none: null
+} as {
+    # bump -- a write through the narrowed receiver
+    bump: function {:this} is {
+        match (this) case dot then this.x = this.x + 1 else null
+    }
+}
+
+nest: variant {
+    inner: shape
+    nothing: null
+}
+
+# Steps -- an arm that suspends between a read and a write of the payload
+Steps: generator { n: i64 } as {
+    call: function out i64 is {
+        s: shape.dot (pt x: this.n)
+        match (s) case dot then {
+            yield s.x
+            s.x = s.x + 1
+            yield s.x
+        } else null
+    }
+}
+
+# xOf -- the payload's field, 0 for `none`
+xOf: function {s: shape} out i64 is {
+    match (s) case dot then return s.x else return 0
+}
+
+# addCopy -- an unmarked parameter is a copy of the payload
+addCopy: function {p: pt} out i64 is {
+    p.x = p.x + 1000
+    return p.x
+}
+
+# setv -- writes through a borrowed parameter, beside the copies
+setv: function {s: shape.borrow} is {
+    match (s) case dot then {
+        c: s
+        c.x = 99
+        s.x = s.x + 30
+        print "copy \{c.x} passed \{addCopy p: s} param \{s.x}"
+    } else null
+    n: match (s) case dot then {
+        s.x = s.x + 1
+        s.x
+    } else 0
+    p: match (s) case dot then s else (pt x: 0)
+    p.x = 5
+    print "value \{n} \{p.x}"
+    match (s) case none then null else s.x = s.x + 100
+}
+
+# deep -- a nested match writes the inner payload
+deep: function {n: nest.borrow} is {
+    match (n) case inner then {
+        match (n) case dot then n.x = n.x + 7 else null
+    } else null
+}
+
+main: function is {
+    v: shape.dot (pt x: 3)
+    match (v) case dot then v.x = 4 else null
+    print "local \{xOf s: v}"
+    setv s: v
+    print "param \{xOf s: v}"
+    v.bump
+    print "this \{xOf s: v}"
+    ss: ListVal shape
+    ss.append (shape.dot (pt x: 4))
+    {
+        e: ss.getMut i: 0
+        match (e) case dot then e.x = e.x * 10 else null
+    }
+    print "getMut \{xOf s: (ss.get i: 0)}"
+    nn: nest.inner (shape.dot (pt x: 1))
+    deep n: nn
+    match (nn) case inner then print "nested \{xOf s: nn}" else null
+    for each k: (Steps n: 5) loop print "step \{k}"
+}
