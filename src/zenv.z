@@ -360,6 +360,10 @@ openscope: record {
     # released from a scope outside it is released on its path alone, and laid
     # again when it closes (markPath)
     path: bool
+    # the scope is one arm of an `if` or a `match`: the arms after it run only
+    # where it did not, so what it locks for a holder outside it is set aside
+    # as it closes (markArm)
+    arm: bool
     # where the releases it made begin in the table's releasedRows
     relMark: u64
     # where the roots a value carries, noted while it is open, begin in
@@ -1238,6 +1242,13 @@ ZSymbolTable: class {
     # order: the statement the path belongs to asks, once it is done, whether
     # their holders are spent (releaseIfSpent)
     restoredRows: ListVal ztypes.entryid
+    # the lock rows an arm laid for a holder outside it (a re-point in the arm),
+    # set aside as the arm closed: they hold on its path alone, and the arms
+    # after it run only where it did not. The scope around the arms lays them
+    # as it closes, where the paths join (layArmRows)
+    armRows: List ZEntry
+    # the open index of the scope around the arm that set each row aside
+    armRowScopes: ListVal u64
     # scopes the walk proved unreachable, so nothing inside one is reported
     # twice
     unreachableScopes: IdSet ztypes.declid
@@ -1329,6 +1340,7 @@ ZSymbolTable: class {
             firstVid: t.reg.nextVid
             unconditional: false
             path: false
+            arm: false
             relMark: t.releasedRows.length
             carriedMark: t.walk.value.carriedRoots.length
         )
@@ -1354,6 +1366,7 @@ ZSymbolTable: class {
             firstVid: t.reg.nextVid
             unconditional: false
             path: false
+            arm: false
             relMark: t.releasedRows.length
             carriedMark: t.walk.value.carriedRoots.length
         )
@@ -1376,6 +1389,15 @@ ZSymbolTable: class {
         fr: t.open.getMut i: marker
         fr.path = true
         fr.relMark = since
+    }
+
+    # markArm -- the open scope at `marker` is one arm of an `if` or a
+    # `match`: a path (markPath) whose sibling arms run only where it did not
+    markArm: function {t: this marker: openpos since: u64} is {
+        t.markPath :marker :since
+        if marker >= t.open.length then return
+        fr: t.open.getMut i: marker
+        fr.arm = true
     }
 
     # scopeNodeOf -- the node of the open scope whose own entry `nameId`
@@ -1501,6 +1523,7 @@ ZSymbolTable: class {
     pop: function {t: this} out ztypes.declid is {
         n: t.open.length
         if n == 0 then return ztypes.declid
+        t.layArmRows scope: n - 1
         t.settleReleases
         fr: t.open.get i: n - 1
         top: fr.id
@@ -1588,11 +1611,7 @@ ZSymbolTable: class {
         t.open.pop
         if t.genBorrows.length > 0 then t.dropGenBorrows
         t.curScope = t.innermostScope
-        for mLocks.length > 0 loop {
-            le2: mLocks.pop
-            d2: le2.declId
-            t.appendRow row: le2 declId: d2
-        }
+        for mLocks.length > 0 loop t.relayHeldRow row: mLocks.pop arm: fr.arm
         mc: mDecls.length
         mi: u64
         for mi < mc loop {
@@ -1628,6 +1647,42 @@ ZSymbolTable: class {
         if droppedTempLock then t.releaseUnheldTemps
         t.setAsideCarried :fr
         return top
+    }
+
+    # relayHeldRow -- a lock row the scope that just closed laid for a holder
+    # outside it, laid again over its root, which is still open: in the
+    # innermost scope -- or, when the closed scope was an arm (markArm), set
+    # aside until that scope closes (layArmRows), where the arms' paths join
+    relayHeldRow: function {t: this row: ZEntry.take arm: bool} is {
+        n: t.open.length
+        if arm when n > 0 then {
+            t.armRows.append row
+            t.armRowScopes.append n - 1
+            return
+        }
+        d: row.declId
+        t.appendRow :row declId: d
+    }
+
+    # layArmRows -- the scope at the open index `scope` is closing: the lock
+    # rows its arms set aside as they closed (armRows) are its own now, where
+    # the arms' paths join, and its close settles them as it does every row.
+    layArmRows: function {t: this scope: u64} is {
+        k: t.armRowScopes.length
+        for k > 0 loop {
+            if (t.armRowScopes.get i: k - 1) != scope then break
+            k = k - 1
+        }
+        if k == t.armRowScopes.length then return
+        # laid in the order the arms set them aside
+        laid: List ZEntry
+        for t.armRows.length > k loop laid.append t.armRows.pop
+        for t.armRowScopes.length > k loop t.armRowScopes.pop
+        for laid.length > 0 loop {
+            r: laid.pop
+            d: r.declId
+            t.appendRow row: r declId: d
+        }
     }
 
     # setAsideCarried -- the scope `fr` has closed, its own releases asked.
@@ -4205,6 +4260,8 @@ newSymbolTable: function {reg: ztypes.ZTypeRegistry.take typing: ZTyping.take} o
         entries: List ZEntry
         releasedRows: ListVal u64
         restoredRows: ListVal ztypes.entryid
+        armRows: List ZEntry
+        armRowScopes: ListVal u64
         unreachableScopes: IdSet ztypes.declid
         unreachableKinds: (IdMapV ztypes.declid v: u8)
         loopRuns: ListVal looprun
