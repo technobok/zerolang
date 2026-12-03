@@ -3743,7 +3743,7 @@ checkComprehensionValue: function {
                 keeper: fornode.nid
                 calleePins: false
                 pins: noPins
-                into: takeParameter
+                into: (takingParameter holdParam: false)
                 nodeid: valueNid
                 lineno: (nodeLine n: vn9)
                 colno: (nodeCol n: vn9)
@@ -3773,6 +3773,7 @@ checkComprehensionValue: function {
         movedT: elemT
         keeper: fornode.nid
         calleePins: false
+        slot: (takingParameter holdParam: false)
         nodeid: valueNid
         lineno: (nodeLine n: vn9)
         colno: (nodeCol n: vn9)
@@ -4462,6 +4463,7 @@ consumeBareArgOwnership: function {
                 :keeper
                 :calleePins
                 :pins
+                slot: into
                 :nodeid
                 :lineno
                 :colno
@@ -4491,6 +4493,8 @@ moveHeldLocksIntoSlot: function {
     calleePins: bool
     # the call's pins, which locks the value carries join
     pins: List ztyping.PinPath
+    # the parameter the value moves into
+    slot: movedinto
     nodeid: zast.nodeid
     lineno: u32
     colno: u32
@@ -4511,6 +4515,7 @@ moveHeldLocksIntoSlot: function {
         movedT: (st.reg.variableTypeOf id: vid)
         :keeper
         :calleePins
+        :slot
         :nodeid
         :lineno
         :colno
@@ -4518,8 +4523,9 @@ moveHeldLocksIntoSlot: function {
 }
 
 # reportHeldIntoSlot -- a value moved into a slot holds the locks `held`, which
-# the slot cannot keep: a `.take` parameter of a call that is not `outx`, a
-# function body that could store it anywhere, a list a comprehension builds.
+# the slot cannot keep: a taking parameter (`slot`) of a call that is not
+# `outx`, a function body that could store it anywhere, a list a comprehension
+# builds.
 reportHeldIntoSlot: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
@@ -4530,6 +4536,8 @@ reportHeldIntoSlot: function {
     movedT: ztypes.tid
     keeper: zast.nodeid
     calleePins: bool
+    # the parameter the value moves into, when no keeper is named
+    slot: movedinto
     nodeid: zast.nodeid
     lineno: u32
     colno: u32
@@ -4538,7 +4546,8 @@ reportHeldIntoSlot: function {
     what: "the value".string
     if name.length > 0 then what = "'\{name}'"
     rem: lockFreeRemedy :st :ast tid: movedT
-    msg: "Cannot move \{what} into a `.take` parameter: it holds a lock on \{root}, and the callee is not `outx`, so nothing keeps \{root} locked once the call returns\{rem}"
+    slotText: movedIntoText :ast into: slot
+    msg: "Cannot move \{what} \{slotText}: it holds a lock on \{root}, and the callee is not `outx`, so nothing keeps \{root} locked once the call returns\{rem}"
     # a function call keeps the value through its body; one that is not `outx`
     # fails for the plainer reason above
     keptByCall: keeper.notZero and (ast.nodes.get i: keeper).call
@@ -6823,6 +6832,8 @@ moveTakenTempLocks: function {
     calleePins: bool
     # the call's pins, which the value's locks join
     pins: List ztyping.PinPath
+    # the parameter the value moves into
+    slot: movedinto
     arg: argref
 } is {
     if taken.not then return
@@ -6840,6 +6851,7 @@ moveTakenTempLocks: function {
         :keeper
         :calleePins
         :pins
+        :slot
         nodeid: arg.nid
         lineno: arg.lineno
         colno: arg.colno
@@ -6902,6 +6914,8 @@ lockNonTrivialArg: function {
     keeper: zast.nodeid
     # the call's result keeps the locks its arguments place
     calleePins: bool
+    # the parameter a taken argument goes into, as a refusal names it
+    into: movedinto
     arg: argref
 } is {
     # what the argument keeps locked: an if/match/block's arms' pins, any other
@@ -6957,7 +6971,18 @@ lockNonTrivialArg: function {
         :callHolds
         ownsStorage: ar.owned
     )
-    moveTakenTempLocks :st :ast :tnm taken: isTake and ownsPins :keeper :calleePins :pins :arg
+    (
+        moveTakenTempLocks
+        :st
+        :ast
+        :tnm
+        taken: isTake and ownsPins
+        :keeper
+        :calleePins
+        :pins
+        slot: into
+        :arg
+    )
     # an owned value no name holds, lent to a call whose result keeps it locked:
     # the result pins the temp, which outlives the call as an unnamed local. A
     # root that names no variable (`mkList`, auto-called) holds nothing either.
@@ -7037,7 +7062,7 @@ hoistTrivialArg: function {
     keeper: zast.nodeid
     # the call's result will hold a taken value (an `outx` callee, a construction)
     calleePins: bool
-    # where a taken value goes, as a refusal names it
+    # the parameter the hoisted argument's source goes into, as a refusal names it
     into: movedinto
     arg: argref
 } is {
@@ -7210,7 +7235,7 @@ hoistAndLockArg: function {
     keeper: zast.nodeid
     # the call's result will hold a taken value (an `outx` callee, a construction)
     calleePins: bool
-    # where a taken value goes, as a refusal names it
+    # the parameter this argument fills, as a refusal names it
     into: movedinto
     arg: argref
 } is {
@@ -7263,6 +7288,7 @@ hoistAndLockArg: function {
             :pins
             :keeper
             :calleePins
+            :into
             arg: pa
         )
     }
@@ -8384,39 +8410,44 @@ genericArgPreHoist: function {
     }
     keeper: zast.nodeid
     if aow.isTake.not then return keeper
-    if bnId.isZero then moveGenericFieldArg :st :ast :arg :opN :vt
+    into: takingParameter holdParam: aow.isHold
+    if bnId.isZero then moveGenericFieldArg :st :ast :arg :opN :vt :into
     keeper = callchecks.methodKeeperOf :st :call :funcId
-    moveArmLeavesInto :st :ast nid: arg.operation :keeper :calleePins :pins into: takeParameter
+    moveArmLeavesInto :st :ast nid: arg.operation :keeper :calleePins :pins :into
     return keeper
 }
 
-# moveGenericFieldArg -- a path handed to a generic call's taking parameter: a
-# field is refused as a borrowed value, and one that owns nothing moves through
-# checkFieldMove.
+# moveGenericFieldArg -- a path handed to a generic call's taking parameter
+# (`into`): a field is refused as a borrowed value, and one that owns nothing
+# moves through checkFieldMove.
 moveGenericFieldArg: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
     arg: argref
     opN: astnode.view
     vt: ztypes.tid
+    into: movedinto
 } is {
     stampArgDisposition :st :ast op: arg.operation own: ztypes.zparamownership.takeMode
-    refuseMovingField :st :ast n: opN :vt into: takeParameter
+    refuseMovingField :st :ast n: opN :vt :into
 }
 
 # movedinto -- where a moved value goes, as a refusal names it: the field a
 # construction fills, the arm a union value is built with, or the move marker
-# written on it (`with '.take'`); none of them, a `.take` parameter. A record,
-# so the words are made only when a refusal is.
+# written on it (`with '.take'`); none of them, a taking parameter -- `.hold`
+# when `holdParam`, else `.take`. A record, so the words are made only when a
+# refusal is.
 movedinto: record {
     field: zast.nameid
     arm: zast.nameid
     marker: zast.nameid
+    holdParam: false
 }
 
-# takeParameter -- a `.take` parameter, as movedinto names one
-takeParameter: function out movedinto is {
-    return (movedinto field: zast.nameid arm: zast.nameid marker: zast.nameid)
+# takingParameter -- a parameter that takes what it is given, as movedinto
+# names one: `.hold` when `holdParam`, `.take` otherwise
+takingParameter: function {holdParam: bool} out movedinto is {
+    return (movedinto field: zast.nameid arm: zast.nameid marker: zast.nameid :holdParam)
 }
 
 # refuseMovingField -- the value `n` moved into storage that owns what it holds
@@ -8440,6 +8471,7 @@ movedIntoText: function {ast: Ast.view into: movedinto} out String is {
     if into.field.notZero then return "into field '\{zast.nameTextAt :ast ref: into.field}'"
     if into.arm.notZero then return "into arm '\{zast.nameTextAt :ast ref: into.arm}'"
     if into.marker.notZero then return "with '.\{zast.nameTextAt :ast ref: into.marker}'"
+    if into.holdParam then return "into a `.hold` parameter".string
     return "into a `.take` parameter".string
 }
 
