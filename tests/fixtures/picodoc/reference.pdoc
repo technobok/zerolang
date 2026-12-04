@@ -39,7 +39,7 @@ element, such as a heading, a link or a list, or insert text that you define.
 
 The processor validates the whole document. An unknown macro, an unknown argument, a
 missing required argument or an unclosed bracket is an error. The processor does not
-ignore or correct invalid input.
+ignore or correct invalid input. It reports all errors, and writes no output if there are any.
 
 [== Text]
 
@@ -155,6 +155,9 @@ value has one of the following forms:
   [> to: "https://example.com/page" String]
   [> to: [site] Macro call]
   """]
+
+Where only text is permitted, such as in an HTML attribute, the text of the value is used without
+its formatting.
 
 An argument without a value is an error. To supply an empty value, write [~ "\"\""]. The same
 rule applies to the body. For example, [~ """[td ""]"""] creates an empty table cell.
@@ -407,7 +410,9 @@ the body as a raw string.
 
 [=== Raw HTML]
 
-The [~ literal] macro copies its body to the output as HTML, without escaping.
+The [~ literal] macro copies its body to the output as HTML, without escaping. Text that a macro
+call inserts in the body is escaped. A paragraph that contains only [~ literal] macros is not
+wrapped in a [~ "<p>"] element.
 
 [code language: picodoc """"
   [literal """<video src="tour.mp4" controls></video>"""]
@@ -439,7 +444,8 @@ another list.
 
 The [~ table] macro creates a table. Each line of the body is a row, and [~ "|"] separates the
 cells. The first row contains the column headings. A [~ "|"] inside a macro call does not
-separate cells. To include a literal [~ "|"] in a cell, write [~ """\x7C"""].
+separate cells. To include a literal [~ "|"] in a cell, write [~ """\x7C"""]. All rows must have the
+same number of cells.
 
 [table]:
   Parameter | Description
@@ -453,7 +459,8 @@ separate cells. To include a literal [~ "|"] in a cell, write [~ """\x7C"""].
   """]
 
 You can also create the rows and cells explicitly with the [~ tr], [~ th] and [~ td] macros. The
-[~ span] parameter of a cell specifies the number of columns that it covers.
+[~ span] parameter of a cell specifies the number of columns that it covers. The cell counts as
+that number of cells.
 
 [code language: picodoc """
   [table
@@ -500,7 +507,8 @@ macro sets the property, and the macro with the suffix [~ .get] returns its valu
 
 A property applies to the whole document, including text that precedes the macro call that
 sets it. If a property is not set, its value is empty and the corresponding HTML is omitted.
-Setting a property more than once is an error.
+Setting a property more than once is an error. The value of a property cannot depend on itself,
+either directly or through another property.
 
 [code language: picodoc """
   [= [doc.title.get]]
@@ -534,8 +542,12 @@ The following macros configure the HTML output. Only [~ doc.script] accepts a bo
   [~ doc.heading.number] | [~ level] | Numbers the headings, starting with [~ "<h2>"].
   [~ doc.heading.anchor] | [~ level] | Converts each heading to a link to itself.
 
-The [~ level] parameter specifies the lowest heading level to include. The default is 3. The
-[~ doc.content] macro can be used only once in a document.
+The [~ level] parameter specifies the lowest heading level to include. The default is 3.
+
+These macros can be used anywhere in a document, including in a user-defined macro. If
+[~ doc.link], [~ doc.script] or [~ doc.meta] creates the same element more than once, it is written
+once. The [~ doc.body], [~ doc.content], [~ doc.heading.number] and [~ doc.heading.anchor] macros can
+be used only once in a document.
 
 [code language: picodoc """"
   [doc.link rel: icon href: icon.png type: image/png sizes: 32x32]
@@ -595,6 +607,9 @@ the original macro, add the prefix [~ builtin.] to its name.
   [hr]
   """]
 
+A replacement applies only to macro calls. For example, a macro named [~ p] does not change the
+paragraphs that the processor creates from text.
+
 The [~ set] and [~ include] macros cannot be replaced, because the processor evaluates them before
 the definitions are available. The prefix [~ builtin.] is reserved and cannot be used in a new name.
 
@@ -614,11 +629,14 @@ A conditional macro includes its body in the output only if its condition is tru
   [ifset name: env.author Written by [env.author].]
   """]
 
+Content that is not included in the output is also validated. In the body of [~ ifset], the macro
+with the specified name does not need to be defined.
+
 [== Included Files]
 
 The [~ include] macro inserts the content of another file. The body specifies the path of the
-file, relative to the file that contains the macro call. Use [~ "/"] as the path separator on all
-operating systems.
+file, relative to the file that contains the macro call. The path cannot contain macro calls. Use
+[~ "/"] as the path separator on all operating systems.
 
 [code language: picodoc """
   [include parts/header.pdoc]
@@ -636,7 +654,8 @@ Included files can be nested up to 16 levels deep.
 [== Environment Values]
 
 An environment value is supplied from outside the document. To insert an environment value, call
-the macro with the prefix [~ env.] and the name of the value, such as [~ """[env.mode]"""].
+the macro with the prefix [~ env.] and the name of the value, such as [~ """[env.mode]"""]. If the
+value is not set, this is an error, except in the body of an [~ ifset] macro that tests for it.
 
 Environment values can be set in the following places. If a value is set in more than one place,
 the last place in this list takes precedence.
@@ -732,4 +751,5 @@ The processor converts a document in four steps:
 [* It groups the remaining text into paragraphs and writes the HTML output.]
 
 Macro calls can be nested up to 64 levels deep, both in the document and during expansion.
-A macro that calls itself without end exceeds this limit and causes an error.
+A macro that calls itself without end exceeds this limit and causes an error. A document can
+expand at most one million macro calls, and its output can contain at most 64 megabytes.
