@@ -200,6 +200,28 @@ misuse: variant {
     includeCycle: textspan
     includeDepth: null
     includedDefinition: null
+    # what only the expanded document shows
+    itemOutside: zast.nameid
+    rowOutside: zast.nameid
+    cellOutside: zast.nameid
+    onlyItems: zast.nameid
+    onlyCells: zast.nameid
+    cellCount: counts
+    blockInside: namepair
+    blankLine: zast.nameid
+    noTarget: zast.nameid
+    unknownHeading: textspan
+    selfProperty: zast.nameid
+    repeatedSetting: zast.nameid
+    deepExpansion: zast.nameid
+    manySteps: zast.nameid
+    largeOutput: null
+}
+
+# counts -- the cells a table row has, and those it must have
+counts: record {
+    found: u64
+    expected: u64
 }
 
 # problem -- one error and where it is
@@ -390,6 +412,37 @@ Document: class {
         }
     }
 
+    # expand -- add the document at `root` to `page`. A document with problems adds
+    # nothing, and expanding one can find more.
+    expand: function {t: this root: nodeid page: html.Page.take} out html.Page is {
+        if t.problems.length > 0 then return page
+        e: (
+            Expander
+            :page
+            work: ListVal item
+            kept: ListVal item
+            frames: ListVal frame
+            values: ListVal itemspan
+            cells: ListVal cellrow
+            rows: ListVal tablerow
+            rowCells: ListVal u64
+            nodes: ListVal html.nodeid
+            links: ListVal headinglink
+            states: ListVal propertystate
+            settings: ListVal u64
+            contentTag: ""
+            contentClass: String
+            contentId: String
+            steps: 0
+            depth: 0
+            stopped: false
+        )
+        e.expandPage doc: t :root
+        made: html.Page.create
+        made swap e.page
+        return made
+    }
+
     # setValue -- the environment value `name` is `value`, unless the document
     # sets it
     setValue: function {t: this name: StringView value: StringView} is {
@@ -421,8 +474,16 @@ Document: class {
     }
 
     # refuse -- report a call whose syntax is right and which is wrong
+    # A template or a file that is used more than once is reported once.
     refuse: function {t: this at: place fault: misuse} is {
-        t.report :at fault: faultkind.misused fault
+        p: problem :at fault: faultkind.misused fault
+        said: t.messageOf :p
+        for each q: t.problems loop {
+            if q.at.file == at.file when q.at.from == at.from then {
+                if (t.messageOf p: q) == said then return
+            }
+        }
+        t.report :at fault: p.fault
     }
 
     # dropFrom -- forget the problems at or after offset `from` of `file`, which
@@ -490,6 +551,34 @@ Document: class {
             i = i + 1
         }
         return (written form: bodyform.absent nodes: noNodes)
+    }
+
+    # callBody -- the body of the call `id`; nothing when it has none, or is no call
+    callBody: function {t: this.view id: nodeid} out nodespan is {
+        n: t.nodes.get i: id
+        match (
+            n
+        ) case call then {
+            return n.body
+        } else return noNodes
+    }
+
+    # inkAt -- the place in the source that `at` starts at, past white space
+    inkAt: function {t: this.view at: place} out place is {
+        source: (t.files.get i: at.file).source.stringView
+        return (place file: at.file from: (textAfter s: source from: at.from) to: at.to)
+    }
+
+    # lineAt -- the place of the line that is `ends` line ends after the start of `at`
+    lineAt: function {t: this.view at: place ends: u64} out place is {
+        source: (t.files.get i: at.file).source.stringView
+        from: at.from
+        n: ends
+        for n > 0 while from < source.length loop {
+            if ((source.byteAt i: from).or d: 0) == ascii.lf then n = n - 1
+            from = from + 1
+        }
+        return (t.inkAt at: (place file: at.file :from to: at.to))
     }
 
     # bodyOf -- the nodes in the file at `id`
@@ -786,6 +875,12 @@ describe: function {doc: Document.view fault: faultkind} out String is {
     }
 }
 
+# columnText -- a number of columns in words
+columnText: function {n: u64} out String is {
+    if n == 1 then return "1 column".string
+    return "\{n} columns"
+}
+
 # describeMisuse -- what is wrong with a call whose syntax is right
 describeMisuse: function {doc: Document.view fault: misuse} out String is {
     f: fault
@@ -847,6 +942,42 @@ describeMisuse: function {doc: Document.view fault: misuse} out String is {
         return "included files are nested more than \{maxIncludes} deep"
     } case includedDefinition then {
         return "a file that is included inside a macro call cannot define macros or set properties".string
+    } case itemOutside then {
+        return "'\{doc.nameOf name: f}' must be directly inside a list"
+    } case rowOutside then {
+        return "'\{doc.nameOf name: f}' must be directly inside a table"
+    } case cellOutside then {
+        return "'\{doc.nameOf name: f}' must be directly inside a table row"
+    } case onlyItems then {
+        return "'\{doc.nameOf name: f}' can contain only list items"
+    } case onlyCells then {
+        return "'\{doc.nameOf name: f}' can contain only table cells"
+    } case cellCount then {
+        return "this row covers \{columnText n: f.found}, and the table has \{f.expected}"
+    } case blockInside then {
+        return "'\{doc.nameOf name: f.called}' cannot be inside '\{(
+            doc.nameOf
+            name: f.argument
+        )}'"
+    } case blankLine then {
+        return "the body of '\{doc.nameOf name: f}' cannot contain a blank line"
+    } case noTarget then {
+        return "'\{doc.nameOf name: f}' has no target"
+    } case unknownHeading then {
+        return "no heading has the id '\{doc.textOf span: f}'"
+    } case selfProperty then {
+        return "the value of '\{doc.nameOf name: f}' depends on itself"
+    } case repeatedSetting then {
+        return "'\{doc.nameOf name: f}' is used more than once"
+    } case deepExpansion then {
+        return "macro calls are nested more than \{maxDepth} deep here; '\{(
+            doc.nameOf
+            name: f
+        )}' may call itself"
+    } case manySteps then {
+        return "the document expands to more than \{maxSteps} macro calls and pieces of text"
+    } case largeOutput then {
+        return "the page holds more than \{html.maxSize} bytes"
     }
 }
 
@@ -1787,75 +1918,168 @@ bodyrule: variant {
     needed: null
 }
 
-# builtinfact -- a built-in macro
-builtinfact: data {
+# role -- what a built-in macro does
+role: variant {
+    nothing: null
+    heading: null
+    paragraph: null
+    rule: null
+    # part of a line of text
+    inline: null
+    # two inline elements in each other, strong and em
+    doubled: null
+    link: null
+    inlineCode: null
+    codeBlock: null
+    literal: null
+    listing: null
+    item: null
+    table: null
+    tableRow: null
+    tableCell: null
+    container: null
+    include: null
+    condition: null
+    # sets a page property
+    setter: null
+    # inserts a page property
+    getter: null
+    headTag: null
+    pageBody: null
+    pageContent: null
+    contents: null
+    # numbers the headings, or makes them links
+    headings: null
+}
+
+# fact -- a built-in macro
+fact: data {
     name: text
-    # another name of it; "" when it has none
-    alias: text
     body: bodyrule
+    job: role
+    # its HTML element; "" when it has none
+    tag: text
 }
 
 # builtins -- the built-in macros
 builtins: list {
-    heading1: (builtinfact name: "=" alias: "h1" body: bodyrule.needed)
-    heading2: (builtinfact name: "==" alias: "h2" body: bodyrule.needed)
-    heading3: (builtinfact name: "===" alias: "h3" body: bodyrule.needed)
-    heading4: (builtinfact name: "====" alias: "h4" body: bodyrule.needed)
-    heading5: (builtinfact name: "=====" alias: "h5" body: bodyrule.needed)
-    heading6: (builtinfact name: "======" alias: "h6" body: bodyrule.needed)
-    paragraph: (builtinfact name: "p" alias: "" body: bodyrule.needed)
-    rule: (builtinfact name: "hr" alias: "---" body: bodyrule.refused)
-    bold: (builtinfact name: "**" alias: "b" body: bodyrule.needed)
-    italic: (builtinfact name: "__" alias: "i" body: bodyrule.needed)
-    boldItalic: (builtinfact name: "*_" alias: "" body: bodyrule.needed)
-    italicBold: (builtinfact name: "_*" alias: "" body: bodyrule.needed)
-    link: (builtinfact name: ">" alias: "link" body: bodyrule.allowed)
-    inlineCode: (builtinfact name: "~" alias: "" body: bodyrule.needed)
-    codeBlock: (builtinfact name: "code" alias: "" body: bodyrule.needed)
-    literal: (builtinfact name: "literal" alias: "" body: bodyrule.needed)
-    unorderedList: (builtinfact name: "ul" alias: "" body: bodyrule.needed)
-    orderedList: (builtinfact name: "ol" alias: "" body: bodyrule.needed)
-    listItem: (builtinfact name: "*" alias: "li" body: bodyrule.needed)
-    table: (builtinfact name: "table" alias: "" body: bodyrule.needed)
-    tableRow: (builtinfact name: "tr" alias: "" body: bodyrule.needed)
-    headingCell: (builtinfact name: "th" alias: "" body: bodyrule.needed)
-    plainCell: (builtinfact name: "td" alias: "" body: bodyrule.needed)
-    divContainer: (builtinfact name: "div" alias: "" body: bodyrule.needed)
-    sectionContainer: (builtinfact name: "section" alias: "" body: bodyrule.needed)
-    navContainer: (builtinfact name: "nav" alias: "" body: bodyrule.needed)
-    headerContainer: (builtinfact name: "header" alias: "" body: bodyrule.needed)
-    footerContainer: (builtinfact name: "footer" alias: "" body: bodyrule.needed)
-    mainContainer: (builtinfact name: "main" alias: "" body: bodyrule.needed)
-    articleContainer: (builtinfact name: "article" alias: "" body: bodyrule.needed)
-    asideContainer: (builtinfact name: "aside" alias: "" body: bodyrule.needed)
-    spanContainer: (builtinfact name: "span" alias: "" body: bodyrule.needed)
-    comment: (builtinfact name: "#" alias: "comment" body: bodyrule.needed)
-    define: (builtinfact name: "set" alias: "" body: bodyrule.needed)
-    include: (builtinfact name: "include" alias: "" body: bodyrule.needed)
-    ifEqual: (builtinfact name: "ifeq" alias: "" body: bodyrule.needed)
-    ifNotEqual: (builtinfact name: "ifne" alias: "" body: bodyrule.needed)
-    ifDefined: (builtinfact name: "ifset" alias: "" body: bodyrule.needed)
-    setTitle: (builtinfact name: "doc.title" alias: "" body: bodyrule.needed)
-    setLang: (builtinfact name: "doc.lang" alias: "" body: bodyrule.needed)
-    setAuthor: (builtinfact name: "doc.author" alias: "" body: bodyrule.needed)
-    setVersion: (builtinfact name: "doc.version" alias: "" body: bodyrule.needed)
-    setDateCreated: (builtinfact name: "doc.datecreated" alias: "" body: bodyrule.needed)
-    setDateModified: (builtinfact name: "doc.datemodified" alias: "" body: bodyrule.needed)
-    getTitle: (builtinfact name: "doc.title.get" alias: "" body: bodyrule.refused)
-    getLang: (builtinfact name: "doc.lang.get" alias: "" body: bodyrule.refused)
-    getAuthor: (builtinfact name: "doc.author.get" alias: "" body: bodyrule.refused)
-    getVersion: (builtinfact name: "doc.version.get" alias: "" body: bodyrule.refused)
-    getDateCreated: (builtinfact name: "doc.datecreated.get" alias: "" body: bodyrule.refused)
-    getDateModified: (builtinfact name: "doc.datemodified.get" alias: "" body: bodyrule.refused)
-    headLink: (builtinfact name: "doc.link" alias: "" body: bodyrule.refused)
-    headScript: (builtinfact name: "doc.script" alias: "" body: bodyrule.allowed)
-    headMeta: (builtinfact name: "doc.meta" alias: "" body: bodyrule.refused)
-    pageBody: (builtinfact name: "doc.body" alias: "" body: bodyrule.refused)
-    pageContent: (builtinfact name: "doc.content" alias: "" body: bodyrule.refused)
-    contents: (builtinfact name: "doc.toc" alias: "" body: bodyrule.refused)
-    headingNumber: (builtinfact name: "doc.heading.number" alias: "" body: bodyrule.refused)
-    headingAnchor: (builtinfact name: "doc.heading.anchor" alias: "" body: bodyrule.refused)
-} out staticlist builtinfact
+    heading1: (fact name: "=" body: bodyrule.needed job: role.heading tag: "h1")
+    heading2: (fact name: "==" body: bodyrule.needed job: role.heading tag: "h2")
+    heading3: (fact name: "===" body: bodyrule.needed job: role.heading tag: "h3")
+    heading4: (fact name: "====" body: bodyrule.needed job: role.heading tag: "h4")
+    heading5: (fact name: "=====" body: bodyrule.needed job: role.heading tag: "h5")
+    heading6: (fact name: "======" body: bodyrule.needed job: role.heading tag: "h6")
+    paragraph: (fact name: "p" body: bodyrule.needed job: role.paragraph tag: "p")
+    rule: (fact name: "hr" body: bodyrule.refused job: role.rule tag: "hr")
+    bold: (fact name: "**" body: bodyrule.needed job: role.inline tag: "strong")
+    italic: (fact name: "__" body: bodyrule.needed job: role.inline tag: "em")
+    boldItalic: (fact name: "*_" body: bodyrule.needed job: role.doubled tag: "strong")
+    italicBold: (fact name: "_*" body: bodyrule.needed job: role.doubled tag: "em")
+    link: (fact name: ">" body: bodyrule.allowed job: role.link tag: "a")
+    inlineCode: (fact name: "~" body: bodyrule.needed job: role.inlineCode tag: "code")
+    codeBlock: (fact name: "code" body: bodyrule.needed job: role.codeBlock tag: "pre")
+    literal: (fact name: "literal" body: bodyrule.needed job: role.literal tag: "")
+    unorderedList: (fact name: "ul" body: bodyrule.needed job: role.listing tag: "ul")
+    orderedList: (fact name: "ol" body: bodyrule.needed job: role.listing tag: "ol")
+    listItem: (fact name: "*" body: bodyrule.needed job: role.item tag: "li")
+    table: (fact name: "table" body: bodyrule.needed job: role.table tag: "table")
+    tableRow: (fact name: "tr" body: bodyrule.needed job: role.tableRow tag: "tr")
+    headingCell: (fact name: "th" body: bodyrule.needed job: role.tableCell tag: "th")
+    plainCell: (fact name: "td" body: bodyrule.needed job: role.tableCell tag: "td")
+    divTag: (fact name: "div" body: bodyrule.needed job: role.container tag: "div")
+    sectionTag: (fact name: "section" body: bodyrule.needed job: role.container tag: "section")
+    navTag: (fact name: "nav" body: bodyrule.needed job: role.container tag: "nav")
+    headerTag: (fact name: "header" body: bodyrule.needed job: role.container tag: "header")
+    footerTag: (fact name: "footer" body: bodyrule.needed job: role.container tag: "footer")
+    mainTag: (fact name: "main" body: bodyrule.needed job: role.container tag: "main")
+    articleTag: (fact name: "article" body: bodyrule.needed job: role.container tag: "article")
+    asideTag: (fact name: "aside" body: bodyrule.needed job: role.container tag: "aside")
+    spanTag: (fact name: "span" body: bodyrule.needed job: role.inline tag: "span")
+    comment: (fact name: "#" body: bodyrule.needed job: role.nothing tag: "")
+    define: (fact name: "set" body: bodyrule.needed job: role.nothing tag: "")
+    include: (fact name: "include" body: bodyrule.needed job: role.include tag: "")
+    ifEqual: (fact name: "ifeq" body: bodyrule.needed job: role.condition tag: "")
+    ifNotEqual: (fact name: "ifne" body: bodyrule.needed job: role.condition tag: "")
+    ifDefined: (fact name: "ifset" body: bodyrule.needed job: role.condition tag: "")
+    setTitle: (fact name: "doc.title" body: bodyrule.needed job: role.setter tag: "title")
+    setLang: (fact name: "doc.lang" body: bodyrule.needed job: role.setter tag: "")
+    setAuthor: (fact name: "doc.author" body: bodyrule.needed job: role.setter tag: "meta")
+    setVersion: (fact name: "doc.version" body: bodyrule.needed job: role.setter tag: "meta")
+    setDateCreated: (
+        fact
+        name: "doc.datecreated"
+        body: bodyrule.needed
+        job: role.setter
+        tag: "meta"
+    )
+    setDateModified: (
+        fact
+        name: "doc.datemodified"
+        body: bodyrule.needed
+        job: role.setter
+        tag: "meta"
+    )
+    getTitle: (fact name: "doc.title.get" body: bodyrule.refused job: role.getter tag: "")
+    getLang: (fact name: "doc.lang.get" body: bodyrule.refused job: role.getter tag: "")
+    getAuthor: (fact name: "doc.author.get" body: bodyrule.refused job: role.getter tag: "")
+    getVersion: (fact name: "doc.version.get" body: bodyrule.refused job: role.getter tag: "")
+    getDateCreated: (
+        fact
+        name: "doc.datecreated.get"
+        body: bodyrule.refused
+        job: role.getter
+        tag: ""
+    )
+    getDateModified: (
+        fact
+        name: "doc.datemodified.get"
+        body: bodyrule.refused
+        job: role.getter
+        tag: ""
+    )
+    headLink: (fact name: "doc.link" body: bodyrule.refused job: role.headTag tag: "link")
+    headScript: (fact name: "doc.script" body: bodyrule.allowed job: role.headTag tag: "script")
+    headMeta: (fact name: "doc.meta" body: bodyrule.refused job: role.headTag tag: "meta")
+    pageBody: (fact name: "doc.body" body: bodyrule.refused job: role.pageBody tag: "")
+    pageContent: (fact name: "doc.content" body: bodyrule.refused job: role.pageContent tag: "")
+    contents: (fact name: "doc.toc" body: bodyrule.refused job: role.contents tag: "")
+    headingNumber: (
+        fact
+        name: "doc.heading.number"
+        body: bodyrule.refused
+        job: role.headings
+        tag: ""
+    )
+    headingAnchor: (
+        fact
+        name: "doc.heading.anchor"
+        body: bodyrule.refused
+        job: role.headings
+        tag: ""
+    )
+} out staticlist fact
+
+# aliasfact -- another name of the built-in macro named `of`
+aliasfact: data {
+    name: text
+    of: text
+}
+
+# aliases -- the other names of the built-in macros
+aliases: list {
+    (aliasfact name: "h1" of: "=")
+    (aliasfact name: "h2" of: "==")
+    (aliasfact name: "h3" of: "===")
+    (aliasfact name: "h4" of: "====")
+    (aliasfact name: "h5" of: "=====")
+    (aliasfact name: "h6" of: "======")
+    (aliasfact name: "---" of: "hr")
+    (aliasfact name: "b" of: "**")
+    (aliasfact name: "i" of: "__")
+    (aliasfact name: "link" of: ">")
+    (aliasfact name: "li" of: "*")
+    (aliasfact name: "comment" of: "#")
+} out staticlist aliasfact
 
 # parameterfact -- a parameter of the built-in macro named `macro`
 parameterfact: data {
@@ -2006,14 +2230,10 @@ Macros: class {
                 name: (names.set s: b.name.stringView)
                 row: m.builtinTakes.length
             )
-            if b.alias.length > 0 then {
-                (
-                    setRow
-                    rows: m.builtinOf
-                    name: (names.set s: b.alias.stringView)
-                    row: m.builtinTakes.length
-                )
-            }
+        }
+        for each o: aliases loop {
+            row: rowOf rows: m.builtinOf name: (names.find s: o.of.stringView)
+            setRow rows: m.builtinOf name: (names.set s: o.name.stringView) :row
         }
         return m
     }
@@ -2507,4 +2727,1271 @@ testedName: function {doc: Document call: callrow} out zast.nameid is {
     pair: namepair called: call.name argument: doc.nameName
     doc.refuse at: call.at fault: misuse.notText pair
     return zast.nameid.zero
+}
+
+# ---- expansion ------------------------------------------------------------
+
+# maxSteps -- how many macro calls and pieces of text a document may expand to
+maxSteps: 1000000
+
+# itemkind -- what a part of an expanded content is
+itemkind: variant {
+    # text as it is written: a blank line in it ends a paragraph
+    plain: null
+    # text that never has a meaning of its own
+    fixed: null
+    # an element that is part of a line of text
+    inline: null
+    # HTML that is copied, which makes no paragraph
+    copied: null
+    block: null
+    container: null
+    listItem: null
+    tableRow: null
+    tableCell: null
+}
+
+# item -- a part of an expanded content
+item: record {
+    kind: itemkind
+    at: place
+    # the macro it comes from; zero for text
+    called: zast.nameid
+    # the text of a plain or a fixed one
+    text: textspan
+    id: html.nodeid
+    # a table row or cell: its row in Expander.rows or Expander.cells
+    row: u64
+}
+
+# itemspan -- a window into Expander.kept
+itemspan: record {
+    first: u64
+    count: u64
+}
+
+# frame -- a macro whose template is being expanded: a row of
+# Macros.definitions, its arguments from row `first` of Expander.values on, and
+# its body
+frame: record {
+    definition: u64
+    first: u64
+    body: itemspan
+}
+
+# cellrow -- a table cell. `kids` are its nodes, a window into Expander.nodes.
+cellrow: record {
+    isHeading: bool
+    # how many columns it covers
+    span: u64
+    kids: itemspan
+}
+
+# tablerow -- a table row: a window into Expander.rowCells
+tablerow: record {
+    at: place
+    first: u64
+    count: u64
+    # it holds something that is no cell, which is reported
+    isWrong: bool
+}
+
+# headinglink -- a link to the heading whose id is `target`
+headinglink: record {
+    target: textspan
+    at: place
+}
+
+# propertystate -- the value of a page property, expanded at its first use
+propertystate: record {
+    isOpen: bool
+    isDone: bool
+    value: itemspan
+}
+
+# Expander -- one document, expanded into a page
+Expander: class {
+    page: html.Page
+    # the contents being collected, the innermost last
+    work: ListVal item
+    # the contents that are kept, end to end
+    kept: ListVal item
+    frames: ListVal frame
+    values: ListVal itemspan
+    cells: ListVal cellrow
+    rows: ListVal tablerow
+    rowCells: ListVal u64
+    nodes: ListVal html.nodeid
+    links: ListVal headinglink
+    # by row of Document.properties
+    states: ListVal propertystate
+    # the settings that were used, each at most once
+    settings: ListVal u64
+    # the container around what is in no container; "" for none
+    contentTag: text
+    contentClass: String
+    contentId: String
+    steps: u64
+    depth: u64
+    stopped: bool
+} as {
+    # expandPage -- expand the document at `root`. The links to headings are checked
+    # last, when every heading is known.
+    expandPage: function {t: this doc: Document root: nodeid} is {
+        for t.states.length < doc.properties.length loop {
+            none: itemspan first: 0 count: 0
+            t.states.append from: (propertystate isOpen: false isDone: false value: none)
+        }
+        t.expandNodes :doc span: (doc.bodyOf id: root) frame: 0
+        if t.stopped then return
+        t.finishBody :doc
+        if t.page.isTooLarge then {
+            doc.refuse at: (doc.placeAt id: root) fault: misuse.largeOutput
+            return
+        }
+        t.page.findHeadings
+        for each l: t.links loop {
+            target: (doc.textOf span: l.target).string
+            if (t.page.headingOf id: target) == 0 then {
+                doc.refuse at: l.at fault: misuse.unknownHeading l.target
+            }
+        }
+    }
+
+    # finishBody -- what is collected is the body of the page
+    finishBody: function {t: this doc: Document} is {
+        if t.contentTag.length == 0 then {
+            kids: t.flow :doc base: 0 wrap: true
+            for each id: kids loop t.page.body.append from: id
+            return
+        }
+        # what is in a container stays where it is, and the rest goes where its
+        # first part is
+        outside: ListVal html.nodeid
+        before: u64
+        found: false
+        i: u64
+        for i < t.work.length loop {
+            it: t.work.get :i
+            if it.kind.container then {
+                outside.append from: it.id
+                it.kind = itemkind.block
+                it.id = html.nodeid.zero
+                t.work.set :i val: it
+            } else if found.not when (isInk :doc :it) then {
+                found = true
+                before = outside.length
+            }
+            i = i + 1
+        }
+        kids: t.flow :doc base: 0 wrap: true
+        i = 0
+        for i < before loop {
+            t.page.body.append from: (outside.get :i)
+            i = i + 1
+        }
+        if found then {
+            if t.contentClass.length > 0 then {
+                t.page.addAttribute name: "class" value: t.contentClass.stringView
+            }
+            if t.contentId.length > 0 then {
+                t.page.addAttribute name: "id" value: t.contentId.stringView
+            }
+            t.page.body.append from: (t.page.addElement tag: t.contentTag :kids)
+        }
+        for i < outside.length loop {
+            t.page.body.append from: (outside.get :i)
+            i = i + 1
+        }
+    }
+
+    # ---- contents ----
+
+    # expandNodes -- add what the nodes of `span` expand to. `frame` is one higher
+    # than the row of the frame they are in, 0 outside templates.
+    expandNodes: function {t: this doc: Document span: nodespan frame: u64} is {
+        i: u64
+        for i < span.count while t.stopped.not loop {
+            t.expandNode :doc id: (doc.kidAt :span :i) :frame
+            i = i + 1
+        }
+    }
+
+    # expandNode -- add what node `id` expands to
+    expandNode: function {t: this doc: Document id: nodeid frame: u64} is {
+        n: doc.nodes.get i: id
+        match (
+            n
+        ) case text then {
+            t.addText kind: itemkind.plain at: n.at text: n.text
+        } case escape then {
+            t.addText kind: itemkind.fixed at: n.at text: n.text
+        } case call then {
+            t.expandCall :doc call: n :frame
+        } else null
+    }
+
+    # addText -- add a text that no macro made
+    addText: function {t: this kind: itemkind at: place text: textspan} is {
+        t.work.append from: (
+            item
+            :kind
+            :at
+            called: zast.nameid.zero
+            :text
+            id: html.nodeid.zero
+            row: 0
+        )
+    }
+
+    # addNode -- add the node `id` that `call` makes
+    addNode: function {t: this kind: itemkind call: callrow id: html.nodeid} is {
+        t.work.append from: (
+            item
+            :kind
+            at: call.at
+            called: call.name
+            text: (textspan from: 0 size: 0)
+            :id
+            row: 0
+        )
+    }
+
+    # addRow -- add the table row or cell that `call` makes, in `row`
+    addRow: function {t: this kind: itemkind call: callrow row: u64} is {
+        t.addNode :kind :call id: html.nodeid.zero
+        it: t.work.pop
+        it.row = row
+        t.work.append from: it
+    }
+
+    # keep -- take what was collected from `base` on out of `work`, to be used later
+    keep: function {t: this base: u64} out itemspan is {
+        first: t.kept.length
+        i: base
+        for i < t.work.length loop {
+            t.kept.append from: (t.work.get :i)
+            i = i + 1
+        }
+        t.work.resize to: base
+        return (itemspan :first count: t.kept.length - first)
+    }
+
+    # collect -- what the nodes of `span` expand to, kept
+    collect: function {t: this doc: Document span: nodespan frame: u64} out itemspan is {
+        base: t.work.length
+        t.expandNodes :doc :span :frame
+        return (t.keep :base)
+    }
+
+    # insert -- add what is kept in `span`
+    insert: function {t: this doc: Document call: callrow span: itemspan} is {
+        t.count :doc :call n: span.count
+        if t.stopped then return
+        i: span.first
+        for i < (span.first + span.count) loop {
+            t.work.append from: (t.kept.get :i)
+            i = i + 1
+        }
+    }
+
+    # count -- the document expands to `n` more steps
+    count: function {t: this doc: Document call: callrow n: u64} is {
+        t.steps = t.steps + n
+        if t.steps > maxSteps when t.stopped.not then {
+            doc.refuse at: call.at fault: misuse.manySteps call.name
+            t.stopped = true
+        }
+    }
+
+    # ---- calls ----
+
+    # expandCall -- add what a call expands to
+    expandCall: function {t: this doc: Document call: callrow frame: u64} is {
+        t.count :doc :call n: 1
+        if t.depth >= maxDepth when t.stopped.not then {
+            doc.refuse at: call.at fault: misuse.deepExpansion call.name
+            t.stopped = true
+        }
+        if t.stopped then return
+        t.depth = t.depth + 1
+        within: t.templateOf :frame
+        c: doc.calleeOf name: call.name :within
+        match (
+            c
+        ) case body then {
+            t.insert :doc :call span: (t.frames.get i: frame - 1).body
+        } case parameter then {
+            f: t.frames.get i: frame - 1
+            first: (doc.macros.definitions.get i: f.definition).takes.first
+            t.insert :doc :call span: (t.values.get i: f.first + (c - first))
+        } case defined then {
+            t.expandDefined :doc :call row: c :frame
+        } case builtin then {
+            t.expandBuiltin :doc :call slot: c :frame
+        } else null
+        t.depth = t.depth - 1
+    }
+
+    # templateOf -- one higher than the row of the definition whose template the
+    # frame expands, 0 outside templates
+    templateOf: function {t: this.view frame: u64} out u64 is {
+        if frame == 0 then return 0
+        return (t.frames.get i: frame - 1).definition + 1
+    }
+
+    # expandDefined -- add the template of the macro in `row`
+    expandDefined: function {t: this doc: Document call: callrow row: u64 frame: u64} is {
+        d: doc.macros.definitions.get i: row
+        given: ListVal itemspan
+        i: d.takes.first
+        for i < (d.takes.first + d.takes.count) loop {
+            q: doc.macros.parameters.get :i
+            value: doc.argumentOf :call name: q.name
+            if value.form.absent then {
+                given.append from: (t.collect :doc span: q.value frame: 0)
+            } else given.append from: (t.collect :doc span: value.nodes :frame)
+            i = i + 1
+        }
+        body: t.collect :doc span: call.body :frame
+        first: t.values.length
+        for each v: given loop t.values.append from: v
+        t.frames.append from: (frame definition: row :first :body)
+        t.expandNodes :doc span: d.template frame: t.frames.length
+        t.frames.pop
+        t.values.resize to: first
+    }
+
+    # expandBuiltin -- add what the built-in macro `slot` makes
+    expandBuiltin: function {t: this doc: Document call: callrow slot: u64 frame: u64} is {
+        f: builtins.get i: slot
+        j: f.job
+        match (
+            j
+        ) case nothing then null case heading then {
+            kids: t.inlineBody :doc :call :frame
+            level: slot - builtins.slot.heading1 + 1
+            t.addNode kind: itemkind.block :call id: (t.page.addHeading :level :kids)
+        } case paragraph then {
+            kids: t.inlineBody :doc :call :frame
+            t.addNode kind: itemkind.block :call id: (t.page.addElement tag: f.tag :kids)
+        } case rule then {
+            kids: ListVal html.nodeid
+            t.addNode kind: itemkind.block :call id: (t.page.addElement tag: f.tag :kids)
+        } case inline then {
+            kids: t.inlineBody :doc :call :frame
+            t.addAttributes :doc :call :slot :frame
+            t.addNode kind: itemkind.inline :call id: (t.page.addElement tag: f.tag :kids)
+        } case doubled then {
+            t.expandDoubled :doc :call tag: f.tag :frame
+        } case link then {
+            t.expandLink :doc :call :frame
+        } case inlineCode then {
+            t.expandCode :doc :call isBlock: false :frame
+        } case codeBlock then {
+            t.expandCode :doc :call isBlock: true :frame
+        } case literal then {
+            t.expandLiteral :doc :call :frame
+        } case listing then {
+            t.expandList :doc :call tag: f.tag :frame
+        } case item then {
+            kids: t.flowBody :doc :call :frame
+            t.addNode kind: itemkind.listItem :call id: (t.page.addElement tag: f.tag :kids)
+        } case table then {
+            t.expandTable :doc :call :frame
+        } case tableRow then {
+            t.expandRow :doc :call :frame
+        } case tableCell then {
+            t.expandCell :doc :call isHeading: slot == builtins.slot.headingCell :frame
+        } case container then {
+            kids: t.flowBody :doc :call :frame
+            t.addAttributes :doc :call :slot :frame
+            t.addNode kind: itemkind.container :call id: (t.page.addElement tag: f.tag :kids)
+        } case include then {
+            t.expandInclude :doc :call
+        } case condition then {
+            if (t.holds :doc :call :slot :frame) then t.expandNodes :doc span: call.body :frame
+        } case setter then {
+            t.writeProperty :doc :call :slot
+        } case getter then {
+            setter: slot - (builtins.slot.getTitle - builtins.slot.setTitle)
+            t.insert :doc :call span: (t.propertyValue :doc :call slot: setter)
+        } case headTag then {
+            t.expandHeadTag :doc :call :slot :frame
+        } case pageBody then {
+            if (t.usedOnce :doc :call :slot) then {
+                t.addAttributes :doc :call :slot :frame
+                t.page.bodyAttributes = t.page.takeAttributes
+            }
+        } case pageContent then {
+            t.setContent :doc :call :slot :frame
+        } case contents then {
+            level: t.levelOf :doc :call :frame
+            t.addNode kind: itemkind.block :call id: (t.page.addContents :level)
+        } case headings then {
+            if (t.usedOnce :doc :call :slot) then {
+                level: t.levelOf :doc :call :frame
+                if slot == builtins.slot.headingNumber then {
+                    t.page.numberLevel = level
+                } else t.page.anchorLevel = level
+            }
+        }
+    }
+
+    # ---- arguments ----
+
+    # isGiven -- `call` has the argument `name`
+    isGiven: function {t: this.view doc: Document.view call: callrow name: StringView} out bool is {
+        return (doc.argumentOf :call name: (doc.names.find s: name)).form.absent.not
+    }
+
+    # given -- the text of the argument `name`, without its formatting; empty when
+    # `call` does not give it
+    given: function {
+        t: this doc: Document call: callrow name: StringView frame: u64
+    } out String is {
+        value: doc.argumentOf :call name: (doc.names.find s: name)
+        return (t.spanText :doc span: (t.collect :doc span: value.nodes :frame))
+    }
+
+    # spanText -- the text of what is kept in `span`, without its formatting
+    spanText: function {t: this.view doc: Document.view span: itemspan} out String is {
+        buf: String
+        i: span.first
+        for i < (span.first + span.count) loop {
+            it: t.kept.get :i
+            if it.kind.plain or it.kind.fixed then {
+                buf.append (doc.textOf span: it.text)
+            } else if it.id.isZero.not then t.page.plainText id: it.id into: buf
+            i = i + 1
+        }
+        return buf
+    }
+
+    # addAttributes -- the arguments of a call to the built-in `slot`, as the
+    # attributes of the element that is added next
+    addAttributes: function {t: this doc: Document call: callrow slot: u64 frame: u64} is {
+        takes: doc.macros.builtinTakes.get i: slot
+        said: List String
+        i: takes.first
+        for i < (takes.first + takes.count) loop {
+            value: doc.argumentOf :call name: (doc.macros.parameters.get :i).name
+            said.append (t.spanText :doc span: (t.collect :doc span: value.nodes :frame))
+            i = i + 1
+        }
+        i = 0
+        for i < takes.count loop {
+            name: (doc.macros.parameters.get i: takes.first + i).name
+            if (doc.argumentOf :call :name).form.absent.not then {
+                (
+                    t.page.addAttribute
+                    name: (doc.nameOf :name).stringView
+                    value: (said.get :i).stringView
+                )
+            }
+            i = i + 1
+        }
+    }
+
+    # badValue -- report that `call` does not accept its value of `name`
+    badValue: function {t: this.view doc: Document call: callrow name: StringView} is {
+        argument: doc.names.find s: name
+        doc.refuse at: call.at fault: misuse.badValue (namepair called: call.name :argument)
+    }
+
+    # levelOf -- the heading level that `call` gives, 3 when it gives none
+    levelOf: function {t: this doc: Document call: callrow frame: u64} out u64 is {
+        if (t.isGiven :doc :call name: "level").not then return 3
+        n: numberIn s: (t.given :doc :call name: "level" :frame).stringView
+        if (n >= 1) and (n <= 6) then return n
+        t.badValue :doc :call name: "level"
+        return 3
+    }
+
+    # usedOnce -- the setting `slot` is used for the first time; reported when not
+    usedOnce: function {t: this doc: Document call: callrow slot: u64} out bool is {
+        if (t.settings.contains item: slot) then {
+            doc.refuse at: call.at fault: misuse.repeatedSetting call.name
+            return false
+        }
+        t.settings.append from: slot
+        return true
+    }
+
+    # holds -- the condition that the built-in `slot` tests is true
+    holds: function {t: this doc: Document call: callrow slot: u64 frame: u64} out bool is {
+        if slot == builtins.slot.ifDefined then {
+            tested: String
+            doc.plainText span: (doc.argumentOf :call name: doc.nameName).nodes into: tested
+            c: (
+                doc.calleeOf
+                name: (doc.names.find s: tested.stringView)
+                within: (t.templateOf :frame)
+            )
+            return (c.unknown or c.unset).not
+        }
+        lhs: t.given :doc :call name: "lhs" :frame
+        rhs: t.given :doc :call name: "rhs" :frame
+        return lhs == rhs == (slot == builtins.slot.ifEqual)
+    }
+
+    # ---- grouping ----
+
+    # inlineBody -- the body of `call` as the children of an element that holds a
+    # line of text
+    inlineBody: function {
+        t: this doc: Document call: callrow frame: u64
+    } out ListVal html.nodeid is {
+        base: t.work.length
+        t.expandNodes :doc span: call.body :frame
+        return (t.inlineKids :doc :call :base blankLines: false)
+    }
+
+    # inlineKids -- what was collected from `base` on, as the children of an
+    # element that holds text and inline elements. `blankLines` may be in it when
+    # it is code.
+    inlineKids: function {
+        t: this doc: Document call: callrow base: u64 blankLines: bool
+    } out ListVal html.nodeid is {
+        kids: ListVal html.nodeid
+        i: base
+        for i < t.work.length loop {
+            it: t.work.get :i
+            if it.kind.plain then {
+                kids.append from: (t.page.addText s: (doc.textOf span: it.text))
+                if blankLines.not when (holdsBlankLine :doc :it) then {
+                    doc.refuse at: call.at fault: misuse.blankLine call.name
+                }
+            } else if it.kind.block or it.kind.container then {
+                inside: namepair called: it.called argument: call.name
+                doc.refuse at: it.at fault: misuse.blockInside inside
+            } else t.keepInline :doc :it into: kids
+            i = i + 1
+        }
+        t.work.resize to: base
+        return kids
+    }
+
+    # keepInline -- add the node of an inline part to `into`
+    keepInline: function {t: this doc: Document it: item into: ListVal html.nodeid} is {
+        if it.kind.fixed then {
+            into.append from: (t.page.addText s: (doc.textOf span: it.text))
+        } else if it.kind.inline or it.kind.copied then {
+            into.append from: it.id
+        } else misplaced :doc :it
+    }
+
+    # flowBody -- the body of `call` as the children of an element that holds
+    # paragraphs and blocks
+    flowBody: function {t: this doc: Document call: callrow frame: u64} out ListVal html.nodeid is {
+        base: t.work.length
+        t.expandNodes :doc span: call.body :frame
+        return (t.flow :doc :base wrap: (t.hasBlankLine :doc :base))
+    }
+
+    # hasBlankLine -- a text collected from `base` on holds a blank line
+    hasBlankLine: function {t: this.view doc: Document.view base: u64} out bool is {
+        i: base
+        for i < t.work.length loop {
+            if (holdsBlankLine :doc it: (t.work.get :i)) then return true
+            i = i + 1
+        }
+        return false
+    }
+
+    # flow -- what was collected from `base` on, as the children of an element that
+    # holds paragraphs and blocks. Blank lines and blocks end a paragraph, which is
+    # a `p` element when `wrap` says so.
+    flow: function {t: this doc: Document base: u64 wrap: bool} out ListVal html.nodeid is {
+        kids: ListVal html.nodeid
+        line: ListVal item
+        i: base
+        for i < t.work.length loop {
+            it: t.work.get :i
+            if it.kind.plain then {
+                t.flowText :doc :it :line :wrap into: kids
+            } else if it.kind.block or it.kind.container then {
+                t.endParagraph :doc :line :wrap into: kids
+                if it.id.isZero.not then kids.append from: it.id
+            } else if it.kind.fixed or it.kind.inline or it.kind.copied then {
+                line.append from: it
+            } else misplaced :doc :it
+            i = i + 1
+        }
+        t.endParagraph :doc :line :wrap into: kids
+        t.work.resize to: base
+        return kids
+    }
+
+    # flowText -- add a text to the paragraph `line`, and end it at each blank line
+    flowText: function {
+        t: this doc: Document it: item line: ListVal item wrap: bool into: ListVal html.nodeid
+    } is {
+        s: (doc.textOf span: it.text).string
+        from: u64
+        for from < s.length loop {
+            e: paragraphEnd s: s.stringView :from
+            part: it
+            part.text = textspan from: it.text.from + from size: e - from
+            line.append from: part
+            if e < s.length then t.endParagraph :doc :line :wrap :into
+            from = textAfter s: s.stringView from: e
+        }
+    }
+
+    # endParagraph -- add the paragraph in `line` to `into`, and empty it. HTML that
+    # is copied makes no paragraph by itself.
+    endParagraph: function {
+        t: this doc: Document line: ListVal item wrap: bool into: ListVal html.nodeid
+    } is {
+        trimLine :doc :line
+        marked: false
+        kids: ListVal html.nodeid
+        for each it: line loop {
+            if it.kind.plain then {
+                kids.append from: (t.page.addText s: (doc.textOf span: it.text))
+            } else t.keepInline :doc :it into: kids
+            if it.kind.copied.not when (isInk :doc :it) then marked = true
+        }
+        line.resize to: 0
+        if wrap and marked then {
+            into.append from: (t.page.addElement tag: "p" :kids)
+        } else for each id: kids loop into.append from: id
+    }
+
+    # ---- inline macros ----
+
+    # expandDoubled -- text that is bold and italic
+    expandDoubled: function {t: this doc: Document call: callrow tag: text frame: u64} is {
+        inner: "strong".text
+        if tag.stringView == "strong" then inner = "em".text
+        inside: t.inlineBody :doc :call :frame
+        kids: ListVal html.nodeid
+        kids.append from: (t.page.addElement tag: inner kids: inside)
+        t.addNode kind: itemkind.inline :call id: (t.page.addElement :tag :kids)
+    }
+
+    # expandLink -- a link. A target with a `/` or a `:` is an address, and any
+    # other one is the id of a heading.
+    expandLink: function {t: this doc: Document call: callrow frame: u64} is {
+        kids: t.inlineBody :doc :call :frame
+        target: t.given :doc :call name: "to" :frame
+        named: t.isGiven :doc :call name: "to"
+        if named.not then for each id: kids loop t.page.plainText :id into: target
+        if target.length == 0 then {
+            doc.refuse at: call.at fault: misuse.noTarget call.name
+            return
+        }
+        shown: doc.keepText s: target.stringView
+        isAddress: (target.contains needle: "/") or (target.contains needle: ":")
+        if isAddress then {
+            if kids.length == 0 then kids.append from: (t.page.addText s: target.stringView)
+            t.page.addAttribute name: "href" value: target.stringView
+            t.addNode kind: itemkind.inline :call id: (t.page.addElement tag: "a" :kids)
+            return
+        }
+        if named.not then kids.resize to: 0
+        t.links.append from: (headinglink target: shown at: call.at)
+        id: t.page.addReference target: target.stringView :kids
+        t.addNode kind: itemkind.inline :call :id
+    }
+
+    # expandCode -- code in a line of text, or a block of it and what it prints
+    expandCode: function {t: this doc: Document call: callrow isBlock: bool frame: u64} is {
+        base: t.work.length
+        t.expandNodes :doc span: call.body :frame
+        code: t.inlineKids :doc :call :base blankLines: isBlock
+        if (t.isGiven :doc :call name: "language") then {
+            said: t.given :doc :call name: "language" :frame
+            value: "language-\{said}"
+            t.page.addAttribute name: "class" value: value.stringView
+        }
+        kids: ListVal html.nodeid
+        kids.append from: (t.page.addElement tag: "code" kids: code)
+        if isBlock.not then {
+            t.addNode kind: itemkind.inline :call id: (kids.get i: 0)
+            return
+        }
+        t.addNode kind: itemkind.block :call id: (t.page.addElement tag: "pre" :kids)
+        if (t.isGiven :doc :call name: "expect").not then return
+        said: t.given :doc :call name: "expect" :frame
+        printed: ListVal html.nodeid
+        printed.append from: (t.page.addText s: said.stringView)
+        kids.resize to: 0
+        kids.append from: (t.page.addElement tag: "code" kids: printed)
+        t.page.addAttribute name: "class" value: "expect"
+        t.addNode kind: itemkind.block :call id: (t.page.addElement tag: "pre" :kids)
+    }
+
+    # expandLiteral -- HTML that is copied. What the macro calls in it insert is
+    # escaped.
+    expandLiteral: function {t: this doc: Document call: callrow frame: u64} is {
+        i: u64
+        for i < call.body.count while t.stopped.not loop {
+            id: doc.kidAt span: call.body :i
+            n: doc.nodes.get i: id
+            match (
+                n
+            ) case text then {
+                raw: t.page.addRaw s: (doc.textOf span: n.text)
+                t.addNode kind: itemkind.copied :call id: raw
+            } case escape then {
+                raw: t.page.addRaw s: (doc.textOf span: n.text)
+                t.addNode kind: itemkind.copied :call id: raw
+            } case call then {
+                base: t.work.length
+                t.expandNode :doc :id :frame
+                t.copyFrom :doc :call :base
+            } else null
+            i = i + 1
+        }
+    }
+
+    # copyFrom -- what was collected from `base` on is part of HTML that is copied
+    copyFrom: function {t: this doc: Document call: callrow base: u64} is {
+        span: t.keep :base
+        i: span.first
+        for i < (span.first + span.count) loop {
+            it: t.kept.get :i
+            if it.kind.plain or it.kind.fixed then {
+                it.id = t.page.addQuotedText s: (doc.textOf span: it.text)
+            }
+            if it.id.isZero then {
+                misplaced :doc :it
+            } else t.addNode kind: itemkind.copied :call id: it.id
+            i = i + 1
+        }
+    }
+
+    # ---- lists and tables ----
+
+    # expandList -- a list. It holds list items and nothing else.
+    expandList: function {t: this doc: Document call: callrow tag: text frame: u64} is {
+        base: t.work.length
+        t.expandNodes :doc span: call.body :frame
+        kids: ListVal html.nodeid
+        i: base
+        for i < t.work.length loop {
+            it: t.work.get :i
+            if it.kind.listItem then {
+                kids.append from: it.id
+            } else if (isInk :doc :it) then {
+                doc.refuse at: (doc.inkAt at: it.at) fault: misuse.onlyItems call.name
+            }
+            i = i + 1
+        }
+        t.work.resize to: base
+        t.addNode kind: itemkind.block :call id: (t.page.addElement :tag :kids)
+    }
+
+    # expandCell -- a table cell
+    expandCell: function {t: this doc: Document call: callrow isHeading: bool frame: u64} is {
+        span: 1.u64
+        if (t.isGiven :doc :call name: "span") then {
+            span = numberIn s: (t.given :doc :call name: "span" :frame).stringView
+            if (span == 0) or (span > maxSpan) then {
+                t.badValue :doc :call name: "span"
+                span = 1
+            }
+        }
+        kids: t.flowBody :doc :call :frame
+        t.addRow kind: itemkind.tableCell :call row: (t.addCell :isHeading :span :kids)
+    }
+
+    # addCell -- a table cell; its row in `cells`
+    addCell: function {
+        t: this isHeading: bool span: u64 kids: (ListVal html.nodeid).view
+    } out u64 is {
+        first: t.nodes.length
+        for each id: kids loop t.nodes.append from: id
+        window: itemspan :first count: kids.length
+        t.cells.append from: (cellrow :isHeading :span kids: window)
+        return t.cells.length - 1
+    }
+
+    # expandRow -- a table row. It holds cells and nothing else.
+    expandRow: function {t: this doc: Document call: callrow frame: u64} is {
+        base: t.work.length
+        t.expandNodes :doc span: call.body :frame
+        first: t.rowCells.length
+        isWrong: false
+        i: base
+        for i < t.work.length loop {
+            it: t.work.get :i
+            if it.kind.tableCell then {
+                t.rowCells.append from: it.row
+            } else if (isInk :doc :it) then {
+                doc.refuse at: (doc.inkAt at: it.at) fault: misuse.onlyCells call.name
+                isWrong = true
+            }
+            i = i + 1
+        }
+        t.work.resize to: base
+        count: t.rowCells.length - first
+        t.rows.append from: (tablerow at: call.at :first :count :isWrong)
+        t.addRow kind: itemkind.tableRow :call row: t.rows.length - 1
+    }
+
+    # ---- files, properties and settings ----
+
+    # expandInclude -- the file that an `include` call names
+    expandInclude: function {t: this doc: Document call: callrow} is {
+        file: doc.includedFile at: call.at
+        match (
+            file
+        ) case some then {
+            root: (doc.files.get i: file).root
+            if root.notZero then {
+                t.expandNodes :doc span: (doc.bodyOf id: root) frame: 0
+                return
+            }
+            source: (doc.files.get i: file).source.copy
+            id: t.page.addRaw s: source.stringView
+            t.addNode kind: itemkind.copied :call :id
+        } else null
+    }
+
+    # propertyValue -- the value of the page property that the built-in `slot` sets;
+    # empty when the page does not set it
+    propertyValue: function {t: this doc: Document call: callrow slot: u64} out itemspan is {
+        none: itemspan first: 0 count: 0
+        i: u64
+        for i < doc.properties.length loop {
+            q: doc.properties.get :i
+            if q.slot == slot then {
+                s: t.states.get :i
+                if s.isDone then return s.value
+                if s.isOpen then {
+                    doc.refuse at: call.at fault: misuse.selfProperty (doc.calledAt id: q.call)
+                    return none
+                }
+                s.isOpen = true
+                t.states.set :i val: s
+                s.value = t.collect :doc span: (doc.callBody id: q.call) frame: 0
+                s.isDone = true
+                t.states.set :i val: s
+                return s.value
+            }
+            i = i + 1
+        }
+        return none
+    }
+
+    # writeProperty -- the tag in the head for a page property
+    writeProperty: function {t: this doc: Document call: callrow slot: u64} is {
+        said: t.spanText :doc span: (t.propertyValue :doc :call :slot)
+        if slot == builtins.slot.setLang then {
+            t.page.lang = t.page.keep s: said.stringView
+            return
+        }
+        f: builtins.get i: slot
+        kids: ListVal html.nodeid
+        if slot == builtins.slot.setTitle then {
+            kids.append from: (t.page.addText s: said.stringView)
+        } else {
+            (
+                t.page.addAttribute
+                name: "name"
+                value: (f.name.stringView.substring from: 4 to: f.name.length)
+            )
+            t.page.addAttribute name: "content" value: said.stringView
+        }
+        t.page.head.append from: (t.page.addElement tag: f.tag :kids)
+    }
+
+    # expandHeadTag -- a tag in the head. A `doc.meta` without a name or a property says
+    # nothing.
+    expandHeadTag: function {t: this doc: Document call: callrow slot: u64 frame: u64} is {
+        named: (t.isGiven :doc :call name: "name") or (t.isGiven :doc :call name: "property")
+        if slot == builtins.slot.headMeta when named.not then {
+            pair: namepair called: call.name argument: doc.nameName
+            doc.refuse at: call.at fault: misuse.missingArgument pair
+        }
+        kids: ListVal html.nodeid
+        if call.form.absent.not then {
+            said: t.spanText :doc span: (t.collect :doc span: call.body :frame)
+            kids.append from: (t.page.addRaw s: said.stringView)
+        }
+        t.addAttributes :doc :call :slot :frame
+        t.page.head.append from: (t.page.addElement tag: (builtins.get i: slot).tag :kids)
+    }
+
+    # setContent -- what is in no container goes in one
+    setContent: function {t: this doc: Document call: callrow slot: u64 frame: u64} is {
+        if (t.usedOnce :doc :call :slot).not then return
+        said: t.given :doc :call name: "type" :frame
+        for each f: builtins loop {
+            if f.job.container when f.name.stringView == said then t.contentTag = f.tag
+        }
+        if t.contentTag.length == 0 then t.badValue :doc :call name: "type"
+        t.contentClass = t.given :doc :call name: "class" :frame
+        t.contentId = t.given :doc :call name: "id" :frame
+    }
+
+    # ---- tables ----
+
+    # expandTable -- a table. Each line of text in it is a row, and a `|` in that
+    # text separates cells.
+    expandTable: function {t: this doc: Document call: callrow frame: u64} is {
+        columns: ListVal column
+        if (t.isGiven :doc :call name: "cols") then {
+            said: t.given :doc :call name: "cols" :frame
+            if (readColumns s: said.stringView into: columns).not then {
+                t.badValue :doc :call name: "cols"
+                columns.resize to: 0
+            }
+        }
+        base: t.work.length
+        lines: (
+            Lines
+            rows: ListVal u64
+            cells: ListVal itemspan
+            at: call.at
+        )
+        if call.body.count > 0 then lines.at = doc.inkAt at: (
+            doc.placeAt
+            id: (doc.kidAt span: call.body i: 0)
+        )
+        i: u64
+        for i < call.body.count while t.stopped.not loop {
+            id: doc.kidAt span: call.body :i
+            n: doc.nodes.get i: id
+            match (
+                n
+            ) case text then {
+                t.tableText :doc :lines at: n.at text: n.text :base
+            } else t.expandNode :doc :id :frame
+            i = i + 1
+        }
+        if t.stopped then return
+        t.endLine :doc :lines :base
+        (
+            checkRows
+            :doc
+            rows: t.rows
+            found: lines.rows
+            columns: columns.length
+            cells: t.cells
+            rowCells: t.rowCells
+        )
+        t.addNode kind: itemkind.block :call id: (t.buildTable :columns rows: lines.rows)
+    }
+
+    # tableText -- add a text between the calls of a table. A `|` ends a cell, and a
+    # line end ends a row.
+    tableText: function {t: this doc: Document lines: Lines at: place text: textspan base: u64} is {
+        s: (doc.textOf span: text).string
+        from: u64
+        ends: u64
+        i: u64
+        for i < s.length loop {
+            b: (s.stringView.byteAt :i).or d: 0
+            if (b == 0c|) or (b == ascii.lf) then {
+                t.tablePiece :at text: (textspan from: text.from + from size: i - from)
+                lines.cells.append from: (t.keep :base)
+                from = i + 1
+            }
+            if b == ascii.lf then {
+                ends = ends + 1
+                t.endRow :doc :lines
+                lines.at = doc.lineAt :at :ends
+            }
+            i = i + 1
+        }
+        t.tablePiece :at text: (textspan from: text.from + from size: s.length - from)
+    }
+
+    # tablePiece -- add a piece of a table's text
+    tablePiece: function {t: this at: place text: textspan} is {
+        if text.size > 0 then t.addText kind: itemkind.plain :at :text
+    }
+
+    # endLine -- the last line of a table
+    endLine: function {t: this doc: Document lines: Lines base: u64} is {
+        lines.cells.append from: (t.keep :base)
+        t.endRow :doc :lines
+    }
+
+    # endRow -- the cells of `lines` are a row. One cell that holds only `tr` macros
+    # is the rows they make, and one that is blank is none.
+    endRow: function {t: this doc: Document lines: Lines} is {
+        if lines.cells.length == 1 then {
+            span: lines.cells.get i: 0
+            rows: u64
+            other: false
+            i: span.first
+            for i < (span.first + span.count) loop {
+                it: t.kept.get :i
+                if it.kind.tableRow then {
+                    rows = rows + 1
+                    lines.rows.append from: it.row
+                } else if (isInk :doc :it) then other = true
+                i = i + 1
+            }
+            if other.not then {
+                lines.cells.resize to: 0
+                return
+            }
+            if rows > 0 then lines.rows.resize to: lines.rows.length - rows
+        }
+        t.textRow :doc :lines
+    }
+
+    # textRow -- a row of cells that are written as text. The first row of a table
+    # holds its headings.
+    textRow: function {t: this doc: Document lines: Lines} is {
+        isHeading: lines.rows.length == 0
+        made: ListVal u64
+        for each span: lines.cells loop {
+            base: t.work.length
+            i: span.first
+            for i < (span.first + span.count) loop {
+                t.work.append from: (t.kept.get :i)
+                i = i + 1
+            }
+            kids: t.flow :doc :base wrap: false
+            made.append from: (t.addCell :isHeading span: 1 :kids)
+        }
+        lines.cells.resize to: 0
+        first: t.rowCells.length
+        for each c: made loop t.rowCells.append from: c
+        t.rows.append from: (tablerow at: lines.at :first count: made.length isWrong: false)
+        lines.rows.append from: t.rows.length - 1
+    }
+
+    # buildTable -- the element of a table with the rows `rows` of Expander.rows
+    buildTable: function {
+        t: this columns: (ListVal column).view rows: (ListVal u64).view
+    } out html.nodeid is {
+        kids: ListVal html.nodeid
+        if columns.length > 0 then kids.append from: (t.buildColumns :columns)
+        head: ListVal html.nodeid
+        body: ListVal html.nodeid
+        for each r: rows loop {
+            row: t.rows.get i: r
+            isHead: (body.length == 0) and (t.isHeadingRow :row)
+            id: t.buildRow :columns :row
+            if isHead then head.append from: id else body.append from: id
+        }
+        if head.length > 0 then kids.append from: (t.page.addElement tag: "thead" kids: head)
+        if body.length > 0 then kids.append from: (t.page.addElement tag: "tbody" kids: body)
+        return (t.page.addElement tag: "table" :kids)
+    }
+
+    # isHeadingRow -- every cell of `row` is a heading
+    isHeadingRow: function {t: this.view row: tablerow} out bool is {
+        i: row.first
+        for i < (row.first + row.count) loop {
+            if (t.cells.get i: (t.rowCells.get :i)).isHeading.not then return false
+            i = i + 1
+        }
+        return row.count > 0
+    }
+
+    # buildColumns -- the widths of the columns, in percent of their sum
+    buildColumns: function {t: this columns: (ListVal column).view} out html.nodeid is {
+        total: u64
+        for each c: columns loop total = total + c.width
+        none: ListVal html.nodeid
+        kids: ListVal html.nodeid
+        for each c: columns loop {
+            style: "width: \{c.width * 100 / total}%"
+            t.page.addAttribute name: "style" value: style.stringView
+            kids.append from: (t.page.addElement tag: "col" kids: none)
+        }
+        return (t.page.addElement tag: "colgroup" :kids)
+    }
+
+    # buildRow -- the element of a row
+    buildRow: function {t: this columns: (ListVal column).view row: tablerow} out html.nodeid is {
+        kids: ListVal html.nodeid
+        at: u64
+        i: row.first
+        for i < (row.first + row.count) loop {
+            c: t.cells.get i: (t.rowCells.get :i)
+            toRight: false
+            if at < columns.length then toRight = (columns.get i: at).toRight
+            kids.append from: (t.buildCell :c :toRight)
+            at = at + c.span
+            i = i + 1
+        }
+        return (t.page.addElement tag: "tr" :kids)
+    }
+
+    # buildCell -- the element of a cell
+    buildCell: function {t: this c: cellrow toRight: bool} out html.nodeid is {
+        inside: ListVal html.nodeid
+        i: c.kids.first
+        for i < (c.kids.first + c.kids.count) loop {
+            inside.append from: (t.nodes.get :i)
+            i = i + 1
+        }
+        if c.span > 1 then {
+            n: "\{c.span}"
+            t.page.addAttribute name: "colspan" value: n.stringView
+        }
+        if toRight then {
+            t.page.addAttribute name: "style" value: "text-align: right"
+        } else if c.isHeading then t.page.addAttribute name: "style" value: "text-align: left"
+        tag: "td".text
+        if c.isHeading then tag = "th".text
+        return (t.page.addElement :tag kids: inside)
+    }
+}
+
+# maxSpan -- how many columns a table cell may cover
+maxSpan: 1000
+
+# column -- a column of a table: its part of the width, and whether its text is on
+# the right
+column: record {
+    width: u64
+    toRight: bool
+}
+
+# Lines -- a table that is being read
+Lines: class {
+    # the rows that are read, rows of Expander.rows
+    rows: ListVal u64
+    # the cells of the line that is being read
+    cells: ListVal itemspan
+    # where that line starts
+    at: place
+}
+
+# readColumns -- the columns that `s` describes, such as `1 >2 1`; false when it
+# describes none
+readColumns: function {s: StringView into: ListVal column} out bool is {
+    for each w: (s.split sep: " ") loop {
+        if w.length > 0 then {
+            toRight: w.startsWith prefix: ">"
+            from: u64
+            if toRight then from = 1
+            width: numberIn s: (w.substring :from to: w.length)
+            if (width == 0) or (width > maxSpan) then return false
+            into.append from: (column :width :toRight)
+        }
+    }
+    return into.length > 0
+}
+
+# checkRows -- each row of a table covers as many columns as the others, and as
+# many as `columns` when that is not 0
+checkRows: function {
+    doc: Document
+    rows: (ListVal tablerow).view
+    found: (ListVal u64).view
+    columns: u64
+    cells: (ListVal cellrow).view
+    rowCells: (ListVal u64).view
+} is {
+    expected: columns
+    for each r: found loop {
+        row: rows.get i: r
+        n: u64
+        i: row.first
+        for i < (row.first + row.count) loop {
+            n = n + (cells.get i: (rowCells.get :i)).span
+            i = i + 1
+        }
+        if expected == 0 then expected = n
+        if n != expected when row.isWrong.not then {
+            doc.refuse at: row.at fault: misuse.cellCount (counts found: n :expected)
+        }
+    }
+}
+
+# misplaced -- report a list item, a row or a cell that is not where it belongs
+misplaced: function {doc: Document it: item} is {
+    if it.kind.listItem then {
+        doc.refuse at: it.at fault: misuse.itemOutside it.called
+    } else if it.kind.tableRow then {
+        doc.refuse at: it.at fault: misuse.rowOutside it.called
+    } else if it.kind.tableCell then doc.refuse at: it.at fault: misuse.cellOutside it.called
+}
+
+# paragraphEnd -- where the first line feed from `from` on stands that a blank line
+# follows; the length of `s` when none does
+paragraphEnd: function {s: StringView from: u64} out u64 is {
+    i: from
+    for i < s.length loop {
+        if ((s.byteAt :i).or d: 0) == ascii.lf then {
+            j: i + 1
+            for (isBlank b: ((s.byteAt i: j).or d: 0)) loop j = j + 1
+            if ((s.byteAt i: j).or d: 0) == ascii.lf then return i
+        }
+        i = i + 1
+    }
+    return s.length
+}
+
+# isBlank -- white space within a line
+isBlank: function {b: u8} out bool is {
+    return (b == ascii.space) or (b == ascii.ht) or (b == ascii.cr)
+}
+
+# textAfter -- the first offset from `from` on that is no white space; the length
+# of `s` when there is none
+textAfter: function {s: StringView from: u64} out u64 is {
+    i: from
+    for i < s.length loop {
+        if (ascii.isSpace b: ((s.byteAt :i).or d: 0)).not then break
+        i = i + 1
+    }
+    return i
+}
+
+# isInk -- `it` shows something, which white space does not
+isInk: function {doc: Document.view it: item} out bool is {
+    if it.kind.plain.not then return true
+    return (doc.textOf span: it.text).trim.length > 0
+}
+
+# holdsBlankLine -- `it` is text with a blank line in it
+holdsBlankLine: function {doc: Document.view it: item} out bool is {
+    if it.kind.plain.not then return false
+    s: doc.textOf span: it.text
+    return (paragraphEnd :s from: 0) < s.length
+}
+
+# numberIn -- the number `s` writes in digits, 0 when it writes none
+numberIn: function {s: StringView} out u64 is {
+    if s.length == 0 then return 0
+    for each b: s.byteView loop if (ascii.isDigit :b).not then return 0
+    return (s.parseU64.or d: 0)
+}
+
+# trimLine -- cut the white space that the paragraph in `line` starts and ends with
+trimLine: function {doc: Document.view line: ListVal item} is {
+    first: u64
+    for first < line.length loop {
+        if (isInk :doc it: (line.get i: first)) then break
+        first = first + 1
+    }
+    end: line.length
+    for end > first loop {
+        if (isInk :doc it: (line.get i: end - 1)) then break
+        end = end - 1
+    }
+    i: first
+    for i < end loop {
+        it: line.get :i
+        if i == first then it = trimmed :doc :it isStart: true
+        if i == (end - 1) then it = trimmed :doc :it isStart: false
+        line.set i: i - first val: it
+        i = i + 1
+    }
+    line.resize to: end - first
+}
+
+# trimmed -- `it` without the white space it starts with, or ends with
+trimmed: function {doc: Document.view it: item isStart: bool} out item is {
+    if it.kind.plain.not then return it
+    cut: it
+    s: doc.textOf span: it.text
+    if isStart then {
+        size: s.trimStart.length
+        cut.text = textspan from: it.text.from + (s.length - size) :size
+    } else cut.text = textspan from: it.text.from size: s.trimEnd.length
+    return cut
 }
