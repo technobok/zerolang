@@ -864,6 +864,13 @@ bin/zls: $(BUILDDIR)/zls.o $(BUILDDIR)/buildstamp.o $(MIMALLOC_OBJ)
 	@mkdir -p bin
 	$(CC) $(DRIVERLINK) -o bin/zls $(BUILDDIR)/zls.o $(BUILDDIR)/buildstamp.o $(MIMALLOC_OBJ) $(call ZLINKOF,$(BUILDDIR)/zls.c) $(THREADLIB) -lm
 
+# bin/picodoc -- the command that turns a Picodoc document into an HTML page
+# (src/picodoc.z).
+bin/picodoc: bin/zc src/picodoc.z $(wildcard lib/system/*.z) $(wildcard lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z)
+	@mkdir -p $(BUILDDIR) bin
+	bin/zc picodoc --src src --system lib/system --emit-c $(BUILDDIR)/picodoc.c
+	$(CC) $(CFLAGS) $(OPTFLAGS) -o bin/picodoc $(BUILDDIR)/picodoc.c $(call ZLINKOF,$(BUILDDIR)/picodoc.c) -lm
+
 zl: bin/zl
 
 zls: bin/zls
@@ -1039,15 +1046,20 @@ out/picodoc_dump: bin/zc tests/unit/picodoc_dump.z $(wildcard lib/system/*.z) $(
 	$(CC) $(CFLAGS) -o $(BUILDDIR)/picodoc_dump $(BUILDDIR)/picodoc_dump.c $(call ZLINKOF,$(BUILDDIR)/picodoc_dump.c) -lm
 
 # regen-picodoc -- rewrite the Picodoc goldens; review the diff.
-regen-picodoc: out/picodoc_dump
+regen-picodoc: out/picodoc_dump bin/picodoc
 	@for f in tests/fixtures/picodoc/*.pdoc; do \
 		name=$$(basename $$f .pdoc); \
 		$(BUILDDIR)/picodoc_dump $$f > tests/fixtures/picodoc/$$name.expected; \
 	done
 	@$(BUILDDIR)/picodoc_dump --recovery tests/fixtures/picodoc/reference.pdoc > tests/fixtures/picodoc/reference.recovery
-	@for f in tests/fixtures/picodoc/pages/*.pdoc; do \
-		name=$$(basename $$f .pdoc); \
-		$(BUILDDIR)/picodoc_dump --page $$f > tests/fixtures/picodoc/pages/$$name.expected; \
+	@cd tests/fixtures/picodoc/pages; for f in *.pdoc *.args; do \
+		name=$$(echo $$f | cut -d. -f1); \
+		args="-e mode=draft $$name.pdoc"; \
+		if [ -f $$name.args ]; then args=$$(cat $$name.args); fi; \
+		code=0; \
+		$(CURDIR)/bin/picodoc $$args > $$name.expected 2> $(CURDIR)/$(BUILDDIR)/picodoc.err || code=$$?; \
+		cat $(CURDIR)/$(BUILDDIR)/picodoc.err >> $$name.expected; \
+		if [ $$code != 0 ]; then echo "exit $$code" >> $$name.expected; fi; \
 	done
 	@echo "regenerated the Picodoc goldens"
 

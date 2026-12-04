@@ -1,53 +1,94 @@
 # pdoc -- the PICODOC kind (in every full run, and `--only picodoc`): what
-# lib/system/markup/picodoc.z reads. picodoc_dump prints the tree and the errors of each
+# lib/system/markup/picodoc.z reads, and the pages that src/picodoc.z writes.
+# picodoc_dump prints the tree and the errors of each
 # tests/fixtures/picodoc/NAME.pdoc, which must be NAME.expected. Where there is a
 # NAME.recovery, it holds what `picodoc_dump --recovery` counts in the same file.
-# Each file in pages/ is read as a page, with the files it includes, and what is
-# wrong with it must be its NAME.expected.
-# `make regen-picodoc` writes both. A subunit of ztestrunner.
+# pages/NAME.expected is what `picodoc` writes for pages/NAME.pdoc, or when it is
+# given the arguments in pages/NAME.args: its standard output, its standard error,
+# and its exit code when that is not 0. `make regen-picodoc` writes all of them. A
+# subunit of ztestrunner.
 
-# runPicodocCases -- the dump tool built once, then run over each fixture
+# runPicodocCases -- the two programs built once, then run over the fixtures
 runPicodocCases: function {r: Runner} is {
     dir: "\{r.root}/tests/fixtures/picodoc"
-    csrc: "\{r.tmp}/D_picodoc.c"
-    bin: "\{r.tmp}/D_picodoc.bin"
-    if (
-        buildTool
-        :r
-        zc: r.zc.stringView
-        name: "picodoc_dump"
-        srcdirs: (oneDir d: r.unitDir.stringView)
-        csrc: csrc.stringView
-        bin: bin.stringView
-        asan: false
-    ).built.not then {
-        print "FAIL(picodoc-build) picodoc_dump"
-        r.fails = r.fails + 1
-        return
-    }
+    src: "\{r.root}/src"
+    tools: r.unitDir.copy
+    dump: buildPicodoc :r name: "picodoc_dump" from: tools.stringView
+    command: buildPicodoc :r name: "picodoc" from: src.stringView
+    if (dump.length == 0) or (command.length == 0) then return
     for each n: (fixtureNames dir: dir.stringView suffix: ".pdoc") loop {
         base: "\{dir}/\{n}"
         tree: List String
-        tree.append from: bin.copy
+        tree.append from: dump.copy
         tree.append from: "\{base}.pdoc"
         dumpCase :r name: n.stringView argv: tree.take gold: "\{base}.expected"
         counts: "\{base}.recovery"
         if (io.exists path: counts) then {
             recovery: List String
-            recovery.append from: bin.copy
+            recovery.append from: dump.copy
             recovery.append from: "--recovery".string
             recovery.append from: "\{base}.pdoc"
             dumpCase :r name: n.stringView argv: recovery.take gold: counts.take
         }
     }
     pages: "\{dir}/pages"
-    for each n: (fixtureNames dir: pages.stringView suffix: ".pdoc") loop {
-        base: "\{pages}/\{n}"
-        page: List String
-        page.append from: bin.copy
-        page.append from: "--page".string
-        page.append from: "\{base}.pdoc"
-        dumpCase :r name: n.stringView argv: page.take gold: "\{base}.expected"
+    for each n: (fixtureNames dir: pages.stringView suffix: ".expected") loop {
+        pageCase :r command: command.stringView dir: pages.stringView name: n.stringView
+    }
+}
+
+# buildPicodoc -- build the program `name`, whose unit is in `from`; its path, empty
+# when it does not build
+buildPicodoc: function {r: Runner name: StringView from: StringView} out String is {
+    csrc: "\{r.tmp}/D_\{name}.c"
+    bin: "\{r.tmp}/D_\{name}.bin"
+    if (
+        buildTool
+        :r
+        zc: r.zc.stringView
+        :name
+        srcdirs: (oneDir d: from)
+        csrc: csrc.stringView
+        bin: bin.stringView
+        asan: false
+    ).built then return (absoluteFrom base: workingDir.stringView p: bin.stringView)
+    print "FAIL(picodoc-build) \{name}"
+    r.fails = r.fails + 1
+    return String
+}
+
+# pageCase -- what `command` writes for the page `name` in `dir`, against its golden
+pageCase: function {r: Runner command: StringView dir: StringView name: StringView} is {
+    argv: List String
+    argv.append from: command.string
+    given: "\{dir}/\{name}.args"
+    if (io.exists path: given) then {
+        words: slurp path: given.stringView
+        for each w: (words.stringView.trim.split sep: " ") loop argv.append from: w.string
+    } else {
+        argv.append from: "-e".string
+        argv.append from: "mode=draft".string
+        argv.append from: "\{name}.pdoc"
+    }
+    outPath: "\{r.tmp}/P_page_\{name}.out"
+    errPath: "\{r.tmp}/P_page_\{name}.err"
+    rc: (
+        os.spawn
+        :argv
+        cwd: dir
+        outPath: outPath.stringView
+        errPath: errPath.stringView
+        timeoutSecs: r.timeoutSecs
+    )
+    said: slurp path: outPath.stringView
+    said.append (slurp path: errPath.stringView)
+    if rc != 0 then said.append "exit \{rc}\n"
+    gold: "\{dir}/\{name}.expected"
+    if said == (slurp path: gold.stringView) then {
+        r.passN = r.passN + 1
+    } else {
+        print "FAIL(picodoc) page \{name}"
+        r.fails = r.fails + 1
     }
 }
 

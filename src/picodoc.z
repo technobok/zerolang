@@ -1,0 +1,215 @@
+# picodoc -- the command that turns a Picodoc document into an HTML page. The unit
+# markup.picodoc reads the document, and markup.html writes the page.
+
+public: unit {
+    :main
+}
+
+# opt -- the command line's words
+opt: list {
+    output: "-o"
+    value: "-e"
+    css: "--css"
+    js: "--js"
+    meta: "--meta"
+    debug: "--debug"
+    help: "--help"
+    document: "document.pdoc"
+} out staticlist StringView
+
+# wrongSyntax -- the exit code for a document whose syntax is wrong
+wrongSyntax: 1
+
+# failed -- the exit code for any other error
+failed: 2
+
+# commandSpec -- what the command line may hold. The usage is written by hand
+# (printUsage).
+commandSpec: function out cli.Spec is {
+    sp: cli.Spec.create programName: "picodoc".string summary: "".string
+    addOption :sp name: opt.output repeats: false
+    addOption :sp name: opt.value repeats: true
+    addOption :sp name: opt.css repeats: true
+    addOption :sp name: opt.js repeats: true
+    addOption :sp name: opt.meta repeats: true
+    cli.addFlag spec: sp name: opt.debug.string shortName: "".string help: "".string
+    cli.addFlag spec: sp name: opt.help.string shortName: "-h".string help: "".string
+    cli.addPositional spec: sp name: opt.document.string help: "".string required: false
+    return sp
+}
+
+# addOption -- declare an option on `sp`; a name with one dash is its own alias
+addOption: function {sp: cli.Spec.borrow name: StringView repeats: bool} is {
+    shortName: String
+    if (name.startsWith prefix: "--").not then shortName.append name
+    (
+        cli.addOption
+        spec: sp
+        name: name.string
+        shortName: shortName.take
+        help: "".string
+        required: false
+        :repeats
+    )
+}
+
+# printUsage -- what `--help` says
+printUsage: function is {
+    print "usage: picodoc [options] document.pdoc"
+    print ""
+    print "Converts a Picodoc document to an HTML page."
+    print ""
+    print "  -o FILE            write the page to FILE instead of standard output"
+    print "  -e NAME=VALUE      set an environment value"
+    print "  --css FILE         add a style sheet"
+    print "  --js FILE          add a script"
+    print "  --meta NAME=VALUE  add a <meta> element"
+    print "  --debug            write the parsed document to standard error"
+    print "  -h, --help         show this text"
+    print ""
+    print "-e, --css, --js and --meta can be given more than once. The exit code is 1 when"
+    print "the syntax of the document is wrong, and 2 for any other error."
+}
+
+# pairOf -- the name and the value in `said`, which is NAME=VALUE; false when it is
+# something else, which is reported
+pairOf: function {said: StringView option: StringView name: String value: String} out bool is {
+    at: said.indexOf needle: "="
+    match (
+        at
+    ) case some then {
+        name.append (said.substring from: 0 to: at)
+        value.append (said.substring from: at + 1 to: said.length)
+        if name.length > 0 then return true
+    } case none then null
+    io.eprintln "picodoc: \{option} needs NAME=VALUE, not '\{said}'"
+    return false
+}
+
+# setValues -- the environment values of the command line; false when one is wrong
+setValues: function {doc: markup.picodoc.Document p: cli.Parsed.view} out bool is {
+    for each said: (p.optionAll name: opt.value) loop {
+        name: String
+        value: String
+        if (pairOf said: said.stringView option: opt.value :name :value).not then return false
+        doc.setValue name: name.stringView value: value.stringView
+    }
+    return true
+}
+
+# addTag -- add an element without children to the head of `page`, with the
+# attributes added before
+addTag: function {page: markup.html.Page tag: text} is {
+    kids: ListVal markup.html.nodeid
+    page.head.append from: (page.addElement :tag :kids)
+}
+
+# addTags -- the style sheets, scripts and meta elements of the command line; false
+# when one is wrong
+addTags: function {page: markup.html.Page p: cli.Parsed.view} out bool is {
+    for each file: (p.optionAll name: opt.css) loop {
+        page.addAttribute name: "rel" value: "stylesheet"
+        page.addAttribute name: "href" value: file.stringView
+        addTag :page tag: "link"
+    }
+    for each file: (p.optionAll name: opt.js) loop {
+        page.addAttribute name: "src" value: file.stringView
+        addTag :page tag: "script"
+    }
+    for each said: (p.optionAll name: opt.meta) loop {
+        name: String
+        value: String
+        if (pairOf said: said.stringView option: opt.meta :name :value).not then return false
+        page.addAttribute name: "name" value: name.stringView
+        page.addAttribute name: "content" value: value.stringView
+        addTag :page tag: "meta"
+    }
+    return true
+}
+
+# report -- say each problem of `doc`; the exit code for them
+report: function {doc: markup.picodoc.Document.view} out i32 is {
+    for each p: doc.problems loop {
+        at: doc.positionOf at: p.at
+        line: (doc.files.get i: p.at.file).path.copy
+        line.append ":\{at.line}"
+        line.append ":\{at.column}: error: "
+        line.append (doc.messageOf :p)
+        io.eprintln line
+    }
+    if doc.hasSyntaxError then return wrongSyntax
+    return failed
+}
+
+# writePage -- write `page` where the command line says; the exit code
+writePage: function {page: markup.html.Page p: cli.Parsed.view} out i32 is {
+    file: p.option name: opt.output
+    match (
+        file
+    ) case none then {
+        print page.render.stringView.trimEnd
+    } case some then {
+        done: io.writeText path: file content: page.render
+        if done.err then {
+            io.eprintln "picodoc: cannot write the file '\{file}'"
+            return failed
+        }
+    }
+    return 0
+}
+
+# convert -- convert the document at `name`; the exit code
+convert: function {name: StringView p: cli.Parsed.view} out i32 is {
+    doc: markup.picodoc.Document.create
+    if (setValues :doc :p).not then return failed
+    page: markup.html.Page.create
+    if (addTags :page :p).not then return failed
+    root: doc.load :name
+    if root.isZero then {
+        io.eprintln "picodoc: cannot read the file '\{name}'"
+        return failed
+    }
+    if (p.hasFlag name: opt.debug) then io.eprintln (doc.dump id: root).stringView.trimEnd
+    doc.check :root
+    page = doc.expand :root page: page.take
+    if doc.problems.length > 0 then return (report :doc)
+    return (writePage :page :p)
+}
+
+# run -- do what the command line says; the exit code
+run: function {sp: cli.Spec.view p: cli.Parsed.view} out i32 is {
+    if (p.hasFlag name: opt.help) then {
+        printUsage
+        return 0
+    }
+    if p.extraArgs.length > 0 then {
+        io.eprintln "picodoc: unexpected argument '\{p.extraArgs.get i: 0}'"
+        return failed
+    }
+    name: p.positional name: opt.document
+    match (
+        name
+    ) case some then {
+        return (convert name: name.stringView :p)
+    } case none then {
+        missing: cli.CliError.missingRequired opt.document.string
+        io.eprintln (cli.errorText spec: sp e: missing)
+        return failed
+    }
+}
+
+# main -- read the command line. A run that succeeds returns, so that everything it
+# made is freed.
+main: function is {
+    sp: commandSpec
+    pr: cli.parse spec: sp args: os.args
+    match (
+        pr
+    ) case ok then {
+        rc: run :sp p: pr
+        if rc != 0 then os.exit code: rc
+    } case err then {
+        io.eprintln (cli.errorText spec: sp e: pr)
+        os.exit code: failed
+    }
+}
