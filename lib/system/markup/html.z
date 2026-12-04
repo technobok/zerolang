@@ -1,0 +1,615 @@
+# html -- an HTML page: a tree of elements, and the text of the page file. A
+# reader of a markup format adds the nodes, children first, and `render` writes
+# the page.
+#
+#   page: markup.html.Page.create
+#   kids: ListVal markup.html.nodeid
+#   kids.append from: (page.addText s: "a < b")
+#   page.body.append from: (page.addElement tag: "p" :kids)
+#   print page.render
+#
+# A node can be a child of more than one element. Headings get their `id` from
+# their text where the page is written, so each place a heading is in has its own.
+
+# Public interface -- the definitions other units may reference; all other
+# top-level definitions are private to this unit.
+public: unit {
+    :Page
+    :nodeid
+    :maxSize
+}
+
+# maxSize -- how many bytes a page may hold
+maxSize: 67108864
+
+# nodeid -- a row of Page.nodes. 0 is no node.
+nodeid: typedef u32 as {
+    # identity by row
+    ==: function {t: this.view rhs: nodeid} out bool is {
+        return t.u32 == rhs.u32
+    }
+    # the sentinel test
+    isZero: function {t: this.view} out bool is {
+        return t.u32 == 0
+    }
+    # no node
+    zero: nodeid 0
+}
+
+# textspan -- a window into Page.written
+textspan: record {
+    from: u64
+    size: u64
+}
+
+# rowspan -- a window into Page.kids or Page.attributes
+rowspan: record {
+    first: u64
+    count: u64
+}
+
+# attribute -- an attribute of an element
+attribute: record {
+    name: textspan
+    value: textspan
+}
+
+# elementrow -- an element. `isBlock` ends its line; `isVoid` has no end tag.
+elementrow: record {
+    tag: text
+    attributes: rowspan
+    kids: rowspan
+    isBlock: bool
+    isVoid: bool
+}
+
+# headingrow -- a heading, h1 to h6
+headingrow: record {
+    level: u64
+    kids: rowspan
+}
+
+# referencerow -- a link to the heading whose id is `target`. Without children
+# it shows the heading's text.
+referencerow: record {
+    target: textspan
+    kids: rowspan
+}
+
+# node -- one node of the page
+node: variant {
+    # row 0, which no page holds
+    absent: null
+    # text, escaped when it is written
+    text: textspan
+    # text inside HTML that is copied: its quotes are escaped too, because it may
+    # be in an attribute
+    quotedText: textspan
+    # HTML, copied
+    raw: textspan
+    element: elementrow
+    heading: headingrow
+    reference: referencerow
+    # the table of contents, down to this heading level
+    contents: u64
+}
+
+# headingentry -- a heading where it is on the page
+headingentry: record {
+    level: u64
+    id: textspan
+    # its text, without its number
+    title: textspan
+    # `1.2. `, or nothing
+    number: textspan
+}
+
+# voidTags -- the elements that have no end tag
+voidTags: list { "br" "col" "hr" "img" "link" "meta" } out staticlist StringView
+
+# inlineTags -- the elements that are part of a line of text
+inlineTags: list {
+    "a" "br" "code" "em" "img" "span" "strong"
+} out staticlist StringView
+
+# Page -- an HTML page
+Page: class {
+    nodes: (ListVal node i: nodeid)
+    # how many bytes each node writes, and at least one. A node that is a child of
+    # many grows past maxSize here, before anything is written.
+    sizes: ListVal u64
+    # every element's children, end to end
+    kids: ListVal nodeid
+    attributes: ListVal attribute
+    # the first attribute that is not yet an element's
+    unclaimed: u64
+    # the text of every node and attribute, end to end
+    written: String
+    # what is in the head, in order; each tag is written once
+    head: ListVal nodeid
+    body: ListVal nodeid
+    # the `lang` attribute; nothing when it is empty
+    lang: textspan
+    bodyAttributes: rowspan
+    # headings down to this level are numbered, 0 for none
+    numberLevel: u64
+    # headings down to this level are links to themselves, 0 for none
+    anchorLevel: u64
+    # the headings of the page, in order, once `findHeadings` has run
+    headings: ListVal headingentry
+    # the row in `headings` of each id, one higher
+    headingRows: (MapRV String v: u64)
+    # how many headings of each level the last one counted
+    counters: ListVal u64
+    # the heading that is written next
+    next: u64
+} as {
+    # an empty page
+    create: function {} out this is {
+        none: textspan from: 0 size: 0
+        p: (
+            meta.create
+            nodes: (ListVal node i: nodeid)
+            sizes: ListVal u64
+            kids: ListVal nodeid
+            attributes: ListVal attribute
+            unclaimed: 0
+            written: String
+            head: ListVal nodeid
+            body: ListVal nodeid
+            lang: none
+            bodyAttributes: (rowspan first: 0 count: 0)
+            numberLevel: 0
+            anchorLevel: 0
+            headings: ListVal headingentry
+            headingRows: (MapRV String v: u64)
+            counters: ListVal u64
+            next: 0
+        )
+        p.nodes.append from: node.absent
+        p.sizes.append from: 0
+        return p
+    }
+
+    # add -- a node that writes `size` bytes itself, and its children `kids`
+    add: function {t: this n: node size: u64 kids: rowspan} out nodeid is {
+        sum: size + 1
+        i: kids.first
+        for i < (kids.first + kids.count) loop {
+            sum = sum + (t.sizes.get i: (t.kids.get :i).u64)
+            if sum > maxSize then sum = maxSize + 1
+            i = i + 1
+        }
+        t.sizes.append from: sum
+        return (t.nodes.append from: n)
+    }
+
+    # keep -- `s` as a text of the page
+    keep: function {t: this s: StringView} out textspan is {
+        from: t.written.length
+        t.written.append s
+        return (textspan :from size: s.length)
+    }
+
+    # keepKids -- `kids` as the children of a node
+    keepKids: function {t: this kids: (ListVal nodeid).view} out rowspan is {
+        first: t.kids.length
+        for each k: kids loop t.kids.append from: k
+        return (rowspan :first count: kids.length)
+    }
+
+    # addText -- text, escaped when it is written
+    addText: function {t: this s: StringView} out nodeid is {
+        return (t.add n: node.text (t.keep :s) size: s.length kids: noRows)
+    }
+
+    # addQuotedText -- text that may be in an attribute of HTML that is copied
+    addQuotedText: function {t: this s: StringView} out nodeid is {
+        return (t.add n: node.quotedText (t.keep :s) size: s.length kids: noRows)
+    }
+
+    # addRaw -- HTML, copied
+    addRaw: function {t: this s: StringView} out nodeid is {
+        return (t.add n: node.raw (t.keep :s) size: s.length kids: noRows)
+    }
+
+    # addAttribute -- an attribute of the element that is added next
+    addAttribute: function {t: this name: StringView value: StringView} is {
+        t.attributes.append from: (attribute name: (t.keep s: name) value: (t.keep s: value))
+    }
+
+    # takeAttributes -- the attributes that were added since the last element
+    takeAttributes: function {t: this} out rowspan is {
+        first: t.unclaimed
+        t.unclaimed = t.attributes.length
+        return (rowspan :first count: t.attributes.length - first)
+    }
+
+    # addElement -- an element, with the attributes added since the last one
+    addElement: function {t: this tag: text kids: (ListVal nodeid).view} out nodeid is {
+        attributes: t.takeAttributes
+        row: (
+            elementrow
+            :tag
+            :attributes
+            kids: (t.keepKids :kids)
+            isBlock: (isOneOf words: inlineTags s: tag.stringView).not
+            isVoid: (isOneOf words: voidTags s: tag.stringView)
+        )
+        size: tag.length * 2 + 5
+        i: attributes.first
+        for i < t.attributes.length loop {
+            a: t.attributes.get :i
+            size = size + a.name.size + a.value.size + 4
+            i = i + 1
+        }
+        return (t.add n: node.element row :size kids: row.kids)
+    }
+
+    # addHeading -- a heading of `level`, 1 to 6
+    addHeading: function {t: this level: u64 kids: (ListVal nodeid).view} out nodeid is {
+        row: headingrow :level kids: (t.keepKids :kids)
+        return (t.add n: node.heading row size: 9 kids: row.kids)
+    }
+
+    # addReference -- a link to the heading whose id is `target`
+    addReference: function {t: this target: StringView kids: (ListVal nodeid).view} out nodeid is {
+        row: referencerow target: (t.keep s: target) kids: (t.keepKids :kids)
+        return (t.add n: node.reference row size: target.length + 15 kids: row.kids)
+    }
+
+    # addContents -- the table of contents, with the headings down to `level`
+    addContents: function {t: this level: u64} out nodeid is {
+        return (t.add n: node.contents level size: 0 kids: noRows)
+    }
+
+    # isTooLarge -- the page holds more than maxSize bytes
+    isTooLarge: function {t: this.view} out bool is {
+        sum: u64
+        for each id: t.body loop {
+            sum = sum + (t.sizes.get i: id.u64)
+            if sum > maxSize then return true
+        }
+        return false
+    }
+
+    # textAt -- the text `span` names
+    textAt: function {t: this.view span: textspan} outx StringView is {
+        return (t.written.substring from: span.from to: span.from + span.size)
+    }
+
+    # plainText -- add the text below node `id` to `into`, without its elements
+    plainText: function {t: this.view id: nodeid into: String} is {
+        n: t.nodes.get i: id
+        match (
+            n
+        ) case text then {
+            into.append (t.textAt span: n)
+        } case quotedText then {
+            into.append (t.textAt span: n)
+        } case element then {
+            t.plainTextOf span: n.kids :into
+        } case heading then {
+            t.plainTextOf span: n.kids :into
+        } case reference then {
+            t.plainTextOf span: n.kids :into
+        } else null
+    }
+
+    # plainTextOf -- `plainText` for each node of `span`
+    plainTextOf: function {t: this.view span: rowspan into: String} is {
+        i: span.first
+        for i < (span.first + span.count) loop {
+            t.plainText id: (t.kids.get :i) :into
+            i = i + 1
+        }
+    }
+
+    # ---- headings ----
+
+    # findHeadings -- find the headings of the page, and give each its id and its
+    # number
+    findHeadings: function {t: this} is {
+        t.counters.resize to: 7
+        for each id: t.body.copy loop t.findIn :id
+    }
+
+    # findIn -- the headings below node `id`
+    findIn: function {t: this id: nodeid} is {
+        n: t.nodes.get i: id
+        match (
+            n
+        ) case element then {
+            t.findInKids span: n.kids
+        } case heading then {
+            t.enterHeading row: n
+        } case reference then {
+            t.findInKids span: n.kids
+        } else null
+    }
+
+    # findInKids -- `findIn` for each node of `span`
+    findInKids: function {t: this span: rowspan} is {
+        i: span.first
+        for i < (span.first + span.count) loop {
+            t.findIn id: (t.kids.get :i)
+            i = i + 1
+        }
+    }
+
+    # enterHeading -- the heading `row` is the next one on the page
+    enterHeading: function {t: this row: headingrow} is {
+        shown: String
+        t.plainTextOf span: row.kids into: shown
+        id: t.freeId base: (slugOf s: shown.stringView)
+        number: t.numberAt level: row.level
+        entry: (
+            headingentry
+            level: row.level
+            id: (t.keep s: id.stringView)
+            title: (t.keep s: shown.stringView)
+            number: (t.keep s: number.stringView)
+        )
+        t.headings.append from: entry
+        t.headingRows.set key: id.take value: t.headings.length
+    }
+
+    # freeId -- `base`, or `base` and the first number from 2 on that no heading
+    # before has
+    freeId: function {t: this.view base: String.take} out String is {
+        if (t.headingRows.has key: base).not then return base
+        n: 2
+        for (t.headingRows.has key: "\{base}-\{n}") loop n = n + 1
+        return "\{base}-\{n}"
+    }
+
+    # numberAt -- count a heading of `level`; its number as it is written, nothing
+    # when its level has none
+    numberAt: function {t: this level: u64} out String is {
+        number: String
+        if (level < 2) or (level > t.numberLevel) then return number
+        t.counters.set i: level val: (t.counters.get i: level) + 1
+        i: level + 1
+        for i < t.counters.length loop {
+            t.counters.set :i val: 0
+            i = i + 1
+        }
+        i = 2
+        for i <= level loop {
+            number.append "\{t.counters.get :i}."
+            i = i + 1
+        }
+        number.append " "
+        return number
+    }
+
+    # headingOf -- the row of the heading whose id is `id`, one higher; 0 when
+    # there is none
+    headingOf: function {t: this.view id: String.view} out u64 is {
+        return ((t.headingRows.get key: id).or d: 0)
+    }
+
+    # ---- writing ----
+
+    # render -- the page as the text of its file
+    render: function {t: this} out String is {
+        if t.headings.length == 0 then t.findHeadings
+        t.next = 0
+        buf: "<!DOCTYPE html>\n<html".string
+        if t.lang.size > 0 then {
+            buf.append " lang=\""
+            appendEscaped :buf s: (t.textAt span: t.lang) quotes: true
+            buf.append "\""
+        }
+        buf.append ">\n<head>\n<meta charset=\"utf-8\">\n"
+        t.writeHead :buf
+        buf.append "</head>\n<body"
+        t.writeAttributes span: t.bodyAttributes :buf
+        buf.append ">\n"
+        for each id: t.body.copy loop t.write :id :buf
+        startLine :buf
+        buf.append "</body>\n</html>\n"
+        return buf
+    }
+
+    # writeHead -- each tag of the head once
+    writeHead: function {t: this buf: String} is {
+        done: Set String
+        for each id: t.head.copy loop {
+            tag: String
+            t.write :id buf: tag
+            if (done.add item: tag.copy) then {
+                buf.append tag
+                startLine :buf
+            }
+        }
+    }
+
+    # write -- node `id` and what it holds
+    write: function {t: this id: nodeid buf: String} is {
+        n: t.nodes.get i: id
+        match (
+            n
+        ) case absent then null case text then {
+            appendEscaped :buf s: (t.textAt span: n) quotes: false
+        } case quotedText then {
+            appendEscaped :buf s: (t.textAt span: n) quotes: true
+        } case raw then {
+            buf.append (t.textAt span: n)
+        } case element then {
+            t.writeElement row: n :buf
+        } case heading then {
+            t.writeHeading row: n :buf
+        } case reference then {
+            t.writeReference row: n :buf
+        } case contents then {
+            t.writeContents level: n :buf
+        }
+    }
+
+    # writeKids -- the nodes of `span`
+    writeKids: function {t: this span: rowspan buf: String} is {
+        i: span.first
+        for i < (span.first + span.count) loop {
+            t.write id: (t.kids.get :i) :buf
+            i = i + 1
+        }
+    }
+
+    # writeAttributes -- the attributes of `span`, each with a space before it
+    writeAttributes: function {t: this.view span: rowspan buf: String} is {
+        i: span.first
+        for i < (span.first + span.count) loop {
+            a: t.attributes.get :i
+            buf.append " "
+            buf.append (t.textAt span: a.name)
+            buf.append "=\""
+            appendEscaped :buf s: (t.textAt span: a.value) quotes: true
+            buf.append "\""
+            i = i + 1
+        }
+    }
+
+    # writeElement -- an element, on lines of its own when it is a block
+    writeElement: function {t: this row: elementrow buf: String} is {
+        if row.isBlock then startLine :buf
+        buf.append "<"
+        buf.append row.tag.stringView
+        t.writeAttributes span: row.attributes :buf
+        buf.append ">"
+        if row.isVoid.not then {
+            t.writeKids span: row.kids :buf
+            buf.append "</"
+            buf.append row.tag.stringView
+            buf.append ">"
+        }
+        if row.isBlock then buf.append "\n"
+    }
+
+    # writeHeading -- the next heading of the page
+    writeHeading: function {t: this row: headingrow buf: String} is {
+        e: t.headings.get i: t.next
+        t.next = t.next + 1
+        startLine :buf
+        buf.append "<h\{row.level} id=\""
+        buf.append (t.textAt span: e.id)
+        buf.append "\">"
+        anchored: row.level <= t.anchorLevel
+        if anchored then {
+            buf.append "<a href=\"#"
+            buf.append (t.textAt span: e.id)
+            buf.append "\">"
+        }
+        buf.append (t.textAt span: e.number)
+        t.writeKids span: row.kids :buf
+        if anchored then buf.append "</a>"
+        buf.append "</h\{row.level}>\n"
+    }
+
+    # writeReference -- a link to a heading
+    writeReference: function {t: this row: referencerow buf: String} is {
+        buf.append "<a href=\"#"
+        appendEscaped :buf s: (t.textAt span: row.target) quotes: true
+        buf.append "\">"
+        if row.kids.count > 0 then {
+            t.writeKids span: row.kids :buf
+        } else {
+            id: (t.textAt span: row.target).string
+            e: t.headingOf :id
+            if e > 0 then {
+                title: (t.headings.get i: e - 1).title
+                appendEscaped :buf s: (t.textAt span: title) quotes: false
+            }
+        }
+        buf.append "</a>"
+    }
+
+    # writeContents -- the headings down to `level`, as nested lists
+    writeContents: function {t: this.view level: u64 buf: String} is {
+        # the level of each open list, the innermost last
+        open: ListVal u64
+        for each e: t.headings loop {
+            if e.level <= level then {
+                nestContents :open level: e.level :buf
+                buf.append "<li><a href=\"#"
+                buf.append (t.textAt span: e.id)
+                buf.append "\">"
+                appendEscaped :buf s: (t.textAt span: e.title) quotes: false
+                buf.append "</a>\n"
+            }
+        }
+        for open.length > 0 loop {
+            buf.append "</li>\n</ul>\n"
+            open.pop
+        }
+    }
+}
+
+# nestContents -- open or close lists of the table of contents, so that an entry
+# of `level` can follow. The outermost list takes every level above its own.
+nestContents: function {open: ListVal u64 level: u64 buf: String} is {
+    if open.length == 0 then {
+        startLine :buf
+        buf.append "<ul>\n"
+        open.append from: level
+        return
+    }
+    if level > (open.get i: open.length - 1) then {
+        buf.append "<ul>\n"
+        open.append from: level
+        return
+    }
+    for open.length > 1 while (open.get i: open.length - 2) >= level loop {
+        buf.append "</li>\n</ul>\n"
+        open.pop
+    }
+    buf.append "</li>\n"
+}
+
+# isOneOf -- `s` is one of `words`, which are few, so each is compared
+isOneOf: function {words: staticlist StringView s: StringView} out bool is {
+    for each w: words loop if w == s then return true
+    return false
+}
+
+# startLine -- end the line that `buf` is in, so that a block starts on its own
+startLine: function {buf: String} is {
+    last: buf.length - 1
+    if ((buf.stringView.byteAt i: last).or d: ascii.lf) != ascii.lf then buf.append "\n"
+}
+
+# slugOf -- the id a heading gets from its text `s`: small letters and digits,
+# with a hyphen for what is between them
+slugOf: function {s: StringView} out String is {
+    slug: String
+    gap: false
+    for each b: s.byteView loop {
+        if (ascii.isLetter :b) or (ascii.isDigit :b) then {
+            if gap when slug.length > 0 then slug.append "-"
+            gap = false
+            slug.appendByte b: (ascii.lower :b)
+        } else gap = true
+    }
+    if slug.length == 0 then return "heading".string
+    return slug
+}
+
+# appendEscaped -- `s` as text of a page, its `"` escaped too when `quotes` says so
+appendEscaped: function {buf: String s: StringView quotes: bool} is {
+    for each b: s.byteView loop {
+        if b == 0c& then {
+            buf.append "&amp;"
+        } else if b == 0c< then {
+            buf.append "&lt;"
+        } else if b == 0c> then {
+            buf.append "&gt;"
+        } else if quotes and (b == ascii.doubleQuote) then {
+            buf.append "&quot;"
+        } else buf.appendByte :b
+    }
+}
+
+# noRows -- the empty window
+noRows: function {} out rowspan is {
+    return (rowspan first: 0 count: 0)
+}
