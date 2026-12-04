@@ -1045,8 +1045,14 @@ out/picodoc_dump: bin/zc tests/unit/picodoc_dump.z $(wildcard lib/system/*.z) $(
 	bin/zc picodoc_dump --src tests/unit --system lib/system --emit-c $(BUILDDIR)/picodoc_dump.c
 	$(CC) $(CFLAGS) -o $(BUILDDIR)/picodoc_dump $(BUILDDIR)/picodoc_dump.c $(call ZLINKOF,$(BUILDDIR)/picodoc_dump.c) -lm
 
+# The filter of the picodoc goldens, under the name the runner builds it by.
+out/D_picodoc_filter.bin: bin/zc tests/unit/picodoc_filter.z $(wildcard lib/system/*.z)
+	@mkdir -p $(BUILDDIR)
+	bin/zc picodoc_filter --src tests/unit --system lib/system --emit-c $(BUILDDIR)/picodoc_filter.c
+	$(CC) $(CFLAGS) -o $@ $(BUILDDIR)/picodoc_filter.c $(call ZLINKOF,$(BUILDDIR)/picodoc_filter.c) -lm
+
 # regen-picodoc -- rewrite the Picodoc goldens; review the diff.
-regen-picodoc: out/picodoc_dump bin/picodoc
+regen-picodoc: out/picodoc_dump out/D_picodoc_filter.bin bin/picodoc
 	@for f in tests/fixtures/picodoc/*.pdoc; do \
 		name=$$(basename $$f .pdoc); \
 		$(BUILDDIR)/picodoc_dump $$f > tests/fixtures/picodoc/$$name.expected; \
@@ -1056,7 +1062,7 @@ regen-picodoc: out/picodoc_dump bin/picodoc
 	@cd tests/fixtures/picodoc/pages; for f in *.pdoc *.args; do \
 		name=$$(echo $$f | cut -d. -f1); \
 		args="-e mode=draft $$name.pdoc"; \
-		if [ -f $$name.args ]; then args=$$(cat $$name.args); fi; \
+		if [ -f $$name.args ]; then args=$$(sed "s|@FILTERS|$(CURDIR)/$(BUILDDIR)|" $$name.args); fi; \
 		code=0; \
 		$(CURDIR)/bin/picodoc $$args > $$name.expected 2> $(CURDIR)/$(BUILDDIR)/picodoc.err || code=$$?; \
 		cat $(CURDIR)/$(BUILDDIR)/picodoc.err >> $$name.expected; \
@@ -1349,7 +1355,7 @@ perf: $(PERFBIN) bin/zgate
 # deletes write-only allocations; perf-elision measures that), a failed run and
 # allocs != frees. Above ALLOC_BASELINE fails; a commit raising it says why in
 # its message, and one lowering the count lowers it here.
-ALLOC_BASELINE := 2385192
+ALLOC_BASELINE := 2385216
 
 ifdef WINDOWS_HOST
 perf-strict:

@@ -1007,9 +1007,10 @@ implementation: (
             fragments: list {
                 """
                 /* z_os_spawn_start -- start argv as a child, the start os.spawn and
-                   os.spawnAsync share. stdout->outPath, stderr->errPath (each created or
-                   truncated); an empty out/err path inherits the parent's stream, and empty
-                   out+err inherits stdin too (else stdin is the null device). A non-empty cwd
+                   os.spawnAsync share. stdin<-inPath, stdout->outPath, stderr->errPath (the
+                   last two created or truncated); an empty out/err path inherits the parent's
+                   stream. With an empty inPath, empty out+err inherits stdin too, else stdin
+                   is the null device. A non-empty cwd
                    is the child's working directory. Answers 0 with the child's pid and the
                    OS's handle on it, or the OS error code: the redirections could not be
                    opened, the directory could not be entered, or the program could not be
@@ -1134,12 +1135,14 @@ implementation: (
                     return dup;
                 }
 
-                /* a redirection file, opened for writing and inheritable */
-                static HANDLE z_os_win_redirect(z_@StringView@_t path) {
+                /* a redirection file, inheritable: opened for writing, or for reading, which
+                   it must exist for */
+                static HANDLE z_os_win_redirect(z_@StringView@_t path, int reads) {
                     wchar_t* w = z_win_path(path.data, path.size);
                     if (w == NULL) return NULL;
                     SECURITY_ATTRIBUTES sa = { sizeof(SECURITY_ATTRIBUTES), NULL, TRUE };
-                    HANDLE h = CreateFileW(w, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+                    HANDLE h = CreateFileW(w, reads ? GENERIC_READ : GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa,
+                                           reads ? OPEN_EXISTING : CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
                     DWORD e = GetLastError();
                     free(w);
                     SetLastError(e);
@@ -1152,17 +1155,17 @@ implementation: (
 
                 static int z_os_spawn_start(
                     const z_@List_String@_t* argv, z_@StringView@_t cwd, z_@StringView@_t outPath,
-                    z_@StringView@_t errPath, int32_t* pid_out, int64_t* handle_out
+                    z_@StringView@_t errPath, z_@StringView@_t inPath, int32_t* pid_out, int64_t* handle_out
                 );
                 static int z_os_spawn_start(
                     const z_@List_String@_t* argv, z_@StringView@_t cwd, z_@StringView@_t outPath,
-                    z_@StringView@_t errPath, int32_t* pid_out, int64_t* handle_out
+                    z_@StringView@_t errPath, z_@StringView@_t inPath, int32_t* pid_out, int64_t* handle_out
                 ) {
                     *pid_out = 0;
                     *handle_out = -1;
                     int inherit_out = (outPath.size == 0);
                     int inherit_err = (errPath.size == 0);
-                    int inherit_in = (inherit_out && inherit_err);
+                    int inherit_in = (inPath.size == 0 && inherit_out && inherit_err);
                 #if defined(_WIN32)
                     if (argv->length == 0) return ERROR_INVALID_PARAMETER;
                     /* the arguments as UTF-16, and the program they name */
@@ -1210,15 +1213,16 @@ implementation: (
                     HANDLE herr = NULL;
                     wchar_t* wcwd = NULL;
                     if (rc == 0) {
-                        hout = inherit_out ? z_os_win_inheritable(GetStdHandle(STD_OUTPUT_HANDLE)) : z_os_win_redirect(outPath);
+                        hout = inherit_out ? z_os_win_inheritable(GetStdHandle(STD_OUTPUT_HANDLE)) : z_os_win_redirect(outPath, 0);
                         if (hout == NULL) rc = (int)GetLastError();
                     }
                     if (rc == 0) {
-                        herr = inherit_err ? z_os_win_inheritable(GetStdHandle(STD_ERROR_HANDLE)) : z_os_win_redirect(errPath);
+                        herr = inherit_err ? z_os_win_inheritable(GetStdHandle(STD_ERROR_HANDLE)) : z_os_win_redirect(errPath, 0);
                         if (herr == NULL) rc = (int)GetLastError();
                     }
                     if (rc == 0) {
-                        hin = z_os_win_inheritable(inherit_in ? GetStdHandle(STD_INPUT_HANDLE) : NULL);
+                        if (inPath.size > 0) hin = z_os_win_redirect(inPath, 1);
+                        else hin = z_os_win_inheritable(inherit_in ? GetStdHandle(STD_INPUT_HANDLE) : NULL);
                         if (hin == NULL) rc = (int)GetLastError();
                     }
                     if (rc == 0 && cwd.size > 0) {
@@ -1283,7 +1287,7 @@ implementation: (
                     int rc = 0;
                     int out_fd = -1;
                     int err_fd = -1;
-                    int null_fd = -1;
+                    int in_fd = -1;
                     if (!inherit_out) {
                         char* out_c = z_sv_to_cstr(outPath);
                         out_fd = open(out_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
@@ -1297,14 +1301,16 @@ implementation: (
                         free(err_c);
                     }
                     if (rc == 0 && !inherit_in) {
-                        null_fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
-                        if (null_fd < 0) rc = errno;
+                        char* in_c = inPath.size > 0 ? z_sv_to_cstr(inPath) : NULL;
+                        in_fd = open(in_c != NULL ? in_c : "/dev/null", O_RDONLY | O_CLOEXEC);
+                        if (in_fd < 0) rc = errno;
+                        free(in_c);
                     }
                     if (rc == 0) {
                         posix_spawn_file_actions_t fa;
                         posix_spawn_file_actions_init(&fa);
                         if (cwd.size > 0) rc = posix_spawn_file_actions_addchdir_np(&fa, cwd_c);
-                        if (rc == 0 && !inherit_in) rc = posix_spawn_file_actions_adddup2(&fa, null_fd, 0);
+                        if (rc == 0 && !inherit_in) rc = posix_spawn_file_actions_adddup2(&fa, in_fd, 0);
                         if (rc == 0 && !inherit_out) rc = posix_spawn_file_actions_adddup2(&fa, out_fd, 1);
                         if (rc == 0 && !inherit_err) rc = posix_spawn_file_actions_adddup2(&fa, err_fd, 2);
                         pid_t child = -1;
@@ -1320,7 +1326,7 @@ implementation: (
                     }
                     if (out_fd >= 0) close(out_fd);
                     if (err_fd >= 0) close(err_fd);
-                    if (null_fd >= 0) close(null_fd);
+                    if (in_fd >= 0) close(in_fd);
                     free(cwd_c);
                     free(c_argv);
                     return rc;
@@ -1356,15 +1362,15 @@ implementation: (
                 #endif
                 static int32_t z_os_spawn(
                     z_@List_String@_t* argv, z_@StringView@_t cwd, z_@StringView@_t outPath,
-                    z_@StringView@_t errPath, int32_t timeoutSecs
+                    z_@StringView@_t errPath, int32_t timeoutSecs, z_@StringView@_t inPath
                 );
                 static int32_t z_os_spawn(
                     z_@List_String@_t* argv, z_@StringView@_t cwd, z_@StringView@_t outPath,
-                    z_@StringView@_t errPath, int32_t timeoutSecs
+                    z_@StringView@_t errPath, int32_t timeoutSecs, z_@StringView@_t inPath
                 ) {
                     int32_t pid = 0;
                     int64_t handle = -1;
-                    if (z_os_spawn_start(argv, cwd, outPath, errPath, &pid, &handle) != 0) return 127;
+                    if (z_os_spawn_start(argv, cwd, outPath, errPath, inPath, &pid, &handle) != 0) return 127;
                 #if defined(_WIN32)
                     HANDLE h = (HANDLE)(intptr_t)handle;
                     DWORD budget = INFINITE;
@@ -1453,16 +1459,16 @@ implementation: (
                    with monotonicMillis and Child.kill. */
                 static z_@Result_Child_IoError@_t z_os_spawnAsync(
                     const z_@List_String@_t* argv, z_@StringView@_t cwd, z_@StringView@_t outPath,
-                    z_@StringView@_t errPath
+                    z_@StringView@_t errPath, z_@StringView@_t inPath
                 );
                 static z_@Result_Child_IoError@_t z_os_spawnAsync(
                     const z_@List_String@_t* argv, z_@StringView@_t cwd, z_@StringView@_t outPath,
-                    z_@StringView@_t errPath
+                    z_@StringView@_t errPath, z_@StringView@_t inPath
                 ) {
                     z_@Result_Child_IoError@_t result = {0};
                     int32_t pid = 0;
                     int64_t handle = -1;
-                    int e = z_os_spawn_start(argv, cwd, outPath, errPath, &pid, &handle);
+                    int e = z_os_spawn_start(argv, cwd, outPath, errPath, inPath, &pid, &handle);
                     if (e != 0) {
                         z_@IoError@_t* boxed = (z_@IoError@_t*)z_xmalloc(sizeof(z_@IoError@_t));
                         *boxed = z_io_os_error(e);

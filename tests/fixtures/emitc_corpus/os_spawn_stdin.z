@@ -1,0 +1,47 @@
+# os_spawn_stdin.z -- a child reads the file `inPath` as its stdin, and its output is
+# inherited all the same. A file that is not there is a child that cannot start. The child
+# is this program run again, and the file is this program too, so the test writes nothing.
+
+# child -- print how many bytes stdin holds, against the size of the file it should be
+child: function {file: StringView} is {
+    n: u64
+    for true loop {
+        into: Bytes
+        rd: io.stdin.read :into max: 65536
+        match (
+            rd
+        ) case ok then {
+            if rd == 0 then break
+            n = n + rd
+        } case err then break
+    }
+    st: io.stat path: file
+    match (
+        st
+    ) case ok then print "the child read the whole file: \{n == st.size}" case err then print "no file"
+}
+
+# run -- run this program as the child, with `inPath` as its stdin
+run: function {me: StringView inPath: StringView} out i32 is {
+    argv: List String
+    argv.append me.string
+    argv.append "child".string
+    return (os.spawn :argv cwd: "" outPath: "" errPath: "" timeoutSecs: 20 :inPath)
+}
+
+main: function is {
+    args: os.args
+    meR: os.exePath
+    match (
+        meR
+    ) case ok then {
+        me: meR.stringView
+        if args.length > 1 then {
+            child file: me
+            return
+        }
+        file: me.string
+        print "exit code: \{run :me inPath: file.stringView}"
+        print "no such file: \{run :me inPath: "z-no-such-file"}"
+    } case err then print "no exePath"
+}
