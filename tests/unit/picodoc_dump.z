@@ -3,6 +3,9 @@
 # `picodoc_dump --recovery FILE` takes each `]` that closes a call out of FILE in
 # turn, with an error added at the end, and counts how the parser reports the
 # two: it must report the missing bracket once and still find the added error.
+# `picodoc_dump --examples FILE` turns each example in FILE, a `code` block whose
+# language is `picodoc`, into a page, and prints what is wrong with it. An example
+# is read as a file beside FILE.
 
 public: unit {
     :main
@@ -11,6 +14,10 @@ public: unit {
 # dumpWord -- the options, read by slot (zast.Vocab)
 dumpWord: list {
     recovery: "--recovery"
+    examples: "--examples"
+    # what makes a call in a document an example
+    exampleMacro: "code"
+    exampleLanguage: "picodoc"
 } out staticlist StringView
 
 # sourceOf -- the text of the file at `path`
@@ -41,6 +48,59 @@ problemLine: function {doc: markup.picodoc.Document.view p: markup.picodoc.probl
     l.append "\{at.column} error: "
     l.append (doc.messageOf :p)
     return l
+}
+
+# argumentText -- the text of the argument `name` of the call `c`; empty when it has
+# none
+argumentText: function {
+    doc: markup.picodoc.Document.view c: markup.picodoc.callrow name: StringView
+} out String is {
+    said: String
+    doc.plainText span: (doc.argumentOf call: c name: (doc.names.find s: name)).nodes into: said
+    return said
+}
+
+# tryExample -- print what is wrong with the example `source`, which is at `line`
+tryExample: function {source: String.take name: StringView line: u64} is {
+    doc: markup.picodoc.Document.create
+    doc.setValue name: "mode" value: "draft"
+    root: doc.loadText :source :name
+    doc.check :root
+    page: doc.expand :root page: markup.html.Page.create
+    for each p: doc.problems loop print "example at line \{line}: \{problemLine :doc :p}"
+    if doc.problems.length == 0 when (
+        page.render.length == 0
+    ) then print "example at line \{line}: no page"
+}
+
+# tryExamples -- turn each example in the file at `path` into a page
+tryExamples: function {path: StringView} is {
+    doc: markup.picodoc.Document.create
+    doc.parse source: (sourceOf :path) :path
+    words: zast.Vocab.create block: dumpWord
+    name: "\{path}.example"
+    n: u64
+    for each row: doc.nodes loop {
+        match (
+            row
+        ) case call then {
+            called: words.slotOf text: (doc.nameOf name: row.name).stringView
+            language: argumentText :doc c: row name: "language"
+            isPicodoc: (words.slotOf text: language.stringView) == dumpWord.slot.exampleLanguage
+            if isPicodoc and (called == dumpWord.slot.exampleMacro) then {
+                source: String
+                doc.plainText span: row.body into: source
+                (
+                    tryExample
+                    source: source.take
+                    name: name.stringView
+                    line: (doc.positionOf at: row.at).line
+                )
+                n = n + 1
+            }
+        } else null
+    }
+    print "\{n} examples"
 }
 
 # planted -- the error added at the end of each changed file
@@ -111,10 +171,14 @@ main: function is {
         (words.slotOf text: (argv.get i: 1).stringView) == dumpWord.slot.recovery
     ) then {
         tryRecovery path: (argv.get i: 2).stringView
+    } else if argv.length == 3 when (
+        (words.slotOf text: (argv.get i: 1).stringView) == dumpWord.slot.examples
+    ) then {
+        tryExamples path: (argv.get i: 2).stringView
     } else if argv.length == 2 then {
         dumpFile path: (argv.get i: 1).stringView
     } else {
-        io.eprintln "usage: picodoc_dump [--recovery] FILE"
+        io.eprintln "usage: picodoc_dump [--recovery | --examples] FILE"
         os.exit code: 2
     }
 }

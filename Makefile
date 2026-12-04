@@ -1052,6 +1052,7 @@ regen-picodoc: out/picodoc_dump bin/picodoc
 		$(BUILDDIR)/picodoc_dump $$f > tests/fixtures/picodoc/$$name.expected; \
 	done
 	@$(BUILDDIR)/picodoc_dump --recovery tests/fixtures/picodoc/reference.pdoc > tests/fixtures/picodoc/reference.recovery
+	@$(BUILDDIR)/picodoc_dump --examples tests/fixtures/picodoc/reference.pdoc > tests/fixtures/picodoc/reference.examples
 	@cd tests/fixtures/picodoc/pages; for f in *.pdoc *.args; do \
 		name=$$(echo $$f | cut -d. -f1); \
 		args="-e mode=draft $$name.pdoc"; \

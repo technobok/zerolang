@@ -363,16 +363,23 @@ Document: class {
     # load -- read the file `name` and the files it includes; the root of its
     # tree, zero when it cannot be read
     load: function {t: this name: StringView} out nodeid is {
-        loader: Loader chain: ListVal u64
-        full: path.clean p: name
-        row: loader.file doc: t name: full.stringView
+        source: readFile :name
         match (
-            row
+            source
         ) case some then {
-            return (t.files.get i: row).root
+            return (t.loadText source: source.take :name)
         } case none then {
             return nodeid.zero
         }
+    }
+
+    # loadText -- `load` for a file whose text is `source`, such as one that is
+    # open in an editor. The files it includes are read.
+    loadText: function {t: this source: String.take name: StringView} out nodeid is {
+        loader: Loader chain: ListVal u64
+        full: path.clean p: name
+        row: loader.add doc: t source: source.take name: full.stringView
+        return (t.files.get i: row).root
     }
 
     # hasSyntaxError -- the syntax of a file is wrong, so its calls are not known
@@ -569,16 +576,15 @@ Document: class {
         return (place file: at.file from: (textAfter s: source from: at.from) to: at.to)
     }
 
-    # lineAt -- the place of the line that is `ends` line ends after the start of `at`
-    lineAt: function {t: this.view at: place ends: u64} out place is {
+    # lineAfter -- the place in the source where the line after the one at `at` starts
+    lineAfter: function {t: this.view at: place} out place is {
         source: (t.files.get i: at.file).source.stringView
         from: at.from
-        n: ends
-        for n > 0 while from < source.length loop {
-            if ((source.byteAt i: from).or d: 0) == ascii.lf then n = n - 1
+        for from < source.length loop {
             from = from + 1
+            if ((source.byteAt i: from - 1).or d: 0) == ascii.lf then break
         }
-        return (t.inkAt at: (place file: at.file :from to: at.to))
+        return (place file: at.file :from to: at.to)
     }
 
     # bodyOf -- the nodes in the file at `id`
@@ -2291,22 +2297,15 @@ Loader: class {
     # the files being read, the innermost last
     chain: ListVal u64
 } as {
-    # file -- the file at `name` parsed, with the files it includes; its row in
-    # Document.files, none when it cannot be read
-    file: function {t: this doc: Document name: StringView} out optionval u64 is {
-        source: readFile :name
-        match (
-            source
-        ) case some then {
-            row: doc.files.length
-            root: doc.parse source: source.take path: name
-            t.chain.append from: row
-            t.includes :doc id: root
-            t.chain.pop
-            return (optionval.some row)
-        } case none then {
-            return (optionval.none u64)
-        }
+    # add -- the text `source` of the file `name` parsed, with the files it
+    # includes; its row in Document.files
+    add: function {t: this doc: Document source: String.take name: StringView} out u64 is {
+        row: doc.files.length
+        root: doc.parse :source path: name
+        t.chain.append from: row
+        t.includes :doc id: root
+        t.chain.pop
+        return row
     }
 
     # includes -- read the file of each `include` call below node `id`. What a
@@ -2394,7 +2393,14 @@ Loader: class {
             doc.refuse at: call.at fault: misuse.includeDepth
             return
         }
-        if row.none then row = t.file :doc name: target.stringView
+        if row.none then {
+            source: readFile name: target.stringView
+            match (
+                source
+            ) case some then {
+                row = optionval.some (t.add :doc source: source.take name: target.stringView)
+            } case none then null
+        }
         match (
             row
         ) case some then {
@@ -3682,7 +3688,7 @@ Expander: class {
     tableText: function {t: this doc: Document lines: Lines at: place text: textspan base: u64} is {
         s: (doc.textOf span: text).string
         from: u64
-        ends: u64
+        line: at
         i: u64
         for i < s.length loop {
             b: (s.stringView.byteAt :i).or d: 0
@@ -3692,9 +3698,9 @@ Expander: class {
                 from = i + 1
             }
             if b == ascii.lf then {
-                ends = ends + 1
                 t.endRow :doc :lines
-                lines.at = doc.lineAt :at :ends
+                line = doc.lineAfter at: line
+                lines.at = doc.inkAt at: line
             }
             i = i + 1
         }
