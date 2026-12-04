@@ -1,7 +1,8 @@
 # Zerolang syntax highlighting for Neovim
 
-Provides syntax highlighting for `.z` files, and for zdata (`.zd`) files,
-which are written in the same grammar (filetype `zdata`).
+Provides syntax highlighting for `.z` files, for zdata (`.zd`) files, which are
+written in the same grammar (filetype `zdata`), and for Picodoc (`.pdoc`)
+documents (filetype `picodoc`).
 
 ## Installation
 
@@ -71,7 +72,7 @@ fail with `module not found`:
 }
 ```
 
-`zls` then starts automatically for every `zerolang` buffer — no other plugins
+`zls` then starts automatically for every `zerolang`, `zdata` and `picodoc` buffer — no other plugins
 required, and `setup()` needs no paths: it locates `bin/zls` and `lib/system`
 relative to this checkout. Pass `cmd` / `systemDir` (or set `$ZEROLANG_SYSTEM`)
 to override; `srcDir` is optional and defaults to the workspace root `zls`

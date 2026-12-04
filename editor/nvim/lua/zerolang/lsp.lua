@@ -1,6 +1,7 @@
 -- Zerolang LSP client for Neovim.
 --
--- Starts the `zls` language server (built to bin/zls) for `zerolang` buffers via
+-- Starts the `zls` language server (built to bin/zls) for `zerolang`, `zdata` and
+-- `picodoc` buffers via
 -- vim.lsp.start -- no plugin dependencies. Put this checkout's editor/nvim on
 -- your runtimepath, then opt in with a zero-config call:
 --
@@ -75,7 +76,7 @@ function M.setup(opts)
   local system_dir = opts.systemDir or vim.env.ZEROLANG_SYSTEM or (checkout .. "/lib/system")
 
   vim.api.nvim_create_autocmd("FileType", {
-    pattern = { "zerolang", "zdata" },
+    pattern = { "zerolang", "zdata", "picodoc" },
     callback = function(args)
       local fname = vim.api.nvim_buf_get_name(args.buf)
       if fname == "" then

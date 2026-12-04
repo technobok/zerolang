@@ -1,0 +1,737 @@
+# pdoc -- what zls answers for a Picodoc document (.pdoc): its problems, its outline,
+# what a name at the cursor means, and what can be written there. Each answer reads
+# the open text again, which takes milliseconds, so nothing is kept between them. No
+# answer runs a filter. A subunit of zls.
+
+Doc: markup.picodoc.Document
+
+# handle -- answer `msg` when it is about a Picodoc document; false when it is not
+handle: function {srv: Server msg: Value.view} out bool is {
+    if srv.initialized.not or srv.shutdownReq then return false
+    uo: json.textAt v: msg path: "params/textDocument/uri"
+    if uo.none then return false
+    mo: json.textAt v: msg path: "method"
+    if mo.none then return false
+    mv: srv.words.slotOf text: mo.stringView
+    if (uo.stringView.endsWith suffix: ".pdoc").not then {
+        if (opensBracket :srv :msg :mv).not then return false
+        sendResult id: (idValueOf :msg) result: Value.array newArr tp: srv.transport
+        return true
+    }
+    if (mv == zlsWord.slot.mDidOpen) or (mv == zlsWord.slot.mDidChange) then {
+        where: "params/textDocument/text"
+        if mv == zlsWord.slot.mDidChange then where = "params/contentChanges/0/text"
+        said: json.textAt v: msg path: where
+        if said.some then {
+            srv.pages.set key: uo.copy value: said.copy
+            version: (json.intAt v: msg path: "params/textDocument/version").or d: 0
+            publish :srv uri: uo.stringView found: (problemsOf :srv uri: uo.stringView) :version
+        }
+    } else if mv == zlsWord.slot.mDidClose then {
+        srv.pages.remove key: uo
+        publish :srv uri: uo.stringView found: newArr version: 0
+    } else if (json.hasAt v: msg path: "id") then {
+        answer: answerOf :srv :msg :mv uri: uo.stringView
+        sendResult id: (idValueOf :msg) result: answer tp: srv.transport
+    }
+    return true
+}
+
+# opensBracket -- `msg` asks for the completions after a `[`, which starts a call in a
+# Picodoc document and nothing in any other file
+opensBracket: function {srv: Server.view msg: Value.view mv: u64} out bool is {
+    if mv != zlsWord.slot.mCompletion then return false
+    typed: json.textAt v: msg path: "params/context/triggerCharacter"
+    if typed.none then return false
+    return (srv.words.slotOf text: typed.stringView) == zlsWord.slot.trigBracket
+}
+
+# answerOf -- the answer to the request `msg` about the document `uri`; null for one
+# that a Picodoc document has no answer to
+answerOf: function {srv: Server msg: Value.view mv: u64 uri: StringView} out Value is {
+    source: textAtKey m: srv.pages key: uri
+    if mv == zlsWord.slot.mDocumentSymbol then {
+        doc: opened :uri source: source.stringView
+        return (outlineOf :doc utf32: srv.encUtf32)
+    }
+    line0: (json.intAt v: msg path: "params/position/line").or d: -1
+    ch: (json.intAt v: msg path: "params/position/character").or d: -1
+    if (line0 < 0) or (ch < 0) then return Value.nul
+    at: offsetOf source: source.stringView :line0 :ch utf32: srv.encUtf32
+    doc: opened :uri source: source.stringView
+    if mv == zlsWord.slot.mCompletion then return (completionsAt :doc :at utf32: srv.encUtf32)
+    if mv == zlsWord.slot.mDefinition then return (definitionAt :doc :at utf32: srv.encUtf32)
+    if mv == zlsWord.slot.mHover then return (hoverAt :doc :at)
+    return Value.nul
+}
+
+# publish -- tell the editor the problems `found` in the document `uri`
+publish: function {srv: Server uri: StringView found: Arr.take version: i64} is {
+    p: newObj
+    p.set key: "uri".string value: Value.text uri.string
+    p.set key: "version".string value: Value.intval version
+    p.set key: "diagnostics".string value: Value.array found
+    (
+        sendNotification
+        method: "textDocument/publishDiagnostics"
+        params: Value.object p
+        tp: srv.transport
+    )
+}
+
+# opened -- the open document `uri`, whose text is `source`, its macro calls checked. The
+# configuration file beside it holds, and a problem in that file is the command's to
+# report.
+opened: function {uri: StringView source: StringView} out Doc is {
+    doc: Doc.create
+    file: uriToPath :uri
+    config: path.join a: (path.dirname p: file.stringView).stringView b: "picodoc.zd"
+    if (io.exists path: config) then {
+        s: markup.picodoc.Settings.create
+        problem: s.read name: config.stringView
+        problem.drop
+        doc.configure :s
+    }
+    root: doc.loadText source: source.string name: file.stringView
+    doc.examine :root
+    return doc
+}
+
+# ---- positions ----
+
+# offsetOf -- the byte of `source` at the editor's position
+offsetOf: function {source: StringView line0: i64 ch: i64 utf32: bool} out u64 is {
+    from: 0.u64
+    left: line0
+    for left > 0 loop {
+        nl: (source.substring :from to: source.length).indexOf needle: "\n"
+        if nl.none then return source.length
+        from = from + nl + 1
+        left = left - 1
+    }
+    rest: source.substring :from to: source.length
+    line: rest.substring from: 0 to: ((rest.indexOf needle: "\n").or d: rest.length)
+    return from + (byteIdxOfCp s: line cp1: (cpColOf lineText: line :ch :utf32))
+}
+
+# pointOf -- the editor's position of the byte `offset` of the file in row `file`
+pointOf: function {doc: Doc.view file: u64 offset: u64 utf32: bool} out Value is {
+    at: doc.positionOf at: (markup.picodoc.place :file from: offset to: offset)
+    f: doc.files.get i: file
+    start: f.lineStarts.get i: at.line - 1
+    line: f.source.substring from: start to: offset
+    column: encodedCol lineText: line cpCol1: at.column.u32.orPanic :utf32
+    p: newObj
+    p.set key: "line".string value: Value.intval (at.line - 1).i64.orPanic
+    p.set key: "character".string value: Value.intval column.i64
+    return (Value.object p)
+}
+
+# rangeOf -- the editor's range of `at`
+rangeOf: function {doc: Doc.view at: markup.picodoc.place utf32: bool} out Value is {
+    r: newObj
+    r.set key: "start".string value: (pointOf :doc file: at.file offset: at.from :utf32)
+    r.set key: "end".string value: (pointOf :doc file: at.file offset: at.to :utf32)
+    return (Value.object r)
+}
+
+# headOf -- the bracket and the name of a call at `at`, or `at` itself when that starts
+# with something else
+headOf: function {doc: Doc.view at: markup.picodoc.place} out markup.picodoc.place is {
+    source: (doc.files.get i: at.file).source.stringView
+    if (byteOr s: source i: at.from d: 0) != ascii.bracketOpen then return at
+    to: at.from + 1
+    for (isNameByte b: (byteOr s: source i: to d: 0)) loop to = to + 1
+    return (markup.picodoc.place file: at.file from: at.from :to)
+}
+
+# isNameByte -- a byte the name of a macro or an argument may hold
+isNameByte: function {b: u8} out bool is {
+    if (ascii.isWord :b) then return true
+    for each p: "!#$%&*+-./<=>?@^|~".byteView loop if p == b then return true
+    return false
+}
+
+# ---- problems ----
+
+# problemsOf -- what is wrong with the open document `uri`, as diagnostics
+problemsOf: function {srv: Server.view uri: StringView} out Arr is {
+    source: textAtKey m: srv.pages key: uri
+    doc: opened :uri source: source.stringView
+    page: doc.expand root: (doc.files.get i: 0).root page: markup.html.Page.create
+    page.drop
+    found: newArr
+    for each p: doc.problems loop found.items.append (problemValue :doc :p utf32: srv.encUtf32)
+    return found
+}
+
+# problemValue -- the diagnostic for `p`. A problem in an included file is shown at
+# the `include` call, and names the place in that file.
+problemValue: function {doc: Doc.view p: markup.picodoc.problem utf32: bool} out Value is {
+    message: doc.messageOf :p
+    at: p.at
+    if at.file > 0 then {
+        there: doc.positionOf :at
+        shown: shortPath :doc file: at.file
+        shown.append ":\{there.line}"
+        shown.append ":\{there.column}: "
+        shown.append message
+        message = shown.take
+    }
+    steps: doc.files.length
+    for (at.file > 0) and (steps > 0) loop {
+        file: at.file
+        for each n: doc.includes loop if n.file == file then at = n.call
+        steps = steps - 1
+    }
+    d: newObj
+    d.set key: "range".string value: (rangeOf :doc at: (headOf :doc :at) :utf32)
+    severity: 1
+    # the command line may set the value
+    if (isUnset fault: p.fault) then severity = 2
+    d.set key: "severity".string value: Value.intval severity
+    d.set key: "source".string value: Value.text "picodoc".string
+    d.set key: "message".string value: Value.text message
+    return (Value.object d)
+}
+
+# shortPath -- the path of the file in row `file`, from the folder of the open document
+shortPath: function {doc: Doc.view file: u64} out String is {
+    full: (doc.files.get i: file).path.stringView
+    folder: path.dirname p: (doc.files.get i: 0).path.stringView
+    folder.append "/"
+    short: full.stripPrefix p: folder.stringView
+    if short.some then return short.string
+    return full.string
+}
+
+# isUnset -- `fault` is an environment value that nothing in the document sets
+isUnset: function {fault: markup.picodoc.faultkind} out bool is {
+    match (
+        fault
+    ) case misused then {
+        return fault.unsetValue
+    } else return false
+}
+
+# ---- headings ----
+
+# Heading -- a heading or a macro definition of the open document, for the outline
+Heading: class {
+    # 1 to 6; 7 for a definition
+    level: u64
+    title: String
+    # its `id` on the page; "" for a definition
+    id: String
+    at: markup.picodoc.place
+}
+
+# headingLevel -- the level of the heading that the macro in `slot` creates, 0 for any
+# other macro
+headingLevel: function {slot: u64} out u64 is {
+    if slot < markup.picodoc.builtins.slot.heading1 then return 0
+    if slot > markup.picodoc.builtins.slot.heading6 then return 0
+    return slot - markup.picodoc.builtins.slot.heading1 + 1
+}
+
+# headingsOf -- the headings of every file of `doc`, and the macros it defines, in order
+headingsOf: function {doc: Doc.view} out List Heading is {
+    rows: List Heading
+    used: Set String
+    for each row: doc.nodes loop {
+        match (
+            row
+        ) case call then {
+            slot: doc.builtinSlot name: row.name
+            level: headingLevel :slot
+            title: String
+            if level > 0 then addShown :doc span: row.body into: title
+            id: String
+            if level > 0 then {
+                id = freeId :used base: (markup.html.slugOf s: title.stringView)
+            }
+            if slot == markup.picodoc.builtins.slot.define then {
+                level = 7
+                value: doc.argumentOf call: row name: doc.nameName
+                doc.plainText span: value.nodes into: title
+            }
+            if level > 0 then rows.append (
+                Heading
+                :level
+                title: title.take
+                id: id.take
+                at: row.at
+            )
+        } else null
+    }
+    return rows
+}
+
+# freeId -- `base`, with a number when a heading before has it
+freeId: function {used: Set String base: String.take} out String is {
+    id: base.copy
+    n: 2
+    for (used.has item: id) loop {
+        id = base.copy
+        id.append "-\{n}"
+        n = n + 1
+    }
+    used.add item: id.copy
+    return id
+}
+
+# addShown -- add the text of `span` to `into`, with the text in its calls
+addShown: function {doc: Doc.view span: markup.picodoc.nodespan into: String} is {
+    i: u64
+    for i < span.count loop {
+        n: doc.nodes.get i: (doc.kidAt :span :i)
+        match (
+            n
+        ) case text then {
+            into.append (doc.textOf span: n.text)
+        } case escape then {
+            into.append (doc.textOf span: n.text)
+        } case call then {
+            addShown :doc span: n.body :into
+        } else null
+        i = i + 1
+    }
+}
+
+# outlineOf -- the headings of the open file, each with those below it
+outlineOf: function {doc: Doc.view utf32: bool} out Value is {
+    rows: List Heading
+    for each h: (headingsOf :doc) loop if h.at.file == 0 then rows.append (
+        Heading
+        level: h.level
+        title: h.title.copy
+        id: h.id.copy
+        at: h.at
+    )
+    top: newArr
+    i: u64
+    for i < rows.length loop i = addSymbol :doc :rows at: i into: top :utf32
+    return (Value.array top)
+}
+
+# addSymbol -- the heading in row `at`, with the rows below it as its children, onto
+# `into`; the row after them
+addSymbol: function {
+    doc: Doc.view
+    rows: (List Heading).view
+    at: u64
+    into: Arr
+    utf32: bool
+} out u64 is {
+    h: rows.get i: at
+    children: newArr
+    next: at + 1
+    for next < rows.length loop {
+        if (rows.get i: next).level <= h.level then break
+        next = addSymbol :doc :rows at: next into: children :utf32
+    }
+    # a section ends where the next one starts
+    end: (doc.files.get i: 0).source.length
+    if next < rows.length then end = (rows.get i: next).at.from
+    if h.level == 7 then end = h.at.to
+    whole: markup.picodoc.place file: 0 from: h.at.from to: end
+    name: h.title.stringView.trim.string
+    if name.length == 0 then name = "(no text)".string
+    # String, as Markdown servers show headings; Function
+    kind: 15
+    if h.level == 7 then kind = 12
+    s: newObj
+    s.set key: "name".string value: Value.text name
+    s.set key: "kind".string value: Value.intval kind
+    s.set key: "range".string value: (rangeOf :doc at: whole :utf32)
+    s.set key: "selectionRange".string value: (rangeOf :doc at: h.at :utf32)
+    s.set key: "children".string value: Value.array children
+    into.items.append (Value.object s)
+    return next
+}
+
+# ---- what is at the cursor ----
+
+# callAt -- the innermost call of the open file around the byte `at`; none when the
+# cursor is in no call
+callAt: function {doc: Doc.view at: u64} out optionval markup.picodoc.callrow is {
+    best: optionval.none markup.picodoc.callrow
+    size: (doc.files.get i: 0).source.length + 1
+    for each row: doc.nodes loop {
+        match (
+            row
+        ) case call then {
+            around: (row.at.file == 0) and (row.at.from <= at) and (at <= row.at.to)
+            if around when (row.at.to - row.at.from) < size then {
+                best = optionval.some row
+                size = row.at.to - row.at.from
+            }
+        } else null
+    }
+    return best
+}
+
+# templateAt -- one higher than the row of the definition whose `set` call is around the
+# byte `at`, 0 when none is
+templateAt: function {doc: Doc.view at: u64} out u64 is {
+    i: u64
+    for i < doc.macros.definitions.length loop {
+        d: doc.macros.definitions.get :i
+        if d.call.notZero then {
+            p: doc.placeAt id: d.call
+            if p.file == 0 when (p.from <= at) and (at <= p.to) then return i + 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+# targetOf -- the target of the link `c`
+targetOf: function {doc: Doc.view c: markup.picodoc.callrow} out String is {
+    target: String
+    value: doc.argumentOf call: c name: (doc.names.find s: "to")
+    if value.form.absent then {
+        doc.plainText span: c.body into: target
+    } else doc.plainText span: value.nodes into: target
+    return target.stringView.trim.string
+}
+
+# isLink -- `c` creates a link, under any of its names
+isLink: function {doc: Doc.view c: markup.picodoc.callrow} out bool is {
+    return (doc.builtinSlot name: c.name) == markup.picodoc.builtins.slot.link
+}
+
+# definitionAt -- where what is at the byte `at` is defined: the macro, the heading a
+# link goes to, or the file that is included
+definitionAt: function {doc: Doc.view at: u64 utf32: bool} out Value is {
+    c: callAt :doc :at
+    match (
+        c
+    ) case some then {
+        if (isLink :doc :c) then {
+            target: targetOf :doc :c
+            for each h: (headingsOf :doc) loop {
+                if h.id.length > 0 when h.id == target then return (locationOf :doc at: h.at :utf32)
+            }
+            return Value.nul
+        }
+        file: doc.includedFile at: c.at
+        if file.some then {
+            start: markup.picodoc.place :file from: 0 to: 0
+            return (locationOf :doc at: start :utf32)
+        }
+        place: definedAt :doc name: c.name within: (templateAt :doc :at)
+        match (
+            place
+        ) case some then {
+            return (locationOf :doc at: place :utf32)
+        } case none then return Value.nul
+    } case none then return Value.nul
+}
+
+# definedAt -- where the document defines what `name` calls; none for a built-in macro
+definedAt: function {
+    doc: Doc.view
+    name: zast.nameid
+    within: u64
+} out optionval markup.picodoc.place is {
+    none: optionval.none markup.picodoc.place
+    c: doc.calleeOf :name :within
+    match (
+        c
+    ) case defined then {
+        call: (doc.macros.definitions.get i: c).call
+        if call.isZero then return none
+        return (optionval.some (doc.placeAt id: call))
+    } case parameter then {
+        call: (doc.macros.definitions.get i: within - 1).call
+        return (optionval.some (doc.placeAt id: call))
+    } case builtin then {
+        return (setterOf :doc getter: c)
+    } else return none
+}
+
+# setterOf -- where the document sets the property that the macro in slot `getter`
+# inserts; none when it sets none
+setterOf: function {doc: Doc.view getter: u64} out optionval markup.picodoc.place is {
+    b: markup.picodoc.builtins.get i: getter
+    stem: b.name.stringView.stripSuffix s: ".get"
+    if stem.some then {
+        for each q: doc.properties loop {
+            name: (markup.picodoc.builtins.get i: q.slot).name.stringView
+            if name == stem then return (optionval.some (doc.placeAt id: q.call))
+        }
+    }
+    return (optionval.none markup.picodoc.place)
+}
+
+# locationOf -- the editor's location of `at`
+locationOf: function {doc: Doc.view at: markup.picodoc.place utf32: bool} out Value is {
+    l: newObj
+    uri: pathToUri file: (doc.files.get i: at.file).path.stringView
+    l.set key: "uri".string value: Value.text uri
+    l.set key: "range".string value: (rangeOf :doc at: (headOf :doc :at) :utf32)
+    return (Value.object l)
+}
+
+# hoverAt -- what the macro called at the byte `at` is
+hoverAt: function {doc: Doc.view at: u64} out Value is {
+    c: callAt :doc :at
+    match (
+        c
+    ) case some then {
+        shown: String
+        callee: doc.calleeOf name: c.name within: (templateAt :doc :at)
+        match (
+            callee
+        ) case builtin then {
+            b: markup.picodoc.builtins.get i: callee
+            shown.append "```picodoc\n\{formOf :doc slot: callee}\n```\n\n\{(
+                noteOf
+                name: b.name.stringView
+            )}"
+            if (isLink :doc :c) then addTarget :doc :c into: shown
+        } case defined then {
+            d: doc.macros.definitions.get i: callee
+            shown.append (definitionText :doc :d)
+        } else return Value.nul
+        mk: newObj
+        mk.set key: "kind".string value: Value.text "markdown".string
+        mk.set key: "value".string value: Value.text shown
+        ho: newObj
+        ho.set key: "contents".string value: Value.object mk
+        return (Value.object ho)
+    } case none then return Value.nul
+}
+
+# addTarget -- add the title of the heading that the link `c` goes to
+addTarget: function {doc: Doc.view c: markup.picodoc.callrow into: String} is {
+    target: targetOf :doc :c
+    for each h: (headingsOf :doc) loop {
+        if h.id.length > 0 when h.id == target then into.append "\n\nTarget: \{h.title}"
+    }
+}
+
+# definitionText -- the definition `d`, as the document writes it, or the value of one
+# from outside
+definitionText: function {doc: Doc.view d: markup.picodoc.definition} out String is {
+    if d.call.isZero then {
+        said: String
+        doc.plainText span: d.template into: said
+        return said
+    }
+    at: doc.placeAt id: d.call
+    source: (doc.files.get i: at.file).source.stringView
+    return "```picodoc\n\{source.substring from: at.from to: at.to}\n```"
+}
+
+# formOf -- how the built-in macro in `slot` is called: its name and its parameters, with
+# the optional ones in parentheses
+formOf: function {doc: Doc.view slot: u64} out String is {
+    shown: "[\{(markup.picodoc.builtins.get i: slot).name}"
+    s: doc.macros.builtinTakes.get i: slot
+    i: s.first
+    for i < (s.first + s.count) loop {
+        q: doc.macros.parameters.get :i
+        if q.needed then shown.append " \{doc.nameOf name: q.name}:" else {
+            shown.append " (\{doc.nameOf name: q.name}:)"
+        }
+        i = i + 1
+    }
+    if s.body.refused.not then shown.append " body"
+    shown.append "]"
+    return shown
+}
+
+# noteOf -- what the built-in macro `name` does; "" for another macro
+noteOf: function {name: StringView.view} out String is {
+    for each n: markup.picodoc.builtinNotes loop {
+        if n.called.stringView == name then return n.note.string
+    }
+    return String
+}
+
+# ---- completion ----
+
+# spot -- what can be written at the cursor, inside the call that it is in
+spot: variant {
+    # the name of an argument, or the body
+    argument: null
+    # the value of the argument that starts at this byte
+    value: u64
+    # the body, which is text
+    body: null
+}
+
+# Offer -- the items for the cursor, which replace the source from `from` to `to`
+Offer: class {
+    items: Arr
+    prefix: String
+    range: Value
+} as {
+    # taken -- the items offered, which end with this
+    taken: function {t: this} out Value is {
+        made: newArr
+        made swap t.items
+        return (Value.array made)
+    }
+
+    # add -- offer `label` when it starts with what is written already
+    add: function {t: this label: StringView.view kind: i64 note: StringView.view} is {
+        if (label.startsWith prefix: t.prefix.stringView).not then return
+        edit: newObj
+        edit.set key: "range".string value: (valueCopy v: t.range)
+        edit.set key: "newText".string value: Value.text label.string
+        it: newObj
+        it.set key: "label".string value: Value.text label.string
+        it.set key: "kind".string value: Value.intval kind
+        if note.length > 0 then it.set key: "detail".string value: Value.text note.string
+        it.set key: "textEdit".string value: Value.object edit
+        t.items.items.append (Value.object it)
+    }
+}
+
+# completionsAt -- what can be written at the byte `at`
+completionsAt: function {doc: Doc.view at: u64 utf32: bool} out Value is {
+    source: (doc.files.get i: 0).source.stringView
+    from: at
+    for from > 0 loop {
+        if (isNameByte b: (byteOr s: source i: from - 1 d: 0)).not then break
+        from = from - 1
+    }
+    typed: markup.picodoc.place file: 0 :from to: at
+    o: (
+        Offer
+        items: newArr
+        prefix: (source.substring :from to: at).string
+        range: (rangeOf :doc at: typed :utf32)
+    )
+    if from > 0 when (byteOr s: source i: from - 1 d: 0) == ascii.bracketOpen then {
+        offerMacros :doc :o
+        return o.taken
+    }
+    open: openCall :source at: from
+    if open.none then return o.taken
+    nameTo: open + 1
+    for (isNameByte b: (byteOr s: source i: nameTo d: 0)) loop nameTo = nameTo + 1
+    name: source.substring from: open + 1 to: nameTo
+    where: spotIn :source from: nameTo to: from
+    match (
+        where
+    ) case argument then {
+        offerParameters :doc :name :o
+        if (isHeadingTarget :doc :name) then offerHeadings :doc :o
+    } case value then {
+        isTarget: (source.substring from: where to: from).startsWith prefix: "to:"
+        if isTarget when (isHeadingTarget :doc :name) then offerHeadings :doc :o
+    } case body then null
+    return o.taken
+}
+
+# openCall -- the `[` of the call that the byte `at` is in, as far back as the line
+# before a blank one; none when it is in no call
+openCall: function {source: StringView.view at: u64} out optionval u64 is {
+    depth: 0.u64
+    i: at
+    for i > 0 loop {
+        i = i - 1
+        b: byteOr s: source :i d: 0
+        if b == ascii.bracketClose then depth = depth + 1
+        if b == ascii.bracketOpen then {
+            if depth == 0 then return (optionval.some i)
+            depth = depth - 1
+        }
+        if b == ascii.lf when (byteOr s: source i: i - 1 d: 0) == ascii.lf then {
+            return (optionval.none u64)
+        }
+    }
+    return (optionval.none u64)
+}
+
+# spotIn -- what is written between a call's name and the cursor says what comes next:
+# the arguments from `from` to `to` are read in turn
+spotIn: function {source: StringView.view from: u64 to: u64} out spot is {
+    i: from
+    for i < to loop {
+        i = spaceEnd :source from: i :to
+        if i == to then return spot.argument
+        start: i
+        for i < to while (isNameByte b: (byteOr s: source :i d: 0)) loop i = i + 1
+        if (i == to) or ((byteOr s: source :i d: 0) != ascii.colon) then return spot.body
+        i = i + 1
+        i = spaceEnd :source from: i :to
+        if i == to then return (spot.value start)
+        i = valueEnd :source from: i :to
+    }
+    return spot.argument
+}
+
+# spaceEnd -- where the white space that starts at `from` ends, at most `to`
+spaceEnd: function {source: StringView.view from: u64 to: u64} out u64 is {
+    i: from
+    for i < to while (ascii.isSpace b: (byteOr s: source :i d: 0)) loop i = i + 1
+    return i
+}
+
+# valueEnd -- where the value that starts at `from` ends, at most `to`
+valueEnd: function {source: StringView.view from: u64 to: u64} out u64 is {
+    i: from
+    if (byteOr s: source :i d: 0) == ascii.doubleQuote then {
+        i = i + 1
+        for i < to while (byteOr s: source :i d: 0) != ascii.doubleQuote loop i = i + 1
+        if i < to then i = i + 1
+        return i
+    }
+    for i < to while (ascii.isSpace b: (byteOr s: source :i d: 0)).not loop i = i + 1
+    return i
+}
+
+# isHeadingTarget -- the macro `name` takes the `id` of a heading
+isHeadingTarget: function {doc: Doc.view name: StringView} out bool is {
+    id: doc.names.find s: name
+    return (doc.builtinSlot name: id) == markup.picodoc.builtins.slot.link
+}
+
+# offerMacros -- each macro the document can call. An alias says what it is for.
+offerMacros: function {doc: Doc.view o: Offer} is {
+    for each b: markup.picodoc.builtins loop {
+        o.add label: b.name.stringView kind: 3 note: (noteOf name: b.name.stringView).stringView
+    }
+    for each a: markup.picodoc.aliases loop {
+        o.add label: a.name.stringView kind: 3 note: (noteOf name: a.of.stringView).stringView
+    }
+    for each d: doc.macros.definitions loop {
+        o.add label: (doc.nameOf name: d.name).stringView kind: 3 note: "Defined in this document."
+    }
+}
+
+# offerParameters -- each parameter of the macro `name`, with the colon
+offerParameters: function {doc: Doc.view name: StringView o: Offer} is {
+    c: doc.calleeOf name: (doc.names.find s: name) within: 0
+    match (
+        c
+    ) case builtin then {
+        offerTaken :doc s: (doc.macros.builtinTakes.get i: c) :o
+    } case defined then {
+        offerTaken :doc s: (doc.macros.definitions.get i: c).takes :o
+    } else null
+}
+
+# offerTaken -- each parameter in `s`
+offerTaken: function {doc: Doc.view s: markup.picodoc.signature o: Offer} is {
+    i: s.first
+    for i < (s.first + s.count) loop {
+        q: doc.macros.parameters.get :i
+        note: ""
+        if q.needed then note = "required"
+        o.add label: "\{doc.nameOf name: q.name}: ".stringView kind: 5 :note
+        i = i + 1
+    }
+}
+
+# offerHeadings -- the id of each heading, with its text
+offerHeadings: function {doc: Doc.view o: Offer} is {
+    for each h: (headingsOf :doc) loop {
+        if h.id.length > 0 then o.add label: h.id.stringView kind: 18 note: h.title.stringView
+    }
+}
