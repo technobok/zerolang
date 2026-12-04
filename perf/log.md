@@ -265,7 +265,40 @@ the account there under its own `<a id="r-<commit>">` anchor.
 | 2026-11-25 | 018108af | [the perf arc's end: lock rows, rewrites, names by id; re-baseline](#r-018108af) | 1.02s | -- | 207MB / -- | 104 / 591 / 320 (total 1015) | 2,476,458 | 567MB | -- | 219,362 |
 | 2026-11-25 | dd903fea | [mono names by structure: an instance carries no name](#r-dd903fea) | 1.00s | -- | 207MB / -- | 104 / 590 / 315 (total 1009) | 2,399,613 | 565MB | -- | 219,055 |
 | 2026-11-26 | b2e01013 | [the open items: names and units by id, unknown heads refused once](#r-b2e01013) | 1.01s | -- | 207MB / -- | 114 / 586 / 317 (total 1017) | 2,374,280 | 566MB | -- | 219,302 |
+| 2026-12-04 | e809377f | [the dead-code pass: lines that decided nothing, questions asked once](#r-e809377f) | 1.06s | -- | 209MB / -- | 107 / 608 / 356 (total 1071) | 2,385,163 | 571MB | -- | 222,880 |
 
+
+<a id="r-e809377f"></a>
+**The dead-code pass: lines that decided nothing, questions asked once** (85
+commits, `b2da255b`..`e809377f`). A cleanup and correctness pass after the fuzz
+and mutation campaign: guards no caller can trip, repeated walks and answers no
+caller reads went, and the defects the pass found were fixed with a fixture
+each. `zgate ab` (`bin/zc`, -O2): the self-compile is each compiler on its own
+source, the fixed input the same program for both. Allocations are perf-strict's,
+each commit's own source:
+
+| | `b2da255b` (o-16) | `e809377f` | change |
+|---|---|---|---|
+| instructions, self-compile (own source) | 5,850.4M | 5,768.2M | -1.40% |
+| instructions, fixed input | 1,120.5M | 1,106.6M | -1.24% |
+| allocations (perf-strict) | 2,392,227 | 2,385,163 | -0.3% |
+
+Instructions of the self-compile by part, each against the commit before it:
+
+| part | commits | change |
+|---|---|---|
+| calls' callees and receivers read once | `8d888d2e`..`22cd4c05` | -0.78% |
+| the receiver helpers and the walks of a returned value | `1811c994`..`051fd07b` | -0.40% |
+| guards the next test answers | `6074f8a4`..`878e58fb` | -0.07% |
+| argument locks settled in one place | `37f88c16`..`0e470faf` | -0.48% |
+| values found as written, guards no caller can trip | `fa468d7d`..`31e4d145` | -0.11% |
+| the readonly walk and the formatter | `2cf53f5b`..`26b68e06` | +0.05% |
+| the defects the pass found, to `d07a7a61` | | +0.27% |
+
+The parts sum to -1.52%. What came after `d07a7a61` is more defects, the mutation
+run's tests, and the rule that a temporary nothing holds ends with its statement,
+whose own cost was measured at +0.12% on the same source. Wall is 1.06s against
+1.01s at `b2e01013`, for 1.6% more source lines (219,302 to 222,880).
 
 <a id="r-dd903fea"></a>
 **Mono names by structure: an instance carries no name** (eighteen
