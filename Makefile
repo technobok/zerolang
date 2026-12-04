@@ -201,8 +201,8 @@ test: bin/zc bin/zl bin/zls bin/zgate $(BUILDDIR)/ztestrunner $(BUILDDIR)/tcc
 	$(BUILDDIR)/ztestrunner --zc bin/zc --cc $(CC) --root . --jobs $(NPROC)
 
 # doc-check -- the doccode kind alone: every zerolang example in docs/*.pdoc and
-# README.md emits with `zc emit --eager` (or fails as its expect= says) and is
-# laid out as zl fmt lays it, with check=none and unformatted blocks ratcheted in
+# README.md emits with `zc emit --eager` (or fails as its `error` says) and is
+# laid out as zl fmt lays it, with `check: none` and unformatted blocks ratcheted in
 # tests/fixtures/doccode_baseline.zd. `make test` runs it too.
 doc-check: bin/zc bin/zl $(BUILDDIR)/ztestrunner
 	$(BUILDDIR)/ztestrunner --zc bin/zc --cc $(CC) --root . --jobs $(NPROC) --only doccode
@@ -1051,8 +1051,8 @@ regen-picodoc: out/picodoc_dump bin/picodoc
 		name=$$(basename $$f .pdoc); \
 		$(BUILDDIR)/picodoc_dump $$f > tests/fixtures/picodoc/$$name.expected; \
 	done
-	@$(BUILDDIR)/picodoc_dump --recovery tests/fixtures/picodoc/reference.pdoc > tests/fixtures/picodoc/reference.recovery
-	@$(BUILDDIR)/picodoc_dump --examples tests/fixtures/picodoc/reference.pdoc > tests/fixtures/picodoc/reference.examples
+	@$(BUILDDIR)/picodoc_dump --recovery docs/picodoc.pdoc > tests/fixtures/picodoc/reference.recovery
+	@$(BUILDDIR)/picodoc_dump --examples docs/picodoc.pdoc tests/fixtures/picodoc > tests/fixtures/picodoc/reference.examples
 	@cd tests/fixtures/picodoc/pages; for f in *.pdoc *.args; do \
 		name=$$(echo $$f | cut -d. -f1); \
 		args="-e mode=draft $$name.pdoc"; \
@@ -1258,8 +1258,8 @@ install: bin/zc bin/zl bin/zls $(BUILDDIR)/tcc
 	ln -sf $(ROOT)/bin/zls $(BINDIR)/zls
 	@echo "installed zc, zl, zls -> $(BINDIR) (tree: $(ROOT), tcc: $(ROOT)/bin/tcc)"
 
-# docs -- render docs/*.pdoc to HTML (needs ../picodoc-c); commit the .html.
-docs:
+# docs -- render docs/*.pdoc to HTML; commit the .html.
+docs: bin/picodoc
 	$(MAKE) -C docs
 	@echo "rendered docs/ -- commit the regenerated .html"
 

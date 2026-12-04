@@ -1,0 +1,132 @@
+[doc.lang en]
+
+[# Zerolang Standard Library]
+
+[doc.title Zerolang Standard Library -- markup]
+[doc.content type: main id: content]
+[doc.heading.number level: 4]
+[doc.heading.anchor level: 4]
+[doc.link rel: stylesheet href: style/zerolang.css]
+[doc.link rel: icon type: image/png sizes: 192x192 href: style/favicon-192x192.png]
+[doc.link rel: icon type: image/x-icon href: style/favicon-48x48.ico]
+[doc.link rel: icon type: image/png sizes: 32x32 href: style/favicon-32x32.png]
+[doc.link rel: icon type: image/png sizes: 16x16 href: style/favicon-16x16.png]
+
+[doc.script src: style/tocbot.min.js]
+[doc.script src: style/init.js]
+[doc.script src: style/prism.min.js]
+[doc.script src: style/prism-zerolang.js]
+[doc.author pw <p@zerolang.org>]
+[doc.datecreated 2026-12-05]
+[doc.version v0.1]
+
+[doc.body class: toc-sidebar]
+[nav id: nav [include literal: true style/nav.html]]
+
+[header]:
+  [= markup]
+
+[nav id: toc class: toc-sidebar]:
+  [div id: tocfile Table of Contents]
+  [doc.toc]
+
+
+[== Overview]
+
+The [~ markup] unit holds the markup formats, each in a subunit of its own:
+
+[ul]:
+  [* [~ markup.picodoc] reads [> to: ./picodoc.html Picodoc] documents and turns them into pages.]
+  [* [~ markup.html] builds an HTML page. Every format writes its output through it.]
+
+The declarations live in [~ lib/system/markup/picodoc.z] and [~ lib/system/markup/html.z]. Every
+definition there carries its own doc comment, and [~ zls] shows each on hover. This page explains how
+the units are used. The [~ picodoc] command is built on them.
+
+[== Converting a Document]
+
+A [~ Document] holds a Picodoc file and the files it includes. The conversion has four steps: create
+the document, load the file, check its macro calls, and expand them into a page.
+
+[code language: zerolang body: """
+  main: function is {
+      doc: markup.picodoc.Document.create
+      root: doc.loadText source: "A [** bold] word.".string name: "page.pdoc"
+      doc.check :root
+      page: doc.expand :root page: markup.html.Page.create
+      if doc.problems.length == 0 then print page.render.stringView.trimEnd
+  }
+  """ expect: """
+  <!DOCTYPE html>
+  <html>
+  <head>
+  <meta charset="utf-8">
+  </head>
+  <body>
+  <p>A <strong>bold</strong> word.</p>
+  </body>
+  </html>
+  """]
+
+[~ loadText] takes the text of the document, for example from an open editor. The [~ name] is the path
+that the files it includes are relative to. [~ load] reads the text from a file, and returns a zero
+[~ nodeid] if it cannot read the file.
+
+Call [~ setValue] before [~ check] to set an environment value, as the [~ -e] option of the command
+does.
+
+[== Reporting Errors]
+
+Each step adds the errors it finds to [~ doc.problems]. The parser continues after an error, so one
+run reports all errors in the document. If there are any, do not write the page.
+
+[~ messageOf] returns the text of an error, and [~ positionOf] returns its line and column:
+
+[code language: zerolang body: """
+  main: function is {
+      doc: markup.picodoc.Document.create
+      root: doc.loadText source: "A [bold] word.".string name: "page.pdoc"
+      doc.check :root
+      for each p: doc.problems loop {
+          at: doc.positionOf at: p.at
+          print "\{at.line}:\{at.column}: \{doc.messageOf :p}"
+      }
+  }
+  """ expect: """
+  1:3: there is no macro named 'bold'
+  """]
+
+[~ hasSyntaxError] tells whether one of the errors is in the syntax of the document.
+
+[== Building a Page]
+
+A [~ markup.html.Page] is a tree of elements. Add the content of an element first, and then the
+element. An attribute belongs to the next element that is added:
+
+[code language: zerolang body: """
+  main: function is {
+      page: markup.html.Page.create
+      kids: ListVal markup.html.nodeid
+      kids.append from: (page.addText s: "a < b")
+      page.addAttribute name: "class" value: "note"
+      page.body.append from: (page.addElement tag: "p" :kids)
+      print page.render.stringView.trimEnd
+  }
+  """ expect: """
+  <!DOCTYPE html>
+  <html>
+  <head>
+  <meta charset="utf-8">
+  </head>
+  <body>
+  <p class="note">a &lt; b</p>
+  </body>
+  </html>
+  """]
+
+[ul]:
+  [* [~ addText] escapes its text. [~ addRaw] copies HTML unchanged.]
+  [* [~ addHeading] adds a heading. The page assigns its [~ id], and its number if headings are numbered.]
+  [* [~ addReference] adds a link to a heading, and [~ addContents] adds a table of contents.]
+  [* [~ page.head] holds the elements of the document head. Each is written once.]
+  [* [~ isTooLarge] tells whether the page exceeds [~ maxSize], which is 64 megabytes.]

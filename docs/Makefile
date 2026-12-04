@@ -1,4 +1,4 @@
-PICODOC  = ../../picodoc-c/picodoc
+PICODOC  = ../bin/picodoc
 SRCS    := $(wildcard *.pdoc)
 HTML    := $(SRCS:.pdoc=.html)
 

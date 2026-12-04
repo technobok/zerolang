@@ -17,8 +17,7 @@
 <meta name="version" content="v0.2">
 </head>
 <body class="toc-sidebar">
-<nav id="nav">
-  <div class="doc-wrapper">
+<nav id="nav">  <div class="doc-wrapper">
     <a title="Zerolang" href="./index.html">Zerolang</a>
   </div>
 
@@ -69,15 +68,12 @@
     </div>
   </label>
 
-
 </nav>
 <header>
 <h1 id="zerolang-type-representation"><a href="#zerolang-type-representation">Zerolang Type Representation</a></h1>
 </header>
 <nav class="toc-sidebar" id="toc">
-<div id="tocfile">
-Table of Contents</div>
-
+<div id="tocfile">Table of Contents</div>
 <ul>
 <li><a href="#zerolang-type-representation">Zerolang Type Representation</a>
 </li>
@@ -87,7 +83,7 @@ Table of Contents</div>
 </li>
 <li><a href="#type-classification-summary">Type Classification Summary</a>
 </li>
-<li><a href="#method-receiver">Method Receiver ()</a>
+<li><a href="#method-receiver-this">Method Receiver (this)</a>
 </li>
 </ul>
 </li>
@@ -282,7 +278,6 @@ Table of Contents</div>
 </ul>
 </li>
 </ul>
-
 </nav>
 <main id="content">
 <p>This document specifies the memory representation and allocation strategy for
@@ -291,27 +286,27 @@ all types in Zerolang.</p>
 <h2 id="design-principles"><a href="#design-principles">1. Design Principles</a></h2>
 <ol>
 <li>Stack by default. Every user-defined type -- record, class, variant,
-union, protocol instance, facet instance -- lives on the stack. The struct
-that describes the object is a local variable or a field inside another
-struct. No <code>malloc</code> / <code>free</code> for the struct itself.</li>
+  union, protocol instance, facet instance -- lives on the stack. The struct
+  that describes the object is a local variable or a field inside another
+  struct. No <code>malloc</code> / <code>free</code> for the struct itself.</li>
 <li>Heap for data buffers only. The only heap allocations are
-<code>Box</code> (a single object on the heap), <code>List</code> data buffers, <code>String</code>
-data buffers, and union subtype data. The controlling struct for <code>List</code>
-and <code>String</code> (length, capacity, pointer) still lives on the stack.</li>
+  <code>Box</code> (a single object on the heap), <code>List</code> data buffers, <code>String</code>
+  data buffers, and union subtype data. The controlling struct for <code>List</code>
+  and <code>String</code> (length, capacity, pointer) still lives on the stack.</li>
 <li>Ownership tied to type class. Valtypes (records, variants) are
-freely copyable. Reftypes (classes, unions, protocol instances) are
-single-owner and cannot be copied -- only borrowed or taken.</li>
+  freely copyable. Reftypes (classes, unions, protocol instances) are
+  single-owner and cannot be copied -- only borrowed or taken.</li>
 <li>Flat valtypes. Valtypes may only contain other valtypes as fields.
-They cannot contain <code>String</code>, <code>List</code>, <code>Box</code>, or any other type that
-requires heap cleanup. This guarantees that valtypes are always trivially
-copyable and never need a destructor.</li>
+  They cannot contain <code>String</code>, <code>List</code>, <code>Box</code>, or any other type that
+  requires heap cleanup. This guarantees that valtypes are always trivially
+  copyable and never need a destructor.</li>
 <li>Reftypes may own heap resources. Reftypes (classes, unions, protocol
-instances) may contain <code>String</code>, <code>List</code>, <code>Box</code>, or other reftype
-fields. However, a reftype is not required to own heap resources -- a class
-with only valtype fields is valid. Such a class still has identity and
-single-owner semantics but needs no destructor.</li>
+  instances) may contain <code>String</code>, <code>List</code>, <code>Box</code>, or other reftype
+  fields. However, a reftype is not required to own heap resources -- a class
+  with only valtype fields is valid. Such a class still has identity and
+  single-owner semantics but needs no destructor.</li>
 <li>Locks live on reftypes. The non-owned field mechanism is available to
-reftypes (classes) only. Valtypes (records, variants) cannot hold locks.</li>
+  reftypes (classes) only. Valtypes (records, variants) cannot hold locks.</li>
 </ol>
 <h2 id="type-classification-summary"><a href="#type-classification-summary">2. Type Classification Summary</a></h2>
 <table>
@@ -324,23 +319,128 @@ reftypes (classes) only. Valtypes (records, variants) cannot hold locks.</li>
 <col style="width: 15%">
 </colgroup>
 <thead>
-<tr><th style="text-align: left">Type</th><th style="text-align: left">Stack/Heap</th><th style="text-align: left">Copyable</th><th style="text-align: left">Destructor</th><th style="text-align: left">Can have heap fields</th><th style="text-align: left">non-owned fields</th></tr>
+<tr>
+<th style="text-align: left">Type</th>
+<th style="text-align: left">Stack/Heap</th>
+<th style="text-align: left">Copyable</th>
+<th style="text-align: left">Destructor</th>
+<th style="text-align: left">Can have heap fields</th>
+<th style="text-align: left">non-owned fields</th>
+</tr>
 </thead>
 <tbody>
-<tr><td>record</td><td>stack</td><td>yes</td><td>no</td><td>no</td><td>no</td></tr>
-<tr><td>variant</td><td>stack</td><td>yes</td><td>no</td><td>no</td><td>no</td></tr>
-<tr><td>class</td><td>stack</td><td>no</td><td>if heap fields</td><td>yes</td><td>yes</td></tr>
-<tr><td>union</td><td>stack (struct)</td><td>no</td><td>yes (frees subdata)</td><td>yes (in subtypes)</td><td>no</td></tr>
-<tr><td>protocol instance</td><td>stack (struct)</td><td>no</td><td>if wrapping reftype</td><td>yes (via wrapped)</td><td>no</td></tr>
-<tr><td>facet instance</td><td>stack</td><td>yes</td><td>no</td><td>no</td><td>no</td></tr>
-<tr><td>box(T)</td><td>heap (data)</td><td>no</td><td>yes (free data)</td><td>n/a</td><td>no</td></tr>
-<tr><td>list(T) (both families)</td><td>stack (struct)</td><td>no</td><td>yes (free data buf)</td><td>n/a</td><td>no</td></tr>
-<tr><td>set / map (all forms)</td><td>heap (struct)</td><td>no</td><td>yes (free tables)</td><td>n/a</td><td>no</td></tr>
-<tr><td>idmap / idset</td><td>stack (struct)</td><td>no</td><td>yes (free arrays)</td><td>n/a</td><td>no</td></tr>
-<tr><td>string</td><td>stack (struct)</td><td>no</td><td>yes (free data buf)</td><td>n/a</td><td>no</td></tr>
-<tr><td>listView(T) (both families)</td><td>stack</td><td>no</td><td>no</td><td>no</td><td>yes</td></tr>
-<tr><td>list</td><td>stack</td><td>yes</td><td>no</td><td>no</td><td>no</td></tr>
-<tr><td>stringView</td><td>stack</td><td>no</td><td>no</td><td>no</td><td>yes</td></tr>
+<tr>
+<td>record</td>
+<td>stack</td>
+<td>yes</td>
+<td>no</td>
+<td>no</td>
+<td>no</td>
+</tr>
+<tr>
+<td>variant</td>
+<td>stack</td>
+<td>yes</td>
+<td>no</td>
+<td>no</td>
+<td>no</td>
+</tr>
+<tr>
+<td>class</td>
+<td>stack</td>
+<td>no</td>
+<td>if heap fields</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr>
+<td>union</td>
+<td>stack (struct)</td>
+<td>no</td>
+<td>yes (frees subdata)</td>
+<td>yes (in subtypes)</td>
+<td>no</td>
+</tr>
+<tr>
+<td>protocol instance</td>
+<td>stack (struct)</td>
+<td>no</td>
+<td>if wrapping reftype</td>
+<td>yes (via wrapped)</td>
+<td>no</td>
+</tr>
+<tr>
+<td>facet instance</td>
+<td>stack</td>
+<td>yes</td>
+<td>no</td>
+<td>no</td>
+<td>no</td>
+</tr>
+<tr>
+<td>box(T)</td>
+<td>heap (data)</td>
+<td>no</td>
+<td>yes (free data)</td>
+<td>n/a</td>
+<td>no</td>
+</tr>
+<tr>
+<td>list(T) (both families)</td>
+<td>stack (struct)</td>
+<td>no</td>
+<td>yes (free data buf)</td>
+<td>n/a</td>
+<td>no</td>
+</tr>
+<tr>
+<td>set / map (all forms)</td>
+<td>heap (struct)</td>
+<td>no</td>
+<td>yes (free tables)</td>
+<td>n/a</td>
+<td>no</td>
+</tr>
+<tr>
+<td>idmap / idset</td>
+<td>stack (struct)</td>
+<td>no</td>
+<td>yes (free arrays)</td>
+<td>n/a</td>
+<td>no</td>
+</tr>
+<tr>
+<td>string</td>
+<td>stack (struct)</td>
+<td>no</td>
+<td>yes (free data buf)</td>
+<td>n/a</td>
+<td>no</td>
+</tr>
+<tr>
+<td>listView(T) (both families)</td>
+<td>stack</td>
+<td>no</td>
+<td>no</td>
+<td>no</td>
+<td>yes</td>
+</tr>
+<tr>
+<td>list</td>
+<td>stack</td>
+<td>yes</td>
+<td>no</td>
+<td>no</td>
+<td>no</td>
+</tr>
+<tr>
+<td>stringView</td>
+<td>stack</td>
+<td>no</td>
+<td>no</td>
+<td>no</td>
+<td>yes</td>
+</tr>
 </tbody>
 </table>
 <p>The container rows cover both element families: <code>ListRef</code> /
@@ -355,7 +455,7 @@ are stack structs like <code>List</code>, which is what lets an empty one cost n
 allocation at all.</p>
 <p>Note: "enum" is not a separate type. Enums are variants or unions where every
 subtype is <code>null</code> -- the struct collapses to just a tag discriminator.</p>
-<h2 id="method-receiver"><a href="#method-receiver">3. Method Receiver (<code>this</code>)</a></h2>
+<h2 id="method-receiver-this"><a href="#method-receiver-this">3. Method Receiver (<code>this</code>)</a></h2>
 <p>For all type instances with methods, <code>this</code> is always passed as a pointer
 at the C level -- <code>T*</code> for a mutable (<code>.borrow</code>) receiver, <code>const T*</code>
 for a readonly (<code>.view</code>) receiver. This applies to records, classes,
@@ -444,7 +544,7 @@ variants are trivially copyable and need no destructor.</p>
 <p>Variants are freely copied (struct copy captures tag + active data). No
 destructor is needed. When a variant falls out of scope, it is forgotten.</p>
 <h2 id="classes-reftypes"><a href="#classes-reftypes">6. Classes (Reftypes)</a></h2>
-<p>Classes are product reference types. They are  stack-allocated. They have
+<p>Classes are product reference types. They are stack-allocated. They have
 single-owner semantics: they cannot be copied, only borrowed or taken.</p>
 <h3 id="memory-layout-3"><a href="#memory-layout-3">6.1. Memory Layout</a></h3>
 <p>A class is a C struct with all fields inline, stored on the stack:</p>
@@ -544,7 +644,7 @@ a return that pins its non-owned arguments.</p>
 duplicated, so no two copies can hold the same lock.</p>
 <p>Non-owned fields are immutable after construction.</p>
 <h2 id="unions-reftypes"><a href="#unions-reftypes">7. Unions (Reftypes)</a></h2>
-<p>Unions are sum reference types. The struct itself is  stack-allocated; a
+<p>Unions are sum reference types. The struct itself is stack-allocated; a
 payload lives in a heap cell its <code>void*</code> slot points at, or -- for an
 inline arm -- in the slot itself.</p>
 <h3 id="memory-layout-4"><a href="#memory-layout-4">7.1. Memory Layout</a></h3>
@@ -628,7 +728,7 @@ member:</p>
 }</code></pre>
 <h2 id="protocol-instances"><a href="#protocol-instances">8. Protocol Instances</a></h2>
 <p>Protocol instances are existential type wrappers. The wrapper struct is
- stack-allocated. The wrapped data may be a borrowed
+stack-allocated. The wrapped data may be a borrowed
 pointer or an owned heap copy.</p>
 <h3 id="memory-layout-5"><a href="#memory-layout-5">8.1. Memory Layout</a></h3>
 <pre><code class="language-c">typedef struct {
@@ -646,13 +746,13 @@ typedef struct {
 <h3 id="borrowed-vs-owned"><a href="#borrowed-vs-owned">8.2. Borrowed vs Owned</a></h3>
 <ul>
 <li>Borrowed (<code>Proto obj</code>, <code>Proto obj.borrow</code>, or the implementation's
-label, <code>obj.reader</code>): <code>data</code> points to the source variable (via <code>&amp;var</code>). <code>destroy</code> is <code>NULL</code>. The protocol instance does
-not own the data.</li>
+  label, <code>obj.reader</code>): <code>data</code> points to the source variable (via <code>&amp;var</code>). <code>destroy</code> is <code>NULL</code>. The protocol instance does
+  not own the data.</li>
 <li>Owned (<code>Proto obj.take</code>, <code>Proto.create from: obj.take</code>, or an
-unmarked source handed to a place that owns it): <code>data</code> points to a
-heap-allocated copy of the implementation. <code>destroy</code> is set to a cleanup function that
-frees the copy. For reftype implementations, the cleanup function calls the
-implementation's destructor before freeing.</li>
+  unmarked source handed to a place that owns it): <code>data</code> points to a
+  heap-allocated copy of the implementation. <code>destroy</code> is set to a cleanup function that
+  frees the copy. For reftype implementations, the cleanup function calls the
+  implementation's destructor before freeing.</li>
 </ul>
 <h3 id="destructor-3"><a href="#destructor-3">8.3. Destructor</a></h3>
 <p>The protocol destructor calls <code>destroy</code> if set, then does <em><strong>not</strong></em> free the
@@ -818,10 +918,10 @@ print "\{v.get i: 0}"      # OK: read through view
 <h3 id="methods-2"><a href="#methods-2">12.4. Methods</a></h3>
 <ul>
 <li><code>get(i: u64)</code> -- bounds-checked readonly access (<code>T.view</code> on
-<code>ListView</code>, a copy on <code>ListViewVal</code>)</li>
+    <code>ListView</code>, a copy on <code>ListViewVal</code>)</li>
 <li><code>slice(from: u64, to: u64)</code> -- a narrower window over the same
-storage; offsets are this view's, and it pins this view, so the
-list stays pinned while the narrower window lives</li>
+    storage; offsets are this view's, and it pins this view, so the
+    list stays pinned while the narrower window lives</li>
 <li><code>length() out u64</code> -- number of elements in the view</li>
 </ul>
 <h3 id="zerolang-definition"><a href="#zerolang-definition">12.5. Zerolang Definition</a></h3>
@@ -1034,24 +1134,60 @@ tracks the actual content length.</p>
 <col style="width: 60%">
 </colgroup>
 <thead>
-<tr><th style="text-align: left">Function</th><th style="text-align: left">Signature</th></tr>
+<tr>
+<th style="text-align: left">Function</th>
+<th style="text-align: left">Signature</th>
+</tr>
 </thead>
 <tbody>
-<tr><td><code>z_string_new</code></td><td>Returns <code>z_string_t</code></td></tr>
-<tr><td><code>z_string_cat</code></td><td>Returns <code>z_string_t</code>; args are <code>z_string_t*</code></td></tr>
-<tr><td><code>z_string_from_i64</code></td><td>Returns <code>z_string_t</code></td></tr>
-<tr><td><code>z_string_from_f64</code></td><td>Returns <code>z_string_t</code></td></tr>
-<tr><td><code>z_string_free</code></td><td>Takes <code>z_string_t*</code>; frees <code>data</code> only (not struct)</td></tr>
-<tr><td><code>z_string_eq</code></td><td>Takes two <code>z_string_t*</code> args</td></tr>
-<tr><td><code>z_string_reserve</code></td><td>Takes <code>z_string_t*</code></td></tr>
-<tr><td><code>z_string_append</code></td><td>Takes <code>z_string_t*</code></td></tr>
-<tr><td><code>z_string_shrink</code></td><td>Takes <code>z_string_t*</code></td></tr>
-<tr><td><code>z_string_create</code></td><td>Returns <code>z_string_t</code></td></tr>
-<tr><td><code>z_string_print</code></td><td>Takes <code>z_string_t*</code></td></tr>
+<tr>
+<td><code>z_string_new</code></td>
+<td>Returns <code>z_string_t</code></td>
+</tr>
+<tr>
+<td><code>z_string_cat</code></td>
+<td>Returns <code>z_string_t</code>; args are <code>z_string_t*</code></td>
+</tr>
+<tr>
+<td><code>z_string_from_i64</code></td>
+<td>Returns <code>z_string_t</code></td>
+</tr>
+<tr>
+<td><code>z_string_from_f64</code></td>
+<td>Returns <code>z_string_t</code></td>
+</tr>
+<tr>
+<td><code>z_string_free</code></td>
+<td>Takes <code>z_string_t*</code>; frees <code>data</code> only (not struct)</td>
+</tr>
+<tr>
+<td><code>z_string_eq</code></td>
+<td>Takes two <code>z_string_t*</code> args</td>
+</tr>
+<tr>
+<td><code>z_string_reserve</code></td>
+<td>Takes <code>z_string_t*</code></td>
+</tr>
+<tr>
+<td><code>z_string_append</code></td>
+<td>Takes <code>z_string_t*</code></td>
+</tr>
+<tr>
+<td><code>z_string_shrink</code></td>
+<td>Takes <code>z_string_t*</code></td>
+</tr>
+<tr>
+<td><code>z_string_create</code></td>
+<td>Returns <code>z_string_t</code></td>
+</tr>
+<tr>
+<td><code>z_string_print</code></td>
+<td>Takes <code>z_string_t*</code></td>
+</tr>
 </tbody>
 </table>
 <h2 id="stringview"><a href="#stringview">17. stringView</a></h2>
-<p><code>StringView</code> is a  class: a read-only view into a <code>String</code>, with
+<p><code>StringView</code> is a class: a read-only view into a <code>String</code>, with
 single-owner semantics and a <code>.borrow</code> on the source string.</p>
 <h3 id="memory-layout-13"><a href="#memory-layout-13">17.1. Memory Layout</a></h3>
 <pre><code class="language-c">typedef struct {

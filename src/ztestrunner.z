@@ -1064,10 +1064,10 @@ appendPrograms: function {progs: List String dir: StringView} is {
 
 # runDoccodeCases -- the DOCCODE kind: every zerolang example of docs/*.pdoc and
 # README.md (zdocblocks) is wrapped into a program and emitted with `zc emit
-# --eager`. An unmarked block must compile; an `error=` block must fail, its
-# first error that code; a `check=none` block is not compiled; an `expect=`
+# --eager`. An unmarked block must compile; an `error` block must fail, its
+# first error that code; a `check` block is not compiled; an `expect`
 # block is also built and run, and must print that text. A checked block
-# that parses -- every one but an error= of a syntax error (E00xx) -- must also
+# that parses -- every one but an `error` of a syntax error (E00xx) -- must also
 # be laid out as `zl fmt` lays it. The skipped and the unformatted are counted
 # per page and ratcheted, exactly, against tests/fixtures/doccode_baseline.zd
 # as the arch kind's findings are. The C each emit writes is compiled, and not
@@ -1395,7 +1395,7 @@ doccodeLaterProblem: function {stem: StringView status: i32 runs: bool} out Stri
 }
 
 # doccodeOutputProblem -- how what the example printed differs from `want`, the
-# text its `expect=` gives: the first line that differs, "" when none does.
+# text its `expect` gives: the first line that differs, "" when none does.
 doccodeOutputProblem: function {stem: StringView want: String} out String is {
     outPath: stem.concat ".z.out"
     got: slurp path: outPath.stringView
@@ -1406,16 +1406,16 @@ doccodeOutputProblem: function {stem: StringView want: String} out String is {
     for each wl: want.stringView.lines loop {
         if (
             n >= gotLines.length
-        ) then return "it prints \{gotLines.length} lines, and expect= has more: '\{wl}'"
+        ) then return "it prints \{gotLines.length} lines, and expect has more: '\{wl}'"
         if (gotLines.get i: n).stringView != wl then {
             return "line \{n + 1} of what it prints is '\{(
                 gotLines.get
                 i: n
-            )}', and expect= says '\{wl}'"
+            )}', and expect says '\{wl}'"
         }
         n = n + 1
     }
-    return "it prints more than expect= says: '\{gotLines.get i: n}'"
+    return "it prints more than expect says: '\{gotLines.get i: n}'"
 }
 
 # doccodeCcProblem -- what the C compiler said of the C written for the
@@ -1430,7 +1430,7 @@ doccodeCcProblem: function {stem: StringView} out String is {
 }
 
 # emitVerdict -- what is wrong with a checked block's emit, "" when nothing: an
-# unmarked block must compile, an error= block must fail with that code as its
+# unmarked block must compile, an `error` block must fail with that code as its
 # first error.
 emitVerdict: function {status: i32 errText: StringView want: StringView} out String is {
     first: String
@@ -1442,9 +1442,9 @@ emitVerdict: function {status: i32 errText: StringView want: StringView} out Str
         if first.length == 0 then return "zc emit failed (status \{status}) with no error line"
         return first
     }
-    if status == 0 then return "it compiles, but error=\{want}"
+    if status == 0 then return "it compiles, but its error is to be \{want}"
     got: first.stringView.substring from: 6 to: 11
-    if got != want then return "its first error is \{first.stringView}, but error=\{want}"
+    if got != want then return "its first error is \{first.stringView}, and not \{want}"
     return "".string
 }
 
@@ -1483,7 +1483,7 @@ doccodeRatchet: function {
             :baseKeys
             :baseCounts
             :seen
-            above: "a new check=none block; make it compile, or justify raising the baseline"
+            above: "a new block that is not checked; make it compile, or justify raising the baseline"
         ) then anyFail = true
         kf: "fmt \{pg}"
         if (
@@ -1527,9 +1527,8 @@ listUnformatted: function {
 # runDocPageCases -- the DOCPAGE kind, over the rendered pages docs/*.html. A
 # link from one page to another names a page that exists and an anchor that
 # page defines; the renderer checks a link inside a page, and not these. And
-# each page is what the renderer writes from its .pdoc now, so a source edited
-# without `make docs` fails. The renderer is a program beside the repository
-# (`<root>/../picodoc-c/picodoc`); where it is absent that half is skipped.
+# each page is what markup.picodoc writes from its .pdoc now, so a source edited
+# without `make docs` fails.
 runDocPageCases: function {r: Runner} is {
     if r.ccFwdOn then return
     rootS: r.root.copy
@@ -1545,7 +1544,6 @@ runDocPageCases: function {r: Runner} is {
     pi: u64
     for pi < names.length loop {
         broken: docPageBrokenLinks :names :texts at: pi dir: docsDir.stringView
-        broken = broken + (docLinkForms page: (names.get i: pi).stringView dir: docsDir.stringView)
         if broken == 0 then r.passN = r.passN + 1
         r.fails = r.fails + broken
         pi = pi + 1
@@ -1553,32 +1551,40 @@ runDocPageCases: function {r: Runner} is {
     tableBad: docErrorTable docsDir: docsDir.stringView
     if tableBad == 0 then r.passN = r.passN + 1
     r.fails = r.fails + tableBad
-    picodoc: "\{root}/../picodoc-c/picodoc"
-    if (io.exists path: picodoc).not then {
-        r.skip = r.skip + 1
-        return
-    }
-    outDir: "\{r.tmp.stringView}/docpage"
-    io.mkdirp path: outDir
     pi = 0
     for pi < names.length loop {
-        n: names.get i: pi
-        fresh: "\{outDir}/\{n}.html"
-        argv: List String
-        argv.append picodoc.copy
-        argv.append "\{docsDir}/\{n}.pdoc"
-        argv.append "-o".string
-        argv.append fresh.copy
-        rc: os.spawn :argv cwd: "" outPath: os.nullDevice.stringView errPath: "" timeoutSecs: 0
-        current: (rc == 0) and ((slurp path: fresh.stringView) == (texts.get i: pi))
-        if current then {
-            r.passN = r.passN + 1
-        } else {
-            print "FAIL(docpage) docs/\{n}.html is not what the renderer writes from docs/\{n}.pdoc -- run `make docs` and commit it"
-            r.fails = r.fails + 1
-        }
+        current: (
+            docPageCurrent
+            dir: docsDir.stringView
+            name: (names.get i: pi).stringView
+            shown: (texts.get i: pi)
+        )
+        if current then r.passN = r.passN + 1 else r.fails = r.fails + 1
         pi = pi + 1
     }
+}
+
+# docPageCurrent -- the page `name`, whose text is `shown`, is what the renderer writes
+# from its .pdoc. Prints what is wrong when it is not.
+docPageCurrent: function {dir: StringView name: StringView shown: String.view} out bool is {
+    doc: markup.picodoc.Document.create
+    root: doc.load name: "\{dir}/\{name}.pdoc".stringView
+    if root.isZero then {
+        print "FAIL(docpage) docs/\{name}.html has no source docs/\{name}.pdoc"
+        return false
+    }
+    doc.check :root
+    page: doc.expand :root page: markup.html.Page.create
+    for each p: doc.problems loop {
+        print "FAIL(docpage) docs/\{name}.pdoc:\{(doc.positionOf at: p.at).line}: \{(
+            doc.messageOf
+            :p
+        )}"
+    }
+    if doc.problems.length > 0 then return false
+    if page.render == shown then return true
+    print "FAIL(docpage) docs/\{name}.html is not what the renderer writes from docs/\{name}.pdoc -- run `make docs` and commit it"
+    return false
 }
 
 # docErrorTable -- the code table of docs/errors.pdoc agrees with
@@ -1619,18 +1625,18 @@ docErrorTable: function {docsDir: StringView} out u64 is {
 }
 
 # errorTableRows -- each row of the code table in `text`, one a line, as
-# `[#tr: [#td: #~"E0003"] [#td: duplicate definition]]`: its code onto
+# `[tr [td [~ E0003]] [td duplicate definition]]`: its code onto
 # `codes`, its meaning onto `meanings`. A line that starts as a row and is
 # not one is printed; answers how many.
 errorTableRows: function {text: StringView codes: List String meanings: List String} out u64 is {
     bad: u64
     for each ln: text.lines loop {
-        rest: ln.trim.stripPrefix "[#tr: [#td: #~\""
+        rest: ln.trim.stripPrefix "[tr [td [~ "
         if rest.none then continue
-        q: rest.indexOf "\""
+        q: rest.indexOf "]"
         good: false
         if q.some then {
-            meaning: (rest.substring from: q to: rest.length).stripPrefix "\"] [#td: "
+            meaning: (rest.substring from: q to: rest.length).stripPrefix "]] [td "
             if meaning.some when meaning.endsWith "]]" then {
                 codes.append (rest.substring from: 0 to: q).string
                 meanings.append (meaning.substring from: 0 to: meaning.length - 2).string
@@ -1638,7 +1644,7 @@ errorTableRows: function {text: StringView codes: List String meanings: List Str
             }
         }
         if good.not then {
-            print "FAIL(docpage) docs/errors.pdoc: a row is not `[#tr: [#td: #~\"E0000\"] [#td: meaning]]`: \{ln.trim}"
+            print "FAIL(docpage) docs/errors.pdoc: a row is not `[tr [td [~ E0000]] [td meaning]]`: \{ln.trim}"
             bad = bad + 1
         }
     }
@@ -1670,51 +1676,6 @@ errorRowProblem: function {
         got.stringView != title
     ) then return "\{code}'s meaning is '\{got}', and zc explain gives '\{title}'"
     return "".string
-}
-
-# linkOpen -- how a link of a .pdoc page starts
-linkOpen: "#> to="
-
-# docLinkForms -- how many links of `page`'s .pdoc are written in a form the
-# renderer misreads: a link not in brackets runs to the end of its line, and a
-# target holding `#` and not quoted ends at the `#`
-docLinkForms: function {page: StringView dir: StringView} out u64 is {
-    text: slurp path: "\{dir}/\{page}.pdoc".stringView
-    bad: u64
-    no: u64
-    for each l: text.stringView.lines loop {
-        no = no + 1
-        pos: u64
-        for pos < l.length loop {
-            at: ((l.substring from: pos to: l.length).indexOf linkOpen).or d: l.length
-            if at == l.length then break
-            start: pos + at
-            bracketed: (start > 0) and (((l.byteAt i: start - 1).or d: 0) == ascii.bracketOpen)
-            if bracketed.false then {
-                print "FAIL(docpage) docs/\{page}.pdoc:\{no}: a link written bare runs to the end of its line -- write [#> to=TARGET: text]"
-                bad = bad + 1
-            } else if (
-                unquotedAnchor
-                text: (l.substring from: start + linkOpen.length to: l.length)
-            ) then {
-                print "FAIL(docpage) docs/\{page}.pdoc:\{no}: a target holding # must be quoted -- to=\"page.html#anchor\""
-                bad = bad + 1
-            }
-            pos = start + linkOpen.length
-        }
-    }
-    return bad
-}
-
-# unquotedAnchor -- a link target, `text` from just after `to=`, is not quoted
-# and holds a `#` before the space, colon or quote that ends it
-unquotedAnchor: function {text: StringView} out bool is {
-    if text.startsWith "\"" then return false
-    for each b: text.byteView loop {
-        if (b == ascii.space) or (b == ascii.colon) or (b == ascii.doubleQuote) then return false
-        if b == ascii.hash then return true
-    }
-    return false
 }
 
 # docPageBrokenLinks -- how many links of page `at` point at nothing, each
