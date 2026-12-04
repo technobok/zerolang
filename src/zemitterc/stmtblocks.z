@@ -2384,11 +2384,11 @@ emitStmt: function {
     linemarks.close opened: marked :buf
 }
 
-# releaseStatementTemps -- the temporaries a statement line's arguments needed
-# end with the statement: their releases are emitted after it, and dropped from
-# the block's. A line the checker records as holding one -- a binding still
-# locks it -- keeps them to the end of the block, and a line that diverges has
-# released them already, on its way out.
+# releaseStatementTemps -- the temporaries a statement line needed, a loop's
+# iterator among them, end with the statement: their releases are emitted after
+# it, and dropped from the block's. A line the checker records as holding one --
+# a binding still locks it -- keeps them to the end of the block, and a line that
+# diverges has released them already, on its way out.
 releaseStatementTemps: function {
     prog: Program.view
     ctx: Ctx.view
@@ -2401,13 +2401,6 @@ releaseStatementTemps: function {
     buf: String.borrow
 } is {
     if tmp.listFrees.length <= from then return
-    anyTemp: false
-    i: from
-    for i < tmp.listFrees.length loop {
-        if (tmp.listFrees.get :i).temp then anyTemp = true
-        i = i + 1
-    }
-    if anyTemp.not then return
     lineId: zast.nodeid
     match (
         n
@@ -2421,22 +2414,15 @@ releaseStatementTemps: function {
         return
     }
     live: (stmtDiverges :prog :ctx sid: lineId).not
-    kept: List OwedFree
     for tmp.listFrees.length > from loop {
         o: tmp.listFrees.pop
-        if o.temp then {
-            if live then appendOwed :buf :ind stmt: o.stmt.stringView
-        } else {
-            kept.append o
-        }
+        if live then appendOwed :buf :ind stmt: o.stmt.stringView
     }
-    for kept.length > 0 loop tmp.listFrees.append kept.pop
 }
 
 # emitUnheldTempFrees -- a line a binding holds keeps its temporaries past the
-# statement, but only the ones something holds: a temporary the checker
-# recorded as unheld still ends with its statement. One it has no answer for is
-# kept.
+# statement, but not those made for an argument that is a number or a `bool`:
+# they end with the statement on such a line too.
 emitUnheldTempFrees: function {
     prog: Program.view
     tmp: FnTemps
@@ -2447,7 +2433,7 @@ emitUnheldTempFrees: function {
     kept: List OwedFree
     for tmp.listFrees.length > from loop {
         o: tmp.listFrees.pop
-        if o.temp when ((prog.typing.unheldTemps.get key: o.vid).or d: false) then {
+        if (prog.typing.spentTemps.has item: o.vid) then {
             appendOwed :buf :ind stmt: o.stmt.stringView
         } else {
             kept.append o
