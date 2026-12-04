@@ -33,6 +33,8 @@ ArgHoist: class {
     val: String
     ctype: String
     dtor: String
+    # the checker's temporary it realises, 0 for none
+    temp: ztypes.vid.zero
     # when its initialiser was built, on the order counter: where it runs among
     # the parts settleAhead makes statements (0 for a temp with none)
     seq: 0.u64
@@ -103,15 +105,11 @@ OwedFree: class {
     # the destructor statement, with no indentation or line end: each block
     # that releases it writes it at its own (stmtblocks.appendOwed)
     stmt: String
-    # an argument's temporary, released at the end of its statement rather
-    # than of the block
+    # a statement's temporary, released at the end of the statement rather than
+    # of the block, unless a binding holds its line (ztyping.tempHoldingLines)
     temp: bool
-    # the checker's unnamed local the temporary realises (its name id), 0 for
-    # none: a `.drop` that releases the last borrow of it destroys it there
-    tag: zast.nameid.zero
-    # the statement that zeroes the temporary, which an early destroy leaves
-    # behind so the block's own destroy of it is a no-op
-    zero: String
+    # the checker's temporary it realises, 0 for none
+    vid: ztypes.vid.zero
 }
 
 # FnTemps -- per-function temp name counter, and the destroys owed the emitter's
@@ -132,12 +130,20 @@ FnTemps: class {
 
     # oweList -- a temporary to destroy at block end
     oweList: function {:this stmt: String.take name: String.take} is {
-        this.listFrees.append (OwedFree :name :stmt temp: false zero: String)
+        this.listFrees.append (OwedFree :name :stmt temp: false)
     }
 
-    # oweTemp -- an argument's temporary to destroy at the end of its statement
-    oweTemp: function {:this stmt: String.take name: String.take} is {
-        this.listFrees.append (OwedFree :name :stmt temp: true zero: String)
+    # oweTemp -- a hoisted temporary to destroy at the end of its statement; one
+    # that frees nothing owes nothing
+    oweTemp: function {:this hoist: ArgHoist.view} is {
+        if hoist.dtor.length == 0 then return
+        this.listFrees.append (
+            OwedFree
+            name: hoist.name.copy
+            stmt: hoist.dtor.copy
+            temp: true
+            vid: hoist.temp
+        )
     }
 }
 
@@ -1324,9 +1330,6 @@ StatementState: class {
     # a `return` has been emitted in this function: what comes later does not
     # run on every path
     returnEmitted: bool
-    # the hoists that realise one of the checker's unnamed locals: the local's
-    # name id by hoist name; flushing a hoist moves it onto the temporary it owes
-    hoistTags: (MapRV String v: zast.nameid)
     # the statement temporaries awaiting declaration
     argHoists: List ArgHoist
     # statements the statement being built runs ahead of itself, among the
@@ -2137,7 +2140,6 @@ flushArgHoists: function {
     if ctx.stmt.argHoistFloor > fl then fl = ctx.stmt.argHoistFloor
     rfl: rawFloor
     if ctx.stmt.argHoistRawFloor > rfl then rfl = ctx.stmt.argHoistRawFloor
-    lf0: tmp.listFrees.length
     i: fl
     n: ctx.stmt.argHoists.length
     ri: rfl
@@ -2147,11 +2149,9 @@ flushArgHoists: function {
         ri = appendRawHoistsTo stmt: ctx.stmt from: ri to: rn upto: i :ind :buf
         ah: ctx.stmt.argHoists.get :i
         appendArgHoistDecl :ah :ind :buf
-        dto: ah.dtor.stringView
-        if dto.length > 0 then tmp.oweTemp stmt: ah.dtor.copy name: ah.name.copy
+        tmp.oweTemp hoist: ah
         i = i + 1
     }
-    tagOwedTemps stmt: ctx.stmt :tmp from: lf0
     for ri < rn loop {
         appendRawHoist stmt: ctx.stmt i: ri :ind :buf
         ri = ri + 1
@@ -2232,25 +2232,6 @@ pendingHoistMark: function {stmt: StatementState.view} out hoistmark is {
         rawFloor: stmt.argHoistRawFloor
         guarded: false
     )
-}
-
-
-# tagOwedTemps -- the statement temporaries just owed from `from` on that
-# realise one of the checker's unnamed locals carry its name id, and the
-# statement that zeroes them once destroyed early.
-tagOwedTemps: function {stmt: StatementState tmp: FnTemps from: u64} is {
-    k: from
-    for k < tmp.listFrees.length loop {
-        o: tmp.listFrees.getMut i: k
-        k = k + 1
-        if o.temp then {
-            tg: (stmt.hoistTags.remove key: o.name).or d: zast.nameid.zero
-            if tg.notZero then {
-                o.tag = tg
-                o.zero = "memset(&\{o.name}, 0, sizeof(\{o.name}));"
-            }
-        }
-    }
 }
 
 

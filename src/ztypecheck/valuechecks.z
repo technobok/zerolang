@@ -5583,23 +5583,26 @@ recordTempHoldingLine: function {st: zenv.ZSymbolTable lineId: zast.nodeid from:
         p.append nm
         if (st.isPathLocked path: p) then {
             held = true
-            st.walk.value.heldTemps.append nm
+            if (st.heldTempNamed nameId: nm).not then st.walk.value.heldTemps.append nm
             # an arm's value is judged at the end of its own line, before what
             # receives the value holds it
-            if (st.typing.unheldTemps.get key: nm).some then (
-                st.typing.unheldTemps.set
-                key: nm
-                value: false
-            )
-        } else {
-            st.typing.unheldTemps.set key: nm value: true
-            # it ends with the statement, and the locks it holds with it
             tv: st.lookupVarId nameId: nm
-            if tv.some then releaseCascade :st holder: ztypes.zlockholder.var tv
+            if tv.some then st.typing.unheldTemps.set key: tv value: false
+        } else {
+            # it ends with the statement, and the locks it holds with it. One
+            # whose scope has closed is held through another temporary, if at all
+            tv: st.lookupVarId nameId: nm
+            if tv.some then {
+                st.typing.unheldTemps.set key: tv value: true
+                releaseCascade :st holder: ztypes.zlockholder.var tv
+            }
         }
         i = i + 1
     }
-    if held then st.typing.tempHoldingLines.add item: lineId
+    if held then {
+        st.typing.tempHoldingLines.add item: lineId
+        st.walk.value.heldLines = st.walk.value.heldLines + 1
+    }
     for st.walk.value.lineUnnamedLocals.length > from loop st.walk.value.lineUnnamedLocals.pop
 }
 

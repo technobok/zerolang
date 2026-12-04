@@ -1113,12 +1113,9 @@ hoistForAddress: function {
     argNid: zast.nodeid
     # the value is a `T*` into storage the temp does not own
     ptr: false
-    # the checker's unnamed local this temp realises, 0 for none
-    tag: zast.nameid.zero
 } out String is {
     nm: argHoistName :prog :ctx :argNid fallback: "_ah"
     owes: hoistOwes :prog :argNid :ptr
-    if tag.notZero when owes then ctx.stmt.hoistTags.set key: nm.copy value: tag
     dt: String
     if owes then dt = hoistDestroyStmt :prog :ctx :tid nm: nm.stringView
     hct: hoistCtype :prog :ctx :tid :ptr
@@ -1128,7 +1125,14 @@ hoistForAddress: function {
         # the control value declares it and owes its destroy, and the arm assigns
         pdt: String
         pdt swap dt
-        ctx.narrow.keptParks.append (ArgHoist name: nm.copy val: String ctype: hct.copy dtor: pdt)
+        ctx.narrow.keptParks.append (
+            ArgHoist
+            name: nm.copy
+            val: String
+            ctype: hct.copy
+            dtor: pdt
+            temp: (hoistedTemp :prog :argNid)
+        )
     }
     ctx.stmt.argHoists.append (
         ArgHoist
@@ -1136,16 +1140,22 @@ hoistForAddress: function {
         val: av.string
         ctype: hct
         dtor: dt
+        temp: (hoistedTemp :prog :argNid)
         seq: (callorder.orderNextSeq order: ctx.order)
         declared: kept
     )
     return nm
 }
 
+# hoistedTemp -- the checker's temporary for the value node `argNid`, 0 for none.
+hoistedTemp: function {prog: Program.view argNid: zast.nodeid} out ztypes.vid is {
+    return ((prog.typing.tempOf.get key: argNid).or d: ztypes.vid.zero)
+}
+
 # isArmKeptHoist -- the value node `argNid` is held in a temporary the checker
 # adopted out of an arm (armKeptTemps): the arm's value still reads it.
 isArmKeptHoist: function {prog: Program.view argNid: zast.nodeid} out bool is {
-    tv: (prog.typing.tempOf.get key: argNid).or d: ztypes.vid
+    tv: hoistedTemp :prog :argNid
     if tv.isZero then return false
     return (prog.typing.armKeptTemps.has item: tv)
 }
@@ -3261,6 +3271,7 @@ parkArmLeaf: function {
         val: String
         ctype: (hoistCtype :prog :ctx :tid ptr: false)
         dtor: dt
+        temp: (hoistedTemp :prog argNid: leaf)
     )
     if ctx.narrow.armRefDepth > 0 then {
         ctx.narrow.armParks.append ph

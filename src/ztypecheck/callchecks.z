@@ -2369,6 +2369,8 @@ walkCallArgsHoist: function {
     for kAiter < call.nargs loop {
         argId: zast.callArgAt :ast nid: call.nid i: kAiter
         kAiter = kAiter + 1
+        made: st.reg.nextVid
+        held: st.walk.value.heldLines
         (
             walkOneCallArg
             :st
@@ -2385,10 +2387,38 @@ walkCallArgsHoist: function {
             :calleePins
             :argId
         )
+        noteSpentArgTemps :st :ast :argId :made :held
         argIdx = argIdx + 1
     }
     moves.layArgLocks :st pool: ast.names mark: lockMark
     return pins
+}
+
+# noteSpentArgTemps -- an argument that is a number or a `bool` refers to
+# nothing, so the temporaries made for it (the variables from `made` on) are
+# done with it, whatever else holds its line. One with a line inside that holds
+# a temporary -- an arm's -- is left to that line.
+noteSpentArgTemps: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    argId: zast.nodeid
+    made: ztypes.vid
+    # the lines held before it (heldLines)
+    held: u64
+} is {
+    if made == st.reg.nextVid then return
+    if st.walk.value.heldLines != held then return
+    arg: argRefAt :ast nid: argId
+    if arg.nid.isZero then return
+    at: walkTypeOf :st nid: arg.operation
+    bt: stdTid :ast :st wk: zast.wellKnown.slot.wkBool
+    if (numerics.isNumericTid :st tid: at).not when at != bt then return
+    i: made.u64
+    for i < st.reg.nextVid.u64 loop {
+        v: ztypes.vid.create from: i
+        i = i + 1
+        if (st.walk.value.tempVars.has item: v) then st.typing.unheldTemps.set key: v value: true
+    }
 }
 
 # checkYieldCall -- a suspension point, checked as the call it is. The call's
