@@ -417,8 +417,6 @@ projectedValueTemp: function {
     unitDecl: ztypes.declid
     base: zast.nodeid
 } out zast.nameid is {
-    btn: st.walk.value.tempNameOf.get key: base
-    if btn.some then return btn
     if (receiverIsValue :st :ast :unitDecl nid: base).not then return zast.nameid
     return (mintReceiverTemp :st :ast recvT: (walkTypeOf :st nid: base) recvNid: base)
 }
@@ -2599,9 +2597,9 @@ fieldPlacePin: function {
 # hands back (its record) -- so the binding is a second name for whichever the
 # arm that ran yields. The arms' pins are one set: a path two arms pin is locked
 # once, at the stronger strength. A borrowed value is readonly when any arm's is
-# (armLeafMarker), and then the destination writes through none of its arms. The
-# value is owned only when an arm hands back an `outx` result and none hands
-# back a place.
+# (handBackReadonly marks the arm's record), and then the destination writes
+# through none of its arms. The value is owned only when an arm hands back an
+# `outx` result and none hands back a place.
 pinsOfArms: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -2619,7 +2617,7 @@ pinsOfArms: function {
     marker: ztypes.zparamownership.noneMode
     if borrowing then {
         for each mf: leaves loop {
-            marker = readonlyMarker a: marker b: (armLeafMarker :st :ast :vt leaf: mf)
+            marker = readonlyMarker a: marker b: (valuePinsOf :st nid: mf).marker
         }
     }
     aw: writes and (marker == ztypes.zparamownership.noneMode)
@@ -2644,17 +2642,6 @@ pinsOfArms: function {
     }
     mergePins pins: arms :dst
     return (pinread owned: owned and place.not :marker)
-}
-
-# armLeafMarker -- the marker the arm value `leaf` gives a destination that
-# borrows it: readonly (`.view`) when the value is a place read out of a readonly
-# path, as `b: h.p` is (valueReadsReadonlyPlace); else what the value's walk
-# recorded.
-armLeafMarker: function {
-    st: zenv.ZSymbolTable ast: Ast vt: ztypes.tid leaf: zast.nodeid
-} out ztypes.zparamownership is {
-    if (valueReadsReadonlyPlace :st :ast nid: leaf :vt) then return ztypes.zparamownership.viewMode
-    return (valuePinsOf :st nid: leaf).marker
 }
 
 # armLeafPins -- what the arm value `leaf` hands the destination, onto `dst`: a
@@ -2982,7 +2969,7 @@ carryValuePins: function {st: zenv.ZSymbolTable nid: zast.nodeid} is {
 # path (valueReadsReadonlyPlace), judged where its names still resolve: where
 # the value lands, a name the block declared is gone (`b: { r: o; r.p }`, `o`
 # a `.view`), so the value's record carries its readonly marker, which the
-# destination reads as the marker of what it binds (armLeafMarker).
+# destination reads as the marker of what it binds (pinsOfArms).
 handBackReadonly: function {st: zenv.ZSymbolTable ast: Ast.view valNid: zast.nodeid} is {
     if (valueReadsReadonlyPlace :st :ast nid: valNid vt: (walkTypeOf :st nid: valNid)).not then {
         return
@@ -5190,43 +5177,8 @@ captureValueReceiver: function {
     if (receiverHoldsValue :st :ast :unitDecl nid: rcv).not then return ztypes.tid
     # a lent value owns nothing, and the pins it left stand for it; one that
     # owns its storage (an `outx` result), or a part of it, is kept as well
-    if pins.length > 0 when (lentOwnsNothing :st :ast nid: rcv) then return ztypes.tid
+    if pins.length > 0 when (valueIsLent :st :ast nid: rcv) then return ztypes.tid
     return vt
-}
-
-# lentOwnsNothing -- the value at `nid` is lent (valueIsLent) on every path of
-# it: what it reads belongs to something else, and the pins its walk left
-# stand for it. A control value with a place arm is lent, but an arm that
-# yields a value of its own parks that value in a temporary
-# (parkOwnedArmLeaves) that no name holds: what keeps the control value keeps
-# its unnamed local, and the parked value lives as long as that. A field read
-# off such a control value (`(if c then x else mk).own`) is part of it, and
-# what keeps the field keeps the control value's unnamed local the same way.
-lentOwnsNothing: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid} out bool is {
-    if (valueIsLent :st :ast :nid).not then return false
-    leaves: ListVal zast.nodeid
-    armValueLeaves :st :ast nid: (fieldReadBase :st :ast :nid) into: leaves
-    for each lf: leaves loop {
-        if (armLeafStaysPlace :st :lf).not then return false
-    }
-    return true
-}
-
-# fieldReadBase -- the value the field read at `nid` is read off, through every
-# field of its chain (`v` in `v.p.q`); `nid` itself when it reads no field.
-# Walks the tree, building nothing.
-fieldReadBase: function {
-    st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid
-} out zast.nodeid is {
-    cur: nid
-    for cur.notZero loop {
-        n: ast.nodes.getView i: cur
-        if n.dottedpath.not then break
-        mem: dottedMemberId :st :ast nid: cur child: n.child
-        if (memberReadIsField :st parentNid: n.parent nameId: mem).not then break
-        cur = n.parent
-    }
-    return cur
 }
 
 # receiverIsFreshValue -- a receiver path rooted in a variable that passes a
@@ -5402,7 +5354,7 @@ valueReceiverPins: function {
         # a lent value owns nothing, and the pins it left stand for it; one
         # that owns its storage (an `outx` result), or a part of it, is kept as
         # well
-        if (lentOwnsNothing :st :ast nid: recvNid) then return
+        if (valueIsLent :st :ast nid: recvNid) then return
     }
     valueReceiverPath :st :ast :recvT :recvNid dst: path
 }
@@ -5964,7 +5916,7 @@ readonlyMoveError: function {
 moveMarkerOnField: function {st: zenv.ZSymbolTable ast: Ast.view dp: dpref marker: zast.nameid} is {
     fieldN: ast.nodes.getView i: dp.parent
     if (movedFieldPath :st :ast n: fieldN) then {
-        bt: borrowedValueText :st :ast n: fieldN vt: (walkTypeOf :st nid: dp.parent) byPins: true
+        bt: borrowedValueText :st :ast n: fieldN vt: (walkTypeOf :st nid: dp.parent)
         if bt.length > 0 then {
             verb: movedIntoText :ast into: (movedinto field: zast.nameid arm: zast.nameid :marker)
             borrowedMoveError :st :ast n: fieldN text: bt.stringView verb: verb.stringView
