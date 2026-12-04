@@ -1045,6 +1045,10 @@ regen-picodoc: out/picodoc_dump
 		$(BUILDDIR)/picodoc_dump $$f > tests/fixtures/picodoc/$$name.expected; \
 	done
 	@$(BUILDDIR)/picodoc_dump --recovery tests/fixtures/picodoc/reference.pdoc > tests/fixtures/picodoc/reference.recovery
+	@for f in tests/fixtures/picodoc/pages/*.pdoc; do \
+		name=$$(basename $$f .pdoc); \
+		$(BUILDDIR)/picodoc_dump --page $$f > tests/fixtures/picodoc/pages/$$name.expected; \
+	done
 	@echo "regenerated the Picodoc goldens"
 
 # The formatter's dump tool, behind the fmt goldens and fmt-raw-guard.

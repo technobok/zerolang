@@ -1,12 +1,13 @@
-# picodoc -- Picodoc markup, parsed. A Document holds the tree of every file
-# read into it: the markup file, and later the files it includes. The parser
-# knows the syntax and no macro: whether a macro exists, and which arguments it
-# takes, is decided by the reader of the tree.
+# picodoc -- Picodoc markup. A Document holds the tree of every file read into
+# it: the markup file and the files it includes.
 #
 #   doc: markup.picodoc.Document.create
-#   root: doc.parse source: "[== Title]".string path: "page.pdoc"
-#   tree: doc.dump id: root
-#   print tree
+#   root: doc.load path: "page.pdoc"
+#   doc.check
+#   for each p: doc.problems loop print (doc.messageOf :p)
+#
+# `load` parses the files, and `check` then looks at each macro call in them.
+# The parser knows the syntax and no macro.
 #
 # The parser reports every error and reads on. Most errors are repaired where
 # they are. A call or a string that is never closed is not: the parser goes back
@@ -30,6 +31,8 @@ public: unit {
     :textspan
     :bodyform
     :faultkind
+    :misuse
+    :namepair
     :problem
 }
 
@@ -165,6 +168,38 @@ faultkind: variant {
     unclosedString: null
     longDelimiter: null
     tooDeep: zast.nameid
+    # the syntax is right, and what it asks for is not
+    misused: misuse
+}
+
+# namepair -- a macro and one of its arguments
+namepair: record {
+    called: zast.nameid
+    argument: zast.nameid
+}
+
+# misuse -- what is wrong with a call whose syntax is right
+misuse: variant {
+    unknownMacro: zast.nameid
+    unsetValue: zast.nameid
+    unknownArgument: namepair
+    missingArgument: namepair
+    missingBody: zast.nameid
+    extraBody: zast.nameid
+    # an argument, or a body, is read before any macro is known
+    notText: namepair
+    bodyNotText: zast.nameid
+    badValue: namepair
+    insideMacro: zast.nameid
+    repeatedDefinition: zast.nameid
+    fixedMacro: zast.nameid
+    badName: textspan
+    unusedParameter: namepair
+    repeatedProperty: zast.nameid
+    unreadableFile: textspan
+    includeCycle: textspan
+    includeDepth: null
+    includedDefinition: null
 }
 
 # problem -- one error and where it is
@@ -173,11 +208,27 @@ problem: record {
     fault: faultkind
 }
 
+# inclusion -- an `include` call and the file it names, a row of Document.files
+inclusion: record {
+    call: place
+    file: u64
+}
+
+# property -- a page property: the slot of the macro that sets it, and its call
+property: record {
+    slot: u64
+    call: nodeid
+}
+
 # SourceFile -- one file a Document holds
 SourceFile: class {
     # as the caller named it
     path: String
     source: String
+    # the file's tree; zero when it is copied as HTML
+    root: nodeid
+    # how deep the files it includes are nested
+    height: u64
     # where each line starts, the first at 0
     lineStarts: ListVal u64
     # the bytes that continue a character, which columns do not count
@@ -208,13 +259,21 @@ Document: class {
     files: List SourceFile
     # in the order of their places
     problems: ListVal problem
+    # the file that each `include` call names
+    includes: ListVal inclusion
+    macros: Macros
+    # the page properties the document sets
+    properties: ListVal property
     # interned first, so that the parser knows a `body:` by its id
     bodyName: zast.nameid
+    nameName: zast.nameid
 } as {
     # an empty document
     create: function {} out this is {
         names: zast.StringPool.createEmpty
         bodyName: names.set s: "body"
+        nameName: names.set s: "name"
+        macros: Macros.create :names
         d: (
             meta.create
             nodes: (ListVal node i: nodeid)
@@ -223,7 +282,11 @@ Document: class {
             text: String
             files: List SourceFile
             problems: ListVal problem
+            includes: ListVal inclusion
+            :macros
+            properties: ListVal property
             :bodyName
+            :nameName
         )
         d.nodes.append from: node.absent
         return d
@@ -251,19 +314,98 @@ Document: class {
             tooDeep: false
         )
         body: r.wholeFile doc: t
-        size: r.source.length
+        at: place file: r.file from: 0 to: r.source.length
+        root: t.nodes.append from: node.file (filerow :at :body)
+        read: String
+        read swap r.source
+        t.addFile source: read.take :path :root
+        return root
+    }
+
+    # addFile -- add a file that is read, `root` its tree, to the files; its row
+    addFile: function {t: this source: String.take path: StringView root: nodeid} out u64 is {
         f: (
             SourceFile
             path: path.string
-            source: String
+            :source
+            :root
+            height: 0
             lineStarts: ListVal u64
             continuations: ListVal u64
         )
-        f.source swap r.source
         f.index
         t.files.append f.take
-        at: place file: t.files.length - 1 from: 0 to: size
-        return (t.nodes.append from: node.file (filerow :at :body))
+        return t.files.length - 1
+    }
+
+    # load -- read the file `name` and the files it includes; the root of its
+    # tree, zero when it cannot be read
+    load: function {t: this name: StringView} out nodeid is {
+        loader: Loader chain: ListVal u64
+        full: path.clean p: name
+        row: loader.file doc: t name: full.stringView
+        match (
+            row
+        ) case some then {
+            return (t.files.get i: row).root
+        } case none then {
+            return nodeid.zero
+        }
+    }
+
+    # hasSyntaxError -- the syntax of a file is wrong, so its calls are not known
+    hasSyntaxError: function {t: this.view} out bool is {
+        for each p: t.problems loop if p.fault.misused.not then return true
+        return false
+    }
+
+    # check -- find the definitions of the document at `root`, and look at every
+    # macro call in its files. A syntax error leaves nothing to check.
+    check: function {t: this root: nodeid} is {
+        if t.hasSyntaxError then return
+        c: Collector roots: ListVal nodeid
+        c.files doc: t :root
+        c.definitions doc: t
+        c.properties doc: t
+        k: Checker guards: ListVal zast.nameid
+        i: u64
+        for i < t.files.length loop {
+            file: (t.files.get :i).root
+            if file.notZero then {
+                k.nodes doc: t span: (t.bodyOf id: file) within: 0 topLevel: true
+            }
+            i = i + 1
+        }
+        i = 0
+        for i < t.macros.definitions.length loop {
+            d: t.macros.definitions.get :i
+            k.nodes doc: t span: d.template within: i + 1 topLevel: false
+            j: d.takes.first
+            for j < (d.takes.first + d.takes.count) loop {
+                q: t.macros.parameters.get i: j
+                k.nodes doc: t span: q.value within: 0 topLevel: false
+                j = j + 1
+            }
+            i = i + 1
+        }
+    }
+
+    # setValue -- the environment value `name` is `value`, unless the document
+    # sets it
+    setValue: function {t: this name: StringView value: StringView} is {
+        text: t.keepText s: value
+        written: "env.\{name}"
+        at: place file: 0 from: 0 to: 0
+        first: t.kids.length
+        t.kids.append from: (t.nodes.append from: node.text (textrow :at :text))
+        d: (
+            definition
+            name: (t.names.set s: written.stringView)
+            call: nodeid.zero
+            template: (nodespan :first count: 1)
+            takes: takesNothing
+        )
+        t.addDefinition :d
     }
 
     # report -- add a problem, in the order of the places
@@ -276,6 +418,11 @@ Document: class {
             i = i - 1
         }
         t.problems.insert from: (problem :at :fault) at: i
+    }
+
+    # refuse -- report a call whose syntax is right and which is wrong
+    refuse: function {t: this at: place fault: misuse} is {
+        t.report :at fault: faultkind.misused fault
     }
 
     # dropFrom -- forget the problems at or after offset `from` of `file`, which
@@ -303,6 +450,244 @@ Document: class {
     # kidAt -- child `i` of `span`
     kidAt: function {t: this.view span: nodespan i: u64} out nodeid is {
         return (t.kids.get i: span.first + i)
+    }
+
+    # keepText -- `s` as a text of the document
+    keepText: function {t: this s: StringView} out textspan is {
+        from: t.text.length
+        t.text.append s
+        return (textspan :from size: s.length)
+    }
+
+    # plainText -- add the text of `span` to `into`; false when it holds a call
+    plainText: function {t: this.view span: nodespan into: String} out bool is {
+        i: u64
+        for i < span.count loop {
+            n: t.nodes.get i: (t.kidAt :span :i)
+            match (
+                n
+            ) case text then {
+                into.append (t.textOf span: n.text)
+            } case escape then {
+                into.append (t.textOf span: n.text)
+            } else return false
+            i = i + 1
+        }
+        return true
+    }
+
+    # argumentOf -- the value that `call` gives the parameter `name`, absent when
+    # it gives none
+    argumentOf: function {t: this.view call: callrow name: zast.nameid} out written is {
+        i: u64
+        for i < call.arguments.count loop {
+            n: t.nodes.get i: (t.kidAt span: call.arguments :i)
+            match (
+                n
+            ) case argument then {
+                if n.name == name then return (written form: n.form nodes: n.value)
+            } else null
+            i = i + 1
+        }
+        return (written form: bodyform.absent nodes: noNodes)
+    }
+
+    # bodyOf -- the nodes in the file at `id`
+    bodyOf: function {t: this.view id: nodeid} out nodespan is {
+        n: t.nodes.get i: id
+        match (
+            n
+        ) case file then {
+            return n.body
+        } else return noNodes
+    }
+
+    # placeAt -- where node `id` is
+    placeAt: function {t: this.view id: nodeid} out place is {
+        n: t.nodes.get i: id
+        match (
+            n
+        ) case absent then {
+            return (place file: 0 from: 0 to: 0)
+        } case file then {
+            return n.at
+        } case text then {
+            return n.at
+        } case escape then {
+            return n.at
+        } case call then {
+            return n.at
+        } case argument then {
+            return n.at
+        }
+    }
+
+    # builtinSlot -- the slot of the built-in macro `name`, also when the prefix
+    # `builtin.` is before it; `builtins.length` when it is none
+    builtinSlot: function {t: this.view name: zast.nameid} out u64 is {
+        row: rowOf rows: t.macros.builtinOf :name
+        if row > 0 then return row - 1
+        written: t.nameOf :name
+        if (written.startsWith prefix: "builtin.") then {
+            original: t.names.find s: (written.substring from: 8 to: written.length)
+            row = rowOf rows: t.macros.builtinOf name: original
+            if row > 0 then return row - 1
+        }
+        return builtins.length
+    }
+
+    # slotAt -- the slot of the built-in macro that node `id` calls,
+    # `builtins.length` when it calls none
+    slotAt: function {t: this.view id: nodeid} out u64 is {
+        n: t.nodes.get i: id
+        match (
+            n
+        ) case call then {
+            return (t.builtinSlot name: n.name)
+        } else return builtins.length
+    }
+
+    # calleeOf -- what `name` calls. `within` is one higher than the row of the
+    # definition whose template the call is in, 0 outside templates.
+    calleeOf: function {t: this.view name: zast.nameid within: u64} out callee is {
+        if within > 0 then {
+            d: t.macros.definitions.get i: within - 1
+            if name == t.bodyName then return callee.body
+            q: t.macros.parameterOf s: d.takes :name
+            if q > 0 then return (callee.parameter q - 1)
+        }
+        row: rowOf rows: t.macros.definitionOf :name
+        if row > 0 then return (callee.defined row - 1)
+        slot: t.builtinSlot :name
+        if slot < builtins.length then return (callee.builtin slot)
+        if ((t.nameOf :name).startsWith prefix: "env.") then return callee.unset
+        return callee.unknown
+    }
+
+    # mayDefine -- the document may define a macro `name`; reported when not
+    mayDefine: function {t: this name: zast.nameid at: place} out bool is {
+        slot: t.builtinSlot :name
+        # these are read before any definition is known
+        fixed: (
+            (slot == builtins.slot.define) or
+            (slot == builtins.slot.include) or
+            (slot == builtins.slot.comment)
+        )
+        if fixed or ((t.nameOf :name).startsWith prefix: "builtin.") then {
+            t.refuse :at fault: misuse.fixedMacro name
+            return false
+        }
+        row: rowOf rows: t.macros.definitionOf :name
+        if row == 0 then return true
+        if (t.macros.definitions.get i: row - 1).call.isZero then return true
+        t.refuse :at fault: misuse.repeatedDefinition name
+        return false
+    }
+
+    # addDefinition -- the macro `d` is defined
+    addDefinition: function {t: this d: definition} is {
+        t.macros.definitions.append from: d
+        setRow rows: t.macros.definitionOf name: d.name row: t.macros.definitions.length
+    }
+
+    # setterAt -- the slot of the macro that node `id` calls to set a page
+    # property, `builtins.length` when it sets none
+    setterAt: function {t: this.view id: nodeid} out u64 is {
+        n: t.nodes.get i: id
+        match (
+            n
+        ) case call then {
+            c: t.calleeOf name: n.name within: 0
+            match (
+                c
+            ) case builtin then {
+                if (isSetter slot: c) then return c
+            } else null
+        } else null
+        return builtins.length
+    }
+
+    # setProperty -- the call `id` sets the page property of the macro `slot`
+    setProperty: function {t: this id: nodeid slot: u64} is {
+        repeated: false
+        for each q: t.properties loop if q.slot == slot then repeated = true
+        if repeated then {
+            t.refuse at: (t.placeAt :id) fault: misuse.repeatedProperty (t.calledAt :id)
+            return
+        }
+        t.properties.append from: (property :slot call: id)
+    }
+
+    # calledAt -- the name that node `id` calls
+    calledAt: function {t: this.view id: nodeid} out zast.nameid is {
+        n: t.nodes.get i: id
+        match (
+            n
+        ) case call then {
+            return n.name
+        } else return zast.nameid.zero
+    }
+
+    # addInclude -- the `include` call `call` names the file in row `file`
+    addInclude: function {t: this call: callrow file: u64} is {
+        t.includes.append from: (inclusion call: call.at :file)
+    }
+
+    # includedFile -- the row of the file that the `include` call at `at` names;
+    # none when nothing was read for it
+    includedFile: function {t: this.view at: place} out optionval u64 is {
+        for each n: t.includes loop {
+            if n.call.file == at.file when n.call.from == at.from then {
+                return (optionval.some n.file)
+            }
+        }
+        return (optionval.none u64)
+    }
+
+    # includedRoot -- the tree of the file that the `include` call at `at` names;
+    # zero when there is none
+    includedRoot: function {t: this.view at: place} out nodeid is {
+        file: t.includedFile :at
+        match (
+            file
+        ) case some then {
+            return (t.files.get i: file).root
+        } case none then {
+            return nodeid.zero
+        }
+    }
+
+    # parsedFile -- the row of the file `name`, when it was read as Picodoc
+    parsedFile: function {t: this.view name: StringView} out optionval u64 is {
+        i: u64
+        for i < t.files.length loop {
+            f: t.files.get :i
+            if f.root.notZero when f.path == name then return (optionval.some i)
+            i = i + 1
+        }
+        return (optionval.none u64)
+    }
+
+    # raise -- `file` includes the file in row `over`
+    raise: function {t: this file: u64 over: u64} is {
+        height: (t.files.get i: over).height + 1
+        f: t.files.getMut i: file
+        if f.height < height then f.height = height
+    }
+
+    # isLiteral -- an `include` call copies its file as HTML; none when its
+    # argument says neither `true` nor `false`, which is reported
+    isLiteral: function {t: this call: callrow} out optionval bool is {
+        name: t.names.set s: "literal"
+        value: t.argumentOf :call :name
+        if value.form.absent then return (optionval.some false)
+        said: String
+        if (t.plainText span: value.nodes into: said) then {
+            if said == "true" then return (optionval.some true)
+            if said == "false" then return (optionval.some false)
+        }
+        t.refuse at: call.at fault: misuse.badValue (namepair called: call.name argument: name)
+        return (optionval.none bool)
     }
 
     # positionOf -- where `at` starts, for a report
@@ -396,6 +781,72 @@ describe: function {doc: Document.view fault: faultkind} out String is {
             doc.nameOf
             name: f
         )}' holds calls nested more than \{maxDepth} deep; a ']' may be missing"
+    } case misused then {
+        return (describeMisuse :doc fault: f)
+    }
+}
+
+# describeMisuse -- what is wrong with a call whose syntax is right
+describeMisuse: function {doc: Document.view fault: misuse} out String is {
+    f: fault
+    match (
+        f
+    ) case unknownMacro then {
+        return "there is no macro named '\{doc.nameOf name: f}'"
+    } case unsetValue then {
+        return "the environment value '\{doc.nameOf name: f}' is not set"
+    } case unknownArgument then {
+        return "'\{doc.nameOf name: f.called}' has no argument named '\{(
+            doc.nameOf
+            name: f.argument
+        )}'"
+    } case missingArgument then {
+        return "'\{doc.nameOf name: f.called}' needs the argument '\{(
+            doc.nameOf
+            name: f.argument
+        )}'"
+    } case missingBody then {
+        return "'\{doc.nameOf name: f}' needs a body; write \"\" for an empty one"
+    } case extraBody then {
+        return "'\{doc.nameOf name: f}' does not accept a body"
+    } case notText then {
+        return "the value of '\{(
+            doc.nameOf
+            name: f.argument
+        )}' in '\{doc.nameOf name: f.called}' must be text, without macro calls"
+    } case bodyNotText then {
+        return "the body of '\{doc.nameOf name: f}' must be text, without macro calls"
+    } case badValue then {
+        return "'\{doc.nameOf name: f.called}' does not accept this value of '\{(
+            doc.nameOf
+            name: f.argument
+        )}'"
+    } case insideMacro then {
+        return "'\{(
+            doc.nameOf
+            name: f
+        )}' must be at the top level of a file, not inside another macro call"
+    } case repeatedDefinition then {
+        return "the macro '\{doc.nameOf name: f}' is defined more than once"
+    } case fixedMacro then {
+        return "a macro named '\{doc.nameOf name: f}' cannot be defined"
+    } case badName then {
+        return "'\{doc.textOf span: f}' cannot be the name of a macro"
+    } case unusedParameter then {
+        return "the template of '\{(
+            doc.nameOf
+            name: f.called
+        )}' does not use the parameter '\{doc.nameOf name: f.argument}'"
+    } case repeatedProperty then {
+        return "'\{doc.nameOf name: f}' is set more than once"
+    } case unreadableFile then {
+        return "cannot read the file '\{doc.textOf span: f}'"
+    } case includeCycle then {
+        return "'\{doc.textOf span: f}' includes itself, directly or through another file"
+    } case includeDepth then {
+        return "included files are nested more than \{maxIncludes} deep"
+    } case includedDefinition then {
+        return "a file that is included inside a macro call cannot define macros or set properties".string
     }
 }
 
@@ -1325,4 +1776,735 @@ Reader: class {
         }
         return i + cut
     }
+}
+
+# ---- macros ---------------------------------------------------------------
+
+# bodyrule -- whether a macro takes a body
+bodyrule: variant {
+    refused: null
+    allowed: null
+    needed: null
+}
+
+# builtinfact -- a built-in macro
+builtinfact: data {
+    name: text
+    # another name of it; "" when it has none
+    alias: text
+    body: bodyrule
+}
+
+# builtins -- the built-in macros
+builtins: list {
+    heading1: (builtinfact name: "=" alias: "h1" body: bodyrule.needed)
+    heading2: (builtinfact name: "==" alias: "h2" body: bodyrule.needed)
+    heading3: (builtinfact name: "===" alias: "h3" body: bodyrule.needed)
+    heading4: (builtinfact name: "====" alias: "h4" body: bodyrule.needed)
+    heading5: (builtinfact name: "=====" alias: "h5" body: bodyrule.needed)
+    heading6: (builtinfact name: "======" alias: "h6" body: bodyrule.needed)
+    paragraph: (builtinfact name: "p" alias: "" body: bodyrule.needed)
+    rule: (builtinfact name: "hr" alias: "---" body: bodyrule.refused)
+    bold: (builtinfact name: "**" alias: "b" body: bodyrule.needed)
+    italic: (builtinfact name: "__" alias: "i" body: bodyrule.needed)
+    boldItalic: (builtinfact name: "*_" alias: "" body: bodyrule.needed)
+    italicBold: (builtinfact name: "_*" alias: "" body: bodyrule.needed)
+    link: (builtinfact name: ">" alias: "link" body: bodyrule.allowed)
+    inlineCode: (builtinfact name: "~" alias: "" body: bodyrule.needed)
+    codeBlock: (builtinfact name: "code" alias: "" body: bodyrule.needed)
+    literal: (builtinfact name: "literal" alias: "" body: bodyrule.needed)
+    unorderedList: (builtinfact name: "ul" alias: "" body: bodyrule.needed)
+    orderedList: (builtinfact name: "ol" alias: "" body: bodyrule.needed)
+    listItem: (builtinfact name: "*" alias: "li" body: bodyrule.needed)
+    table: (builtinfact name: "table" alias: "" body: bodyrule.needed)
+    tableRow: (builtinfact name: "tr" alias: "" body: bodyrule.needed)
+    headingCell: (builtinfact name: "th" alias: "" body: bodyrule.needed)
+    plainCell: (builtinfact name: "td" alias: "" body: bodyrule.needed)
+    divContainer: (builtinfact name: "div" alias: "" body: bodyrule.needed)
+    sectionContainer: (builtinfact name: "section" alias: "" body: bodyrule.needed)
+    navContainer: (builtinfact name: "nav" alias: "" body: bodyrule.needed)
+    headerContainer: (builtinfact name: "header" alias: "" body: bodyrule.needed)
+    footerContainer: (builtinfact name: "footer" alias: "" body: bodyrule.needed)
+    mainContainer: (builtinfact name: "main" alias: "" body: bodyrule.needed)
+    articleContainer: (builtinfact name: "article" alias: "" body: bodyrule.needed)
+    asideContainer: (builtinfact name: "aside" alias: "" body: bodyrule.needed)
+    spanContainer: (builtinfact name: "span" alias: "" body: bodyrule.needed)
+    comment: (builtinfact name: "#" alias: "comment" body: bodyrule.needed)
+    define: (builtinfact name: "set" alias: "" body: bodyrule.needed)
+    include: (builtinfact name: "include" alias: "" body: bodyrule.needed)
+    ifEqual: (builtinfact name: "ifeq" alias: "" body: bodyrule.needed)
+    ifNotEqual: (builtinfact name: "ifne" alias: "" body: bodyrule.needed)
+    ifDefined: (builtinfact name: "ifset" alias: "" body: bodyrule.needed)
+    setTitle: (builtinfact name: "doc.title" alias: "" body: bodyrule.needed)
+    setLang: (builtinfact name: "doc.lang" alias: "" body: bodyrule.needed)
+    setAuthor: (builtinfact name: "doc.author" alias: "" body: bodyrule.needed)
+    setVersion: (builtinfact name: "doc.version" alias: "" body: bodyrule.needed)
+    setDateCreated: (builtinfact name: "doc.datecreated" alias: "" body: bodyrule.needed)
+    setDateModified: (builtinfact name: "doc.datemodified" alias: "" body: bodyrule.needed)
+    getTitle: (builtinfact name: "doc.title.get" alias: "" body: bodyrule.refused)
+    getLang: (builtinfact name: "doc.lang.get" alias: "" body: bodyrule.refused)
+    getAuthor: (builtinfact name: "doc.author.get" alias: "" body: bodyrule.refused)
+    getVersion: (builtinfact name: "doc.version.get" alias: "" body: bodyrule.refused)
+    getDateCreated: (builtinfact name: "doc.datecreated.get" alias: "" body: bodyrule.refused)
+    getDateModified: (builtinfact name: "doc.datemodified.get" alias: "" body: bodyrule.refused)
+    headLink: (builtinfact name: "doc.link" alias: "" body: bodyrule.refused)
+    headScript: (builtinfact name: "doc.script" alias: "" body: bodyrule.allowed)
+    headMeta: (builtinfact name: "doc.meta" alias: "" body: bodyrule.refused)
+    pageBody: (builtinfact name: "doc.body" alias: "" body: bodyrule.refused)
+    pageContent: (builtinfact name: "doc.content" alias: "" body: bodyrule.refused)
+    contents: (builtinfact name: "doc.toc" alias: "" body: bodyrule.refused)
+    headingNumber: (builtinfact name: "doc.heading.number" alias: "" body: bodyrule.refused)
+    headingAnchor: (builtinfact name: "doc.heading.anchor" alias: "" body: bodyrule.refused)
+} out staticlist builtinfact
+
+# parameterfact -- a parameter of the built-in macro named `macro`
+parameterfact: data {
+    called: text
+    name: text
+    needed: bool
+}
+
+# builtinParameters -- the parameters of the built-in macros, in the order their
+# HTML attributes are written. `set` takes any others too.
+builtinParameters: list {
+    (parameterfact called: ">" name: "to" needed: false)
+    (parameterfact called: "~" name: "language" needed: false)
+    (parameterfact called: "code" name: "language" needed: false)
+    (parameterfact called: "code" name: "expect" needed: false)
+    (parameterfact called: "code" name: "check" needed: false)
+    (parameterfact called: "code" name: "error" needed: false)
+    (parameterfact called: "code" name: "name" needed: false)
+    (parameterfact called: "code" name: "after" needed: false)
+    (parameterfact called: "table" name: "cols" needed: false)
+    (parameterfact called: "th" name: "span" needed: false)
+    (parameterfact called: "td" name: "span" needed: false)
+    (parameterfact called: "div" name: "class" needed: false)
+    (parameterfact called: "div" name: "id" needed: false)
+    (parameterfact called: "section" name: "class" needed: false)
+    (parameterfact called: "section" name: "id" needed: false)
+    (parameterfact called: "nav" name: "class" needed: false)
+    (parameterfact called: "nav" name: "id" needed: false)
+    (parameterfact called: "header" name: "class" needed: false)
+    (parameterfact called: "header" name: "id" needed: false)
+    (parameterfact called: "footer" name: "class" needed: false)
+    (parameterfact called: "footer" name: "id" needed: false)
+    (parameterfact called: "main" name: "class" needed: false)
+    (parameterfact called: "main" name: "id" needed: false)
+    (parameterfact called: "article" name: "class" needed: false)
+    (parameterfact called: "article" name: "id" needed: false)
+    (parameterfact called: "aside" name: "class" needed: false)
+    (parameterfact called: "aside" name: "id" needed: false)
+    (parameterfact called: "span" name: "class" needed: false)
+    (parameterfact called: "span" name: "id" needed: false)
+    (parameterfact called: "set" name: "name" needed: true)
+    (parameterfact called: "include" name: "literal" needed: false)
+    (parameterfact called: "ifeq" name: "lhs" needed: true)
+    (parameterfact called: "ifeq" name: "rhs" needed: true)
+    (parameterfact called: "ifne" name: "lhs" needed: true)
+    (parameterfact called: "ifne" name: "rhs" needed: true)
+    (parameterfact called: "ifset" name: "name" needed: true)
+    (parameterfact called: "doc.link" name: "rel" needed: true)
+    (parameterfact called: "doc.link" name: "href" needed: true)
+    (parameterfact called: "doc.link" name: "type" needed: false)
+    (parameterfact called: "doc.link" name: "sizes" needed: false)
+    (parameterfact called: "doc.script" name: "type" needed: false)
+    (parameterfact called: "doc.script" name: "src" needed: false)
+    (parameterfact called: "doc.meta" name: "name" needed: false)
+    (parameterfact called: "doc.meta" name: "property" needed: false)
+    (parameterfact called: "doc.meta" name: "content" needed: true)
+    (parameterfact called: "doc.body" name: "class" needed: false)
+    (parameterfact called: "doc.body" name: "id" needed: false)
+    (parameterfact called: "doc.content" name: "type" needed: true)
+    (parameterfact called: "doc.content" name: "class" needed: false)
+    (parameterfact called: "doc.content" name: "id" needed: false)
+    (parameterfact called: "doc.toc" name: "level" needed: false)
+    (parameterfact called: "doc.heading.number" name: "level" needed: false)
+    (parameterfact called: "doc.heading.anchor" name: "level" needed: false)
+} out staticlist parameterfact
+
+# parameter -- one parameter of a macro
+parameter: record {
+    name: zast.nameid
+    needed: bool
+    # what it is when a call does not give it
+    value: nodespan
+    used: bool
+}
+
+# signature -- what a macro takes: a window into Macros.parameters, and a body
+signature: record {
+    first: u64
+    count: u64
+    body: bodyrule
+}
+
+# definition -- a macro the document defines, or a value set from outside it
+definition: record {
+    name: zast.nameid
+    # the `set` call; zero for a value from outside
+    call: nodeid
+    template: nodespan
+    takes: signature
+}
+
+# callee -- what a macro call calls
+callee: variant {
+    unknown: null
+    # an environment value that is not set
+    unset: null
+    # the body given to the macro whose template the call is in
+    body: null
+    # one of that macro's parameters, a row of Macros.parameters
+    parameter: u64
+    # a row of Macros.definitions
+    defined: u64
+    # a slot of `builtins`
+    builtin: u64
+}
+
+# Macros -- the macros a document can call
+Macros: class {
+    # what each built-in takes, by its slot
+    builtinTakes: ListVal signature
+    parameters: ListVal parameter
+    definitions: ListVal definition
+    # the slot of the built-in of each name, and the row of its definition, by
+    # name id; each one higher, 0 for none
+    builtinOf: ListVal u64
+    definitionOf: ListVal u64
+} as {
+    # the built-in macros, their names in `names`
+    create: function {names: zast.StringPool} out this is {
+        m: (
+            meta.create
+            builtinTakes: ListVal signature
+            parameters: ListVal parameter
+            definitions: ListVal definition
+            builtinOf: ListVal u64
+            definitionOf: ListVal u64
+        )
+        for each b: builtins loop {
+            first: m.parameters.length
+            for each q: builtinParameters loop {
+                if q.called.stringView == b.name.stringView then m.parameters.append from: (
+                    parameter
+                    name: (names.set s: q.name.stringView)
+                    needed: q.needed
+                    value: noNodes
+                    used: true
+                )
+            }
+            m.builtinTakes.append from: (
+                signature
+                :first
+                count: m.parameters.length - first
+                body: b.body
+            )
+            (
+                setRow
+                rows: m.builtinOf
+                name: (names.set s: b.name.stringView)
+                row: m.builtinTakes.length
+            )
+            if b.alias.length > 0 then {
+                (
+                    setRow
+                    rows: m.builtinOf
+                    name: (names.set s: b.alias.stringView)
+                    row: m.builtinTakes.length
+                )
+            }
+        }
+        return m
+    }
+
+    # the parameter in `row` is used
+    use: function {t: this row: u64} is {
+        q: t.parameters.get i: row
+        q.used = true
+        t.parameters.set i: row val: q
+    }
+
+    # the parameter `name` of a macro that takes `s`, one higher than its row; 0
+    # when it has none
+    parameterOf: function {t: this.view s: signature name: zast.nameid} out u64 is {
+        i: s.first
+        for i < (s.first + s.count) loop {
+            if (t.parameters.get :i).name == name then return i + 1
+            i = i + 1
+        }
+        return 0
+    }
+}
+
+# rowOf -- the row `rows` holds for `name`, 0 when it holds none
+rowOf: function {rows: (ListVal u64).view name: zast.nameid} out u64 is {
+    if name.u64 >= rows.length then return 0
+    return (rows.get i: name.u64)
+}
+
+# setRow -- `rows` holds `row` for `name`
+setRow: function {rows: ListVal u64 name: zast.nameid row: u64} is {
+    if name.u64 >= rows.length then rows.resize to: name.u64 + 1
+    rows.set i: name.u64 val: row
+}
+
+# ---- loading --------------------------------------------------------------
+
+# maxIncludes -- how deep included files may be nested
+maxIncludes: 16
+
+# readFile -- the text of the file at `name`; none when it cannot be read
+readFile: function {name: StringView} out Option String is {
+    r: io.readText path: name
+    match (
+        r
+    ) case ok then {
+        return (Option.some r.take)
+    } case err then {
+        return (Option.none String)
+    }
+}
+
+# Loader -- the files a document includes, read into it
+Loader: class {
+    # the files being read, the innermost last
+    chain: ListVal u64
+} as {
+    # file -- the file at `name` parsed, with the files it includes; its row in
+    # Document.files, none when it cannot be read
+    file: function {t: this doc: Document name: StringView} out optionval u64 is {
+        source: readFile :name
+        match (
+            source
+        ) case some then {
+            row: doc.files.length
+            root: doc.parse source: source.take path: name
+            t.chain.append from: row
+            t.includes :doc id: root
+            t.chain.pop
+            return (optionval.some row)
+        } case none then {
+            return (optionval.none u64)
+        }
+    }
+
+    # includes -- read the file of each `include` call below node `id`. What a
+    # comment holds is not read.
+    includes: function {t: this doc: Document id: nodeid} is {
+        n: doc.nodes.get i: id
+        match (
+            n
+        ) case file then {
+            t.includesIn :doc span: n.body
+        } case argument then {
+            t.includesIn :doc span: n.value
+        } case call then {
+            slot: doc.builtinSlot name: n.name
+            if slot == builtins.slot.comment then return
+            if slot == builtins.slot.include then {
+                t.include :doc call: n
+                return
+            }
+            t.includesIn :doc span: n.arguments
+            t.includesIn :doc span: n.body
+        } else null
+    }
+
+    # includesIn -- `includes` for each node of `span`
+    includesIn: function {t: this doc: Document span: nodespan} is {
+        i: u64
+        for i < span.count loop {
+            t.includes :doc id: (doc.kidAt :span :i)
+            i = i + 1
+        }
+    }
+
+    # include -- the file an `include` call names
+    include: function {t: this doc: Document call: callrow} is {
+        if call.form.absent then return
+        written: String
+        if (doc.plainText span: call.body into: written).not then {
+            doc.refuse at: call.at fault: misuse.bodyNotText call.name
+            return
+        }
+        literal: doc.isLiteral :call
+        if literal.none then return
+        base: (doc.files.get i: call.at.file).path.copy
+        target: path.join a: (path.dirname p: base.stringView).stringView b: written.stringView
+        shown: doc.keepText s: written.stringView
+        if literal then {
+            t.literalFile :doc :call :target :shown
+        } else t.pageFile :doc :call :target :shown
+    }
+
+    # literalFile -- the file `target`, to be copied as HTML
+    literalFile: function {t: this doc: Document call: callrow target: String shown: textspan} is {
+        source: readFile name: target.stringView
+        match (
+            source
+        ) case some then {
+            (
+                doc.addInclude
+                :call
+                file: (doc.addFile source: source.take path: target.stringView root: nodeid.zero)
+            )
+        } case none then {
+            doc.refuse at: call.at fault: misuse.unreadableFile shown
+        }
+    }
+
+    # pageFile -- the file `target`, to be read as Picodoc. One file is read
+    # once, however often it is included.
+    pageFile: function {t: this doc: Document call: callrow target: String shown: textspan} is {
+        for each row: t.chain loop {
+            if (doc.files.get i: row).path == target then {
+                doc.refuse at: call.at fault: misuse.includeCycle shown
+                return
+            }
+        }
+        row: doc.parsedFile name: target.stringView
+        height: u64
+        match (
+            row
+        ) case some then {
+            height = (doc.files.get i: row).height
+        } else null
+        if (t.chain.length + height) > maxIncludes then {
+            doc.refuse at: call.at fault: misuse.includeDepth
+            return
+        }
+        if row.none then row = t.file :doc name: target.stringView
+        match (
+            row
+        ) case some then {
+            doc.addInclude :call file: row
+            doc.raise file: (t.chain.get i: t.chain.length - 1) over: row
+        } case none then {
+            doc.refuse at: call.at fault: misuse.unreadableFile shown
+        }
+    }
+}
+
+# ---- definitions ----------------------------------------------------------
+
+# Collector -- the definitions and the page properties of a document
+Collector: class {
+    # the files whose top level is collected
+    roots: ListVal nodeid
+} as {
+    # files -- the files whose top level is the top level of the document: the
+    # one at `root` and those it includes there. A file included twice is there
+    # twice, and so are its definitions.
+    files: function {t: this doc: Document root: nodeid} is {
+        t.roots.append from: root
+        span: doc.bodyOf id: root
+        i: u64
+        for i < span.count loop {
+            file: doc.includedRoot at: (doc.placeAt id: (doc.kidAt :span :i))
+            if file.notZero then t.files :doc root: file
+            i = i + 1
+        }
+    }
+
+    # definitions -- the macros the document defines
+    definitions: function {t: this.view doc: Document} is {
+        for each root: t.roots loop {
+            span: doc.bodyOf id: root
+            i: u64
+            for i < span.count loop {
+                id: doc.kidAt :span :i
+                if (doc.slotAt :id) == builtins.slot.define then define :doc :id
+                i = i + 1
+            }
+        }
+    }
+
+    # properties -- the page properties the document sets
+    properties: function {t: this.view doc: Document} is {
+        for each root: t.roots loop {
+            span: doc.bodyOf id: root
+            i: u64
+            for i < span.count loop {
+                id: doc.kidAt :span :i
+                slot: doc.setterAt :id
+                if slot < builtins.length then doc.setProperty :id :slot
+                i = i + 1
+            }
+        }
+    }
+}
+
+# define -- the macro the `set` call `id` defines
+define: function {doc: Document id: nodeid} is {
+    n: doc.nodes.get i: id
+    match (
+        n
+    ) case call then {
+        name: definedName :doc call: n
+        if name.isZero then return
+        if (doc.mayDefine :name at: n.at).not then return
+        first: doc.macros.parameters.length
+        i: u64
+        for i < n.arguments.count loop {
+            addParameter :doc id: (doc.kidAt span: n.arguments :i)
+            i = i + 1
+        }
+        takes: (
+            signature
+            :first
+            count: doc.macros.parameters.length - first
+            body: bodyrule.refused
+        )
+        if (useParameters :doc span: n.body :takes) then takes.body = bodyrule.needed
+        doc.addDefinition d: (definition :name call: id template: n.body :takes)
+        for first < doc.macros.parameters.length loop {
+            q: doc.macros.parameters.get i: first
+            if q.used.not then {
+                pair: namepair called: name argument: q.name
+                doc.refuse at: n.at fault: misuse.unusedParameter pair
+            }
+            first = first + 1
+        }
+    } else null
+}
+
+# definedName -- the name the `set` call defines; zero when it gives none that a
+# macro can have
+definedName: function {doc: Document call: callrow} out zast.nameid is {
+    value: doc.argumentOf :call name: doc.nameName
+    if value.form.absent then return zast.nameid.zero
+    written: String
+    if (doc.plainText span: value.nodes into: written).not then {
+        pair: namepair called: call.name argument: doc.nameName
+        doc.refuse at: call.at fault: misuse.notText pair
+        return zast.nameid.zero
+    }
+    ok: written.length > 0
+    for each b: written.stringView.byteView loop if (isNameByte :b).not then ok = false
+    if ok.not then {
+        doc.refuse at: call.at fault: misuse.badName (doc.keepText s: written.stringView)
+        return zast.nameid.zero
+    }
+    return (doc.names.set s: written.stringView)
+}
+
+# addParameter -- the argument `id` of a `set` call is a parameter of the macro.
+# `name:` is none, and a value of `?` without quotes makes the parameter needed.
+addParameter: function {doc: Document id: nodeid} is {
+    n: doc.nodes.get i: id
+    match (
+        n
+    ) case argument then {
+        if n.name == doc.nameName then return
+        written: String
+        plain: doc.plainText span: n.value into: written
+        needed: n.form.plain and plain and (written == "?")
+        doc.macros.parameters.append from: (
+            parameter
+            name: n.name
+            :needed
+            value: n.value
+            used: false
+        )
+    } else null
+}
+
+# useParameters -- mark the parameters of `takes` that the calls in `span` name;
+# whether one of them names the body
+useParameters: function {doc: Document span: nodespan takes: signature} out bool is {
+    body: false
+    i: u64
+    for i < span.count loop {
+        if (useIn :doc id: (doc.kidAt :span :i) :takes) then body = true
+        i = i + 1
+    }
+    return body
+}
+
+# useIn -- `useParameters` for the node `id`. A comment uses nothing.
+useIn: function {doc: Document id: nodeid takes: signature} out bool is {
+    n: doc.nodes.get i: id
+    match (
+        n
+    ) case argument then {
+        return (useParameters :doc span: n.value :takes)
+    } case call then {
+        if (doc.builtinSlot name: n.name) == builtins.slot.comment then return false
+        row: doc.macros.parameterOf s: takes name: n.name
+        if row > 0 then doc.macros.use row: row - 1
+        inArguments: useParameters :doc span: n.arguments :takes
+        inBody: useParameters :doc span: n.body :takes
+        return (n.name == doc.bodyName) or inArguments or inBody
+    } else return false
+}
+
+# ---- checking -------------------------------------------------------------
+
+# Checker -- the check of every call as it is written
+Checker: class {
+    # the names that the `ifset` calls around the cursor test, the innermost last
+    guards: ListVal zast.nameid
+} as {
+    # nodes -- check the nodes of `span`. `within` is one higher than the row of
+    # the definition whose template they are in, 0 outside templates.
+    nodes: function {t: this doc: Document span: nodespan within: u64 topLevel: bool} is {
+        i: u64
+        for i < span.count loop {
+            n: doc.nodes.get i: (doc.kidAt :span :i)
+            match (
+                n
+            ) case argument then {
+                t.nodes :doc span: n.value :within topLevel: false
+            } case call then {
+                t.checkCall :doc call: n :within :topLevel
+            } else null
+            i = i + 1
+        }
+    }
+
+    # checkCall -- check one call and what it holds
+    checkCall: function {t: this doc: Document call: callrow within: u64 topLevel: bool} is {
+        c: doc.calleeOf name: call.name :within
+        match (
+            c
+        ) case unknown then {
+            if (t.guards.contains item: call.name).not then {
+                doc.refuse at: call.at fault: misuse.unknownMacro call.name
+            }
+        } case unset then {
+            if (t.guards.contains item: call.name).not then {
+                doc.refuse at: call.at fault: misuse.unsetValue call.name
+            }
+            checkTakes :doc :call takes: takesNothing
+        } case body then {
+            checkTakes :doc :call takes: takesNothing
+        } case parameter then {
+            checkTakes :doc :call takes: takesNothing
+        } case defined then {
+            checkTakes :doc :call takes: (doc.macros.definitions.get i: c).takes
+        } case builtin then {
+            t.builtin :doc :call slot: c :within :topLevel
+            return
+        }
+        t.parts :doc :call :within
+    }
+
+    # parts -- check the arguments and the body of `call`
+    parts: function {t: this doc: Document call: callrow within: u64} is {
+        t.nodes :doc span: call.arguments :within topLevel: false
+        t.nodes :doc span: call.body :within topLevel: false
+    }
+
+    # builtin -- check a call to the built-in macro `slot`
+    builtin: function {
+        t: this doc: Document call: callrow slot: u64 within: u64 topLevel: bool
+    } is {
+        if slot == builtins.slot.comment then return
+        atTop: (slot == builtins.slot.define) or (isSetter :slot)
+        if atTop when topLevel.not then {
+            doc.refuse at: call.at fault: misuse.insideMacro call.name
+            return
+        }
+        takes: doc.macros.builtinTakes.get i: slot
+        if slot == builtins.slot.define then {
+            checkNeeds :doc :call :takes
+            return
+        }
+        checkTakes :doc :call :takes
+        if slot == builtins.slot.include then {
+            if topLevel.not then checkIncluded :doc :call
+            return
+        }
+        if slot != builtins.slot.ifDefined then {
+            t.parts :doc :call :within
+            return
+        }
+        tested: testedName :doc :call
+        t.guards.append from: tested
+        t.nodes :doc span: call.body :within topLevel: false
+        t.guards.pop
+    }
+}
+
+# takesNothing -- the signature of a parameter or a value
+takesNothing: function {} out signature is {
+    return (signature first: 0 count: 0 body: bodyrule.refused)
+}
+
+# isSetter -- the built-in `slot` sets a page property
+isSetter: function {slot: u64} out bool is {
+    return (slot >= builtins.slot.setTitle) and (slot <= builtins.slot.setDateModified)
+}
+
+# checkTakes -- `call` gives what `takes` says: its arguments are declared, and
+# those it needs and its body are there
+checkTakes: function {doc: Document call: callrow takes: signature} is {
+    i: u64
+    for i < call.arguments.count loop {
+        n: doc.nodes.get i: (doc.kidAt span: call.arguments :i)
+        match (
+            n
+        ) case argument then {
+            if (doc.macros.parameterOf s: takes name: n.name) == 0 then {
+                pair: namepair called: call.name argument: n.name
+                doc.refuse at: n.at fault: misuse.unknownArgument pair
+            }
+        } else null
+        i = i + 1
+    }
+    checkNeeds :doc :call :takes
+}
+
+# checkNeeds -- `call` has the arguments and the body that `takes` needs
+checkNeeds: function {doc: Document call: callrow takes: signature} is {
+    i: takes.first
+    for i < (takes.first + takes.count) loop {
+        q: doc.macros.parameters.get :i
+        given: doc.argumentOf :call name: q.name
+        if q.needed when given.form.absent then {
+            pair: namepair called: call.name argument: q.name
+            doc.refuse at: call.at fault: misuse.missingArgument pair
+        }
+        i = i + 1
+    }
+    if call.form.absent then {
+        if takes.body.needed then doc.refuse at: call.at fault: misuse.missingBody call.name
+    } else if takes.body.refused then doc.refuse at: call.at fault: misuse.extraBody call.name
+}
+
+# checkIncluded -- a file that is included inside another call defines nothing
+checkIncluded: function {doc: Document call: callrow} is {
+    root: doc.includedRoot at: call.at
+    if root.notZero when (definesAny :doc :root) then {
+        doc.refuse at: call.at fault: misuse.includedDefinition
+    }
+}
+
+# definesAny -- the file at `root`, or one it includes at its top level, defines
+# a macro or sets a page property there
+definesAny: function {doc: Document.view root: nodeid} out bool is {
+    span: doc.bodyOf id: root
+    i: u64
+    for i < span.count loop {
+        id: doc.kidAt :span :i
+        if (doc.slotAt :id) == builtins.slot.define then return true
+        if (doc.setterAt :id) < builtins.length then return true
+        file: doc.includedRoot at: (doc.placeAt :id)
+        if file.notZero when (definesAny :doc root: file) then return true
+        i = i + 1
+    }
+    return false
+}
+
+# testedName -- the name an `ifset` call tests; zero when it is not plain text
+testedName: function {doc: Document call: callrow} out zast.nameid is {
+    value: doc.argumentOf :call name: doc.nameName
+    written: String
+    if (doc.plainText span: value.nodes into: written) then {
+        return (doc.names.set s: written.stringView)
+    }
+    pair: namepair called: call.name argument: doc.nameName
+    doc.refuse at: call.at fault: misuse.notText pair
+    return zast.nameid.zero
 }
