@@ -34,6 +34,15 @@ public: unit {
     :faultkind
     :misuse
     :namepair
+    :callee
+    :definition
+    :signature
+    :builtins
+    :aliases
+    :builtinParameters
+    :builtinNotes
+    :Settings
+    :Setting
     :problem
 }
 
@@ -217,6 +226,13 @@ misuse: variant {
     deepExpansion: zast.nameid
     manySteps: zast.nameid
     largeOutput: null
+    failedFilter: failure
+}
+
+# failure -- a filter that did not write its output, and why
+failure: record {
+    called: zast.nameid
+    said: textspan
 }
 
 # counts -- the cells a table row has, and those it must have
@@ -287,6 +303,17 @@ Document: class {
     macros: Macros
     # the page properties the document sets
     properties: ListVal property
+    # where filters are, besides the `filters` folder beside the document and PATH
+    filterPaths: List String
+    # how many seconds a filter may run
+    filterSeconds: i32
+    # `expand` runs the filters that the document calls. Without this, a call to one
+    # adds nothing.
+    runsFilters: bool
+    # the programs of the filters that were found, and the row of each by name id, one
+    # higher
+    filters: List String
+    filterOf: ListVal u64
     # interned first, so that the parser knows a `body:` by its id
     bodyName: zast.nameid
     nameName: zast.nameid
@@ -308,6 +335,11 @@ Document: class {
             includes: ListVal inclusion
             :macros
             properties: ListVal property
+            filterPaths: List String
+            filterSeconds: 5
+            runsFilters: false
+            filters: List String
+            filterOf: ListVal u64
             :bodyName
             :nameName
         )
@@ -392,7 +424,35 @@ Document: class {
     # check -- find the definitions of the document at `root`, and look at every
     # macro call in its files. A syntax error leaves nothing to check.
     check: function {t: this root: nodeid} is {
-        if t.hasSyntaxError then return
+        if t.hasSyntaxError.not then t.checkCalls :root
+    }
+
+    # examine -- `check` for a document that is being edited. A syntax error does not
+    # end it. Where the error hides the definition of a macro, its calls are no problem.
+    examine: function {t: this root: nodeid} is {
+        hidden: t.hasSyntaxError
+        t.checkCalls :root
+        if hidden.not then return
+        kept: ListVal problem
+        for each p: t.problems loop {
+            name: unknownIn fault: p.fault
+            if name.isZero or (t.writesDefinition :name).not then kept.append from: p
+        }
+        t.problems = kept.take
+    }
+
+    # writesDefinition -- a file holds the text of a definition of the macro `name`
+    writesDefinition: function {t: this.view name: zast.nameid} out bool is {
+        written: "name: \{t.nameOf :name}"
+        for each f: t.files loop {
+            if (f.source.stringView.contains needle: written.stringView) then return true
+        }
+        return false
+    }
+
+    # checkCalls -- the definitions of the document at `root`, and every macro call in
+    # its files
+    checkCalls: function {t: this root: nodeid} is {
         c: Collector roots: ListVal nodeid
         c.files doc: t :root
         c.definitions doc: t
@@ -449,6 +509,37 @@ Document: class {
         made: html.Page.create
         made swap e.page
         return made
+    }
+
+    # configure -- what `s` sets holds for the document
+    configure: function {t: this s: Settings.view} is {
+        for each v: s.values loop t.setValue name: v.name.stringView value: v.value.stringView
+        for each d: s.filterPaths loop t.filterPaths.append from: d.copy
+        if s.filterSeconds > 0 then t.filterSeconds = s.filterSeconds
+    }
+
+    # findFilter -- there is a filter named `name`; its row is then in `filterOf`
+    findFilter: function {t: this name: zast.nameid} out bool is {
+        if (rowOf rows: t.filterOf :name) > 0 then return true
+        written: (t.nameOf :name).copy
+        if (written.contains needle: "/") or (written.contains needle: "..") then return false
+        here: path.dirname p: (t.files.get i: 0).path.stringView
+        dirs: List String
+        dirs.append from: (path.join a: here.stringView b: "filters")
+        for each d: t.filterPaths loop dirs.append from: d.copy
+        program: String
+        for each d: dirs loop {
+            if program.length == 0 then program = (
+                programIn
+                dir: d.stringView
+                name: written.stringView
+            )
+        }
+        if program.length == 0 then program = programOnPath name: "picodoc-\{written}".stringView
+        if program.length == 0 then return false
+        t.filters.append from: program
+        setRow rows: t.filterOf :name row: t.filters.length
+        return true
     }
 
     # setValue -- the environment value `name` is `value`, unless the document
@@ -656,6 +747,8 @@ Document: class {
         if row > 0 then return (callee.defined row - 1)
         slot: t.builtinSlot :name
         if slot < builtins.length then return (callee.builtin slot)
+        program: rowOf rows: t.filterOf :name
+        if program > 0 then return (callee.filter program - 1)
         if ((t.nameOf :name).startsWith prefix: "env.") then return callee.unset
         return callee.unknown
     }
@@ -809,6 +902,19 @@ Document: class {
         dumpNode doc: t :id indent: 0 :buf
         return buf
     }
+}
+
+# unknownIn -- the macro that `fault` says is unknown; zero for any other fault
+unknownIn: function {fault: faultkind} out zast.nameid is {
+    match (
+        fault
+    ) case misused then {
+        match (
+            fault
+        ) case unknownMacro then {
+            return fault
+        } else return zast.nameid.zero
+    } else return zast.nameid.zero
 }
 
 # countBelow -- how many of the ascending `offsets` are less than `at`
@@ -985,6 +1091,8 @@ describeMisuse: function {doc: Document.view fault: misuse} out String is {
         return "the document expands to more than \{maxSteps} macro calls and pieces of text"
     } case largeOutput then {
         return "the page holds more than \{html.maxSize} bytes"
+    } case failedFilter then {
+        return "the filter '\{doc.nameOf name: f.called}' failed: \{doc.textOf span: f.said}"
     }
 }
 
@@ -2154,6 +2262,82 @@ builtinParameters: list {
     (parameterfact called: "doc.heading.anchor" name: "level" needed: false)
 } out staticlist parameterfact
 
+# notefact -- what the built-in macro `called` does, for a person
+notefact: data {
+    called: text
+    note: text
+}
+
+# builtinNotes -- what the built-in macros do
+builtinNotes: list {
+    (notefact called: "=" note: "A heading of level 1.")
+    (notefact called: "==" note: "A heading of level 2.")
+    (notefact called: "===" note: "A heading of level 3.")
+    (notefact called: "====" note: "A heading of level 4.")
+    (notefact called: "=====" note: "A heading of level 5.")
+    (notefact called: "======" note: "A heading of level 6.")
+    (notefact called: "p" note: "A paragraph.")
+    (notefact called: "hr" note: "A horizontal rule.")
+    (notefact called: "**" note: "Bold text.")
+    (notefact called: "__" note: "Italic text.")
+    (notefact called: "*_" note: "Bold and italic text.")
+    (notefact called: "_*" note: "Italic and bold text.")
+    (
+        notefact
+        called: ">"
+        note: "A link to a web address, to a page or to a heading of the document."
+    )
+    (notefact called: "~" note: "Inline code.")
+    (notefact called: "code" note: "A code block.")
+    (notefact called: "literal" note: "HTML, copied to the output without escaping.")
+    (notefact called: "ul" note: "An unordered list.")
+    (notefact called: "ol" note: "An ordered list.")
+    (notefact called: "*" note: "A list item.")
+    (notefact called: "table" note: "A table. Each line is a row, and | separates the cells.")
+    (notefact called: "tr" note: "A table row.")
+    (notefact called: "th" note: "A heading cell.")
+    (notefact called: "td" note: "A table cell.")
+    (notefact called: "div" note: "A container.")
+    (notefact called: "section" note: "A container for a section.")
+    (notefact called: "nav" note: "A container for navigation.")
+    (notefact called: "header" note: "A container for the banner of a document or section.")
+    (notefact called: "footer" note: "A container for the footer.")
+    (notefact called: "main" note: "A container for the main content.")
+    (notefact called: "article" note: "A container for an article.")
+    (notefact called: "aside" note: "A container for a side note.")
+    (notefact called: "span" note: "An inline container.")
+    (notefact called: "#" note: "A comment, not included in the output.")
+    (notefact called: "set" note: "Defines a macro. The body is its template.")
+    (notefact called: "include" note: "Inserts another file.")
+    (notefact called: "ifeq" note: "Includes its body if the two values are equal.")
+    (notefact called: "ifne" note: "Includes its body if the two values are not equal.")
+    (notefact called: "ifset" note: "Includes its body if the macro is defined.")
+    (notefact called: "doc.title" note: "Sets the title of the document.")
+    (notefact called: "doc.lang" note: "Sets the language of the document.")
+    (notefact called: "doc.author" note: "Sets the author of the document.")
+    (notefact called: "doc.version" note: "Sets the version of the document.")
+    (notefact called: "doc.datecreated" note: "Sets the date the document was created.")
+    (notefact called: "doc.datemodified" note: "Sets the date the document was last modified.")
+    (notefact called: "doc.title.get" note: "The title of the document.")
+    (notefact called: "doc.lang.get" note: "The language of the document.")
+    (notefact called: "doc.author.get" note: "The author of the document.")
+    (notefact called: "doc.version.get" note: "The version of the document.")
+    (notefact called: "doc.datecreated.get" note: "The date the document was created.")
+    (notefact called: "doc.datemodified.get" note: "The date the document was last modified.")
+    (notefact called: "doc.link" note: "Adds a <link> element to the document head.")
+    (notefact called: "doc.script" note: "Adds a <script> element to the document head.")
+    (notefact called: "doc.meta" note: "Adds a <meta> element to the document head.")
+    (notefact called: "doc.body" note: "Sets the attributes of the <body> element.")
+    (
+        notefact
+        called: "doc.content"
+        note: "Wraps the content that is outside a container in a single container."
+    )
+    (notefact called: "doc.toc" note: "A table of contents.")
+    (notefact called: "doc.heading.number" note: "Numbers the headings.")
+    (notefact called: "doc.heading.anchor" note: "Converts each heading to a link to itself.")
+} out staticlist notefact
+
 # parameter -- one parameter of a macro
 parameter: record {
     name: zast.nameid
@@ -2192,6 +2376,8 @@ callee: variant {
     defined: u64
     # a slot of `builtins`
     builtin: u64
+    # a row of Document.filters
+    filter: u64
 }
 
 # Macros -- the macros a document can call
@@ -2597,7 +2783,11 @@ Checker: class {
         match (
             c
         ) case unknown then {
-            if (t.guards.contains item: call.name).not then {
+            # a filter checks its arguments itself
+            if (t.guards.contains item: call.name).not when (
+                doc.findFilter
+                name: call.name
+            ).not then {
                 doc.refuse at: call.at fault: misuse.unknownMacro call.name
             }
         } case unset then {
@@ -2614,7 +2804,7 @@ Checker: class {
         } case builtin then {
             t.builtin :doc :call slot: c :within :topLevel
             return
-        }
+        } case filter then null
         t.parts :doc :call :within
     }
 
@@ -2735,6 +2925,243 @@ testedName: function {doc: Document call: callrow} out zast.nameid is {
     pair: namepair called: call.name argument: doc.nameName
     doc.refuse at: call.at fault: misuse.notText pair
     return zast.nameid.zero
+}
+
+# ---- settings and filters -------------------------------------------------
+
+# Setting -- a name and its value
+Setting: class {
+    name: String
+    value: String
+}
+
+# settingWord -- the settings a file can have
+settingWord: list {
+    env: "env"
+    css: "css"
+    js: "js"
+    meta: "meta"
+    filterPaths: "filterPaths"
+    filterTimeout: "filterTimeout"
+} out staticlist StringView
+
+# Settings -- what a configuration file, picodoc.zd, sets
+Settings: class {
+    # the environment values
+    values: List Setting
+    # style sheets, scripts, and <meta> elements for the head of the page
+    css: List String
+    js: List String
+    meta: List Setting
+    filterPaths: List String
+    # 0 when the file does not set it
+    filterSeconds: i32
+} as {
+    # settings that set nothing
+    create: function {} out this is {
+        return (
+            meta.create
+            values: List Setting
+            css: List String
+            js: List String
+            meta: List Setting
+            filterPaths: List String
+            filterSeconds: 0
+        )
+    }
+
+    # read -- take the settings of the file at `name`; what is wrong with the file, ""
+    # when nothing is
+    read: function {t: this name: StringView} out String is {
+        r: zd.read path: name
+        match (
+            r
+        ) case err then {
+            return r.stringView.string
+        } case ok then {
+            words: zast.Vocab.create block: settingWord
+            n: r.node
+            match (
+                n
+            ) case unitValue then {
+                for each e: n loop {
+                    problem: t.accept :e :words folder: (path.dirname p: name).stringView
+                    if problem.length > 0 then return problem
+                }
+            } else null
+        }
+        return String
+    }
+
+    # accept -- take one setting; what is wrong with it, "" when nothing is
+    accept: function {
+        t: this e: zd.Entry.view words: zast.Vocab.view folder: StringView
+    } out String is {
+        slot: words.slotOf text: e.name.stringView
+        if slot == settingWord.slot.env then return (pairsOf :e into: t.values)
+        if slot == settingWord.slot.meta then return (pairsOf :e into: t.meta)
+        if slot == settingWord.slot.css then return (textsOf :e into: t.css)
+        if slot == settingWord.slot.js then return (textsOf :e into: t.js)
+        if slot == settingWord.slot.filterPaths then {
+            found: List String
+            problem: textsOf :e into: found
+            for each d: found loop t.filterPaths.append from: (path.join a: folder b: d.stringView)
+            return problem
+        }
+        if slot == settingWord.slot.filterTimeout then {
+            n: e.integerAt path: ""
+            match (
+                n
+            ) case ok then {
+                t.filterSeconds = n.i32.or d: 0
+                return String
+            } case err then return n.stringView.string
+        }
+        return "\{e.file}:\{e.at.line}:\{e.at.column}: there is no setting named '\{e.name}'"
+    }
+}
+
+# pairsOf -- add each labelled text of the list `e` to `into`; what is wrong with the
+# list, "" when nothing is
+pairsOf: function {e: zd.Entry.view into: List Setting} out String is {
+    items: e.itemsAt path: ""
+    match (
+        items
+    ) case err then {
+        return items.stringView.string
+    } case ok then {
+        for each it: items loop {
+            said: it.textAt path: ""
+            match (
+                said
+            ) case err then {
+                return said.stringView.string
+            } case ok then {
+                into.append from: (Setting name: it.name.copy value: said.copy)
+            }
+        }
+    }
+    return String
+}
+
+# textsOf -- `pairsOf` for a list of texts without labels
+textsOf: function {e: zd.Entry.view into: List String} out String is {
+    pairs: List Setting
+    problem: pairsOf :e into: pairs
+    for each p: pairs loop into.append from: p.value.copy
+    return problem
+}
+
+# programIn -- the program `name` in the folder `dir`; "" when there is none. On Windows
+# it may have the extension .exe or .com.
+programIn: function {dir: StringView name: StringView} out String is {
+    file: path.join a: dir b: name
+    if (isFile name: file.stringView) then return file
+    if path.separator == "\\" then {
+        if (isFile name: "\{file}.exe".stringView) then return "\{file}.exe"
+        if (isFile name: "\{file}.com".stringView) then return "\{file}.com"
+    }
+    return String
+}
+
+# programOnPath -- the program `name` in a folder of the PATH; "" when there is none
+programOnPath: function {name: StringView} out String is {
+    dirs: os.env key: "PATH"
+    match (
+        dirs
+    ) case some then {
+        for each d: (dirs.stringView.split sep: path.listSeparator.stringView) loop {
+            program: String
+            if d.length > 0 then program = programIn dir: d :name
+            if program.length > 0 then return program
+        }
+    } case none then null
+    return String
+}
+
+# isFile -- there is a file at `name`, and no folder
+isFile: function {name: StringView} out bool is {
+    st: io.stat path: name
+    match (
+        st
+    ) case ok then {
+        return st.kind.file
+    } case err then return false
+}
+
+# textOfFile -- the text of the file at `name`; "" when there is none
+textOfFile: function {name: StringView} out String is {
+    source: readFile :name
+    match (
+        source
+    ) case some then {
+        return source.take
+    } case none then return String
+}
+
+# ownFolder -- a new folder for temporary files, which holds nothing of anybody else; ""
+# when none can be made
+ownFolder: function {} out String is {
+    n: 0
+    for n < 100 loop {
+        folder: path.join a: os.tempDir.stringView b: "picodoc-\{os.pid}-\{n}".stringView
+        made: io.mkdir path: folder
+        if made.ok then return folder
+        n = n + 1
+    }
+    return String
+}
+
+# removeOne -- remove the file or the empty folder at `name`
+removeOne: function {name: StringView} is {
+    gone: io.remove path: name
+    gone.drop
+}
+
+# runFilter -- what `program` writes when it reads `input`, or why there is nothing
+runFilter: function {
+    program: StringView
+    input: StringView
+    seconds: i32
+} out (Result String E: String) is {
+    folder: ownFolder
+    if folder.length == 0 then {
+        return ((Result String E: String).err "it has no folder for its temporary files".string)
+    }
+    given: "\{folder}/in"
+    written: "\{folder}/out"
+    said: "\{folder}/err"
+    w: io.writeText path: given content: input
+    if w.err then return ((Result String E: String).err "its input cannot be written".string)
+    argv: List String
+    argv.append from: program.string
+    rc: (
+        os.spawn
+        :argv
+        cwd: ""
+        inPath: given.stringView
+        outPath: written.stringView
+        errPath: said.stringView
+        timeoutSecs: seconds
+    )
+    output: textOfFile name: written.stringView
+    why: textOfFile name: said.stringView
+    removeOne name: given.stringView
+    removeOne name: written.stringView
+    removeOne name: said.stringView
+    removeOne name: folder.stringView
+    if rc == 0 then return ((Result String E: String).ok output)
+    if rc == 124 then return (
+        (Result String E: String).err
+        "it ran for more than \{seconds} seconds"
+    )
+    if rc == 127 then return ((Result String E: String).err "it could not be started".string)
+    reason: "it ended with exit code \{rc}"
+    for each l: why.stringView.lines loop {
+        reason.append ": \{l}"
+        break
+    }
+    return ((Result String E: String).err reason)
 }
 
 # ---- expansion ------------------------------------------------------------
@@ -3037,6 +3464,8 @@ Expander: class {
             t.expandDefined :doc :call row: c :frame
         } case builtin then {
             t.expandBuiltin :doc :call slot: c :frame
+        } case filter then {
+            t.expandFilter :doc :call row: c :frame
         } else null
         t.depth = t.depth - 1
     }
@@ -3557,6 +3986,72 @@ Expander: class {
             id: t.page.addRaw s: source.stringView
             t.addNode kind: itemkind.copied :call :id
         } else null
+    }
+
+    # expandFilter -- add what the filter in `row` writes, which is Picodoc
+    expandFilter: function {t: this doc: Document call: callrow row: u64 frame: u64} is {
+        if doc.runsFilters.not then return
+        ask: json.Obj entries: (Map String V: json.Value) keys: List String
+        i: u64
+        for i < call.arguments.count loop {
+            n: doc.nodes.get i: (doc.kidAt span: call.arguments :i)
+            match (
+                n
+            ) case argument then {
+                said: t.spanText :doc span: (t.collect :doc span: n.value :frame)
+                ask.set key: (doc.nameOf name: n.name).copy value: json.Value.text said
+            } else null
+            i = i + 1
+        }
+        body: t.spanText :doc span: (t.collect :doc span: call.body :frame)
+        ask.set key: "body".string value: json.Value.text body
+        ask.set key: "env".string value: json.Value.object (t.environment :doc)
+        r: (
+            runFilter
+            program: (doc.filters.get i: row).stringView
+            input: (json.serialize v: json.Value.object ask).stringView
+            seconds: doc.filterSeconds
+        )
+        match (
+            r
+        ) case err then {
+            said: doc.keepText s: r.stringView
+            doc.refuse at: call.at fault: misuse.failedFilter (failure called: call.name :said)
+        } case ok then {
+            t.insertOutput :doc :call source: r.take
+        }
+    }
+
+    # environment -- the environment values of the document, for a filter
+    environment: function {t: this doc: Document} out json.Obj is {
+        values: json.Obj entries: (Map String V: json.Value) keys: List String
+        i: u64
+        for i < doc.macros.definitions.length loop {
+            d: doc.macros.definitions.get :i
+            written: (doc.nameOf name: d.name).copy
+            name: written.stringView.stripPrefix p: "env."
+            if name.some then {
+                said: t.spanText :doc span: (t.collect :doc span: d.template frame: 0)
+                values.set key: name.string value: json.Value.text said
+            }
+            i = i + 1
+        }
+        return values
+    }
+
+    # insertOutput -- add what `source`, the output of the filter `call`, expands to. It
+    # is a file beside the document, named after the call.
+    insertOutput: function {t: this doc: Document call: callrow source: String.take} is {
+        here: path.dirname p: (doc.files.get i: 0).path.stringView
+        name: path.join a: here.stringView b: "[\{doc.nameOf name: call.name}]".stringView
+        loader: Loader chain: ListVal u64
+        row: loader.add :doc source: source.stringView.trimEnd.string name: name.stringView
+        span: doc.bodyOf id: (doc.files.get i: row).root
+        if doc.problems.length == 0 then {
+            k: Checker guards: ListVal zast.nameid
+            k.nodes :doc :span within: 0 topLevel: false
+        }
+        if doc.problems.length == 0 then t.expandNodes :doc :span frame: 0
     }
 
     # propertyValue -- the value of the page property that the built-in `slot` sets;

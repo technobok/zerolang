@@ -12,6 +12,10 @@ opt: list {
     css: "--css"
     js: "--js"
     meta: "--meta"
+    filterPath: "--filter-path"
+    filterTimeout: "--filter-timeout"
+    config: "--config"
+    watch: "--watch"
     debug: "--debug"
     help: "--help"
     document: "document.pdoc"
@@ -32,6 +36,10 @@ commandSpec: function out cli.Spec is {
     addOption :sp name: opt.css repeats: true
     addOption :sp name: opt.js repeats: true
     addOption :sp name: opt.meta repeats: true
+    addOption :sp name: opt.filterPath repeats: true
+    addOption :sp name: opt.filterTimeout repeats: false
+    addOption :sp name: opt.config repeats: false
+    cli.addFlag spec: sp name: opt.watch.string shortName: "".string help: "".string
     cli.addFlag spec: sp name: opt.debug.string shortName: "".string help: "".string
     cli.addFlag spec: sp name: opt.help.string shortName: "-h".string help: "".string
     cli.addPositional spec: sp name: opt.document.string help: "".string required: false
@@ -59,16 +67,20 @@ printUsage: function is {
     print ""
     print "Converts a Picodoc document to an HTML page."
     print ""
-    print "  -o FILE            write the page to FILE instead of standard output"
-    print "  -e NAME=VALUE      set an environment value"
-    print "  --css FILE         add a style sheet"
-    print "  --js FILE          add a script"
-    print "  --meta NAME=VALUE  add a <meta> element"
-    print "  --debug            write the parsed document to standard error"
-    print "  -h, --help         show this text"
+    print "  -o FILE                   write the page to FILE instead of standard output"
+    print "  -e NAME=VALUE             set an environment value"
+    print "  --css FILE                add a style sheet"
+    print "  --js FILE                 add a script"
+    print "  --meta NAME=VALUE         add a <meta> element"
+    print "  --filter-path DIRECTORY   add a directory to the filter search path"
+    print "  --filter-timeout SECONDS  set the time limit for filters"
+    print "  --config FILE             read the settings in FILE, not in picodoc.zd"
+    print "  --watch                   convert again when a source file changes"
+    print "  --debug                   write the parsed document to standard error"
+    print "  -h, --help                show this text"
     print ""
-    print "-e, --css, --js and --meta can be given more than once. The exit code is 1 when"
-    print "the syntax of the document is wrong, and 2 for any other error."
+    print "-e, --css, --js, --meta and --filter-path can be given more than once. The exit"
+    print "code is 1 when the syntax of the document is wrong, and 2 for any other error."
 }
 
 # pairOf -- the name and the value in `said`, which is NAME=VALUE; false when it is
@@ -86,17 +98,6 @@ pairOf: function {said: StringView option: StringView name: String value: String
     return false
 }
 
-# setValues -- the environment values of the command line; false when one is wrong
-setValues: function {doc: markup.picodoc.Document p: cli.Parsed.view} out bool is {
-    for each said: (p.optionAll name: opt.value) loop {
-        name: String
-        value: String
-        if (pairOf said: said.stringView option: opt.value :name :value).not then return false
-        doc.setValue name: name.stringView value: value.stringView
-    }
-    return true
-}
-
 # addTag -- add an element without children to the head of `page`, with the
 # attributes added before
 addTag: function {page: markup.html.Page tag: text} is {
@@ -104,27 +105,78 @@ addTag: function {page: markup.html.Page tag: text} is {
     page.head.append from: (page.addElement :tag :kids)
 }
 
-# addTags -- the style sheets, scripts and meta elements of the command line; false
-# when one is wrong
-addTags: function {page: markup.html.Page p: cli.Parsed.view} out bool is {
-    for each file: (p.optionAll name: opt.css) loop {
+# addTags -- the style sheets, scripts and meta elements of `s`
+addTags: function {page: markup.html.Page s: markup.picodoc.Settings.view} is {
+    for each file: s.css loop {
         page.addAttribute name: "rel" value: "stylesheet"
         page.addAttribute name: "href" value: file.stringView
         addTag :page tag: "link"
     }
-    for each file: (p.optionAll name: opt.js) loop {
+    for each file: s.js loop {
         page.addAttribute name: "src" value: file.stringView
         addTag :page tag: "script"
     }
-    for each said: (p.optionAll name: opt.meta) loop {
-        name: String
-        value: String
-        if (pairOf said: said.stringView option: opt.meta :name :value).not then return false
-        page.addAttribute name: "name" value: name.stringView
-        page.addAttribute name: "content" value: value.stringView
+    for each m: s.meta loop {
+        page.addAttribute name: "name" value: m.name.stringView
+        page.addAttribute name: "content" value: m.value.stringView
         addTag :page tag: "meta"
     }
+}
+
+# readPairs -- add each NAME=VALUE that the option `option` gives to `into`; false when
+# one is wrong
+readPairs: function {
+    p: cli.Parsed.view option: StringView into: List markup.picodoc.Setting
+} out bool is {
+    for each said: (p.optionAll name: option) loop {
+        name: String
+        value: String
+        if (pairOf said: said.stringView :option :name :value).not then return false
+        into.append from: (markup.picodoc.Setting name: name.take value: value.take)
+    }
     return true
+}
+
+# configOf -- the configuration file of the document `name`; "" when it has none
+configOf: function {name: StringView p: cli.Parsed.view} out String is {
+    given: p.option name: opt.config
+    if given.some then return given.copy
+    file: path.join a: (path.dirname p: name).stringView b: "picodoc.zd"
+    if (io.exists path: file) then return file
+    return String
+}
+
+# settingsOf -- what the configuration file of the document `name` sets, and then the
+# command line; false when something in them is wrong
+settingsOf: function {
+    name: StringView
+    p: cli.Parsed.view
+    s: markup.picodoc.Settings
+} out bool is {
+    file: configOf :name :p
+    if file.length > 0 then {
+        problem: s.read name: file.stringView
+        if problem.length > 0 then {
+            io.eprintln problem
+            return false
+        }
+    }
+    for each d: (p.optionAll name: opt.filterPath) loop s.filterPaths.append from: d.copy
+    for each f: (p.optionAll name: opt.css) loop s.css.append from: f.copy
+    for each f: (p.optionAll name: opt.js) loop s.js.append from: f.copy
+    seconds: p.option name: opt.filterTimeout
+    if seconds.some then {
+        n: seconds.stringView.parseU64
+        match (
+            n
+        ) case ok then s.filterSeconds = n.i32.or d: 0 case err then s.filterSeconds = 0
+        if s.filterSeconds <= 0 then {
+            io.eprintln "picodoc: \{opt.filterTimeout} needs a number of seconds, not '\{seconds}'"
+            return false
+        }
+    }
+    if (readPairs :p option: opt.value into: s.values).not then return false
+    return (readPairs :p option: opt.meta into: s.meta)
 }
 
 # report -- say each problem of `doc`; the exit code for them
@@ -158,12 +210,18 @@ writePage: function {page: markup.html.Page p: cli.Parsed.view} out i32 is {
     return 0
 }
 
-# convert -- convert the document at `name`; the exit code
-convert: function {name: StringView p: cli.Parsed.view} out i32 is {
+# convert -- convert the document at `name`; the exit code. The files it was read from
+# are then in `sources`.
+convert: function {name: StringView p: cli.Parsed.view sources: List Source} out i32 is {
+    s: markup.picodoc.Settings.create
+    config: configOf :name :p
+    if config.length > 0 then addSource :sources name: config.stringView
+    if (settingsOf :name :p :s).not then return failed
     doc: markup.picodoc.Document.create
-    if (setValues :doc :p).not then return failed
+    doc.configure :s
+    doc.runsFilters = true
     page: markup.html.Page.create
-    if (addTags :page :p).not then return failed
+    addTags :page :s
     root: doc.load :name
     if root.isZero then {
         io.eprintln "picodoc: cannot read the file '\{name}'"
@@ -172,8 +230,54 @@ convert: function {name: StringView p: cli.Parsed.view} out i32 is {
     if (p.hasFlag name: opt.debug) then io.eprintln (doc.dump id: root).stringView.trimEnd
     doc.check :root
     page = doc.expand :root page: page.take
+    for each f: doc.files loop sources.append from: (Source path: f.path.copy text: f.source.copy)
     if doc.problems.length > 0 then return (report :doc)
     return (writePage :page :p)
+}
+
+# Source -- a file that a page was made from, as it was then
+Source: class {
+    path: String
+    text: String
+}
+
+# addSource -- add the file at `name` to `sources`
+addSource: function {sources: List Source name: StringView} is {
+    now: io.readText path: name
+    match (
+        now
+    ) case ok then {
+        sources.append from: (Source path: name.string text: now.take)
+    } case err then null
+}
+
+# watchMillis -- how often the sources are looked at
+watchMillis: 300
+
+# watch -- convert the document at `name`, and again each time a source file changes;
+# the exit code when there is no document
+watch: function {name: StringView p: cli.Parsed.view} out i32 is {
+    for true loop {
+        sources: List Source
+        rc: convert :name :p :sources
+        if rc == 0 then io.eprintln "picodoc: converted \{name}"
+        if (io.exists path: name).not then return rc
+        if sources.length == 0 then addSource :sources :name
+        for (hasChanged :sources).not loop os.sleepMillis ms: watchMillis
+    }
+}
+
+# hasChanged -- a file in `sources` holds something else now
+hasChanged: function {sources: (List Source).view} out bool is {
+    for each f: sources loop {
+        now: io.readText path: f.path
+        match (
+            now
+        ) case ok then {
+            if now != f.text then return true
+        } case err then null
+    }
+    return false
 }
 
 # run -- do what the command line says; the exit code
@@ -190,7 +294,9 @@ run: function {sp: cli.Spec.view p: cli.Parsed.view} out i32 is {
     match (
         name
     ) case some then {
-        return (convert name: name.stringView :p)
+        if (p.hasFlag name: opt.watch) then return (watch name: name.stringView :p)
+        sources: List Source
+        return (convert name: name.stringView :p :sources)
     } case none then {
         missing: cli.CliError.missingRequired opt.document.string
         io.eprintln (cli.errorText spec: sp e: missing)
