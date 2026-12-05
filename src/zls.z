@@ -6987,13 +6987,56 @@ addHeadUnitMembers: function {
         addUnitMembers prog: snap.prog :name selfOp: (docUnitOp r: snap rel: docRel) :sink
         return
     }
-    site: docUnitDecl r: snap rel: docRel
-    d: bareDeclOf o: snap.st :site nameId: (zast.poolFind pool: snap.prog.names text: name)
+    d: unitNamedIn :snap :docRel :name
     if d.isZero then return
+    site: docUnitDecl r: snap rel: docRel
     o: snap.st
     if o.some then {
+        if (o.typing.declParentOf declId: d) == o.typing.programRoot then {
+            # a short name for a file unit
+            uname: zast.nameTextAt ast: snap.prog ref: (o.typing.declNameOf declId: d)
+            (
+                addUnitMembers
+                prog: snap.prog
+                name: uname.stringView
+                selfOp: (docUnitOp r: snap rel: docRel)
+                :sink
+            )
+            return
+        }
         addDeclUnitDefs prog: snap.prog st: o declId: d outside: d != site :sink
     }
+}
+
+# unitNamedIn -- the declaration of the unit the bare name `name` denotes in the
+# document's unit (unitNamedAt); 0 when it denotes none
+unitNamedIn: function {
+    snap: zcheck.CheckResult.view
+    docRel: StringView
+    name: StringView
+} out ztypes.declid is {
+    return (unitNamedAt :snap site: (docUnitDecl r: snap rel: docRel) :name)
+}
+
+# unitNamedAt -- the declaration of the unit the bare name `name` denotes in unit
+# `site`, through a short name for one too (`json: encoding.json`); 0 when it
+# denotes none
+unitNamedAt: function {
+    snap: zcheck.CheckResult.view
+    site: ztypes.declid
+    name: StringView
+} out ztypes.declid is {
+    o: snap.st
+    if o.some then {
+        return (
+            ztypecheck.unitNamedBy
+            st: o
+            scope: site
+            ast: snap.prog
+            nameId: (zast.poolFind pool: snap.prog.names text: name)
+        )
+    }
+    return ztypes.declid.zero
 }
 
 # addUnitMembers -- the top-level symbols of the file-unit named `name`, read
@@ -7969,6 +8012,13 @@ bareHeadOf: function {
     if lt.notZero then return (dothead tid: lt kind: basekind.storage :next)
     site: docUnitDecl r: snap rel: docRel
     d: bareDeclOf o: snap.st :site nameId: (zast.poolFind pool: snap.prog.names text: name)
+    ud: unitNamedIn :snap :docRel :name
+    if ud.notZero then return (
+        dothead
+        tid: (declTypeIdOf o: snap.st declId: ud)
+        kind: basekind.unitBase
+        :next
+    )
     kind: declBaseKind prog: snap.prog o: snap.st :d throughStorage: false
     if kind.typeBase then return (
         dothead
@@ -9297,20 +9347,14 @@ unitBaseHolder: function {
     base: StringView
     db: dotbase
 } out ztypes.declid is {
-    bn: zast.poolFind pool: snap.prog.names text: base
-    named: false
-    if db.single then named = (unitFsnoByName :snap name: base).notZero
+    if db.single then return (unitNamedAt :snap :site name: base)
     o: snap.st
-    if o.some then {
-        if db.single.not then return (
-            ztypecheck.templateDeclOf
-            reg: o.reg
-            typing: o.typing
-            tid: db.tid
-        )
-        if named then return (ztypecheck.unitDeclOfName typing: o.typing nameId: bn)
-        return (bareDeclIn st: o :site nameId: bn)
-    }
+    if o.some then return (
+        ztypecheck.templateDeclOf
+        reg: o.reg
+        typing: o.typing
+        tid: db.tid
+    )
     return ztypes.declid.zero
 }
 
