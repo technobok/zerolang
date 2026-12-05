@@ -1,0 +1,32 @@
+# `v` reads the list the guard `(m.lock)` holds, so the guard keeps `m` locked
+# while `v` lives. The thread locks `m` only once the owner holds `v`, so its
+# append waits for `v.drop` and comes after the owner's, however the two run.
+
+# Filler -- appends 5 to the shared list once it is told to
+Filler: class {
+    # the list, shared with the owner
+    m: sync.Mutex (ListVal i64)
+    # the owner's word to start
+    go: sync.ReceiverVal i64
+} as {
+    task: (thread.Task null).implement
+    call: function {:this} is {
+        if this.go.receive.none then return
+        (this.m.lock).value.append 5
+    }
+}
+
+main: function is {
+    m: (sync.Mutex (ListVal i64)).create value: (ListVal i64)
+    go: (sync.ReceiverVal i64).create
+    start: go.sender
+    {
+        w: thread.spawn task: (Filler m: m.share go: go.take)
+        v: (m.lock).value
+        start.send value: 1
+        os.sleepMillis ms: 50
+        v.append 3
+        v.drop
+    }
+    for each x: (m.lock).value loop print "\{x}"
+}

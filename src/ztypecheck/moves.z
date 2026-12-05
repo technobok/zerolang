@@ -4503,7 +4503,9 @@ dottedseg: variant {
     # a method that hands back a view of its base, which stays locked
     # (readReturnsBorrow)
     viewing: null
-    # a method that makes a value of its own, which no name holds
+    # a method that makes a value of its own, which no name holds; one that
+    # keeps its inputs locked (an `outx` result that frees storage) carries
+    # those locks
     making: null
 }
 
@@ -4657,9 +4659,12 @@ passesFreshValue: function {st: zenv.ZSymbolTable.view ast: Ast.view n: astnode.
 
 # readReturnsBorrow -- the dotted read `nid`, of member `mem` off the node
 # `parent`, hands back a view of its base, not a value of its own: it calls a
-# function whose result keeps what it was handed locked, or it is the identity
-# `.stringView` of a StringView, which hands back the base itself (an instance
-# reads it so, as the written-out program reads the bare base)
+# function whose result keeps what it was handed locked and frees nothing, or it
+# is the identity `.stringView` of a StringView, which hands back the base itself
+# (an instance reads it so, as the written-out program reads the bare base). An
+# owned result that frees storage -- a lock guard, a value that owns a String --
+# is a value of its own even when it keeps its inputs locked: a temporary holds
+# it, and keeps those locks while something reads it.
 readReturnsBorrow: function {
     st: zenv.ZSymbolTable.view
     nid: zast.nodeid
@@ -4668,7 +4673,10 @@ readReturnsBorrow: function {
 } out bool is {
     rdo: st.typing.refDecl.get key: nid
     if rdo.none then return (readIsViewIdentity :st :nid :parent :mem)
-    return (resultPins :st funcId: (st.typing.declTypeOf declId: rdo))
+    fid: st.typing.declTypeOf declId: rdo
+    if (resultPins :st funcId: fid).not then return false
+    if (st.typing.returnsReference tid: fid) then return true
+    return (st.reg.needsDestructor typeId: (walkTypeOf :st :nid)).not
 }
 
 # viewIdentityBase -- the node the value `nid` is: its base when `nid` is the
@@ -6351,11 +6359,12 @@ lockBorrowedArgPath: function {
     if seen.isZero then return owned
     # residue left by an EARLIER argument of this call must not stand in for
     # THIS argument's source: keep a pending path only when it is rooted at
-    # this argument's own base, else the argument is its path alone. A base
-    # that names no variable -- a method read off a call's result,
-    # `(xs.get i: 0).stringView` -- is a value whose pins are what its own walk
-    # left, as hoistArg keeps them
-    seenVar: (st.lookupVarId nameId: seen).some
+    # this argument's own base, else the argument is its path alone. A value no
+    # variable's storage roots -- a method read off a call's result,
+    # `(xs.get i: 0).stringView`, or off a fresh value a variable's path passes,
+    # `(m.lock).value` -- is a value whose pins are what its own walk left, as
+    # hoistArg keeps them
+    seenVar: (argHasNoRoot :st :ast nid: arg.operation).not
     owns: owned
     if seenVar when (valuechecks.pinRootAt pins: av i: 0) != seen then {
         for av.length > 0 loop av.pop
