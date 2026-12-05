@@ -3850,6 +3850,7 @@ emitObjIterLoop: function {
         :mN
         :lidO
         condMark: tmp.listFrees.length
+        lent: false
         :ind
         :tmp
         :buf
@@ -3877,13 +3878,18 @@ emitOptionLoopTail: function {
     # the releases owed past here are the condition's temporaries the binding
     # keeps: they end with the iteration, and the `none` exit releases them
     condMark: u64
+    # `_iterN` is a copy of an option a container stores: the container frees it
+    lent: bool
     ind: StringView
     tmp: FnTemps
     buf: String.borrow
 } is {
     ovNone: spelledTagConst :prog :ctx tid: ovid armId: zast.wellKnown.slot.wkNone
     payC: values.armPayloadC :prog :ctx tid: ovid arm: zast.wellKnown.slot.wkSome
-    owned: originIsTid :prog tid: ovid originTid: (ctx.origins.get i: family.slot.option)
+    owned: (
+        lent.not and
+        (originIsTid :prog tid: ovid originTid: (ctx.origins.get i: family.slot.option))
+    )
     # owned heap-payload union: destroy the box on the NONE arm too.
     if owned then types.noteDestroyUse :prog :ctx tid: ovid
     if tmp.listFrees.length > condMark then {
@@ -3912,6 +3918,7 @@ emitOptionLoopTail: function {
         :lbl
         :lblV
         :mN
+        :lent
         :ind
         :buf
     )
@@ -4011,7 +4018,16 @@ emitPlainBindingFor: function {
     buf.append "\{ind}while (1) {\n"
     bodyInd: "\{ind}    "
     lL: tmp.listFrees.length
-    ev: emitExpr :prog :ctx n: opN
+    evF: exprfacts
+    ev: emitExprWith :prog :ctx n: opN facts: evF
+    # a lent value (the checker binds its element borrowed, and it is no view
+    # union) reads an option a container stores: `_iterN` copies it, through the
+    # reference when the C is one
+    lent: (
+        ((prog.reg.variableOwnershipOf id: lblV) == ztypes.zownership.borrowed) and
+        (types.isViewUnionOriginOf :prog :ctx tid: ovid).not
+    )
+    if lent when evF.place.not then ev = "(*\{ev})"
     flushArgHoists :ctx ind: bodyInd.stringView :tmp :buf
     buf.append "\{bodyInd}\{ovc}_t _iter\{mN} = \{ev};\n"
     if (prog.typing.tempHoldingLines.has item: c0Id).not then (
@@ -4036,6 +4052,7 @@ emitPlainBindingFor: function {
         :mN
         :lidO
         condMark: lL
+        :lent
         :ind
         :tmp
         :buf

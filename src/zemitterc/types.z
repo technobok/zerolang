@@ -1028,7 +1028,8 @@ emitObjIterField: function {
 
 # emitObjIterPayload -- binding the yielded payload to the loop variable, in the
 # three shapes a yield takes: a borrowed view (scalars copy, aggregates alias),
-# an owned heap box (move the payload out, free the box), and a plain value.
+# an owned heap box (move the payload out, free the box), and a plain value. A
+# heap box a container lends is read as a borrowed view.
 emitObjIterPayload: function {
     prog: Program.view
     ctx: Ctx
@@ -1037,10 +1038,14 @@ emitObjIterPayload: function {
     lbl: StringView
     lblV: ztypes.vid
     mN: u64
+    # `_iterN` is a copy of an option a container stores, so its payload is
+    # the container's
+    lent: bool
     ind: StringView
     buf: String.borrow
 } out spillkind is {
-    if (isViewUnionOriginOf :prog :ctx tid: ovid) then {
+    ownedOpt: originIsTid :prog tid: ovid originTid: (ctx.origins.get i: family.slot.option)
+    if (isViewUnionOriginOf :prog :ctx tid: ovid) or (lent and ownedOpt) then {
         # borrowed-view yield: a readonly view of a scalar or valtype copies
         # by value; everything else binds a borrowed pointer (no copy -> the
         # shared fields are never double-freed).
@@ -1082,12 +1087,7 @@ emitObjIterPayload: function {
             localnames.bindBorrowAlias narrow: ctx.narrow vid: lblV nm: lbl
             return spillkind.viewPtr
         }
-    } else if (
-        originIsTid
-        :prog
-        tid: ovid
-        originTid: (ctx.origins.get i: family.slot.option)
-    ) then {
+    } else if ownedOpt then {
         # owned heap yield: move the payload out, free just the box; the
         # loop var owns it and is freed at the end of each iteration.
         idl: "_iter\{mN}.data"
