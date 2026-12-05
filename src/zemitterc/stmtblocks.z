@@ -62,7 +62,7 @@ ternaryCondPart: function {
         cv = tw.take
         cvF = values.operandFacts e: cvF place: false
     }
-    if (spentCondHoists :prog stmt: ctx.stmt mark: mk) then return (
+    if (spentCondHoists stmt: ctx.stmt mark: mk) then return (
         stating
         :facts
         from: callFacts
@@ -561,25 +561,18 @@ openInPlace: function {stmt: StatementState guarded: bool} out hoistmark is {
     return mk
 }
 
-# spentCondHoists -- the condition begun at `mark` recorded hoists that owe a
-# destroy, the checker ended each once the condition is tested (spentTemps), and
-# none is a statement: the condition releases them where it is tested
+# spentCondHoists -- the condition begun at `mark` recorded hoists, one or more
+# of which owe a destroy, and none is a statement. Nothing reads a tested value
+# after the test, so the condition releases them where it is tested
 # (assignInPlaceTest), before an arm runs.
-spentCondHoists: function {
-    prog: Program.view stmt: StatementState.view mark: hoistmark
-} out bool is {
+spentCondHoists: function {stmt: StatementState.view mark: hoistmark} out bool is {
     if stmt.argHoistRaw.length > mark.raw then return false
-    owes: false
     i: mark.names
     for i < stmt.argHoists.length loop {
-        h: stmt.argHoists.get :i
+        if (stmt.argHoists.get :i).dtor.length > 0 then return true
         i = i + 1
-        if h.dtor.length > 0 then {
-            if (prog.typing.spentTemps.has item: h.temp).not then return false
-            owes = true
-        }
     }
-    return owes
+    return false
 }
 
 # hoistsGrew -- whether the condition begun at `mark` recorded a hoist of its own.
@@ -4256,7 +4249,7 @@ appendCondText: function {
         if guarded then {
             cond.append " && "
             appendInPlaceCond :ctx mark: mk text: cv.stringView dst: cond
-        } else if (spentCondHoists :prog stmt: ctx.stmt mark: mk) then {
+        } else if (spentCondHoists stmt: ctx.stmt mark: mk) then {
             appendInPlaceCond :ctx mark: mk text: cv.stringView dst: cond
         } else {
             closeInPlace stmt: ctx.stmt mark: mk
