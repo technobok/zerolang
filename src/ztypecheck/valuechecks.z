@@ -1948,7 +1948,7 @@ checkClauseCondition: function {
     boolId: ztypes.tid
 } is {
     errC: st.typing.reportCount
-    ctv: checkValueAt :st :unitDecl :ast nid: cond.operation
+    ctv: checkTestValue :st :unitDecl :ast nid: cond.operation
     # a condition that typed to nothing and raised nothing is an
     # unresolvable name, exactly as in a binding or an operand: the
     # 0 disables the bool check below, and the emitter would write
@@ -1985,6 +1985,39 @@ checkClauseCondition: function {
             )
         }
     }
+}
+
+# checkTestValue -- check the value an `if` or a loop tests, and answer its
+# type. A `bool` refers to nothing, so the temporaries made for it end once it
+# is tested: the locks each keeps are released, so what the test locked -- a lock
+# guard's mutex -- is free for the arms and the body, and one the emitter
+# destroys is recorded (spentTemps), which it destroys there. One with a line
+# inside that holds a temporary is left to that line.
+checkTestValue: function {
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    ast: Ast
+    nid: zast.nodeid
+} out ztypes.tid is {
+    made: st.reg.nextVid
+    held: st.walk.value.heldLines
+    vt: checkValueAt :st :unitDecl :ast :nid
+    if (made == st.reg.nextVid) or (st.walk.value.heldLines != held) then return vt
+    if vt != (stdtypes.stdTidRo :ast :st wk: zast.wellKnown.slot.wkBool) then return vt
+    i: made.u64
+    for i < st.reg.nextVid.u64 loop {
+        v: ztypes.vid.create from: i
+        i = i + 1
+        if (st.walk.value.tempVars.has item: v) then {
+            if (st.reg.needsDestructor typeId: (st.reg.variableTypeOf id: v)) then (
+                st.typing.spentTemps.add
+                item: v
+            )
+            th: ztypes.zlockholder.var v
+            if (st.holdsAnyLock holder: th) then releaseCascade :st holder: th
+        }
+    }
+    return vt
 }
 
 # materialiseLiteral -- fold a literal pseudo-type id to its concrete default
@@ -4060,7 +4093,7 @@ checkForConditionIn: function {
             stampGate :st nid: fiid tid: setff
         }
     } else {
-        vt = checkValueAt :st :unitDecl :ast nid: cond.operation
+        vt = checkTestValue :st :unitDecl :ast nid: cond.operation
     }
     st.mode = savedMode
     st.walk.eachSubjectNid = esPrev
@@ -4109,7 +4142,7 @@ checkForPostcondition: function {
     pc: argRefAt :ast nid: pcOp
     if pc.nid.notZero then pcOp = pc.operation
     errP: st.typing.reportCount
-    pcVt: checkValueAt :st :unitDecl :ast nid: pcOp
+    pcVt: checkTestValue :st :unitDecl :ast nid: pcOp
     if pcVt.isZero when st.typing.reportCount == errP then {
         reportUnresolvedValue :st :unitDecl :ast nid: pcOp
         refuseUntypedValue :st :ast nid: pcOp

@@ -62,6 +62,12 @@ ternaryCondPart: function {
         cv = tw.take
         cvF = values.operandFacts e: cvF place: false
     }
+    if (spentCondHoists :prog stmt: ctx.stmt mark: mk) then return (
+        stating
+        :facts
+        from: callFacts
+        text: (assignInPlaceTest :ctx mark: mk cond: cv.stringView)
+    )
     if guarded when (hoistsGrew stmt: ctx.stmt mark: mk) then return (
         stating
         :facts
@@ -553,6 +559,27 @@ openInPlace: function {stmt: StatementState guarded: bool} out hoistmark is {
     stmt.argHoistRawFloor = mk.raw
     if guarded then stmt.guardDepth = stmt.guardDepth + 1
     return mk
+}
+
+# spentCondHoists -- the condition begun at `mark` recorded hoists that owe a
+# destroy, the checker ended each once the condition is tested (spentTemps), and
+# none is a statement: the condition releases them where it is tested
+# (assignInPlaceTest), before an arm runs.
+spentCondHoists: function {
+    prog: Program.view stmt: StatementState.view mark: hoistmark
+} out bool is {
+    if stmt.argHoistRaw.length > mark.raw then return false
+    owes: false
+    i: mark.names
+    for i < stmt.argHoists.length loop {
+        h: stmt.argHoists.get :i
+        i = i + 1
+        if h.dtor.length > 0 then {
+            if (prog.typing.spentTemps.has item: h.temp).not then return false
+            owes = true
+        }
+    }
+    return owes
 }
 
 # hoistsGrew -- whether the condition begun at `mark` recorded a hoist of its own.
@@ -4228,6 +4255,8 @@ appendCondText: function {
         if tw.length > 0 then cv = tw.take
         if guarded then {
             cond.append " && "
+            appendInPlaceCond :ctx mark: mk text: cv.stringView dst: cond
+        } else if (spentCondHoists :prog stmt: ctx.stmt mark: mk) then {
             appendInPlaceCond :ctx mark: mk text: cv.stringView dst: cond
         } else {
             closeInPlace stmt: ctx.stmt mark: mk
