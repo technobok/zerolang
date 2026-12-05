@@ -3219,7 +3219,7 @@ attachRecordField: function {
     fm: argref
     fname: StringView
 } is {
-    if (refuseStringDefault :st :ast what: "field" nameId: fm.name :fm) then return
+    if (refuseDefaultForm :st :ast what: "field" nameId: fm.name :fm) then return
     refuseSelfNamedMember :st :ast ownerTid: rid :fm
     memberaccess.refuseMarkedFunctionType :st :ast :unitDecl :scope typeNid: fm.operation
     ftnR: fieldHeadNameId :ast n: (ast.nodes.getView i: fm.operation)
@@ -3899,7 +3899,7 @@ resolveVariant: function {
             # missing member, burying the real mistake under its own fallout
             armPayloadV: "String"
             if isChoice then armPayloadV = "text"
-            armBadV: refuseStringArmPayload :st :ast :fm payload: armPayloadV
+            armBadV: refuseArmForm :st :ast :fm payload: armPayloadV
             if armBadV then continue
             if (refuseSelfNamedMember :st :ast ownerTid: variantTid :fm) then continue
             # an arm over the variant's own parameter (`(Cell t: t)`) is a
@@ -4254,7 +4254,7 @@ resolveUnion: function {
             if armCountU == 2 then secondArmU = fm.name
             anU: atomNameId :ast n: (ast.nodes.get i: fm.operation)
             if (namesNullType :st :ast ownerDecl: uDecl nameId: anU).not then allNull = false
-            armBadU: refuseStringArmPayload :st :ast :fm
+            armBadU: refuseArmForm :st :ast :fm
             if armBadU then continue
             if (
                 refuseSelfNamedMember
@@ -4448,6 +4448,42 @@ rootIsStringLiteral: function {ast: Ast.view n: astnode.view} out bool is {
     }
 }
 
+# refuseDefaultForm -- a field or parameter declared by a form no declaration
+# takes: a block (statics.refuseBlockDefinition), or a string built at run time
+# (refuseStringDefault). True when it reported.
+refuseDefaultForm: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    # what was declared, for the message: `field` or `parameter`
+    what: StringView
+    nameId: zast.nameid
+    fm: argref
+} out bool is {
+    if (statics.refuseBlockDefinition :st :ast :what :nameId nid: fm.operation) then return true
+    return (refuseStringDefault :st :ast :what :nameId :fm)
+}
+
+# refuseArmForm -- a variant or union arm declared by a form no arm takes: a
+# block (statics.refuseBlockDefinition), or a string literal
+# (refuseStringArmPayload). True when it reported.
+refuseArmForm: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    fm: argref
+    # the payload type the hint offers: a choice carries text
+    payload: "String"
+} out bool is {
+    if (
+        statics.refuseBlockDefinition
+        :st
+        :ast
+        what: "arm"
+        nameId: fm.name
+        nid: fm.operation
+    ) then return true
+    return (refuseStringArmPayload :st :ast :fm :payload)
+}
+
 # refuseStringDefault -- a field or parameter declared by VALUE carries a
 # DEFAULT, and a default is a COMPILE-TIME CONSTANT. A string that folds is
 # one -- a StringView of static program memory, emitted as its `_zcsN` -- but
@@ -4574,7 +4610,7 @@ resolveClassFieldEntry: function {
     needsDtor: false
     fname: zast.nameTextCopy :ast ref: fm.name
     if (
-        refuseStringDefault
+        refuseDefaultForm
         :st
         :ast
         what: "field"

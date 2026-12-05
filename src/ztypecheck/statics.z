@@ -1642,6 +1642,39 @@ convertsExpression: function {ast: Ast.view node: zast.nodeid} out bool is {
     }
 }
 
+# refuseBlockDefinition -- a definition written as a block: a unit's constant, a
+# field's or a parameter's default, an arm. A block is code that runs, so it
+# belongs in a function body; what a definition is written as must be a type, or
+# a value that folds. True when it reported.
+refuseBlockDefinition: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    # the noun to report under: `constant`, `field`, `parameter` or `arm`
+    what: StringView
+    nameId: zast.nameid
+    # the definition's value
+    nid: zast.nodeid
+} out bool is {
+    n: ast.nodes.getView i: nid
+    ln: nodeLine :n
+    co: nodeCol :n
+    if n.doexpr.not then return false
+    nm: zast.nameTextAt :ast ref: nameId
+    (
+        addErrorWithHint
+        :st
+        nodeid: nid
+        lineno: ln
+        colno: co
+        e: zast.err.typeError
+        msg: "the \{what} '\{nm}' is written as a block: a block runs code, so it belongs in a function body"
+        note: "".string
+        hint: "write a type, or a value that folds, and name its parts as constants if it needs them".string
+        width: 1
+    )
+    return true
+}
+
 # refuseUnfoldedConversion -- a member declared by a conversion of an
 # expression that did not fold. A default is a compile-time constant, and the
 # path names no type, so nothing else declares the member: without this its
@@ -7793,10 +7826,35 @@ constFoldDecl: function {
     reportPendingConstFail :st
     # a nested unit's constant is reached through this door alone, so a
     # definition that must fold and did not is asked why here as well
-    if valFound.kind.none when opId.notZero then {
-        reportMissingQualifiedMember :st scope: own :ast defnId: opId
-        diagnoseUnfoldedConstant :st :ast unitDecl: unm ownerDecl: own nameId: nmNode defnId: opId
-    }
+    if valFound.kind.none when opId.notZero then (
+        reportNoValue
+        :st
+        :ast
+        unitDecl: unm
+        scope: own
+        ownerDecl: own
+        nameId: nmNode
+        defnId: opId
+    )
+}
+
+# reportNoValue -- a unit-level definition with no value: one written as a
+# block is refused as one (refuseBlockDefinition); any other is asked why
+# (reportMissingQualifiedMember, diagnoseUnfoldedConstant).
+reportNoValue: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    # where the definition's names resolve
+    scope: ztypes.declid
+    # the unit that owns the member (diagnoseUnfoldedConstant)
+    ownerDecl: ztypes.declid
+    nameId: zast.nameid
+    defnId: zast.nodeid
+} is {
+    if (refuseBlockDefinition :st :ast what: "constant" :nameId nid: defnId) then return
+    reportMissingQualifiedMember :st :scope :ast :defnId
+    diagnoseUnfoldedConstant :st :ast :unitDecl :ownerDecl :nameId :defnId
 }
 
 # reportMissingQualifiedMember -- a unit-level definition with no value whose
@@ -7902,18 +7960,16 @@ resolveConstantMember: function {
     constRegisterValueType :st :scope :ast :unitDecl :defNameId v: cvv
     if (checkConstantMethodShape :st :scope :ast :unitDecl nid: defnId) then constFailClear :st
     reportPendingConstFail :st
-    if cvv.kind.none then reportMissingQualifiedMember :st :scope :ast :defnId
-    if cvv.kind.none when (constDefNeedsValue :st :scope :ast :unitDecl nid: defnId) then {
-        (
-            diagnoseUnfoldedConstant
-            :st
-            :ast
-            :unitDecl
-            ownerDecl: (constOwnerDeclForId :st :scope :unitDecl nameId: defNameId)
-            nameId: defNameId
-            :defnId
-        )
-    }
+    if cvv.kind.none then (
+        reportNoValue
+        :st
+        :ast
+        :unitDecl
+        :scope
+        ownerDecl: (constOwnerDeclForId :st :scope :unitDecl nameId: defNameId)
+        nameId: defNameId
+        :defnId
+    )
 }
 
 # diagnoseUnfoldedConstant -- a unit-level definition built from an operator or
