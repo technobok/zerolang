@@ -26,7 +26,6 @@ public: unit {
     :arrayLength
     :serialize
     :parse
-    :appendCodepoint
 }
 
 # a JSON value: a tagged sum of null / bool / int / float / string / array / object.
@@ -426,31 +425,6 @@ writeString: function {sv: StringView buf: String} is {
 
 # ---- parser -------------------------------------------------------
 
-# appendCodepoint -- UTF-8 encode `cp` onto `buf`. Codepoints beyond
-# U+10FFFF and unpaired surrogates are the caller's problem.
-#
-# UTF-8 is defined on BIT FIELDS: each continuation byte carries six bits of
-# the scalar under a two-bit tag, and the lead byte carries what is left under
-# a tag of its own. `cp >> 6` and `cp & 63` are that definition; divisions and
-# remainders are the same thing said in a language that has no way to say it.
-appendCodepoint: function {buf: String cp: u32} is {
-    if cp < 128 then {
-        buf.appendByte b: cp.u8.orPanic
-    } else if cp < 2048 then {
-        buf.appendByte b: ((cp >> 6) + 192).u8.orPanic
-        buf.appendByte b: ((cp & 63) + 128).u8.orPanic
-    } else if cp < 65536 then {
-        buf.appendByte b: ((cp >> 12) + 224).u8.orPanic
-        buf.appendByte b: (((cp >> 6) & 63) + 128).u8.orPanic
-        buf.appendByte b: ((cp & 63) + 128).u8.orPanic
-    } else {
-        buf.appendByte b: ((cp >> 18) + 240).u8.orPanic
-        buf.appendByte b: (((cp >> 12) & 63) + 128).u8.orPanic
-        buf.appendByte b: (((cp >> 6) & 63) + 128).u8.orPanic
-        buf.appendByte b: ((cp & 63) + 128).u8.orPanic
-    }
-}
-
 # the JSON parser's scan state: input, position, nesting depth, and error info.
 Cursor: class {
     # the document being parsed; the cursor borrows nothing and owns this for
@@ -695,7 +669,7 @@ Cursor: class {
             t.fail msg: "unpaired surrogate"
             return
         }
-        appendCodepoint :buf :cp
+        buf.appendCodepoint :cp
     }
 
     # surrogateTail -- the low half of a surrogate pair, spelled as its own
@@ -716,7 +690,7 @@ Cursor: class {
         if t.failed then return
         if lo >= 56320 when lo <= 57343 then {
             full: ((hi - 55296) << 10) + (lo - 56320) + 65536
-            appendCodepoint :buf cp: full
+            buf.appendCodepoint cp: full
         } else {
             t.fail msg: "unpaired surrogate"
         }

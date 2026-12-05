@@ -15,6 +15,7 @@ public: unit {
     :tokpos
     :Tokenizer
     :isReservedId
+    :isCodepoint
     :isMarkerTok
     :kwOfId
 }
@@ -343,41 +344,11 @@ hexvalue: function {b: u8} out u8 is {
     return b - 0ca + 10
 }
 
-# Encode a Unicode codepoint as 1-4 UTF-8 bytes appended to `dst`.
-# Caller is responsible for ensuring cp <= 0x10FFFF -- the \uHHHHHH
-# decoder rejects out-of-range values before invoking this helper.
-utf8EncodeAppend: function {cp: u64 dst: String} is {
-    if cp < 128 then {
-        dst.appendByte cp.u8.orPanic
-        return
-    }
-    if cp < 2048 then {
-        # 110xxxxx 10xxxxxx  (5 + 6 payload bits)
-        hi: cp >> 6
-        lo: cp & 63
-        dst.appendByte (hi | 192).u8.orPanic
-        dst.appendByte (lo | 128).u8.orPanic
-        return
-    }
-    if cp < 65536 then {
-        # 1110xxxx 10xxxxxx 10xxxxxx  (4 + 6 + 6 payload bits)
-        hi: cp >> 12
-        mid: (cp >> 6) & 63
-        lo: cp & 63
-        dst.appendByte (hi | 224).u8.orPanic
-        dst.appendByte (mid | 128).u8.orPanic
-        dst.appendByte (lo | 128).u8.orPanic
-        return
-    }
-    # 11110xxx 10xxxxxx 10xxxxxx 10xxxxxx  (3 + 6 + 6 + 6 payload bits)
-    hi: cp >> 18
-    mid2: (cp >> 12) & 63
-    mid1: (cp >> 6) & 63
-    lo: cp & 63
-    dst.appendByte (hi | 240).u8.orPanic
-    dst.appendByte (mid2 | 128).u8.orPanic
-    dst.appendByte (mid1 | 128).u8.orPanic
-    dst.appendByte (lo | 128).u8.orPanic
+# isCodepoint -- whether a `\u` escape may name `v`: at most U+10FFFF, and no
+# surrogate (U+D800 to U+DFFF), which UTF-8 cannot hold
+isCodepoint: function {v: u64} out bool is {
+    if v >= 0xd800 when v <= 0xdfff then return false
+    return v <= 0x10ffff
 }
 
 # the raw scanner: walks a source buffer and emits Tokens, whitespace and comments retained.
@@ -713,8 +684,8 @@ Tokenizer: class {
     #
     # \xHH is a raw byte escape: the text is the single byte (cp <= 0xFF).
     # \uHHHHHH is a codepoint escape: the text is the UTF-8 encoding of
-    # the codepoint (1-4 bytes). Codepoints above U+10FFFF cannot be
-    # represented in 1-4 byte UTF-8 and are rejected as ERR.
+    # the codepoint (1-4 bytes). A value that is no codepoint (isCodepoint) is
+    # rejected as ERR.
     accepthexescape: function {
         t: this pool: zast.StringPool n: u32 specifier: u8 at: u64 line: u32 col: u32
     } out token is {
@@ -734,8 +705,8 @@ Tokenizer: class {
         }
 
         # Walk the collected digits for the codepoint VALUE. The source-form
-        # text is built only where it is returned -- a \u escape whose value
-        # exceeds U+10FFFF -- rather than on every path.
+        # text is built only where it is returned -- a \u escape that names no
+        # codepoint -- rather than on every path.
         val: u64
         dsv: digits.stringView
         j: u64
@@ -754,12 +725,12 @@ Tokenizer: class {
         }
 
         if specifier == 0cu then {
-            if val > 1114111 then {
+            if (isCodepoint v: val).not then {
                 et: escapeErrText :specifier :digits
                 return (t.textTok :pool tt: toktype.errTok s: et :at :line :col)
             }
             sc: String
-            utf8EncodeAppend cp: val dst: sc
+            sc.appendCodepoint cp: val.u32.orPanic
             return (t.textTok :pool tt: toktype.strChrTok s: sc :at :line :col)
         }
 

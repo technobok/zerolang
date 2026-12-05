@@ -2318,6 +2318,28 @@ String: class is native as {
     # append one raw byte. It can leave the String holding incomplete UTF-8
     # until the rest of a sequence arrives, which is the point when decoding
     appendByte: function {t: this b: u8} is native
+    # append the character `cp` in UTF-8: 1 to 4 bytes. Panics on a surrogate
+    # (U+D800 to U+DFFF) and past U+10FFFF, which are no character
+    appendCodepoint: function {t: this cp: u32} is {
+        if cp < 0x80 then {
+            t.appendByte b: cp.u8.orPanic
+            return
+        }
+        if cp < 0x800 then {
+            t.appendByte b: ((cp >> 6) | 0xc0).u8.orPanic
+        } else {
+            if cp < 0x10000 then {
+                if cp >= 0xd800 when cp <= 0xdfff then panic "appendCodepoint: surrogate"
+                t.appendByte b: ((cp >> 12) | 0xe0).u8.orPanic
+            } else {
+                if cp > 0x10ffff then panic "appendCodepoint: past U+10FFFF"
+                t.appendByte b: ((cp >> 18) | 0xf0).u8.orPanic
+                t.appendByte b: ((cp >> 12) & 0x3f | 0x80).u8.orPanic
+            }
+            t.appendByte b: ((cp >> 6) & 0x3f | 0x80).u8.orPanic
+        }
+        t.appendByte b: (cp & 0x3f | 0x80).u8.orPanic
+    }
     # grow the buffer to hold at least n bytes now, so a build of known size
     # does not reallocate as it goes
     reserve: function {t: this n: u64} is native
