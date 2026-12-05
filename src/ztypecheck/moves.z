@@ -5002,13 +5002,21 @@ resultPins: function {st: zenv.ZSymbolTable.view funcId: ztypes.tid} out bool is
     return (st.typing.returnsReference tid: funcId)
 }
 
+# receivertake -- what takeValueReceiver found of a method call's receiver.
+receivertake: record {
+    # the receiver's type when the result will keep an unnamed local of it
+    # (captureValueReceiver); zero otherwise
+    tid: ztypes.tid
+    # what the receiver's value keeps is locked across the arguments, for the
+    # call's whole duration: its path is not locked again after them
+    heldAcross: bool
+}
+
 # takeValueReceiver -- a method call's receiver, before its arguments are
 # walked: one that is not a variable is evaluated first, so what its value keeps
 # locked is taken now, before the argument walk drains it, and held locked
-# across the arguments. The receiver's type when the result will keep an
-# unnamed local of it (captureValueReceiver); zero otherwise, as for a dotted
-# base that names a type and so is no value. A concrete and a generic method
-# take their receiver the same way.
+# across the arguments. A dotted base that names a type is no value, and takes
+# nothing. A concrete and a generic method take their receiver the same way.
 takeValueReceiver: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -5016,7 +5024,7 @@ takeValueReceiver: function {
     call: callref
     funcId: ztypes.tid
     pins: List ztyping.PinPath
-} out ztypes.tid is {
+} out receivertake is {
     # a receiver that is a `.view` result is read-only: a method that writes its
     # receiver cannot take one, as no `.borrow` can be lent from it
     rcv: dottedReceiverNodeId :ast n: (ast.nodes.getView i: call.callable)
@@ -5034,11 +5042,21 @@ takeValueReceiver: function {
         )
     }
     # a receiver rooted in a variable is locked through that root after the
-    # arguments; any other holds its pins locked across them
-    if pins.length > 0 when (receiverRootIsVar :st :ast :call).not then {
+    # arguments; any other holds its pins locked across them, and so does one
+    # that passes a fresh value on the way (`(s.lock).value`), which nothing names
+    if pins.length > 0 when (
+        (receiverRootIsVar :st :ast :call).not or
+        (
+            receiverIsFreshValue
+            :st
+            :ast
+            nid: rcv
+        )
+    ) then {
         lockReceiverPins :st :ast :call :pins
+        return (receivertake tid: rvT heldAcross: true)
     }
-    return rvT
+    return (receivertake tid: rvT heldAcross: false)
 }
 
 # receiverPinsNothing -- a receiver whose storage no result can point into: a
@@ -7429,8 +7447,11 @@ lockMethodReceiver: function {
     dro: ztypes.tid
     # the receiver atom's name id, zero when the receiver is not a bare atom
     rroId: zast.nameid
+    # what the receiver's value keeps was locked across the arguments
+    # (takeValueReceiver)
+    heldAcross: bool
 } out bool is {
-    if rroId.isZero then return (lockNestedMethodReceiver :st :ast :call :dro)
+    if rroId.isZero then return (lockNestedMethodReceiver :st :ast :call :dro :heldAcross)
     recvShared: true
     if (st.lookupVarId nameId: rroId).some then {
         recvShared = callReadsReceiver :st mid: dro nid: call.callable
@@ -7454,8 +7475,11 @@ lockMethodReceiver: function {
 # lockNestedMethodReceiver -- the receiver is not a bare name (st.reg.map.get
 # ...), so the root-name lock cannot see it: lock the full receiver tuple for
 # the call, shared or exclusive as callReadsReceiver answers; a path rooted at
-# no variable locks nothing, nor does a path of one name (`(p.take).m`). Answers
-# whether the lock was SHARED (true when nothing was locked).
+# no variable locks nothing, nor does a path of one name (`(p.take).m`). A path
+# that passes a fresh value (`(s.lock).value`) is no path into its root: what
+# the value keeps was locked across the arguments, for the whole call
+# (`heldAcross`), and the path is not locked again. Answers whether the lock was
+# SHARED (true when nothing was locked).
 lockNestedMethodReceiver: function {
     # the symbol table the lock row is laid in
     st: zenv.ZSymbolTable
@@ -7465,6 +7489,7 @@ lockNestedMethodReceiver: function {
     call: callref
     # the method called, whose receiver marker sets the strength
     dro: ztypes.tid
+    heldAcross: bool
 } out bool is {
     recvShared: true
     callableNode: ast.nodes.getView i: call.callable
@@ -7472,6 +7497,7 @@ lockNestedMethodReceiver: function {
     methodReceiverTuple :st :ast n: callableNode dst: path
     if path.length > 1 when (st.lookupVarId nameId: (path.get i: 0)).some then {
         recvShared = callReadsReceiver :st mid: dro nid: call.callable
+        if heldAcross then return recvShared
         (
             lockCallPath
             :st
@@ -7542,7 +7568,8 @@ checkResolvedMethodCall: function {
     # every dotted call (callBaseNamesType); an infix call is never in it
     recvVal: (st.typing.callBaseNamesType.has item: call.nid).not
     rvPins: List ztyping.PinPath
-    rvT: takeValueReceiver :st :ast :unitDecl :call funcId: dro pins: rvPins
+    rvTake: takeValueReceiver :st :ast :unitDecl :call funcId: dro pins: rvPins
+    rvT: rvTake.tid
     pins: (
         callchecks.walkCallArgsHoist
         :st
@@ -7560,7 +7587,7 @@ checkResolvedMethodCall: function {
     # the args; the strength it took is the strength the result's pin
     # keeps on it.
     rro: methodReceiverRootId :ast n: (ast.nodes.getView i: call.callable)
-    recvShr: lockMethodReceiver :st :ast :call :dro rroId: rro
+    recvShr: lockMethodReceiver :st :ast :call :dro rroId: rro heldAcross: rvTake.heldAcross
     st.popTo marker: mcm
     mres: ztypes.tid
     mro: conform.methodReturnOf reg: st.reg typing: st.typing mid: dro
@@ -7779,7 +7806,8 @@ checkGenericFnCall: function {
     # joins them AS IT IS MINTED, in argument order, so the walk and the
     # instance's own pass write to one list
     rvPinsG: List ztyping.PinPath
-    rvTG: takeValueReceiver :st :ast :unitDecl :call funcId: dro pins: rvPinsG
+    rvTakeG: takeValueReceiver :st :ast :unitDecl :call funcId: dro pins: rvPinsG
+    rvTG: rvTakeG.tid
     pinsG: List ztyping.PinPath
     errG: st.typing.reportCount
     gfr: conform.checkGenericCall :st :unitDecl :ast :call funcId: dro pins: pinsG
@@ -7812,7 +7840,7 @@ checkGenericFnCall: function {
     )
     callchecks.checkGenericCallMissingArgs :ast :st :call tplId: dro mid: midG recvImplicit: true
     rroG: methodReceiverRootId :ast n: callableNode
-    recvShrG: lockMethodReceiver :st :ast :call :dro rroId: rroG
+    recvShrG: lockMethodReceiver :st :ast :call :dro rroId: rroG heldAcross: rvTakeG.heldAcross
     st.popTo marker: mcmG
     # the result pins the receiver as a concrete method's does
     rtupG: ListVal zast.nameid
