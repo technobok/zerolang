@@ -1988,11 +1988,11 @@ checkClauseCondition: function {
 }
 
 # checkTestValue -- check the value an `if` or a loop tests, and answer its
-# type. A `bool` refers to nothing, so the temporaries made for it end once it
-# is tested: the locks each keeps are released, so what the test locked -- a lock
-# guard's mutex -- is free for the arms and the body, and one the emitter
-# destroys is recorded (spentTemps), which it destroys there. One with a line
-# inside that holds a temporary is left to that line.
+# type. Nothing reads the value once it is tested, whatever its type, so the
+# temporaries made for it end there, a line inside it that held one included:
+# the locks each keeps are released, so what the test locked -- a lock guard's
+# mutex -- is free for the arms and the body, and one the emitter destroys is
+# recorded (spentTemps), which it destroys there.
 checkTestValue: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
@@ -2000,10 +2000,7 @@ checkTestValue: function {
     nid: zast.nodeid
 } out ztypes.tid is {
     made: st.reg.nextVid
-    held: st.walk.value.heldLines
     vt: checkValueAt :st :unitDecl :ast :nid
-    if (made == st.reg.nextVid) or (st.walk.value.heldLines != held) then return vt
-    if vt != (stdtypes.stdTidRo :ast :st wk: zast.wellKnown.slot.wkBool) then return vt
     i: made.u64
     for i < st.reg.nextVid.u64 loop {
         v: ztypes.vid.create from: i
@@ -2018,6 +2015,18 @@ checkTestValue: function {
         }
     }
     return vt
+}
+
+# checkLoopConditionValue -- a loop condition's value: one that binds a name
+# (`for x: f`) is kept for the body; a bare one is tested (checkTestValue).
+checkLoopConditionValue: function {
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    ast: Ast
+    cond: argref
+} out ztypes.tid is {
+    if cond.name.notZero then return (checkValueAt :st :unitDecl :ast nid: cond.operation)
+    return (checkTestValue :st :unitDecl :ast nid: cond.operation)
 }
 
 # materialiseLiteral -- fold a literal pseudo-type id to its concrete default
@@ -4093,7 +4102,7 @@ checkForConditionIn: function {
             stampGate :st nid: fiid tid: setff
         }
     } else {
-        vt = checkTestValue :st :unitDecl :ast nid: cond.operation
+        vt = checkLoopConditionValue :st :unitDecl :ast :cond
     }
     st.mode = savedMode
     st.walk.eachSubjectNid = esPrev
