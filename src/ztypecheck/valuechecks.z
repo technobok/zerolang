@@ -4083,6 +4083,7 @@ checkForConditionIn: function {
     st.mode.allowBareFnRef = true
     esPrev: st.walk.eachSubjectNid
     st.walk.eachSubjectNid = eachSubjectNidOf :isEach nid: cond.operation
+    ul: st.walk.value.lineUnnamedLocals.length
     if facId.notZero then {
         # the factory's lazy walks (its body + the iterator class's
         # methods via return-first transitivity) fire before the
@@ -4125,10 +4126,54 @@ checkForConditionIn: function {
         :spillFor
         :isEach
     )
+    noteIterationHeldTemps :st :ast :cond :vt from: ul :isEach suspends: spillFor
     # an iterable that failed still binds its loop name, typeless, so
     # the body's reads of it are not each an unknown reference
     if cond.name.notZero when vt.isZero then {
         st.define nameId: cond.name ztypeId: ztypes.tid
+    }
+}
+
+# noteIterationHeldTemps -- the loop condition `cond`, of type `vt`, made the
+# unnamed locals from `from` on: when it binds a name without `each`, and the
+# binding locks one of them, the condition is recorded (tempHoldingLines), and
+# its temporaries live to the end of each iteration. Such a temporary is a C
+# local, which does not live across a suspension, so a body that suspends is
+# refused.
+noteIterationHeldTemps: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    cond: argref
+    vt: ztypes.tid
+    from: u64
+    isEach: bool
+    # the loop's body suspends inside a generator
+    suspends: bool
+} is {
+    if isEach or cond.name.isZero then return
+    if vt.isZero then return
+    i: from
+    for i < st.walk.value.lineUnnamedLocals.length loop {
+        p: ListVal zast.nameid
+        p.append (st.walk.value.lineUnnamedLocals.get :i)
+        if (st.isPathLocked path: p) then {
+            st.typing.tempHoldingLines.add item: cond.nid
+            if suspends then {
+                opn: ast.nodes.getView i: cond.operation
+                bnm: zast.nameTextAt :ast ref: cond.name
+                (
+                    addError
+                    :st
+                    nodeid: cond.operation
+                    lineno: (nodeLine n: opn)
+                    colno: (nodeCol n: opn)
+                    e: zast.err.ownerError
+                    msg: "'\{bnm}' reads a value the loop's condition makes and no name holds, which does not live across the suspension in the loop's body: bind the value to a name before the loop"
+                )
+            }
+            return
+        }
+        i = i + 1
     }
 }
 

@@ -3849,6 +3849,7 @@ emitObjIterLoop: function {
         :lblV
         :mN
         :lidO
+        condMark: tmp.listFrees.length
         :ind
         :tmp
         :buf
@@ -3873,15 +3874,29 @@ emitOptionLoopTail: function {
     lblV: ztypes.vid
     mN: u64
     lidO: u64
+    # the releases owed past here are the condition's temporaries the binding
+    # keeps: they end with the iteration, and the `none` exit releases them
+    condMark: u64
     ind: StringView
     tmp: FnTemps
     buf: String.borrow
 } is {
     ovNone: spelledTagConst :prog :ctx tid: ovid armId: zast.wellKnown.slot.wkNone
     payC: values.armPayloadC :prog :ctx tid: ovid arm: zast.wellKnown.slot.wkSome
-    if (originIsTid :prog tid: ovid originTid: (ctx.origins.get i: family.slot.option)) then {
-        # owned heap-payload union: destroy the box on the NONE arm too.
-        types.noteDestroyUse :prog :ctx tid: ovid
+    owned: originIsTid :prog tid: ovid originTid: (ctx.origins.get i: family.slot.option)
+    # owned heap-payload union: destroy the box on the NONE arm too.
+    if owned then types.noteDestroyUse :prog :ctx tid: ovid
+    if tmp.listFrees.length > condMark then {
+        exitInd: "\{ind}        "
+        buf.append "\{ind}    if (_iter\{mN}.tag == \{ovNone}) {\n"
+        if owned then buf.append "\{exitInd}\{ovc}_destroy(&_iter\{mN});\n"
+        i: tmp.listFrees.length
+        for i > condMark loop {
+            i = i - 1
+            appendOwed :buf ind: exitInd.stringView stmt: (tmp.listFrees.get :i).stmt.stringView
+        }
+        buf.append "\{exitInd}break;\n\{ind}    }\n"
+    } else if owned then {
         l2o: "\{ind}    if (_iter\{mN}.tag == \{ovNone}) { \{ovc}_destroy(&_iter\{mN}); break; }\n"
         buf.append l2o
     } else {
@@ -3938,6 +3953,7 @@ emitOptionLoopTail: function {
         dvG = blockDiverges :prog :ctx n: mb
     }
     closeScopeBlock :prog :ctx :tmp lL: lLO diverged: dvG node: m.body ind: bodyInd.stringView :buf
+    flushBlockFrees :tmp lL: condMark diverged: dvG ind: bodyInd.stringView :buf
     (
         emitIterationEnd
         :prog
@@ -3960,8 +3976,9 @@ emitOptionLoopTail: function {
 # emitPlainBindingFor -- `for x: E loop`, a binding written without `each`: E is
 # evaluated at the top of EVERY iteration into `_iterN`, and the loop ends at
 # the first `none`. What E's own arguments hoisted is freed as soon as its
-# value is in hand; the rest is the loop an iterator's `call` drives. False
-# when the header has no plain binding.
+# value is in hand, unless the binding keeps it (tempHoldingLines): then it is
+# freed as the iteration ends. The rest is the loop an iterator's `call`
+# drives. False when the header has no plain binding.
 emitPlainBindingFor: function {
     prog: Program.view
     ctx: Ctx
@@ -3997,7 +4014,14 @@ emitPlainBindingFor: function {
     ev: emitExpr :prog :ctx n: opN
     flushArgHoists :ctx ind: bodyInd.stringView :tmp :buf
     buf.append "\{bodyInd}\{ovc}_t _iter\{mN} = \{ev};\n"
-    flushBlockFrees :tmp :lL diverged: false ind: bodyInd.stringView :buf
+    if (prog.typing.tempHoldingLines.has item: c0Id).not then (
+        flushBlockFrees
+        :tmp
+        :lL
+        diverged: false
+        ind: bodyInd.stringView
+        :buf
+    )
     emitValueTakeInvalidations :prog :ctx n: opN ind: bodyInd.stringView :buf
     (
         emitOptionLoopTail
@@ -4011,6 +4035,7 @@ emitPlainBindingFor: function {
         :lblV
         :mN
         :lidO
+        condMark: lL
         :ind
         :tmp
         :buf
