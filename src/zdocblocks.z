@@ -402,8 +402,9 @@ fileText: function {code: (List String).view} out String is {
 
 # wrapProgram -- the program a block's lines compile as. A block that declares
 # `main:` is a whole program as written. Otherwise its top-level declarations
-# (a name bound to a function, class, record, ... -- see isDeclLine) stay at
-# top level, and every other run of lines goes into `main`, in order; a blank
+# (a name bound to a function, class, record, ... -- see isDeclLine) and the
+# short names it opens with (isShortNameLine) stay at top level, and every other
+# run of lines goes into `main`, in order; a blank
 # line separates the two, and the result is laid out as `zl fmt` would.
 wrapProgram: function {code: (List String).view} out String is {
     top: List String
@@ -437,12 +438,15 @@ wrapProgram: function {code: (List String).view} out String is {
 splitDecls: function {code: (List String).view top: List String inner: List String} is {
     words: zast.Vocab.create block: docWord
     inDecl: false
+    # no statement has come yet, so a `name: path` line can only name something
+    # at unit level
+    opening: true
     # a statement line came after the last declaration line
     stmtSince: false
     for each l: code loop {
         lv: l.stringView
         if (startsTopItem line: lv) then {
-            inDecl = isDeclLine line: lv :words
+            inDecl = (isDeclLine line: lv :words) or (opening and (isShortNameLine line: lv))
             if inDecl when stmtSince when (endsInBlank lines: top).not then (
                 top.append
                 from: "".string
@@ -453,6 +457,7 @@ splitDecls: function {code: (List String).view top: List String inner: List Stri
             top.append from: l.copy
         } else {
             stmtSince = stmtSince or (lv.trim.length > 0)
+            opening = opening and (isBlankOrComment line: lv)
             inner.append from: (bodyLine line: lv)
         }
     }
@@ -492,9 +497,31 @@ isLineStart: function {b: u8} out bool is {
     )
 }
 
+# isShortNameLine -- a short name for a nested unit, written as the styleguide
+# writes one: `json: encoding.json`, a path that ends in the name and nothing
+# after it. A block that opens with one keeps it at top level.
+isShortNameLine: function {line: StringView} out bool is {
+    colon: line.indexOf ":"
+    match colon case some then null case none then return false
+    name: line.substring from: 0 to: colon
+    if (isIdentifier text: name).not then return false
+    path: (line.substring from: colon + 1 to: line.length).trim
+    if (path.endsWith ".\{name}").not then return false
+    for each seg: (path.split sep: ".") loop {
+        if (isIdentifier text: seg).not then return false
+    }
+    return true
+}
+
+# isBlankOrComment -- a line with no code: blank, or only a comment
+isBlankOrComment: function {line: StringView} out bool is {
+    t: line.trim
+    return (t.length == 0) or (t.startsWith "#")
+}
+
 # isDeclLine -- `name: <kind>` where kind is one of the declaration keywords
 # (docWord's k- words): function, class, record, union, variant, facet,
-# protocol, unit, typedef, generator, list, data, alias.
+# protocol, unit, typedef, generator, list, data, choice.
 isDeclLine: function {line: StringView words: zast.Vocab.view} out bool is {
     colon: line.indexOf ":"
     match colon case some then null case none then return false
@@ -516,8 +543,7 @@ isDeclLine: function {line: StringView words: zast.Vocab.view} out bool is {
         (k == docWord.slot.kGenerator) or
         (k == docWord.slot.kList) or
         (k == docWord.slot.kData) or
-        (k == docWord.slot.kChoice) or
-        (k == docWord.slot.kAlias)
+        (k == docWord.slot.kChoice)
     )
 }
 
@@ -548,7 +574,6 @@ docWord: list {
     kList: "list"
     kData: "data"
     kChoice: "choice"
-    kAlias: "alias"
 } out staticlist StringView
 
 # isIdentifier -- letters, digits and `_`, not starting with a digit.

@@ -139,12 +139,12 @@ CHECKER_SRCS := src/ztypecheck.z $(wildcard src/ztypecheck/*.z)
 EMITTER_SRCS := src/zemitterc.z $(wildcard src/zemitterc/*.z)
 
 # What the parse-tier linter reads.
-ZLSCOPE := src/*.z $(SRC_SUBUNITS) lib/system/*.z lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z tests/unit/*.z tests/unit/matrixgen/*.z tests/unit/zfuzz/*.z $(TOOLSRC)
+ZLSCOPE := src/*.z $(SRC_SUBUNITS) lib/system/*.z lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z lib/system/encoding/*.z tests/unit/*.z tests/unit/matrixgen/*.z tests/unit/zfuzz/*.z $(TOOLSRC)
 # What the --full tier reads. It checks a file as the unit it is, so style-lint
 # gives each tree its own roots.
-ZLFULLSCOPE := src/*.z $(SRC_SUBUNITS) lib/system/*.z lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z
+ZLFULLSCOPE := src/*.z $(SRC_SUBUNITS) lib/system/*.z lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z lib/system/encoding/*.z
 # What the formatter checks; tests/fixtures/ is input and stays as written.
-FMTSCOPE := src/*.z $(SRC_SUBUNITS) lib/system/*.z lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z examples/*.z tests/unit/*.z tests/unit/matrixgen/*.z tests/unit/zfuzz/*.z $(TOOLSRC) lib/system/*.zd project.zd tests/fixtures/zdata/zd_written.zd tests/known/*.zd $(wildcard tests/known/mutants/*.zd) tests/fixtures/*_baseline.zd tests/fixtures/*_cases.zd tests/fixtures/*_flags.zd tests/fixtures/*_expect.zd tests/view_guard.zd
+FMTSCOPE := src/*.z $(SRC_SUBUNITS) lib/system/*.z lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z lib/system/encoding/*.z examples/*.z tests/unit/*.z tests/unit/matrixgen/*.z tests/unit/zfuzz/*.z $(TOOLSRC) lib/system/*.zd project.zd tests/fixtures/zdata/zd_written.zd tests/known/*.zd $(wildcard tests/known/mutants/*.zd) tests/fixtures/*_baseline.zd tests/fixtures/*_cases.zd tests/fixtures/*_flags.zd tests/fixtures/*_expect.zd tests/view_guard.zd
 
 all: bin/zc bin/zl bin/zls
 
@@ -153,7 +153,7 @@ check: style-lint-fast complexity-report
 
 # complexity-report -- every function over A008's threshold, highest first, into
 # $(COMPLEXITY_TSV); the per-file ratchet is tests/fixtures/arch_baseline.zd.
-COMPLEXITY_SCOPE := src/*.z $(SRC_SUBUNITS) lib/system/*.z lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z tests/unit/*.z tests/unit/matrixgen/*.z tests/unit/zfuzz/*.z examples/*.z $(TOOLSRC)
+COMPLEXITY_SCOPE := src/*.z $(SRC_SUBUNITS) lib/system/*.z lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z lib/system/encoding/*.z tests/unit/*.z tests/unit/matrixgen/*.z tests/unit/zfuzz/*.z examples/*.z $(TOOLSRC)
 COMPLEXITY_TSV := $(BUILDDIR)/cognitive-complexity.tsv
 complexity-report: bin/zl
 	@mkdir -p $(BUILDDIR)
@@ -174,7 +174,7 @@ style-lint: bin/zl
 
 # out/ztestrunner -- the corpus runner (src/ztestrunner.z and its subunits under
 # src/ztestrunner/, and src/zdocblocks.z for the doccode kind).
-$(BUILDDIR)/ztestrunner: bin/zc src/ztestrunner.z $(wildcard src/ztestrunner/*.z) src/zjobs.z src/zdocblocks.z src/zcc.z src/ztarget.z $(wildcard lib/system/*.z) $(wildcard lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z)
+$(BUILDDIR)/ztestrunner: bin/zc src/ztestrunner.z $(wildcard src/ztestrunner/*.z) src/zjobs.z src/zdocblocks.z src/zcc.z src/ztarget.z $(wildcard lib/system/*.z) $(wildcard lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z lib/system/encoding/*.z)
 	@mkdir -p $(BUILDDIR)
 	bin/zc ztestrunner --src src --system lib/system --emit-c $(BUILDDIR)/ztestrunner.c
 	$(CC) $(CFLAGS) $(MAINSTACK) -o $(BUILDDIR)/ztestrunner $(BUILDDIR)/ztestrunner.c $(call ZLINKOF,$(BUILDDIR)/ztestrunner.c) -lm
@@ -183,7 +183,7 @@ $(BUILDDIR)/ztestrunner: bin/zc src/ztestrunner.z $(wildcard src/ztestrunner/*.z
 # split, pregate, the per-batch gate and the CI timings. A development program:
 # `make install` leaves it out. It reads the job pool and the compiler
 # families from src (zjobs, zcc).
-bin/zgate: bin/zc $(wildcard tools/zgate/*.z tools/zgate/*/*.z) src/zjobs.z src/zcc.z $(wildcard lib/system/*.z) $(wildcard lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z)
+bin/zgate: bin/zc $(wildcard tools/zgate/*.z tools/zgate/*/*.z) src/zjobs.z src/zcc.z $(wildcard lib/system/*.z) $(wildcard lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z lib/system/encoding/*.z)
 	@mkdir -p $(BUILDDIR) bin
 	bin/zc zgate --src tools/zgate --src src --system lib/system --emit-c $(BUILDDIR)/zgate.c
 	$(CC) $(CFLAGS) -o bin/zgate $(BUILDDIR)/zgate.c $(call ZLINKOF,$(BUILDDIR)/zgate.c) -lm
@@ -826,7 +826,7 @@ $(NATIVEC_INC)/zthread_shim.inc: bin/zc
 	bin/zc natives show prelude.@zthread --c --system lib/system > $@
 
 # bin/zc -- the self-hosted compiler, built by the seed.
-bin/zc.c: $(wildcard src/*.z) $(SRC_SUBUNITS) $(wildcard lib/system/*.z) $(wildcard lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z) $(NATIVEC_DEP) $(ZC)
+bin/zc.c: $(wildcard src/*.z) $(SRC_SUBUNITS) $(wildcard lib/system/*.z) $(wildcard lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z lib/system/encoding/*.z) $(NATIVEC_DEP) $(ZC)
 	@mkdir -p bin
 	$(ZC) zc --src src --system lib/system $(ZCHASH) --emit-c bin/zc.c
 
@@ -841,7 +841,7 @@ bin/zc: $(BUILDDIR)/zc.o $(BUILDDIR)/buildstamp.o $(MIMALLOC_OBJ)
 zc: bin/zc
 
 # bin/zl -- the linter and formatter (src/zl.z); no emitter.
-out/zl.c: $(BUILDDIR)/zc.o $(SRC_SUBUNITS) $(wildcard src/zl.z) $(wildcard src/zsource.z) $(wildcard src/zcheck.z) $(wildcard src/ztarget.z) $(wildcard src/zproject.z) $(wildcard src/zdiag.z) $(wildcard src/zrule.z) $(wildcard src/zfix.z) $(wildcard src/ztypecheck.z) $(wildcard src/ztypes.z) $(wildcard src/zenv.z) $(wildcard src/ztyping.z) $(wildcard src/zgenerator.z) $(wildcard src/zfmt.z) $(wildcard src/zfmtcursor.z) $(wildcard src/zdoc.z) $(wildcard lib/system/*.z) $(wildcard lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z) | bin/zc
+out/zl.c: $(BUILDDIR)/zc.o $(SRC_SUBUNITS) $(wildcard src/zl.z) $(wildcard src/zsource.z) $(wildcard src/zcheck.z) $(wildcard src/ztarget.z) $(wildcard src/zproject.z) $(wildcard src/zdiag.z) $(wildcard src/zrule.z) $(wildcard src/zfix.z) $(wildcard src/ztypecheck.z) $(wildcard src/ztypes.z) $(wildcard src/zenv.z) $(wildcard src/ztyping.z) $(wildcard src/zgenerator.z) $(wildcard src/zfmt.z) $(wildcard src/zfmtcursor.z) $(wildcard src/zdoc.z) $(wildcard lib/system/*.z) $(wildcard lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z lib/system/encoding/*.z) | bin/zc
 	@mkdir -p out
 	bin/zc zl --src src --system lib/system $(ZCHASH) --emit-c out/zl.c
 
@@ -853,7 +853,7 @@ bin/zl: $(BUILDDIR)/zl.o $(BUILDDIR)/buildstamp.o $(MIMALLOC_OBJ)
 	$(CC) $(DRIVERLINK) -o bin/zl $(BUILDDIR)/zl.o $(BUILDDIR)/buildstamp.o $(MIMALLOC_OBJ) $(call ZLINKOF,$(BUILDDIR)/zl.c) $(THREADLIB) -lm
 
 # bin/zls -- the language server (src/zls.z); no emitter.
-out/zls.c: $(BUILDDIR)/zc.o $(SRC_SUBUNITS) $(wildcard src/zls.z) $(wildcard src/zcheck.z) $(wildcard src/ztarget.z) $(wildcard src/zproject.z) $(wildcard src/zsource.z) $(wildcard src/zdiag.z) $(wildcard src/zrule.z) $(wildcard src/zfix.z) $(wildcard src/ztypecheck.z) $(wildcard src/ztypes.z) $(wildcard src/zenv.z) $(wildcard src/ztyping.z) $(wildcard src/zgenerator.z) $(wildcard src/zfmt.z) $(wildcard src/zfmtcursor.z) $(wildcard src/zdoc.z) $(wildcard lib/system/*.z) $(wildcard lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z) | bin/zc
+out/zls.c: $(BUILDDIR)/zc.o $(SRC_SUBUNITS) $(wildcard src/zls.z) $(wildcard src/zcheck.z) $(wildcard src/ztarget.z) $(wildcard src/zproject.z) $(wildcard src/zsource.z) $(wildcard src/zdiag.z) $(wildcard src/zrule.z) $(wildcard src/zfix.z) $(wildcard src/ztypecheck.z) $(wildcard src/ztypes.z) $(wildcard src/zenv.z) $(wildcard src/ztyping.z) $(wildcard src/zgenerator.z) $(wildcard src/zfmt.z) $(wildcard src/zfmtcursor.z) $(wildcard src/zdoc.z) $(wildcard lib/system/*.z) $(wildcard lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z lib/system/encoding/*.z) | bin/zc
 	@mkdir -p out
 	bin/zc zls --src src --system lib/system $(ZCHASH) --emit-c out/zls.c
 
@@ -866,7 +866,7 @@ bin/zls: $(BUILDDIR)/zls.o $(BUILDDIR)/buildstamp.o $(MIMALLOC_OBJ)
 
 # bin/picodoc -- the command that turns a Picodoc document into an HTML page
 # (src/picodoc.z).
-bin/picodoc: bin/zc src/picodoc.z $(wildcard lib/system/*.z) $(wildcard lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z)
+bin/picodoc: bin/zc src/picodoc.z $(wildcard lib/system/*.z) $(wildcard lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z lib/system/encoding/*.z)
 	@mkdir -p $(BUILDDIR) bin
 	bin/zc picodoc --src src --system lib/system --emit-c $(BUILDDIR)/picodoc.c
 	$(CC) $(CFLAGS) $(OPTFLAGS) -o bin/picodoc $(BUILDDIR)/picodoc.c $(call ZLINKOF,$(BUILDDIR)/picodoc.c) -lm
@@ -876,7 +876,7 @@ zl: bin/zl
 zls: bin/zls
 
 # The dump tools behind the lexer, parser and program goldens.
-out/zlexer: bin/zc tests/unit/zlexer_dump.z $(wildcard lib/system/*.z) $(wildcard lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z)
+out/zlexer: bin/zc tests/unit/zlexer_dump.z $(wildcard lib/system/*.z) $(wildcard lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z lib/system/encoding/*.z)
 	@mkdir -p $(BUILDDIR)
 	bin/zc zlexer_dump --src tests/unit --system lib/system --emit-c $(BUILDDIR)/zlexer.c
 	$(CC) $(CFLAGS) -o $(BUILDDIR)/zlexer $(BUILDDIR)/zlexer.c $(call ZLINKOF,$(BUILDDIR)/zlexer.c) -lm
@@ -1017,7 +1017,7 @@ fuzz-reduce: out/zc-asan out/zfuzz
 	@rm -rf $(BUILDDIR)/fuzz-reduce
 	$(FUZZ_TOOL) --work $(CURDIR)/$(BUILDDIR)/fuzz-reduce --reduce $(FILE) --out $(OUT)
 
-out/zparser: bin/zc tests/unit/zparser_dump.z $(wildcard lib/system/*.z) $(wildcard lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z)
+out/zparser: bin/zc tests/unit/zparser_dump.z $(wildcard lib/system/*.z) $(wildcard lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z lib/system/encoding/*.z)
 	@mkdir -p $(BUILDDIR)
 	bin/zc zparser_dump --src tests/unit --system lib/system --emit-c $(BUILDDIR)/zparser.c
 	$(CC) $(CFLAGS) -o $(BUILDDIR)/zparser $(BUILDDIR)/zparser.c $(call ZLINKOF,$(BUILDDIR)/zparser.c) -lm
@@ -1040,7 +1040,7 @@ regen-goldens: out/zlexer out/zparser
 	@echo "regenerated lexer/parser/program goldens via $(BUILDDIR)/zlexer + $(BUILDDIR)/zparser"
 
 # The Picodoc parser's dump tool, behind the picodoc goldens.
-out/picodoc_dump: bin/zc tests/unit/picodoc_dump.z $(wildcard lib/system/*.z) $(wildcard lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z)
+out/picodoc_dump: bin/zc tests/unit/picodoc_dump.z $(wildcard lib/system/*.z) $(wildcard lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z lib/system/encoding/*.z)
 	@mkdir -p $(BUILDDIR)
 	bin/zc picodoc_dump --src tests/unit --system lib/system --emit-c $(BUILDDIR)/picodoc_dump.c
 	$(CC) $(CFLAGS) -o $(BUILDDIR)/picodoc_dump $(BUILDDIR)/picodoc_dump.c $(call ZLINKOF,$(BUILDDIR)/picodoc_dump.c) -lm
@@ -1071,7 +1071,7 @@ regen-picodoc: out/picodoc_dump out/D_picodoc_filter.bin bin/picodoc
 	@echo "regenerated the Picodoc goldens"
 
 # The formatter's dump tool, behind the fmt goldens and fmt-raw-guard.
-out/zfmt: bin/zc tests/unit/zfmt_dump.z src/zfmt.z src/zfmtcursor.z src/zdoc.z $(wildcard lib/system/*.z) $(wildcard lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z)
+out/zfmt: bin/zc tests/unit/zfmt_dump.z src/zfmt.z src/zfmtcursor.z src/zdoc.z $(wildcard lib/system/*.z) $(wildcard lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z lib/system/encoding/*.z)
 	@mkdir -p $(BUILDDIR)
 	bin/zc zfmt_dump --src tests/unit --src src --system lib/system --emit-c $(BUILDDIR)/zfmt.c
 	$(CC) $(CFLAGS) -o $(BUILDDIR)/zfmt $(BUILDDIR)/zfmt.c $(call ZLINKOF,$(BUILDDIR)/zfmt.c) -lm
@@ -1086,7 +1086,7 @@ regen-fmt-goldens: out/zfmt
 	@echo "regenerated fmt goldens via $(BUILDDIR)/zfmt"
 
 # The ownership matrix generator: every type family by every position.
-out/matrixgen: bin/zc tests/unit/matrixgen.z $(wildcard tests/unit/matrixgen/*.z tests/unit/zfuzz/*.z) $(wildcard src/*.z) $(SRC_SUBUNITS) $(wildcard lib/system/*.z) $(wildcard lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z)
+out/matrixgen: bin/zc tests/unit/matrixgen.z $(wildcard tests/unit/matrixgen/*.z tests/unit/zfuzz/*.z) $(wildcard src/*.z) $(SRC_SUBUNITS) $(wildcard lib/system/*.z) $(wildcard lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z lib/system/encoding/*.z)
 	@mkdir -p $(BUILDDIR)
 	bin/zc matrixgen --src tests/unit --src src --system lib/system --emit-c $(BUILDDIR)/matrixgen.c
 	$(CC) $(CFLAGS) -o $(BUILDDIR)/matrixgen $(BUILDDIR)/matrixgen.c $(call ZLINKOF,$(BUILDDIR)/matrixgen.c) -lm
@@ -1115,7 +1115,7 @@ matrix-guard: out/matrixgen
 
 # The constant-parity matrix generator: every kind of unit-level constant by
 # every reader, each read as a unit constant, in a body and on a local.
-out/constparitygen: bin/zc tests/unit/constparitygen.z $(wildcard lib/system/*.z) $(wildcard lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z)
+out/constparitygen: bin/zc tests/unit/constparitygen.z $(wildcard lib/system/*.z) $(wildcard lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z lib/system/encoding/*.z)
 	@mkdir -p $(BUILDDIR)
 	bin/zc constparitygen --src tests/unit --system lib/system --emit-c $(BUILDDIR)/constparitygen.c
 	$(CC) $(CFLAGS) -o $(BUILDDIR)/constparitygen $(BUILDDIR)/constparitygen.c $(call ZLINKOF,$(BUILDDIR)/constparitygen.c) -lm
