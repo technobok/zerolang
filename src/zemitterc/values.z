@@ -2412,7 +2412,8 @@ loadValueStructRef: function {
 # emitExprArms -- emitExpr's legs, by node kind; an arm that knows its text's
 # facts states them into `facts`. A value the checker widened where C does not
 # convert it by assignment (ZTyping.implicitWidening) is converted as the
-# written conversion is (emitWidened).
+# written conversion is (emitWidened). A value inside a statement's own that
+# holds none of the temporaries made inside it ends them (endValueTemps).
 emitExprArms: function {
     prog: Program.view
     ctx: Ctx
@@ -2420,15 +2421,69 @@ emitExprArms: function {
     facts: exprfacts.borrow
 } out String is {
     nid: interpPartNodeId :n
-    if nid.notZero when prog.typing.implicitWidening.length > 0 then {
-        wd: prog.typing.implicitWidening.get key: nid
-        match (
-            wd
-        ) case some then {
-            return (emitWidened :prog :ctx :n to: wd :facts)
-        } case none then null
+    if nid.isZero then return (emitExprShape :prog :ctx :n :facts)
+    hn: ctx.stmt.argHoists.length
+    ctx.stmt.valueDepth = ctx.stmt.valueDepth + 1
+    wto: ztypes.tid.zero
+    if prog.typing.implicitWidening.length > 0 then wto = (
+        (prog.typing.implicitWidening.get key: nid).or
+        d: ztypes.tid.zero
+    )
+    t: String
+    if wto.notZero then {
+        t = emitWidened :prog :ctx :n to: wto :facts
+    } else {
+        t = emitExprShape :prog :ctx :n :facts
     }
-    return (emitExprShape :prog :ctx :n :facts)
+    ctx.stmt.valueDepth = ctx.stmt.valueDepth - 1
+    # it hoisted nothing that is still pending, or it is a statement's own value
+    if (ctx.stmt.argHoists.length <= hn) or (ctx.stmt.valueDepth == 0) then return t
+    if (prog.typing.valueEndsTemps.has item: nid).not then return t
+    return (endValueTemps :prog :ctx :nid from: hn text: t.take :facts)
+}
+
+# endValueTemps -- the value at `nid`, inside a statement's own, holds none of
+# the temporaries made inside it (valueEndsTemps): each hoist made from `from`
+# on that owes a destroy ends once the value is read. The value is read into a
+# temp, then each hoist is destroyed and set to zero, so the destroy the
+# statement still owes it -- at its end, or on a path that leaves it early --
+# frees nothing. A place stays a place, unless it is a number or a bool, which
+# every reader copies.
+endValueTemps: function {
+    prog: Program.view
+    ctx: Ctx
+    nid: zast.nodeid
+    # the pending hoists' count when the value began
+    from: u64
+    text: String.take
+    facts: exprfacts.borrow
+} out String is {
+    if text.length == 0 then return text
+    vt: stampIdOf :prog :nid
+    if facts.place when (isCopiedScalar :prog :ctx tid: vt).not then return text
+    ends: String
+    i: from
+    for i < ctx.stmt.argHoists.length loop {
+        ah: ctx.stmt.argHoists.getMut :i
+        i = i + 1
+        if (ah.dtor.length == 0) or ah.declared or ah.ended then continue
+        ah.ended = true
+        # the destroy statement (destroyStmtC) without its `;`
+        call: ah.dtor.stringView.substring from: 0 to: ah.dtor.length - 1
+        ends.append ", \{call}, \{ah.name} = (\{ah.ctype}){0}"
+    }
+    if ends.length == 0 then return text
+    en: argforms.argHoistName :prog :ctx argNid: zast.nodeid fallback: "_ev"
+    ct: argforms.hoistCtype :prog :ctx tid: vt ptr: false
+    ctx.stmt.argHoists.append (ArgHoist name: en.copy val: String ctype: ct dtor: String)
+    return (stating :facts from: callFacts text: "(\{en} = \{text}\{ends}, \{en})")
+}
+
+# isCopiedScalar -- `tid` is a number or a bool: a value every reader copies.
+isCopiedScalar: function {prog: Program.view ctx: Ctx.view tid: ztypes.tid} out bool is {
+    ct: ztypecheck.typedefChaseTid typing: prog.typing :tid
+    if ct == ctx.known.boolTid then return true
+    return (ztypecheck.numKindOfTid typing: prog.typing tid: ct).has
 }
 
 # emitWidened -- the value at `n` converted into `to`, through the row of the

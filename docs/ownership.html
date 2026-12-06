@@ -1515,15 +1515,21 @@ temporary is evaluated once and held, as if it had been bound to a name on the
 line before. Every lock rule that judges a named local judges it -- a view of it
 cannot be returned (it dies with the call), and a diagnostic calls it "a
 temporary".</p>
-<p>A temporary lives as long as something reads it, and <strong>dies with the construct
-that consumes it</strong>. One a binding locks -- a bound view of it -- lives to the end
-of the block, when the binding's lock is released. One nothing still locks is
-released where it was consumed: a condition's at the end of the clause that
-condition guards, a <code>for</code> condition's at the end of EACH evaluation, because
-the condition runs again and builds it again, an interpolation part's at the end
-of that part, because each part is appended to the string before the next is
-evaluated (<code>"\{(xs.get i: 0)} \{(xs.getMut i: 0)}"</code> is two reads, one after
-the other), and any other at the end of the statement that made it.</p>
+<p>A temporary lives as long as something reads it, and <strong>dies with the value
+that consumes it</strong>. Only the value made with a temporary can reach it, and what
+made that value says whether it still holds the temporary: a view of it does,
+and so does the result of a call that keeps its receiver or an argument locked;
+a number, a copy, and any other value that keeps nothing locked do not. So a
+temporary ends as soon as a value that does not hold it is read, in the middle
+of a statement too: <code>x: (s.lock).value.length + (s.lock).value.length</code> unlocks
+<code>s</code> once the first length is read, before the second <code>lock</code>. A condition is
+a <code>bool</code>, so its temporaries end once it is tested, before the clause it
+guards runs; a <code>for</code> condition builds them again at each test. Each part of an
+interpolation is appended to the string before the next is evaluated
+(<code>"\{(xs.get i: 0)} \{(xs.getMut i: 0)}"</code> is two reads, one after the
+other). One a binding locks -- a bound view of it -- lives to the end of the
+block, when the binding's lock is released. One that every value holding it
+passes on lives to the end of the statement that made it.</p>
 <pre><code class="language-zerolang">mks: function {n: i64} out String is {
     return "n=\{n}"
 }
@@ -1534,13 +1540,13 @@ len: function {a: StringView} out u64 is {
 
 k: 7
 v: (mks n: 1).stringView         # v reads the String: it lives to block end
-n: len a: (mks n: 2).stringView  # released after this statement
+n: len a: (mks n: 2).stringView  # released once len returns
 
 # the first is the same as
 s: mks n: 1
 v1: s.stringView
 
-if "n=\{k}".length &gt; 2 then print "long"    # released at the end of the if
+if "n=\{k}".length &gt; 2 then print "long"    # released once tested
 for "n=\{k}".length &lt; 4 loop break          # built and released EVERY test</code></pre>
 <p>A temporary whose result was itself borrowed -- <code>(list.get i: 0).stringView</code>
 -- has no storage of its own: the view keeps the container locked instead.</p>
@@ -1548,15 +1554,15 @@ for "n=\{k}".length &lt; 4 loop break          # built and released EVERY test</
 a field, an element, a borrowed parameter -- is, where its value is only borrowed
 (a <code>.view</code> or borrow parameter, an interpolation part, a receiver, an operand,
 <code>print</code>), a reference to that storage on that arm's path; an arm that yields a
-value of its own is a temporary released at the end of the statement.
+value of its own is a temporary, released as any other is.
 <code>peek s: (if c then h.p else (mks n: 1))</code> reads <code>h.p</code> in place when <code>c</code>
 holds and frees the made String afterwards when it does not.</p>
 <p>A temporary an arm makes, which the arm's value still reads -- a field of it,
 a view of it -- does not die with the arm. It belongs to what receives the
 <code>if</code>, <code>match</code>, block or <code>with</code> value, and lives as long as the same
 value written alone would: held by a binding, to the end of the binding's
-block; as an argument, an operand, an interpolation part or <code>print</code>'s text, to
-the end of the statement. A local the arm names is the arm's own, and dies
+block; as an argument, an operand, an interpolation part or <code>print</code>'s text,
+until a value that does not hold it is read. A local the arm names is the arm's own, and dies
 with it: <code>b: { t: mk k: 1; t.p }</code> is refused, as a view of <code>t</code> is.</p>
 <pre><code class="language-zerolang">Inner: class {
     s: String

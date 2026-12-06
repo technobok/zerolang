@@ -1414,15 +1414,21 @@ line before. Every lock rule that judges a named local judges it -- a view of it
 cannot be returned (it dies with the call), and a diagnostic calls it "a
 temporary".
 
-A temporary lives as long as something reads it, and [b dies with the construct
-that consumes it]. One a binding locks -- a bound view of it -- lives to the end
-of the block, when the binding's lock is released. One nothing still locks is
-released where it was consumed: a condition's at the end of the clause that
-condition guards, a [~ for] condition's at the end of EACH evaluation, because
-the condition runs again and builds it again, an interpolation part's at the end
-of that part, because each part is appended to the string before the next is
-evaluated ([~ "\"\\{(xs.get i: 0)} \\{(xs.getMut i: 0)}\""] is two reads, one after
-the other), and any other at the end of the statement that made it.
+A temporary lives as long as something reads it, and [b dies with the value
+that consumes it]. Only the value made with a temporary can reach it, and what
+made that value says whether it still holds the temporary: a view of it does,
+and so does the result of a call that keeps its receiver or an argument locked;
+a number, a copy, and any other value that keeps nothing locked do not. So a
+temporary ends as soon as a value that does not hold it is read, in the middle
+of a statement too: [~ "x: (s.lock).value.length + (s.lock).value.length"] unlocks
+[~ s] once the first length is read, before the second [~ lock]. A condition is
+a [~ bool], so its temporaries end once it is tested, before the clause it
+guards runs; a [~ for] condition builds them again at each test. Each part of an
+interpolation is appended to the string before the next is evaluated
+([~ "\"\\{(xs.get i: 0)} \\{(xs.getMut i: 0)}\""] is two reads, one after the
+other). One a binding locks -- a bound view of it -- lives to the end of the
+block, when the binding's lock is released. One that every value holding it
+passes on lives to the end of the statement that made it.
 
 [code language: zerolang """
   mks: function {n: i64} out String is {
@@ -1435,13 +1441,13 @@ the other), and any other at the end of the statement that made it.
 
   k: 7
   v: (mks n: 1).stringView         # v reads the String: it lives to block end
-  n: len a: (mks n: 2).stringView  # released after this statement
+  n: len a: (mks n: 2).stringView  # released once len returns
 
   # the first is the same as
   s: mks n: 1
   v1: s.stringView
 
-  if "n=\{k}".length > 2 then print "long"    # released at the end of the if
+  if "n=\{k}".length > 2 then print "long"    # released once tested
   for "n=\{k}".length < 4 loop break          # built and released EVERY test
   """]
 
@@ -1452,7 +1458,7 @@ An [~ if] or a [~ match] whose arm reads storage something else owns -- a local,
 a field, an element, a borrowed parameter -- is, where its value is only borrowed
 (a [~ .view] or borrow parameter, an interpolation part, a receiver, an operand,
 [~ print]), a reference to that storage on that arm's path; an arm that yields a
-value of its own is a temporary released at the end of the statement.
+value of its own is a temporary, released as any other is.
 [~ peek s: (if c then h.p else (mks n: 1))] reads [~ h.p] in place when [~ c]
 holds and frees the made String afterwards when it does not.
 
@@ -1460,8 +1466,8 @@ A temporary an arm makes, which the arm's value still reads -- a field of it,
 a view of it -- does not die with the arm. It belongs to what receives the
 [~ if], [~ match], block or [~ with] value, and lives as long as the same
 value written alone would: held by a binding, to the end of the binding's
-block; as an argument, an operand, an interpolation part or [~ print]'s text, to
-the end of the statement. A local the arm names is the arm's own, and dies
+block; as an argument, an operand, an interpolation part or [~ print]'s text,
+until a value that does not hold it is read. A local the arm names is the arm's own, and dies
 with it: [~ "b: { t: mk k: 1; t.p }"] is refused, as a view of [~ t] is.
 
 [code language: zerolang """

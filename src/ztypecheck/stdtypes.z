@@ -1198,10 +1198,46 @@ checkValueAside: function {
         owned: false
     )
     outer swap st.walk.value.draft
+    ot: st.walk.value.openTemps.length
     t: valuechecks.checkValueRowAt :st :unitDecl :ast :nid
     recordDraft :st :nid
+    if st.walk.value.openTemps.length > ot then settleValueTemps :st :ast :nid from: ot
     outer swap st.walk.value.draft
     return t
+}
+
+# settleValueTemps -- the temporaries made inside the value at `nid` (openTemps
+# from `from` on) end with it when it holds none of them: no pin it keeps is
+# rooted at one. A temporary is reached only through what holds it, so once the
+# value is read nothing can read them: the node is recorded (valueEndsTemps) for
+# the emitter to destroy them there, and they leave the list. A value that holds
+# one of them keeps them all for whatever receives it, and so does a control
+# value, whose arms answer for what they hold.
+settleValueTemps: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid from: u64} is {
+    n: st.walk.value.openTemps.length
+    vp: moves.valuePinsOf :st :nid
+    k: u64
+    for k < vp.len loop {
+        pp: st.walk.value.pins.get i: vp.start.u64 + k
+        k = k + 1
+        if pp.path.length == 0 then continue
+        root: pp.path.get i: 0
+        i: from
+        for i < n loop {
+            if (st.walk.value.openTemps.get :i) == root then return
+            i = i + 1
+        }
+    }
+    if (moves.isControlValue :ast :nid) then return
+    if st.recording then st.typing.valueEndsTemps.add item: nid
+    dropOpenTemps :st :from
+}
+
+# dropOpenTemps -- the open temporaries from `from` on have ended: with the
+# value that read them (settleValueTemps), or with the line that made them,
+# when no value on it did.
+dropOpenTemps: function {st: zenv.ZSymbolTable from: u64} is {
+    for st.walk.value.openTemps.length > from loop st.walk.value.openTemps.pop
 }
 
 # recordDraft -- what the value at `nid` keeps locked is its walk's draft: kept
