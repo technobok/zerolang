@@ -1212,8 +1212,24 @@ checkValueAside: function {
 # value is read nothing can read them: the node is recorded (valueEndsTemps) for
 # the emitter to destroy them there, and they leave the list. A value that holds
 # one of them keeps them all for whatever receives it, and so does a control
-# value, whose arms answer for what they hold.
+# value, whose arms answer for what they hold. A number or a bool is copied by
+# every reader, so it holds nothing of what it was read off, whatever its walk
+# pinned (moves.receiverPinsNothing).
 settleValueTemps: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid from: u64} is {
+    if (moves.receiverPinsNothing :ast :st recvT: (walkTypeOf :st :nid)).not when (
+        pinsHoldOpenTemp
+        :st
+        :nid
+        :from
+    ) then return
+    if (moves.isControlValue :ast :nid) then return
+    if st.recording then st.typing.valueEndsTemps.add item: nid
+    dropOpenTemps :st :from
+}
+
+# pinsHoldOpenTemp -- a pin the value at `nid` keeps is rooted at one of the open
+# temporaries from `from` on.
+pinsHoldOpenTemp: function {st: zenv.ZSymbolTable.view nid: zast.nodeid from: u64} out bool is {
     n: st.walk.value.openTemps.length
     vp: moves.valuePinsOf :st :nid
     k: u64
@@ -1224,13 +1240,11 @@ settleValueTemps: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid from
         root: pp.path.get i: 0
         i: from
         for i < n loop {
-            if (st.walk.value.openTemps.get :i) == root then return
+            if (st.walk.value.openTemps.get :i) == root then return true
             i = i + 1
         }
     }
-    if (moves.isControlValue :ast :nid) then return
-    if st.recording then st.typing.valueEndsTemps.add item: nid
-    dropOpenTemps :st :from
+    return false
 }
 
 # dropOpenTemps -- the open temporaries from `from` on have ended: with the
