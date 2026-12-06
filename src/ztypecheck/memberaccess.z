@@ -3108,20 +3108,10 @@ reportUnknownMemberAs: function {
             return
         }
         if stillMiss then {
+            hMm: unknownMemberHint :st :ast :dp :bt :cnId
             cn: zast.nameTextAt :ast ref: cnId
             btnMm: specWrittenName :st :ast tid: shown
             mMm: "type '\{btnMm}' has no member '\{cn}'"
-            sugMm: suggestSimilar :ast :st parentTypeId: bt name: cn.stringView
-            hMm: String
-            if sugMm.length > 0 then {
-                hhMm: "did you mean '\{sugMm}'?"
-                hMm = hhMm.take
-            }
-            if (declMemberIsPrivate :st tid: bt nameId: cnId) then {
-                cn: zast.nameTextAt :ast ref: cnId
-                hpMm: "'\{cn}' is private (not in the public interface)"
-                hMm = hpMm.take
-            }
             cnidMm: zast.nodeIdOf n: (ast.nodes.getView i: dp.child)
             cnlnMm: nodeLine n: (ast.nodes.getView i: dp.child)
             cnclMm: nodeCol n: (ast.nodes.getView i: dp.child)
@@ -3139,6 +3129,58 @@ reportUnknownMemberAs: function {
             )
         }
     }
+}
+
+# unknownMemberHint -- the hint for a member `cnId` that type `bt` does not
+# have: that it is private; how an untyped number reaches it
+# (literalConversionHint); or the member the name may mean.
+unknownMemberHint: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    dp: dpref
+    bt: ztypes.tid
+    cnId: zast.nameid
+} out String is {
+    if (declMemberIsPrivate :st tid: bt nameId: cnId) then {
+        pn: zast.nameTextAt :ast ref: cnId
+        return "'\{pn}' is private (not in the public interface)"
+    }
+    lh: literalConversionHint :st :ast :dp :bt :cnId
+    if lh.length > 0 then return lh
+    cn: zast.nameTextAt :ast ref: cnId
+    sug: suggestSimilar :ast :st parentTypeId: bt name: cn.stringView
+    if sug.length > 0 then return "did you mean '\{sug}'?"
+    return "".string
+}
+
+# literalConversionHint -- an untyped number (`intliteral`, `floatliteral`) has
+# only its own members, and any other number method goes through a conversion
+# (`5.i64.hash`). When the type it is read as at run time (i64, f64) has `cnId`,
+# the hint says to convert first, spelled on the receiver as written; ""
+# otherwise.
+literalConversionHint: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    dp: dpref
+    bt: ztypes.tid
+    cnId: zast.nameid
+} out String is {
+    wk: zast.nameid
+    if bt == st.reg.literalIntTid then wk = zast.wellKnown.slot.tyI64
+    if bt == st.reg.literalFloatTid then wk = zast.wellKnown.slot.tyF64
+    if wk.isZero then return "".string
+    rt: stdTid :ast :st :wk
+    forceMemberOf :st :ast parentTypeId: rt nameId: cnId
+    if (st.typing.declChildOfId parentTypeId: rt nameId: cnId).none then return "".string
+    # the read as it would be written with the conversion: `k.a.i64.compare`
+    code: String
+    moves.exprTextOf :ast n: (ast.nodes.getView i: dp.parent) dst: code
+    tn: specWrittenName :st :ast tid: rt
+    code.append "."
+    code.append tn
+    code.append "."
+    code.append (zast.nameTextAt :ast ref: cnId)
+    return "convert it first: `\{code}`"
 }
 
 # checkCopyMember -- `.copy` on a receiver that declares no copy member. A
