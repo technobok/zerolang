@@ -7858,38 +7858,64 @@ reportNoValue: function {
     defnId: zast.nodeid
 } is {
     if (refuseBlockDefinition :st :ast what: "constant" :nameId nid: defnId) then return
-    reportMissingQualifiedMember :st :scope :ast :defnId
+    reportMissingQualifiedMember :st :scope :ast :ownerDecl :nameId :defnId
     diagnoseUnfoldedConstant :st :ast :unitDecl :ownerDecl :nameId :defnId
 }
 
 # reportMissingQualifiedMember -- a unit-level definition with no value whose
-# value names `unit.Name.member`, when the unit -- nested, or reached through a
-# path of units (`k.j.Nope.a`) -- declares no `Name`. It typed to nothing and
-# raised nothing, so every read reached the emitter; the report is the body's
-# for the same read (reportUnknownUnitMember). A type's missing member is the
-# shape check's to report.
+# value names `unit.Name.member`, the unit nested or reached through a path of
+# units (`k.j.Nope.a`). It typed to nothing and raised nothing, so every read
+# reached the emitter; the definition says why. The unit declares no `Name`:
+# the body's report for the same read (reportUnknownUnitMember). Or `member` is
+# an arm of the sum `Name` that carries a payload: the report the alias form
+# (`Y: S.two`) gets (resolve.reportArmAliasPayload). A type's missing member is
+# the shape check's to report.
 reportMissingQualifiedMember: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
     ast: Ast
+    ownerDecl: ztypes.declid
+    nameId: zast.nameid
     defnId: zast.nodeid
 } is {
-    dn: ast.nodes.getView i: defnId
-    if dn.dottedpath.not then return
+    innerId: zast.nodeid
+    armNode: zast.nodeid
+    {
+        dn: ast.nodes.getView i: defnId
+        if dn.dottedpath.not then return
+        innerId = dn.parent
+        armNode = dn.child
+    }
     # a path of two names (`X: k.nope`) has a plain name before its member,
     # which dpRefAt reads as no path: its qualifier names no unit
-    tdp: dpRefAt :ast nid: dn.parent
+    tdp: dpRefAt :ast nid: innerId
     typeId: atomNameId :ast n: (ast.nodes.getView i: tdp.child)
     ud: qualifierUnitDecl :st :scope :ast nid: tdp.parent
     if ud.isZero then return
-    if (st.typing.declFindChild parentDeclId: ud nameId: typeId).notZero then return
+    if (st.typing.declFindChild parentDeclId: ud nameId: typeId).isZero then {
+        (
+            memberaccess.reportUnknownUnitMember
+            :st
+            :ast
+            dp: tdp
+            bt: (st.typing.declTypeOf declId: ud)
+            cnId: typeId
+        )
+        return
+    }
+    sumTid: (
+        (walkLookupTyperefById :st :scope :ast unitDecl: ud baseId: typeId).or
+        d: ztypes.tid.zero
+    )
+    if (st.reg.typetypeOf typeId: sumTid).isSum.not then return
+    armId: atomNameId :ast n: (ast.nodes.getView i: armNode)
+    if (memberaccess.armCarriesPayload :st armTid: sumTid armName: armId).not then return
     (
-        memberaccess.reportUnknownUnitMember
+        resolve.reportArmAliasPayload
         :st
         :ast
-        dp: tdp
-        bt: (st.typing.declTypeOf declId: ud)
-        cnId: typeId
+        declId: (st.typing.declFindChild parentDeclId: ownerDecl :nameId)
+        armName: armId
     )
 }
 
