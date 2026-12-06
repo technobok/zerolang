@@ -1768,6 +1768,27 @@ rootNameTextOf: function {ast: Ast.view n: astnode.view} out String is {
     return (zast.nameTextCopy :ast ref: (exprRootNameId :ast :n))
 }
 
+# checkReturnTypeAndRoots -- a returned value of type `argT`: its type against the
+# function's, then what it may point at (checkReturnRooting) and what it carries
+# (checkReturnCarries). A value of the wrong type is that one error: where it
+# points is moot (`return (if c then null else null)` from a reference return
+# is a mismatch, not also a value rooted nowhere).
+checkReturnTypeAndRoots: function {st: zenv.ZSymbolTable ast: Ast arg: argref argT: ztypes.tid} is {
+    rpins: List ztyping.PinPath
+    rr: returnedPins :st :ast :arg :argT dst: rpins
+    errT: st.typing.reportCount
+    numerics.checkReturnTypeMatch :st :ast :arg :argT
+    if st.typing.reportCount != errT then return
+    if (checkReturnRooting :st :ast :arg :argT :rpins marker: rr.marker).not then (
+        checkReturnCarries
+        :st
+        :ast
+        :arg
+        :argT
+        :rpins
+    )
+}
+
 # checkReturnRooting -- what a returned value may point at. A reference return
 # (`outx T.borrow` / `outx T.view`) must be rooted at a `.borrow`/`.view`
 # parameter or the receiver -- a local dies with this call. A construction
@@ -7444,17 +7465,7 @@ checkReturnedValue: function {
     }
     reportReturnedBareField :st :ast :arg
     recordReturnedOwnedLocal :st :ast :arg :argT
-    rpins: List ztyping.PinPath
-    rr: returnedPins :st :ast :arg :argT dst: rpins
-    if (checkReturnRooting :st :ast :arg :argT :rpins marker: rr.marker).not then (
-        checkReturnCarries
-        :st
-        :ast
-        :arg
-        :argT
-        :rpins
-    )
-    numerics.checkReturnTypeMatch :st :ast :arg :argT
+    checkReturnTypeAndRoots :st :ast :arg :argT
 }
 
 # lockMethodReceiver -- the lock a method call places on its RECEIVER: a mutating
@@ -8172,17 +8183,7 @@ checkImplicitReturn: function {
     )
     reportReturnedBareField :st :ast :arg
     recordReturnedOwnedLocal :st :ast :arg :argT
-    rpins: List ztyping.PinPath
-    rr: returnedPins :st :ast :arg :argT dst: rpins
-    if (checkReturnRooting :st :ast :arg :argT :rpins marker: rr.marker).not then (
-        checkReturnCarries
-        :st
-        :ast
-        :arg
-        :argT
-        :rpins
-    )
-    numerics.checkReturnTypeMatch :st :ast :arg :argT
+    checkReturnTypeAndRoots :st :ast :arg :argT
     if (valuechecks.isAnyLiteralTid :st tid: argT) then stampGate :st nid: lsid tid: expR
     recordTailExit :st :ast lineId: lsid :valId
 }
