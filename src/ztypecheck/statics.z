@@ -1992,7 +1992,8 @@ resolveDeepAlias: function {
 # reportDeepTypeMember -- `u.sub.duo.nosuch`: the qualifier is a TYPE reached
 # through units, and the member is no member of it. Silent when the type does
 # not resolve either, or the member exists (a payload arm is refused where its
-# value is read).
+# value is read). A list's or a constant's member is no type's: the read of the
+# value reports it, in the body's words.
 reportDeepTypeMember: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
@@ -2007,21 +2008,10 @@ reportDeepTypeMember: function {
 } is {
     tu: unitDeclOfPath :st :scope :ast nid: unitPath
     if tu.isZero then return
-    # a list's element or count
-    lr: listDeclRow :ast :st declId: (st.typing.declFindChild parentDeclId: tu nameId: typeId)
-    if lr != 0 then {
-        if (listMemberType :st :ast row: lr nameId: memberId).notZero then return
-        (
-            reportDeepAliasMissing
-            :st
-            :ast
-            :declId
-            what: "list"
-            ownerId: typeId
-            :memberId
-            ownerUnit: ztypes.declid
-        )
-        return
+    od: st.typing.declFindChild parentDeclId: tu nameId: typeId
+    if od.notZero then {
+        ok: (st.typing.decls.get i: od).kind
+        if ok.constDecl or ok.staticListDecl then return
     }
     ptid: resolve.descendNamedId :st :scope :ast unitDecl: tu nameId: typeId
     if ptid.isZero then return
@@ -2040,7 +2030,8 @@ reportDeepTypeMember: function {
 }
 
 # reportDeepAliasMissing -- the alias `declId` names a member its owner (a unit
-# or a type, `what`) does not declare: the body's E0100, at the definition
+# or a type, `what`) does not declare: the body's E0100, at the definition,
+# whose value is then refused (refusedValues)
 reportDeepAliasMissing: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
@@ -2054,6 +2045,7 @@ reportDeepAliasMissing: function {
     owner: zast.nameTextAt :ast ref: ownerId
     member: zast.nameTextAt :ast ref: memberId
     at: aliasValueSite :st :ast adecl: declId
+    st.typing.refusedValues.add item: at.nid
     (
         addErrorWithHint
         :st
@@ -7025,6 +7017,32 @@ constructionHint: function {ast: Ast.view defNameId: zast.nameid} out String is 
     return "construct it inside a function, or make '\{dn}' a function that returns the value"
 }
 
+# refuseConstantConstruction -- a unit-level constant whose dotted value `defn`
+# builds a value is refused as a construction. A path naming a member its type
+# does not declare was refused where it is written (reportDeepAliasMissing): it
+# builds nothing, and says nothing more.
+refuseConstantConstruction: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    defNameId: zast.nameid
+    defn: dpref
+    width: u64
+} is {
+    if (resolve.nodeRefused :st nid: defn.nid) then return
+    dm: "a unit-level constant takes a literal value, not a construction".string
+    dh: constructionHint :ast :defNameId
+    (
+        reportUnitConstantShape
+        :st
+        nodeid: defn.nid
+        lineno: defn.lineno
+        colno: defn.colno
+        :width
+        msg: dm
+        hint: dh
+    )
+}
+
 # resolveDottedConstantDef -- a unit-level constant whose value is a dotted path.
 # That is a width-suffixed literal (`1.u32`, the child naming the type), a variant
 # arm read (`false: bool.false` -- a compile-time value, the shape core.z uses 41
@@ -7158,20 +7176,7 @@ resolveDottedConstantDef: function {
                 tid: sct
             ) then isCtor = false
         }
-        if isCtor then {
-            dm: "a unit-level constant takes a literal value, not a construction".string
-            dh: constructionHint :ast :defNameId
-            (
-                reportUnitConstantShape
-                :st
-                nodeid: defn.nid
-                lineno: defn.lineno
-                colno: defn.colno
-                width: sfLit.length
-                msg: dm
-                hint: dh
-            )
-        }
+        if isCtor then refuseConstantConstruction :st :ast :defNameId :defn width: sfLit.length
     }
     if (isNumericLiteralName name: sfLit) then {
         # THE SAME FIT CHECK A BODY PERFORMS. Without it `big: 300.u8` at unit
@@ -7859,18 +7864,18 @@ reportNoValue: function {
 
 # reportMissingQualifiedMember -- a unit-level definition with no value whose
 # value names `unit.Type.member`, when the unit has no such type or the type --
-# a sum or a list, whose members are values -- has no such member. It
-# typed to nothing and raised nothing, so every read reached the emitter; the
-# report is the body's for the same read.
+# a sum or a list, whose members are values -- has no such member. It typed to
+# nothing and raised nothing, so every read reached the emitter. The unit may be
+# nested or reached through a path of units (`k.j.Nope.a`); a missing member of
+# it is reported in the body's words (reportUnknownUnitMember).
 reportMissingQualifiedMember: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
     ast: Ast
     defnId: zast.nodeid
 } is {
-    unitId: zast.nameid
-    typeId: zast.nameid
     memberId: zast.nameid
+    innerId: zast.nodeid
     ln: u32
     co: u32
     {
@@ -7879,36 +7884,35 @@ reportMissingQualifiedMember: function {
         co = nodeCol n: dn
         if dn.dottedpath then {
             memberId = atomNameId :ast n: (ast.nodes.getView i: dn.child)
-            pn: ast.nodes.getView i: dn.parent
-            if pn.dottedpath then {
-                unitId = atomNameId :ast n: (ast.nodes.getView i: pn.parent)
-                typeId = atomNameId :ast n: (ast.nodes.getView i: pn.child)
-            }
+            if (ast.nodes.get i: dn.parent).dottedpath then innerId = dn.parent
         }
     }
-    if unitId.isZero or typeId.isZero or memberId.isZero then return
-    if (nameDenotesUnit :st :scope nameId: unitId).not then return
-    ud: resolve.unitDeclOfNameOrOwn :st :scope nameId: unitId
-    missing: typeId
-    owner: unitId
-    if (st.typing.declFindChild parentDeclId: ud nameId: typeId).notZero then {
-        tt: (
-            (walkLookupTyperefById :st :scope :ast unitDecl: ud baseId: typeId).or
-            d: ztypes.tid.zero
+    if memberId.isZero or innerId.isZero then return
+    tdp: dpRefAt :ast nid: innerId
+    typeId: atomNameId :ast n: (ast.nodes.getView i: tdp.child)
+    if typeId.isZero then return
+    ud: qualifierUnitDecl :st :scope :ast nid: tdp.parent
+    if ud.isZero then return
+    if (st.typing.declFindChild parentDeclId: ud nameId: typeId).isZero then {
+        (
+            memberaccess.reportUnknownUnitMember
+            :st
+            :ast
+            dp: tdp
+            bt: (st.typing.declTypeOf declId: ud)
+            cnId: typeId
         )
-        if tt.isZero then return
-        typeTid: tt
-        ttt: st.reg.typetypeOf typeId: typeTid
-        if ttt.isSum.not then return
-        declared: st.typing.declChildOfId parentTypeId: typeTid nameId: memberId
-        if declared.some then return
-        missing = memberId
-        owner = typeId
+        return
     }
-    ownerName: zast.nameTextAt :ast ref: owner
-    missingName: zast.nameTextAt :ast ref: missing
-    kind: "type"
-    if owner == unitId then kind = "unit"
+    tt: (
+        (walkLookupTyperefById :st :scope :ast unitDecl: ud baseId: typeId).or
+        d: ztypes.tid.zero
+    )
+    if tt.isZero then return
+    if (st.reg.typetypeOf typeId: tt).isSum.not then return
+    if (st.typing.declChildOfId parentTypeId: tt nameId: memberId).some then return
+    typeName: zast.nameTextAt :ast ref: typeId
+    memberName: zast.nameTextAt :ast ref: memberId
     (
         addErrorWithHint
         :st
@@ -7916,10 +7920,10 @@ reportMissingQualifiedMember: function {
         lineno: ln
         colno: co
         e: zast.err.typeError
-        msg: "\{kind} '\{ownerName}' has no member '\{missingName}'"
+        msg: "type '\{typeName}' has no member '\{memberName}'"
         note: "".string
         hint: "".string
-        width: ownerName.length
+        width: typeName.length
     )
 }
 

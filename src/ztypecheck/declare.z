@@ -714,6 +714,38 @@ isGenericParam: function {ast: Ast.view op: astnode.view} out bool is {
     }
 }
 
+# refuseFailedAsTypes -- a parameter's or the result's type that names an `as`
+# item of the function refused where it is written (memberDefinitionFailed) is
+# refused too: the item said why, once.
+refuseFailedAsTypes: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    fnDecl: ztypes.declid
+    fnode: fnref
+} is {
+    if fnDecl.isZero then return
+    k: u64
+    for k < fnode.nparams loop {
+        pm: argRefAt :ast nid: (zast.fnParamAt :ast nid: fnode.nid i: k)
+        k = k + 1
+        refuseFailedAsType :st :ast :fnDecl nid: pm.operation
+    }
+    refuseFailedAsType :st :ast :fnDecl nid: fnode.returntype
+}
+
+# refuseFailedAsType -- refuseFailedAsTypes for the type written at `nid`, read
+# by its root name (`T` of `T.view`).
+refuseFailedAsType: function {
+    st: zenv.ZSymbolTable ast: Ast.view fnDecl: ztypes.declid nid: zast.nodeid
+} is {
+    if nid.isZero then return
+    nm: rootNameIdOf :ast n: (ast.nodes.getView i: nid)
+    if (memberaccess.memberDefinitionFailed :st :ast root: fnDecl nameId: nm) then (
+        st.typing.refusedValues.add
+        item: nid
+    )
+}
+
 # declOfFnDef -- the Decl of a resolved function definition named
 # `defNameId`: a free function's unit child, or a method's member Decl under its
 # owner, which may be the DECLARING type rather than the one `this` binds to
@@ -1796,6 +1828,7 @@ resolveFunction: function {
         registerFnGenericParams :st :ast :fnDecl :fid :fnode :ownerD
     }
     receiverEnclDecl: receiverOwnerDecl :st :unitDecl :rf :thisName
+    refuseFailedAsTypes :st :ast :fnDecl :fnode
     sgkPrev: st.walk.bounds.sigGenericDecl
     if isgen then st.walk.bounds.sigGenericDecl = fnDecl
     # the signature is the function's scope: its parameters are in it
