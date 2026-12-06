@@ -4072,6 +4072,7 @@ markVarMutated: function {st: zenv.ZSymbolTable nameId: zast.nameid} is {
 # whole.
 lockCallArg: function {
     st: zenv.ZSymbolTable
+    ast: Ast.view
     pool: zast.StringPool.view
     root: zast.nameid
     tail: ListViewVal zast.nameid
@@ -4116,7 +4117,32 @@ lockCallArg: function {
         :mutable
         :probe
     )
-    if r.length > 0 then addError :st :nodeid :lineno :colno e: zast.err.ownerError msg: r
+    if r.length > 0 then (
+        addErrorWithHint
+        :st
+        :nodeid
+        :lineno
+        :colno
+        e: zast.err.ownerError
+        msg: r
+        note: String
+        hint: (enclosingCallHint :st :ast :callId)
+        width: 1
+    )
+}
+
+# enclosingCallHint -- the hint for a lock the call `callId` could not take
+# because an enclosing call holds it (zenv conflictCall): that call as written,
+# which holds it until it returns, and the way out, computing the argument
+# first. "" for any other conflict.
+enclosingCallHint: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view callId: zast.nodeid
+} out String is {
+    ec: st.conflictCall
+    if ec.isZero or (ec == callId) then return "".string
+    callee: String
+    exprTextOf :ast n: (ast.nodes.getView i: (statics.callRefAt :ast nid: ec).callable) dst: callee
+    return "the enclosing call `\{callee}` holds it until it returns: compute this argument before that call and pass the result"
 }
 
 # queueArgName -- the bare name `nameId` -- argument `arg` of `call`, or the
@@ -4148,7 +4174,7 @@ queueArgName: function {
 # `mark` up, in argument order, each checked against what is live now -- the
 # pins of the values the arguments evaluated to, and the call's earlier
 # arguments.
-layArgLocks: function {st: zenv.ZSymbolTable pool: zast.StringPool.view mark: u64} is {
+layArgLocks: function {st: zenv.ZSymbolTable ast: Ast.view mark: u64} is {
     tail: ListVal zast.nameid
     k: mark
     for k < st.argLocks.length loop {
@@ -4159,7 +4185,8 @@ layArgLocks: function {st: zenv.ZSymbolTable pool: zast.StringPool.view mark: u6
         (
             lockCallArg
             :st
-            :pool
+            :ast
+            pool: ast.names
             root: q.root
             tail: tail.listView
             callId: q.callId
@@ -4206,6 +4233,7 @@ lockCallPath: function {
     (
         lockCallArg
         :st
+        :ast
         :pool
         root: (path.get i: 0)
         tail: (path.slice from: 1 to: path.length)
@@ -7456,6 +7484,7 @@ lockMethodReceiver: function {
         (
             lockCallArg
             :st
+            :ast
             pool: ast.names
             root: rroId
             tail: whole.listView
