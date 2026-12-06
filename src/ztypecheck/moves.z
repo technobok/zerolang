@@ -5044,11 +5044,14 @@ takeValueReceiver: function {
     }
     # a receiver rooted in a variable is locked through that root after the
     # arguments; any other holds its pins locked across them, and so does one
-    # that passes a fresh value on the way (`(s.lock).value`), which nothing names
+    # that reads a call's result on the way -- a fresh value (`(s.lock).value`),
+    # which nothing names, or a view of its base (`h.firstRow`), whose pins name
+    # what it reads where the path through the method's name names nothing --
+    # or a value taken out of its place
     if pins.length > 0 when (
         (receiverRootIsVar :st :ast :call).not or
         (
-            receiverIsFreshValue
+            receiverReadsCallResult
             :st
             :ast
             nid: rcv
@@ -5212,6 +5215,30 @@ captureValueReceiver: function {
 receiverIsFreshValue: function {st: zenv.ZSymbolTable ast: Ast.view nid: zast.nodeid} out bool is {
     if (isTakenValue :ast :nid) then return true
     return (argIsFresh :st :ast :nid)
+}
+
+# receiverReadsCallResult -- a receiver path rooted in a variable that reads
+# what a call hands back on the way, a value of its own or a view of its base
+# (passesMethodCall), or a value moved out of its place (`a.take`). What the
+# receiver reads is held by the pins that result keeps.
+receiverReadsCallResult: function {
+    st: zenv.ZSymbolTable ast: Ast.view nid: zast.nodeid
+} out bool is {
+    if (isTakenValue :ast :nid) then return true
+    return (passesMethodCall :st :ast n: (ast.nodes.getView i: nid))
+}
+
+# passesMethodCall -- the read `n`, or a read it passes through, hands back what
+# a member it calls makes or lends (readsCallResult).
+passesMethodCall: function {st: zenv.ZSymbolTable.view ast: Ast.view n: astnode.view} out bool is {
+    if (readsCallResult :st :ast :n) then return true
+    match (
+        n
+    ) case dottedpath then {
+        return (passesMethodCall :st :ast n: (ast.nodes.getView i: n.parent))
+    } else {
+        return false
+    }
 }
 
 # receiverRootIsVar -- the method call's receiver path is rooted in a variable.
