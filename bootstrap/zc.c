@@ -53862,7 +53862,7 @@ static z_t784_t z_t13495(const z_t670_t* z_v40064, z_t60_t z_v40065) {
     bool _o21 = {0};
     bool _o22 = {0};
     bool _o23 = {0};
-    z_t784_t _ret0 = (_o0 = (_ev26 = z_t891(&z_v40071), z_t718_destroy(&z_v40071), z_v40071 = (z_t718_t){0}, _ev26), _o1 = z_t8270(z_v40064, ((z_t60_t){ .data = _zcs56_d, .size = 5 })), z_v40076 = z_t8269(z_v40064, ((z_t60_t){ .data = _zcs57_d, .size = 8 })), _o2 = (_ev27 = z_t891(&z_v40076), z_t718_destroy(&z_v40076), z_v40076 = (z_t718_t){0}, _ev27), z_v40079 = z_t8269(z_v40064, ((z_t60_t){ .data = _zcs6_d, .size = 8 })), _o3 = (_ev28 = z_t891(&z_v40079), z_t718_destroy(&z_v40079), z_v40079 = (z_t718_t){0}, _ev28), z_v40082 = z_t8269(z_v40064, ((z_t60_t){ .data = _zcs5_d, .size = 10 })), _o4 = (_ev29 = z_t891(&z_v40082), z_t718_destroy(&z_v40082), z_v40082 = (z_t718_t){0}, _ev29), z_v40085 = z_t8269(z_v40064, ((z_t60_t){ .data = _zcs58_d, .size = 2 })), _o5 = (_ev30 = z_t891(&z_v40085), z_t718_destroy(&z_v40085), z_v40085 = (z_t718_t){0}, _ev30), _o6 = ((z_t55_t){0}), z_v40089 = z_t8269(z_v40064, ((z_t60_t){ .data = _zcs59_d, .size = 4 })), _o7 = (_ev31 = z_t891(&z_v40089), z_t718_destroy(&z_v40089), z_v40089 = (z_t718_t){0}, _ev31), z_v40092 = z_t8269(z_v40064, ((z_t60_t){ .data = _zcs4_d, .size = 9 })), _o8 = (_ev32 = z_t891(&z_v40092), z_t718_destroy(&z_v40092), z_v40092 = (z_t718_t){0}, _ev32), z_v40095 = z_t8269(z_v40064, ((z_t60_t){ .data = _zcs60_d, .size = 9 })), _o9 = (_ev33 = z_t891(&z_v40095), z_t718_destroy(&z_v40095), z_v40095 = (z_t718_t){0}, _ev33), z_v40098 = z_t8269(z_v40064, ((z_t60_t){ .data = _zcs61_d, .size = 8 })), _o10 = (_ev34 = z_t891(&z_v40098), z_t718_destroy(&z_v40098), z_v40098 = (z_t718_t){0}, _ev34), z_v40101 = z_t8269(z_v40064, ((z_t60_t){ .data = _zcs62_d, .size = 8 })), _o11 = (_ev35 = z_t891(&z_v40101), z_t718_destroy(&z_v40101), z_v40101 = (z_t718_t){0}, _ev35), z_v40104 = z_t8269(z_v40064, ((z_t60_t){ .data = _zcs63_d, .size = 9 })), _o12 = (_ev36 = z_t891(&z_v40104), z_t718_destroy(&z_v40104), z_v40104 = (z_t718_t){0}, _ev36), _o13 = z_t8275(z_v40064, ((z_t60_t){ .data = _zcs64_d, .size = 7 })), _o14 = z_t8275(z_v40064, ((z_t60_t){ .data = _zcs65_d, .size = 9 })), _o15 = z_t8275(z_v40064, ((z_t60_t){ .data = _zcs66_d, .size = 12 })), _o16 = z_t8275(z_v40064, ((z_t60_t){ .data = _zcs8_d, .size = 6 })), _o17 = z_t8275(z_v40064, ((z_t60_t){ .data = _zcs67_d, .size = 11 })), _o18 = z_t8275(z_v40064, ((z_t60_t){ .data = _zcs68_d, .size = 16 })), _o19 = z_t8275(z_v40064, ((z_t60_t){ .data = _zcs9_d, .size = 15 })), _o20 = z_t8275(z_v40064, ((z_t60_t){ .data = _zcs10_d, .size = 14 })), _o21 = z_t8275(z_v40064, ((z_t60_t){ .data = _zcs11_d, .size = 12 })), _o22 = z_t8275(z_v40064, ((z_t60_t){ .data = _zcs69_d, .size = 6 })), _o23 = z_t8275(z_v40064, ((z_t60_t){ .data = _zcs70_d, .size = 7 })), z_t784_meta_create(_o0, _o1, _o2, _o3, _o4, _o5, _o6, _o7, _o8, _o9, _o10, _o11, _o12, _o13, _o14, _o15, _o16, _o17, _o18, _o19, _o20, _o21, _o22, _o23, z_v40066));
+    z_t784_t _ret0 = (_o0 = (_ev26 = z_t891(&z_v40071), z_t718_destroy(&z_v40071), memset(&z_v40071, 0, sizeof(z_v40071)), _ev26), _o1 = z_t8270(z_v40064, ((z_t60_t){ .data = _zcs56_d, .size = 5 })), z_v40076 = z_t8269(z_v40064, ((z_t60_t){ .data = _zcs57_d, .size = 8 })), _o2 = (_ev27 = z_t891(&z_v40076), z_t718_destroy(&z_v40076), memset(&z_v40076, 0, sizeof(z_v40076)), _ev27), z_v40079 = z_t8269(z_v40064, ((z_t60_t){ .data = _zcs6_d, .size = 8 })), _o3 = (_ev28 = z_t891(&z_v40079), z_t718_destroy(&z_v40079), memset(&z_v40079, 0, sizeof(z_v40079)), _ev28), z_v40082 = z_t8269(z_v40064, ((z_t60_t){ .data = _zcs5_d, .size = 10 })), _o4 = (_ev29 = z_t891(&z_v40082), z_t718_destroy(&z_v40082), memset(&z_v40082, 0, sizeof(z_v40082)), _ev29), z_v40085 = z_t8269(z_v40064, ((z_t60_t){ .data = _zcs58_d, .size = 2 })), _o5 = (_ev30 = z_t891(&z_v40085), z_t718_destroy(&z_v40085), memset(&z_v40085, 0, sizeof(z_v40085)), _ev30), _o6 = ((z_t55_t){0}), z_v40089 = z_t8269(z_v40064, ((z_t60_t){ .data = _zcs59_d, .size = 4 })), _o7 = (_ev31 = z_t891(&z_v40089), z_t718_destroy(&z_v40089), memset(&z_v40089, 0, sizeof(z_v40089)), _ev31), z_v40092 = z_t8269(z_v40064, ((z_t60_t){ .data = _zcs4_d, .size = 9 })), _o8 = (_ev32 = z_t891(&z_v40092), z_t718_destroy(&z_v40092), memset(&z_v40092, 0, sizeof(z_v40092)), _ev32), z_v40095 = z_t8269(z_v40064, ((z_t60_t){ .data = _zcs60_d, .size = 9 })), _o9 = (_ev33 = z_t891(&z_v40095), z_t718_destroy(&z_v40095), memset(&z_v40095, 0, sizeof(z_v40095)), _ev33), z_v40098 = z_t8269(z_v40064, ((z_t60_t){ .data = _zcs61_d, .size = 8 })), _o10 = (_ev34 = z_t891(&z_v40098), z_t718_destroy(&z_v40098), memset(&z_v40098, 0, sizeof(z_v40098)), _ev34), z_v40101 = z_t8269(z_v40064, ((z_t60_t){ .data = _zcs62_d, .size = 8 })), _o11 = (_ev35 = z_t891(&z_v40101), z_t718_destroy(&z_v40101), memset(&z_v40101, 0, sizeof(z_v40101)), _ev35), z_v40104 = z_t8269(z_v40064, ((z_t60_t){ .data = _zcs63_d, .size = 9 })), _o12 = (_ev36 = z_t891(&z_v40104), z_t718_destroy(&z_v40104), memset(&z_v40104, 0, sizeof(z_v40104)), _ev36), _o13 = z_t8275(z_v40064, ((z_t60_t){ .data = _zcs64_d, .size = 7 })), _o14 = z_t8275(z_v40064, ((z_t60_t){ .data = _zcs65_d, .size = 9 })), _o15 = z_t8275(z_v40064, ((z_t60_t){ .data = _zcs66_d, .size = 12 })), _o16 = z_t8275(z_v40064, ((z_t60_t){ .data = _zcs8_d, .size = 6 })), _o17 = z_t8275(z_v40064, ((z_t60_t){ .data = _zcs67_d, .size = 11 })), _o18 = z_t8275(z_v40064, ((z_t60_t){ .data = _zcs68_d, .size = 16 })), _o19 = z_t8275(z_v40064, ((z_t60_t){ .data = _zcs9_d, .size = 15 })), _o20 = z_t8275(z_v40064, ((z_t60_t){ .data = _zcs10_d, .size = 14 })), _o21 = z_t8275(z_v40064, ((z_t60_t){ .data = _zcs11_d, .size = 12 })), _o22 = z_t8275(z_v40064, ((z_t60_t){ .data = _zcs69_d, .size = 6 })), _o23 = z_t8275(z_v40064, ((z_t60_t){ .data = _zcs70_d, .size = 7 })), z_t784_meta_create(_o0, _o1, _o2, _o3, _o4, _o5, _o6, _o7, _o8, _o9, _o10, _o11, _o12, _o13, _o14, _o15, _o16, _o17, _o18, _o19, _o20, _o21, _o22, _o23, z_v40066));
     z_t718_destroy(&z_v40071);
     z_t718_destroy(&z_v40076);
     z_t718_destroy(&z_v40079);
@@ -57845,7 +57845,7 @@ static void z_t8952(z_t6473_t* z_v2207, z_t60_t z_v2208, z_t60_t z_v2209) {
     z_t55_t z_v2210 = z_t55_from_view(z_v2208);
     z_t4050_t _ev376 = {0};
     z_t4050_t _o0 = {0};
-    uint64_t z_v2212 = (_o0 = (_ev376 = z_t6474_get(z_v2207->f0, &z_v2210), z_t55_free(&z_v2210), z_v2210 = (z_t55_t){0}, _ev376), (_o0.tag == Z_T4050_TAG_1 ? _o0.data.a1 : (z_v2207->f1.length)));
+    uint64_t z_v2212 = (_o0 = (_ev376 = z_t6474_get(z_v2207->f0, &z_v2210), z_t55_free(&z_v2210), memset(&z_v2210, 0, sizeof(z_v2210)), _ev376), (_o0.tag == Z_T4050_TAG_1 ? _o0.data.a1 : (z_v2207->f1.length)));
     z_t55_free(&z_v2210);
     if (z_v2212 == z_v2207->f1.length) {
         Z_VALUE_TYPEOF(z_t55_from_view(z_v2208)) _o1 = {0};
@@ -57860,7 +57860,7 @@ static bool z_t8953(const z_t6473_t* z_v2218, z_t60_t z_v2219, z_t60_t z_v2220) 
     z_t55_t z_v2221 = z_t55_from_view(z_v2219);
     z_t4050_t _ev377 = {0};
     z_t4050_t _o0 = {0};
-    uint64_t z_v2223 = (_o0 = (_ev377 = z_t6474_get(z_v2218->f0, &z_v2221), z_t55_free(&z_v2221), z_v2221 = (z_t55_t){0}, _ev377), (_o0.tag == Z_T4050_TAG_1 ? _o0.data.a1 : (z_v2218->f1.length)));
+    uint64_t z_v2223 = (_o0 = (_ev377 = z_t6474_get(z_v2218->f0, &z_v2221), z_t55_free(&z_v2221), memset(&z_v2221, 0, sizeof(z_v2221)), _ev377), (_o0.tag == Z_T4050_TAG_1 ? _o0.data.a1 : (z_v2218->f1.length)));
     z_t55_free(&z_v2221);
     if (z_v2223 == z_v2218->f1.length) {
         return ((bool)Z_T47_TAG_0);
@@ -57876,7 +57876,7 @@ static uint32_t z_t8373(z_t7060_t* z_v2461, z_t60_t z_v2462) {
     z_t55_t z_v2463 = z_t55_from_view(z_v2462);
     z_t4682_t _ev378 = {0};
     z_t4682_t _o0 = {0};
-    uint32_t z_v2464 = (_o0 = (_ev378 = z_t6260_get(z_v2461->f0, &z_v2463), z_t55_free(&z_v2463), z_v2463 = (z_t55_t){0}, _ev378), (_o0.tag == Z_T4682_TAG_1 ? _o0.data.a1 : (0U)));
+    uint32_t z_v2464 = (_o0 = (_ev378 = z_t6260_get(z_v2461->f0, &z_v2463), z_t55_free(&z_v2463), memset(&z_v2463, 0, sizeof(z_v2463)), _ev378), (_o0.tag == Z_T4682_TAG_1 ? _o0.data.a1 : (0U)));
     z_t55_free(&z_v2463);
     if (z_v2464 > 0U) {
         return z_v2464;
@@ -65768,7 +65768,7 @@ static z_t904_t z_t8540(z_t5909_t* z_v64303, z_t5637_t* z_v64304, uint32_t z_v64
             z_t55_t z_v64319 = {0};
             uint32_t _ev386 = {0};
             uint32_t _o1 = {0};
-            z_t904_t _ret1 = ((z_t904_t){ .tag = Z_T904_TAG_0, .data.a0 = ((_o1 = z_t8415(z_v64303), z_v64319 = (_s385 = z_t55_create((uint64_t)36), z_t55_append(&_s385, "Unknown reference '", sizeof("Unknown reference '")-1), z_t55_append(&_s385, z_v64311->data, z_v64311->size), z_t55_append(&_s385, "'", sizeof("'")-1), _s385), z_t905_create(_o1, 0U, 0U, 1U, ((uint8_t)Z_T908_TAG_13), (_ev386 = z_t9638(&z_v64303->f1.f1, ((z_t60_t){ .data = z_v64319.data, .size = z_v64319.size })), z_t55_free(&z_v64319), z_v64319 = (z_t55_t){0}, _ev386), ((uint32_t)0), ((uint32_t)0), ((uint32_t)0)))) });
+            z_t904_t _ret1 = ((z_t904_t){ .tag = Z_T904_TAG_0, .data.a0 = ((_o1 = z_t8415(z_v64303), z_v64319 = (_s385 = z_t55_create((uint64_t)36), z_t55_append(&_s385, "Unknown reference '", sizeof("Unknown reference '")-1), z_t55_append(&_s385, z_v64311->data, z_v64311->size), z_t55_append(&_s385, "'", sizeof("'")-1), _s385), z_t905_create(_o1, 0U, 0U, 1U, ((uint8_t)Z_T908_TAG_13), (_ev386 = z_t9638(&z_v64303->f1.f1, ((z_t60_t){ .data = z_v64319.data, .size = z_v64319.size })), z_t55_free(&z_v64319), memset(&z_v64319, 0, sizeof(z_v64319)), _ev386), ((uint32_t)0), ((uint32_t)0), ((uint32_t)0)))) });
             z_t55_free(&z_v64319);
             z_t422_destroy(&z_v64313);
             z_t130_destroy(&z_v64312);
@@ -69903,7 +69903,7 @@ bool z_t7699(z_t60_t z_v40210) {
     z_t55_t z_v40211 = z_t6955(z_v40210);
     uint64_t _ev89 = {0};
     uint64_t _o0 = {0};
-    bool _ret0 = (_o0 = (_ev89 = z_v40211.size, z_t55_free(&z_v40211), z_v40211 = (z_t55_t){0}, _ev89), (_o0 != z_v40210.size));
+    bool _ret0 = (_o0 = (_ev89 = z_v40211.size, z_t55_free(&z_v40211), memset(&z_v40211, 0, sizeof(z_v40211)), _ev89), (_o0 != z_v40210.size));
     z_t55_free(&z_v40211);
     return _ret0;
 }
@@ -70732,7 +70732,7 @@ int32_t z_t546(const z_t130_t* z_v119, const z_t277_t* z_v120) {
             z_t55_t z_v142 = {0};
             uint64_t _o0 = {0};
             const z_t670_t* _o1 = {0};
-            int32_t _ret3 = (_o0 = z_v123, _o1 = &(*(z_t670_t*)z_v139.data), z_v141 = z_t8264(&(*(z_t670_t*)z_v139.data), z_v140), z_v142 = (_ev93 = z_t891(&z_v141), z_t718_destroy(&z_v141), z_v141 = (z_t718_t){0}, _ev93), z_t896(_o0, _o1, ((z_t60_t){ .data = z_v142.data, .size = z_v142.size })));
+            int32_t _ret3 = (_o0 = z_v123, _o1 = &(*(z_t670_t*)z_v139.data), z_v141 = z_t8264(&(*(z_t670_t*)z_v139.data), z_v140), z_v142 = (_ev93 = z_t891(&z_v141), z_t718_destroy(&z_v141), memset(&z_v141, 0, sizeof(z_v141)), _ev93), z_t896(_o0, _o1, ((z_t60_t){ .data = z_v142.data, .size = z_v142.size })));
             z_t718_destroy(&z_v141);
             z_t55_free(&z_v142);
             z_t779_destroy(&z_v139);
@@ -70769,7 +70769,7 @@ int32_t z_t896(uint64_t z_v272, const z_t670_t* z_v273, z_t60_t z_v274) {
         z_t55_t _ev96 = {0};
         z_t55_t z_v292 = {0};
         z_t60_t _o3 = {0};
-        int32_t _ret0 = (_o0 = z_v274, _o1 = ((z_t60_t){ .data = z_v279.data, .size = z_v279.size }), z_v283 = z_t8269(z_v273, ((z_t60_t){ .data = _zcs225_d, .size = 9 })), z_v284 = (_ev94 = z_t891(&z_v283), z_t718_destroy(&z_v283), z_v283 = (z_t718_t){0}, _ev94), _o2 = ((z_t60_t){ .data = z_v284.data, .size = z_v284.size }), z_v287 = z_t8269(z_v273, ((z_t60_t){ .data = _zcs226_d, .size = 10 })), z_v288 = (_ev95 = z_t891(&z_v287), z_t718_destroy(&z_v287), z_v287 = (z_t718_t){0}, _ev95), _o3 = ((z_t60_t){ .data = z_v288.data, .size = z_v288.size }), z_v291 = z_t8264(z_v273, ((z_t60_t){ .data = _zcs227_d, .size = 7 })), z_v292 = (_ev96 = z_t891(&z_v291), z_t718_destroy(&z_v291), z_v291 = (z_t718_t){0}, _ev96), z_t6155(_o0, _o1, _o2, _o3, ((z_t60_t){ .data = z_v292.data, .size = z_v292.size })));
+        int32_t _ret0 = (_o0 = z_v274, _o1 = ((z_t60_t){ .data = z_v279.data, .size = z_v279.size }), z_v283 = z_t8269(z_v273, ((z_t60_t){ .data = _zcs225_d, .size = 9 })), z_v284 = (_ev94 = z_t891(&z_v283), z_t718_destroy(&z_v283), memset(&z_v283, 0, sizeof(z_v283)), _ev94), _o2 = ((z_t60_t){ .data = z_v284.data, .size = z_v284.size }), z_v287 = z_t8269(z_v273, ((z_t60_t){ .data = _zcs226_d, .size = 10 })), z_v288 = (_ev95 = z_t891(&z_v287), z_t718_destroy(&z_v287), memset(&z_v287, 0, sizeof(z_v287)), _ev95), _o3 = ((z_t60_t){ .data = z_v288.data, .size = z_v288.size }), z_v291 = z_t8264(z_v273, ((z_t60_t){ .data = _zcs227_d, .size = 7 })), z_v292 = (_ev96 = z_t891(&z_v291), z_t718_destroy(&z_v291), memset(&z_v291, 0, sizeof(z_v291)), _ev96), z_t6155(_o0, _o1, _o2, _o3, ((z_t60_t){ .data = z_v292.data, .size = z_v292.size })));
         z_t718_destroy(&z_v283);
         z_t55_free(&z_v284);
         z_t718_destroy(&z_v287);
@@ -71409,7 +71409,7 @@ z_t130_t z_t6354(z_t60_t z_v40479, z_t60_t z_v40480, z_t60_t z_v40481, z_t60_t z
     z_t130_t z_v40487 = {0};
     uint64_t _ev106 = {0};
     bool _cc0 = {0};
-    if (z_v40487 = z_t6995(z_v40479), _cc0 = ((_ev106 = z_v40487.length, z_t130_destroy(&z_v40487), z_v40487 = (z_t130_t){0}, _ev106) == 0ULL), z_t130_destroy(&z_v40487), _cc0) {
+    if (z_v40487 = z_t6995(z_v40479), _cc0 = ((_ev106 = z_v40487.length, z_t130_destroy(&z_v40487), memset(&z_v40487, 0, sizeof(z_v40487)), _ev106) == 0ULL), z_t130_destroy(&z_v40487), _cc0) {
         return z_v40486;
     }
     z_t55_t z_v40488 = z_t6358(z_v40480);
@@ -94533,7 +94533,7 @@ void z_t8772(z_t1430_t* z_v9165, z_t903_t* z_v9166, uint64_t z_v9167, uint32_t z
             z_t422_t z_v9182 = {0};
             uint64_t _ev505 = {0};
             bool _cc0 = {0};
-            if (z_v9182 = z_t9180(&z_v9165->f28, z_v9170), _cc0 = ((_ev505 = z_v9182.length, z_t422_destroy(&z_v9182), z_v9182 = (z_t422_t){0}, _ev505) > 0ULL), z_t422_destroy(&z_v9182), _cc0) {
+            if (z_v9182 = z_t9180(&z_v9165->f28, z_v9170), _cc0 = ((_ev505 = z_v9182.length, z_t422_destroy(&z_v9182), memset(&z_v9182, 0, sizeof(z_v9182)), _ev505) > 0ULL), z_t422_destroy(&z_v9182), _cc0) {
                 (void)(z_t9127(&z_v9165->f28, z_v9174, ((bool)Z_T47_TAG_1)));
                 (void)(z_t10333(z_v9165, z_v9166, z_v9177, z_v9170));
             }
@@ -97856,7 +97856,7 @@ uint64_t z_t10354(const z_t1430_t* z_v11256, uint64_t z_v11257, uint64_t z_v1125
     z_t422_t z_v11265 = {0};
     uint64_t _ev803 = {0};
     bool _cc0 = {0};
-    if (z_v11265 = z_t9180(&z_v11256->f28, z_v11261), _cc0 = ((_ev803 = z_v11265.length, z_t422_destroy(&z_v11265), z_v11265 = (z_t422_t){0}, _ev803) == 0ULL), z_t422_destroy(&z_v11265), _cc0) {
+    if (z_v11265 = z_t9180(&z_v11256->f28, z_v11261), _cc0 = ((_ev803 = z_v11265.length, z_t422_destroy(&z_v11265), memset(&z_v11265, 0, sizeof(z_v11265)), _ev803) == 0ULL), z_t422_destroy(&z_v11265), _cc0) {
         return z_v11260;
     }
     return z_v11261;
@@ -103589,7 +103589,7 @@ bool z_t12413(z_t1430_t* z_v30183, const z_t903_t* z_v30184, z_t12365_t z_v30185
     z_t55_t z_v30191 = {0};
     uint64_t _ev1097 = {0};
     bool _cc0 = {0};
-    if (z_v30191 = z_t13087(z_v30183, z_v30184, z_v30185), _cc0 = ((_ev1097 = z_v30191.size, z_t55_free(&z_v30191), z_v30191 = (z_t55_t){0}, _ev1097) > 0ULL), z_t55_free(&z_v30191), _cc0) {
+    if (z_v30191 = z_t13087(z_v30183, z_v30184, z_v30185), _cc0 = ((_ev1097 = z_v30191.size, z_t55_free(&z_v30191), memset(&z_v30191, 0, sizeof(z_v30191)), _ev1097) > 0ULL), z_t55_free(&z_v30191), _cc0) {
         return ((bool)Z_T47_TAG_0);
     }
     (void)(z_t13086(z_v30183, z_v30184, z_v30185, z_v30186, z_v30190, z_v30185.f2));
@@ -107394,7 +107394,7 @@ void z_t12552(z_t1430_t* z_v24183, uint64_t z_v24184, z_t903_t* z_v24185, uint64
     z_t55_t z_v24199 = {0};
     uint64_t _ev1121 = {0};
     bool _cc0 = {0};
-    if ((z_v24199 = z_t11983(z_v24185, z_v24189.f2), _cc0 = ((_ev1121 = z_v24199.size, z_t55_free(&z_v24199), z_v24199 = (z_t55_t){0}, _ev1121) == 0ULL), z_t55_free(&z_v24199), _cc0) && z_t11979(z_v24183, z_v24192) && ((z_v24195.f0) == Z_T3040_TAG_1)) {
+    if ((z_v24199 = z_t11983(z_v24185, z_v24189.f2), _cc0 = ((_ev1121 = z_v24199.size, z_t55_free(&z_v24199), memset(&z_v24199, 0, sizeof(z_v24199)), _ev1121) == 0ULL), z_t55_free(&z_v24199), _cc0) && z_t11979(z_v24183, z_v24192) && ((z_v24195.f0) == Z_T3040_TAG_1)) {
         (void)(z_t12553(z_v24183, z_v24195, z_v24192, z_v24189));
     }
     uint64_t _o4 = {0};
@@ -107426,7 +107426,7 @@ z_t3039_t z_t12876(z_t1430_t* z_v28967, uint64_t z_v28968, z_t903_t* z_v28969, z
         z_t55_t z_v28973 = {0};
         uint64_t _ev1762 = {0};
         bool _cc0 = {0};
-        if (z_v28973 = z_t11990(z_v28967, z_v28970, z_v28971), _cc0 = ((_ev1762 = z_v28973.size, z_t55_free(&z_v28973), z_v28973 = (z_t55_t){0}, _ev1762) > 0ULL), z_t55_free(&z_v28973), _cc0) {
+        if (z_v28973 = z_t11990(z_v28967, z_v28970, z_v28971), _cc0 = ((_ev1762 = z_v28973.size, z_t55_free(&z_v28973), memset(&z_v28973, 0, sizeof(z_v28973)), _ev1762) > 0ULL), z_t55_free(&z_v28973), _cc0) {
             return z_t7581();
         }
         return z_t9743(z_v28970, z_v28971);
@@ -108594,7 +108594,7 @@ bool z_t12268(const z_t1430_t* z_v29152, const z_t903_t* z_v29153, z_t9501_t z_v
     }
     z_t55_t z_v29163 = z_t12260(z_v29153, z_v29154, z_v29155.f4);
     uint64_t _ev1124 = {0};
-    bool _ret0 = ((_ev1124 = z_v29163.size, z_t55_free(&z_v29163), z_v29163 = (z_t55_t){0}, _ev1124) > 0ULL);
+    bool _ret0 = ((_ev1124 = z_v29163.size, z_t55_free(&z_v29163), memset(&z_v29163, 0, sizeof(z_v29163)), _ev1124) > 0ULL);
     z_t55_free(&z_v29163);
     return _ret0;
 }
@@ -118096,7 +118096,7 @@ bool z_t10976(const z_t1430_t* z_v6701, const z_t903_t* z_v6702, uint64_t z_v670
     }
     z_t422_t z_v6704 = z_t9180(&z_v6701->f28, z_v6703);
     uint64_t _ev142 = {0};
-    bool _ret0 = ((_ev142 = z_v6704.length, z_t422_destroy(&z_v6704), z_v6704 = (z_t422_t){0}, _ev142) > 0ULL);
+    bool _ret0 = ((_ev142 = z_v6704.length, z_t422_destroy(&z_v6704), memset(&z_v6704, 0, sizeof(z_v6704)), _ev142) > 0ULL);
     z_t422_destroy(&z_v6704);
     return _ret0;
 }
@@ -130775,20 +130775,20 @@ z_t55_t z_t10569(const z_t1430_t* z_v7728, z_t3039_t z_v7729, uint8_t z_v7730, z
     z_t4710_t z_v7737 = z_t10737(&z_v7733, z_v7734);
     z_t4710_t z_v7738 = z_t10736(&z_v7736, z_v7735);
     z_t4710_t _ev150 = {0};
-    z_t4710_t z_v7739 = (_ev150 = z_t10692(&z_v7738, &z_v7736), z_t4710_destroy(&z_v7738), z_v7738 = (z_t4710_t){0}, _ev150);
+    z_t4710_t z_v7739 = (_ev150 = z_t10692(&z_v7738, &z_v7736), z_t4710_destroy(&z_v7738), memset(&z_v7738, 0, sizeof(z_v7738)), _ev150);
     z_t4710_t z_v7740 = z_t10731(&z_v7737, &z_v7739);
     z_t4710_destroy(&z_v7739);
     z_t4710_destroy(&z_v7738);
     z_t4710_destroy(&z_v7737);
     z_t4710_t z_v7742 = z_t10736(&z_v7736, (z_v7734 + z_v7735));
     z_t4710_t _ev151 = {0};
-    z_t4710_t z_v7743 = (_ev151 = z_t10692(&z_v7742, &z_v7736), z_t4710_destroy(&z_v7742), z_v7742 = (z_t4710_t){0}, _ev151);
+    z_t4710_t z_v7743 = (_ev151 = z_t10692(&z_v7742, &z_v7736), z_t4710_destroy(&z_v7742), memset(&z_v7742, 0, sizeof(z_v7742)), _ev151);
     z_t4710_t z_v7744 = z_t10731(&z_v7733, &z_v7743);
     z_t4710_destroy(&z_v7743);
     z_t4710_destroy(&z_v7742);
     z_t4710_t z_v7745 = z_t10736(&z_v7736, z_v7735);
     z_t4710_t _ev152 = {0};
-    z_t4710_t z_v7746 = (_ev152 = z_t10692(&z_v7745, &z_v7736), z_t4710_destroy(&z_v7745), z_v7745 = (z_t4710_t){0}, _ev152);
+    z_t4710_t z_v7746 = (_ev152 = z_t10692(&z_v7745, &z_v7736), z_t4710_destroy(&z_v7745), memset(&z_v7745, 0, sizeof(z_v7745)), _ev152);
     bool z_v7747 = z_t10705(&z_v7740, &z_v7746);
     z_t4710_destroy(&z_v7746);
     z_t4710_destroy(&z_v7745);
@@ -131270,7 +131270,7 @@ z_t4710_t z_t12181(const z_t4710_t* z_v23586, uint64_t z_v23587, bool z_v23588) 
     z_t4710_destroy(&z_v23589);
     z_t4710_t z_v23591 = z_t10029(1);
     z_t4710_t _ev1237 = {0};
-    z_t4710_t z_v23592 = (_ev1237 = z_t10692(&z_v23590, &z_v23591), z_t4710_destroy(&z_v23591), z_v23591 = (z_t4710_t){0}, _ev1237);
+    z_t4710_t z_v23592 = (_ev1237 = z_t10692(&z_v23590, &z_v23591), z_t4710_destroy(&z_v23591), memset(&z_v23591, 0, sizeof(z_v23591)), _ev1237);
     z_t4710_t z_v23593 = z_t10731(z_v23586, &z_v23592);
     z_t4710_destroy(&z_v23592);
     z_t4710_destroy(&z_v23591);
@@ -131291,7 +131291,7 @@ z_t3039_t z_t12171(z_t1430_t* z_v20332, z_t3039_t z_v20333) {
         if (z_v20333.f2 != 0U) {
             z_t4710_t z_v20337 = z_t8945(&z_v20332->f29, z_v20333);
             z_t4710_t _ev878 = {0};
-            z_t4710_t z_v20338 = (_ev878 = z_t10735(&z_v20337), z_t4710_destroy(&z_v20337), z_v20337 = (z_t4710_t){0}, _ev878);
+            z_t4710_t z_v20338 = (_ev878 = z_t10735(&z_v20337), z_t4710_destroy(&z_v20337), memset(&z_v20337, 0, sizeof(z_v20337)), _ev878);
             z_v20335 = z_t11912(z_v20332, &z_v20338);
             z_t4710_destroy(&z_v20338);
             z_t4710_destroy(&z_v20337);
@@ -131321,7 +131321,7 @@ z_t3039_t z_t12171(z_t1430_t* z_v20332, z_t3039_t z_v20333) {
     }
     z_t4710_t z_v20355 = z_t8945(&z_v20332->f29, z_v20333);
     z_t4710_t _ev879 = {0};
-    z_t4710_t z_v20356 = (_ev879 = z_t10735(&z_v20355), z_t4710_destroy(&z_v20355), z_v20355 = (z_t4710_t){0}, _ev879);
+    z_t4710_t z_v20356 = (_ev879 = z_t10735(&z_v20355), z_t4710_destroy(&z_v20355), memset(&z_v20355, 0, sizeof(z_v20355)), _ev879);
     z_t4710_t z_v20357 = z_t12181(&z_v20356, z_v20348, z_v20350);
     z_t4710_destroy(&z_v20356);
     z_t4710_destroy(&z_v20355);
@@ -131890,7 +131890,7 @@ z_t3039_t z_t12221(z_t1430_t* z_v26564, uint32_t z_v26565, uint32_t z_v26566, ui
     z_t4710_t z_v26574 = {0};
     int32_t _ev1238 = {0};
     bool _cc1 = {0};
-    if ((z_v26570.f2 != 0U) && (z_v26574 = z_t8945(&z_v26564->f29, z_v26570), _cc1 = ((_ev1238 = z_t10703(&z_v26574), z_t4710_destroy(&z_v26574), z_v26574 = (z_t4710_t){0}, _ev1238) < 0), z_t4710_destroy(&z_v26574), _cc1)) {
+    if ((z_v26570.f2 != 0U) && (z_v26574 = z_t8945(&z_v26564->f29, z_v26570), _cc1 = ((_ev1238 = z_t10703(&z_v26574), z_t4710_destroy(&z_v26574), memset(&z_v26574, 0, sizeof(z_v26574)), _ev1238) < 0), z_t4710_destroy(&z_v26574), _cc1)) {
         z_t3039_t _ret2 = z_t7581();
         z_t4710_destroy(&z_v26572);
         return _ret2;
@@ -137435,7 +137435,7 @@ z_t904_t z_t9491(z_t903_t* z_v10920, uint32_t z_v10921, uint32_t z_v10922, uint3
     z_t1119_t z_v10957 = {0};
     z_t938_t _ev891 = {0};
     bool _o17 = {0};
-    z_t904_t _ret1 = ((z_t904_t){ .tag = Z_T904_TAG_21, .data.a21 = ((_o11 = z_t9481(z_v10920, z_v10921), _o12 = z_v10922, _o13 = z_v10923, _o14 = z_v10951, _o15 = z_t7956(&z_v10920->f3, &z_v10924), _o16 = z_t9436(z_v10920, z_v10949), _o17 = z_v10926, z_v10957 = z_t1119_create((uint64_t)0), z_t1027_create(_o11, _o12, _o13, _o14, _o15, _o16, ((bool)Z_T47_TAG_0), _o17, (_ev891 = z_t7956(&z_v10920->f3, &z_v10957), z_t1119_destroy(&z_v10957), z_v10957 = (z_t1119_t){0}, _ev891)))) });
+    z_t904_t _ret1 = ((z_t904_t){ .tag = Z_T904_TAG_21, .data.a21 = ((_o11 = z_t9481(z_v10920, z_v10921), _o12 = z_v10922, _o13 = z_v10923, _o14 = z_v10951, _o15 = z_t7956(&z_v10920->f3, &z_v10924), _o16 = z_t9436(z_v10920, z_v10949), _o17 = z_v10926, z_v10957 = z_t1119_create((uint64_t)0), z_t1027_create(_o11, _o12, _o13, _o14, _o15, _o16, ((bool)Z_T47_TAG_0), _o17, (_ev891 = z_t7956(&z_v10920->f3, &z_v10957), z_t1119_destroy(&z_v10957), memset(&z_v10957, 0, sizeof(z_v10957)), _ev891)))) });
     z_t1119_destroy(&z_v10957);
     z_t1119_destroy(&z_v10935);
     z_t1119_destroy(&z_v10924);
@@ -139065,19 +139065,19 @@ z_t10884_t z_t17486(const z_t4710_t* z_v66153, uint64_t z_v66154, uint64_t z_v66
     z_t4710_t z_v66160 = z_t10737(z_v66153, z_v66154);
     z_t4710_t z_v66161 = z_t10736(&z_v66157, z_v66155);
     z_t4710_t _ev1540 = {0};
-    z_t4710_t z_v66162 = (_ev1540 = z_t10692(&z_v66161, &z_v66157), z_t4710_destroy(&z_v66161), z_v66161 = (z_t4710_t){0}, _ev1540);
+    z_t4710_t z_v66162 = (_ev1540 = z_t10692(&z_v66161, &z_v66157), z_t4710_destroy(&z_v66161), memset(&z_v66161, 0, sizeof(z_v66161)), _ev1540);
     z_t4710_t _ev1541 = {0};
-    z_t4710_t z_v66163 = (_ev1541 = z_t10731(&z_v66160, &z_v66162), z_t4710_destroy(&z_v66160), z_v66160 = (z_t4710_t){0}, z_t4710_destroy(&z_v66162), z_v66162 = (z_t4710_t){0}, _ev1541);
+    z_t4710_t z_v66163 = (_ev1541 = z_t10731(&z_v66160, &z_v66162), z_t4710_destroy(&z_v66160), memset(&z_v66160, 0, sizeof(z_v66160)), z_t4710_destroy(&z_v66162), memset(&z_v66162, 0, sizeof(z_v66162)), _ev1541);
     z_t10678_t _ev1542 = {0};
     z_t10678_t _o1 = {0};
-    uint64_t z_v66164 = (_o1 = (_ev1542 = z_t10721(&z_v66163), z_t4710_destroy(&z_v66163), z_v66163 = (z_t4710_t){0}, _ev1542), ((_o1.tag != Z_T10678_TAG_1 ? z_panic("orPanic: result is err") : (void)0), _o1.data.a1));
+    uint64_t z_v66164 = (_o1 = (_ev1542 = z_t10721(&z_v66163), z_t4710_destroy(&z_v66163), memset(&z_v66163, 0, sizeof(z_v66163)), _ev1542), ((_o1.tag != Z_T10678_TAG_1 ? z_panic("orPanic: result is err") : (void)0), _o1.data.a1));
     z_t4710_destroy(&z_v66163);
     z_t4710_destroy(&z_v66162);
     z_t4710_destroy(&z_v66161);
     z_t4710_destroy(&z_v66160);
     z_t4710_t z_v66165 = z_t10736(&z_v66157, z_v66154);
     z_t4710_t _ev1543 = {0};
-    z_t4710_t z_v66166 = (_ev1543 = z_t10692(&z_v66165, &z_v66157), z_t4710_destroy(&z_v66165), z_v66165 = (z_t4710_t){0}, _ev1543);
+    z_t4710_t z_v66166 = (_ev1543 = z_t10692(&z_v66165, &z_v66157), z_t4710_destroy(&z_v66165), memset(&z_v66165, 0, sizeof(z_v66165)), _ev1543);
     z_t4710_t z_v66167 = z_t10731(z_v66153, &z_v66166);
     z_t4710_destroy(&z_v66166);
     z_t4710_destroy(&z_v66165);
@@ -140714,7 +140714,7 @@ z_t10745_t z_t17676(const z_t4710_t* z_v68835, const z_t4710_t* z_v68836, bool z
     if (z_v68837) {
         z_t4710_t z_v68866 = z_t10693(z_v68835, &z_v68864);
         z_t4710_t _ev1253 = {0};
-        z_t4710_t z_v68867 = (_ev1253 = z_t10692(&z_v68842, &z_v68866), z_t4710_destroy(&z_v68866), z_v68866 = (z_t4710_t){0}, _ev1253);
+        z_t4710_t z_v68867 = (_ev1253 = z_t10692(&z_v68842, &z_v68866), z_t4710_destroy(&z_v68866), memset(&z_v68866, 0, sizeof(z_v68866)), _ev1253);
         z_t4710_t _rr11 = z_t10694(&z_v68867, z_v68836);
         z_t4710_destroy(&z_v68865);
         z_v68865 = _rr11;
@@ -147537,7 +147537,7 @@ void z_t7042(const z_t6459_t* z_v1324, z_t60_t z_v1325, const z_t130_t* z_v1326,
     z_t55_t z_v1328 = z_t55_from_view(z_v1325);
     z_t4050_t _ev209 = {0};
     z_t4050_t _o0 = {0};
-    uint64_t z_v1330 = (_o0 = (_ev209 = z_t6474_get(z_v1324->f3.f0, &z_v1328), z_t55_free(&z_v1328), z_v1328 = (z_t55_t){0}, _ev209), (_o0.tag == Z_T4050_TAG_1 ? _o0.data.a1 : (z_v1324->f3.f1.length)));
+    uint64_t z_v1330 = (_o0 = (_ev209 = z_t6474_get(z_v1324->f3.f0, &z_v1328), z_t55_free(&z_v1328), memset(&z_v1328, 0, sizeof(z_v1328)), _ev209), (_o0.tag == Z_T4050_TAG_1 ? _o0.data.a1 : (z_v1324->f3.f1.length)));
     z_t55_free(&z_v1328);
     if (z_v1330 == z_v1324->f3.f1.length) {
         return;
@@ -147915,7 +147915,7 @@ bool z_t8083(const z_t903_t* z_v5961, z_t60_t z_v5962, z_t60_t z_v5963, z_t938_t
     z_t1119_t z_v5965 = {0};
     uint64_t _ev216 = {0};
     bool _cc0 = {0};
-    if (z_v5965 = z_t7727(z_v5961, z_v5964), _cc0 = ((_ev216 = z_v5965.length, z_t1119_destroy(&z_v5965), z_v5965 = (z_t1119_t){0}, _ev216) != 1ULL), z_t1119_destroy(&z_v5965), _cc0) {
+    if (z_v5965 = z_t7727(z_v5961, z_v5964), _cc0 = ((_ev216 = z_v5965.length, z_t1119_destroy(&z_v5965), memset(&z_v5965, 0, sizeof(z_v5965)), _ev216) != 1ULL), z_t1119_destroy(&z_v5965), _cc0) {
         return ((bool)Z_T47_TAG_0);
     }
     return (!(((z_t8112(z_v5961, z_v5964)) == Z_T8154_TAG_0)));
@@ -147974,7 +147974,7 @@ uint64_t z_t7055(const z_t6459_t* z_v1430, z_t130_t* z_v1431) {
         z_t55_t z_v1439 = z_t55_copy(&(*__borrow_z_v1438));
         z_t4050_t _ev217 = {0};
         z_t4050_t _o1 = {0};
-        uint64_t z_v1440 = (_o1 = (_ev217 = z_t6474_get(z_v1430->f7.f0, &z_v1439), z_t55_free(&z_v1439), z_v1439 = (z_t55_t){0}, _ev217), (_o1.tag == Z_T4050_TAG_1 ? _o1.data.a1 : (0ULL)));
+        uint64_t z_v1440 = (_o1 = (_ev217 = z_t6474_get(z_v1430->f7.f0, &z_v1439), z_t55_free(&z_v1439), memset(&z_v1439, 0, sizeof(z_v1439)), _ev217), (_o1.tag == Z_T4050_TAG_1 ? _o1.data.a1 : (0ULL)));
         z_t55_free(&z_v1439);
         z_t130_t z_v1441 = z_t130_create((uint64_t)0);
         z_t6469_t _git3 = z_t6460_iterate(z_t6495_get(&z_v1430->f7.f1, z_v1440));
@@ -148350,7 +148350,7 @@ void z_t7054(const z_t6459_t* z_v1415, z_t130_t* z_v1416) {
         z_t55_t z_v1418 = z_t55_from_view(z_v1417->f0);
         z_t4050_t _ev228 = {0};
         z_t4050_t _o0 = {0};
-        uint64_t z_v1420 = (_o0 = (_ev228 = z_t6474_get(z_v1415->f3.f0, &z_v1418), z_t55_free(&z_v1418), z_v1418 = (z_t55_t){0}, _ev228), (_o0.tag == Z_T4050_TAG_1 ? _o0.data.a1 : (z_v1415->f3.f1.length)));
+        uint64_t z_v1420 = (_o0 = (_ev228 = z_t6474_get(z_v1415->f3.f0, &z_v1418), z_t55_free(&z_v1418), memset(&z_v1418, 0, sizeof(z_v1418)), _ev228), (_o0.tag == Z_T4050_TAG_1 ? _o0.data.a1 : (z_v1415->f3.f1.length)));
         z_t55_free(&z_v1418);
         if (z_v1420 == z_v1415->f3.f1.length) {
             continue;
@@ -148576,7 +148576,7 @@ z_t55_t z_t7736(const z_t6459_t* z_v2354, const z_t6460_t* z_v2355, z_t7737_t z_
     z_t55_t z_v2372 = {0};
     bool _ev234 = {0};
     bool _cc1 = {0};
-    if ((z_v2371 = z_t55_from_view(z_v2364), _cc0 = (!((_ev233 = z_t6460_has(z_v2355, &z_v2371), z_t55_free(&z_v2371), z_v2371 = (z_t55_t){0}, _ev233))), z_t55_free(&z_v2371), _cc0) && (z_v2372 = z_t55_from_view(z_v2364), _cc1 = (!((_ev234 = z_t6460_has(z_v2354->f0, &z_v2372), z_t55_free(&z_v2372), z_v2372 = (z_t55_t){0}, _ev234))), z_t55_free(&z_v2372), _cc1)) {
+    if ((z_v2371 = z_t55_from_view(z_v2364), _cc0 = (!((_ev233 = z_t6460_has(z_v2355, &z_v2371), z_t55_free(&z_v2371), memset(&z_v2371, 0, sizeof(z_v2371)), _ev233))), z_t55_free(&z_v2371), _cc0) && (z_v2372 = z_t55_from_view(z_v2364), _cc1 = (!((_ev234 = z_t6460_has(z_v2354->f0, &z_v2372), z_t55_free(&z_v2372), memset(&z_v2372, 0, sizeof(z_v2372)), _ev234))), z_t55_free(&z_v2372), _cc1)) {
         z_t55_t _s235 = z_t55_create((uint64_t)65);
         z_t55_append(&_s235, z_v2361.data, z_v2361.size);
         z_t55_append(&_s235, ", whose type ", sizeof(", whose type ")-1);
@@ -148591,7 +148591,7 @@ z_t55_t z_t7736(const z_t6459_t* z_v2354, const z_t6460_t* z_v2355, z_t7737_t z_
         bool _ev237 = {0};
         bool _o1 = {0};
         bool _cc4 = {0};
-        if (z_v2373 = z_t55_from_view(z_v2367), z_v2374 = (z_t55_t){0}, _cc4 = (_o1 = (_ev236 = z_t6460_has(z_v2355, &z_v2373), z_t55_free(&z_v2373), z_v2373 = (z_t55_t){0}, _ev236), z_v2374 = z_t55_from_view(z_v2367), (_o1 | (_ev237 = z_t6460_has(z_v2354->f0, &z_v2374), z_t55_free(&z_v2374), z_v2374 = (z_t55_t){0}, _ev237))), z_t55_free(&z_v2373), z_t55_free(&z_v2374), _cc4) {
+        if (z_v2373 = z_t55_from_view(z_v2367), z_v2374 = (z_t55_t){0}, _cc4 = (_o1 = (_ev236 = z_t6460_has(z_v2355, &z_v2373), z_t55_free(&z_v2373), memset(&z_v2373, 0, sizeof(z_v2373)), _ev236), z_v2374 = z_t55_from_view(z_v2367), (_o1 | (_ev237 = z_t6460_has(z_v2354->f0, &z_v2374), z_t55_free(&z_v2374), memset(&z_v2374, 0, sizeof(z_v2374)), _ev237))), z_t55_free(&z_v2373), z_t55_free(&z_v2374), _cc4) {
             return z_t55_from_view(((z_t60_t){ .data = _zs1535_d, .size = 0 }));
         }
         z_t55_t _s238 = z_t55_create((uint64_t)69);
@@ -149755,7 +149755,7 @@ z_t55_t z_t6158(void) {
             uint8_t _o0 = {0};
             uint8_t _o1 = {0};
             z_t55_t _ev246 = {0};
-            z_t55_t z_v505 = (_ev246 = (_o0 = z_v501, _o1 = z_v503, z_v504 = z_t6954(z_v501, z_v503), z_t6951(_o0, _o1, &z_v504)), z_t6952_destroy(&z_v504), z_v504 = (z_t6952_t){0}, _ev246);
+            z_t55_t z_v505 = (_ev246 = (_o0 = z_v501, _o1 = z_v503, z_v504 = z_t6954(z_v501, z_v503), z_t6951(_o0, _o1, &z_v504)), z_t6952_destroy(&z_v504), memset(&z_v504, 0, sizeof(z_v504)), _ev246);
             (void)(z_t55_append(&z_v500, (z_v505).data, (z_v505).size));
             z_t55_free(&z_v505);
             z_t6952_destroy(&z_v504);
@@ -150172,7 +150172,7 @@ z_t55_t z_t8028(z_t7059_t* z_v4314, z_t60_t z_v4315, z_t60_t z_v4316) {
         z_t55_t z_v4321 = {0};
         bool _ev253 = {0};
         bool _cc0 = {0};
-        if (z_v4321 = z_t55_from_view(z_v4320), _cc0 = (!((_ev253 = z_t6460_has(z_v4314->f1, &z_v4321), z_t55_free(&z_v4321), z_v4321 = (z_t55_t){0}, _ev253))), z_t55_free(&z_v4321), _cc0) {
+        if (z_v4321 = z_t55_from_view(z_v4320), _cc0 = (!((_ev253 = z_t6460_has(z_v4314->f1, &z_v4321), z_t55_free(&z_v4321), memset(&z_v4321, 0, sizeof(z_v4321)), _ev253))), z_t55_free(&z_v4321), _cc0) {
             z_t55_t _s254 = {0};
             z_t55_t z_v4322 = (_s254 = z_t55_create((uint64_t)97), z_t55_append(&_s254, z_v4316.data, z_v4316.size), z_t55_append(&_s254, ": the condition ", sizeof(": the condition ")-1), z_t55_append(&_s254, z_v4320.data, z_v4320.size), z_t55_append(&_s254, " of a need is declared by no foundation condition", sizeof(" of a need is declared by no foundation condition")-1), _s254);
             (void)(z_t130_append(&z_v4314->f15, z_v4322));
@@ -150320,7 +150320,7 @@ void z_t7978(z_t7059_t* z_v4183, z_t60_t z_v4184, uint64_t z_v4185, bool z_v4186
     z_t55_t z_v4191 = z_t55_from_view(z_v4184);
     z_t4050_t _ev256 = {0};
     z_t4050_t _o1 = {0};
-    uint64_t z_v4193 = (_o1 = (_ev256 = z_t6474_get(z_v4183->f8, &z_v4191), z_t55_free(&z_v4191), z_v4191 = (z_t55_t){0}, _ev256), (_o1.tag == Z_T4050_TAG_1 ? _o1.data.a1 : (z_v4183->f10.length)));
+    uint64_t z_v4193 = (_o1 = (_ev256 = z_t6474_get(z_v4183->f8, &z_v4191), z_t55_free(&z_v4191), memset(&z_v4191, 0, sizeof(z_v4191)), _ev256), (_o1.tag == Z_T4050_TAG_1 ? _o1.data.a1 : (z_v4183->f10.length)));
     z_t55_free(&z_v4191);
     if (z_v4193 == z_v4183->f10.length) {
         Z_VALUE_TYPEOF(z_t55_from_view(z_v4184)) _o2 = {0};
@@ -150342,7 +150342,7 @@ z_t1648_t z_t7777(const z_t7059_t* z_v2537, z_t60_t z_v2538) {
     z_t6460_t* z_v2540 = z_t6460_create((uint64_t)0);
     z_t55_t z_v2541 = z_t7980(z_v2538);
     z_t130_t _ev596 = {0};
-    z_t130_t z_v2543 = (_ev596 = z_t7979(((z_t60_t){ .data = z_v2541.data, .size = z_v2541.size })), z_t55_free(&z_v2541), z_v2541 = (z_t55_t){0}, _ev596);
+    z_t130_t z_v2543 = (_ev596 = z_t7979(((z_t60_t){ .data = z_v2541.data, .size = z_v2541.size })), z_t55_free(&z_v2541), memset(&z_v2541, 0, sizeof(z_v2541)), _ev596);
     z_t150_t _git0 = z_t130_iterate(&z_v2543);
     while (1) {
         z_t152_t _iter0 = z_t150_call(&_git0);
@@ -150356,7 +150356,7 @@ z_t1648_t z_t7777(const z_t7059_t* z_v2537, z_t60_t z_v2538) {
         z_t55_t z_v2546 = z_t55_copy(&(*__borrow_z_v2544));
         z_t4050_t _ev597 = {0};
         z_t4050_t _o0 = {0};
-        uint64_t z_v2548 = (_o0 = (_ev597 = z_t6474_get(z_v2537->f8, &z_v2546), z_t55_free(&z_v2546), z_v2546 = (z_t55_t){0}, _ev597), (_o0.tag == Z_T4050_TAG_1 ? _o0.data.a1 : (z_v2537->f10.length)));
+        uint64_t z_v2548 = (_o0 = (_ev597 = z_t6474_get(z_v2537->f8, &z_v2546), z_t55_free(&z_v2546), memset(&z_v2546, 0, sizeof(z_v2546)), _ev597), (_o0.tag == Z_T4050_TAG_1 ? _o0.data.a1 : (z_v2537->f10.length)));
         z_t55_free(&z_v2546);
         if (z_v2548 < z_v2537->f10.length) {
             (void)(z_t1648_append(&z_v2539, z_v2548));
@@ -150701,7 +150701,7 @@ void z_t7800(z_t7059_t* z_v2608, z_t60_t z_v2609, const z_t6626_t* z_v2610) {
     }
     z_t55_t z_v2623 = z_t7980(((z_t60_t){ .data = z_v2619.data, .size = z_v2619.size }));
     z_t130_t _ev263 = {0};
-    z_t130_t z_v2626 = (_ev263 = z_t8029(((z_t60_t){ .data = z_v2623.data, .size = z_v2623.size }), &z_v2608->f5), z_t55_free(&z_v2623), z_v2623 = (z_t55_t){0}, _ev263);
+    z_t130_t z_v2626 = (_ev263 = z_t8029(((z_t60_t){ .data = z_v2623.data, .size = z_v2623.size }), &z_v2608->f5), z_t55_free(&z_v2623), memset(&z_v2623, 0, sizeof(z_v2623)), _ev263);
     z_t150_t _git5 = z_t130_iterate(&z_v2626);
     while (1) {
         z_t152_t _iter5 = z_t150_call(&_git5);
@@ -150814,7 +150814,7 @@ void z_t7245(z_t7059_t* z_v1574) {
             z_t55_t z_v1585 = {0};
             z_t60_t _o0 = {0};
             z_t130_t _ev265 = {0};
-            z_t130_t z_v1587 = (_ev265 = (_o0 = ((z_t60_t){ .data = z_v1582.data, .size = z_v1582.size }), z_v1585 = z_t7587(z_v1578->f5), z_t7803(_o0, ((z_t60_t){ .data = z_v1585.data, .size = z_v1585.size }))), z_t55_free(&z_v1585), z_v1585 = (z_t55_t){0}, _ev265);
+            z_t130_t z_v1587 = (_ev265 = (_o0 = ((z_t60_t){ .data = z_v1582.data, .size = z_v1582.size }), z_v1585 = z_t7587(z_v1578->f5), z_t7803(_o0, ((z_t60_t){ .data = z_v1585.data, .size = z_v1585.size }))), z_t55_free(&z_v1585), memset(&z_v1585, 0, sizeof(z_v1585)), _ev265);
             z_t150_t _git2 = z_t130_iterate(&z_v1587);
             while (1) {
                 z_t152_t _iter2 = z_t150_call(&_git2);
@@ -150840,7 +150840,7 @@ void z_t7804(z_t7059_t* z_v2655, z_t60_t z_v2656, z_t60_t z_v2657, z_t60_t z_v26
     z_t55_t z_v2661 = z_t55_from_view(z_v2657);
     z_t4050_t _ev266 = {0};
     z_t4050_t _o0 = {0};
-    uint64_t z_v2663 = (_o0 = (_ev266 = z_t6474_get(z_v2659, &z_v2661), z_t55_free(&z_v2661), z_v2661 = (z_t55_t){0}, _ev266), (_o0.tag == Z_T4050_TAG_1 ? _o0.data.a1 : (z_v2660->length)));
+    uint64_t z_v2663 = (_o0 = (_ev266 = z_t6474_get(z_v2659, &z_v2661), z_t55_free(&z_v2661), memset(&z_v2661, 0, sizeof(z_v2661)), _ev266), (_o0.tag == Z_T4050_TAG_1 ? _o0.data.a1 : (z_v2660->length)));
     z_t55_free(&z_v2661);
     if (z_v2663 == z_v2660->length) {
         Z_VALUE_TYPEOF(z_t55_from_view(z_v2657)) _o1 = {0};
@@ -152502,7 +152502,7 @@ bool z_t7248(z_t7249_t* z_v1618, z_t60_t z_v1619, z_t60_t z_v1620) {
         z_t55_t z_v1635 = {0};
         z_t3039_t _o3 = {0};
         z_t7288_t _ev282 = {0};
-        (void)(z_t7353_append(&z_v1618->f2, (_ev282 = (_o3 = z_v1634, z_v1635 = z_t7806(&z_v1622, z_v1634, ((z_t60_t){ .data = _zcs443_d, .size = 6 })), z_t7807(z_v1618, &z_v1622, _o3, &z_v1635, ((z_t60_t){ .data = _zcs444_d, .size = 5 }))), z_t55_free(&z_v1635), z_v1635 = (z_t55_t){0}, _ev282)));
+        (void)(z_t7353_append(&z_v1618->f2, (_ev282 = (_o3 = z_v1634, z_v1635 = z_t7806(&z_v1622, z_v1634, ((z_t60_t){ .data = _zcs443_d, .size = 6 })), z_t7807(z_v1618, &z_v1622, _o3, &z_v1635, ((z_t60_t){ .data = _zcs444_d, .size = 5 }))), z_t55_free(&z_v1635), memset(&z_v1635, 0, sizeof(z_v1635)), _ev282)));
         z_t55_free(&z_v1635);
     }
     z_t4907_destroy(&z_v1633);
@@ -152545,7 +152545,7 @@ bool z_t7248(z_t7249_t* z_v1618, z_t60_t z_v1619, z_t60_t z_v1620) {
         z_t55_t z_v1657 = {0};
         z_t7289_t _ev283 = {0};
         Z_VALUE_TYPEOF(z_v1655) _o4 = {0};
-        (void)((_o4 = z_v1655, z_v1657 = z_t7806(&z_v1622, z_v1652, ((z_t60_t){ .data = _zcs456_d, .size = 2 })), z_t7440_set(z_v1618->f6, _o4, (_ev283 = z_t7808(z_v1618, ((z_t60_t){ .data = z_v1657.data, .size = z_v1657.size })), z_t55_free(&z_v1657), z_v1657 = (z_t55_t){0}, _ev283))));
+        (void)((_o4 = z_v1655, z_v1657 = z_t7806(&z_v1622, z_v1652, ((z_t60_t){ .data = _zcs456_d, .size = 2 })), z_t7440_set(z_v1618->f6, _o4, (_ev283 = z_t7808(z_v1618, ((z_t60_t){ .data = z_v1657.data, .size = z_v1657.size })), z_t55_free(&z_v1657), memset(&z_v1657, 0, sizeof(z_v1657)), _ev283))));
         z_t55_free(&z_v1657);
     }
     z_t4907_destroy(&z_v1651);
@@ -156602,7 +156602,7 @@ bool z_t15993(const z_t13587_t* z_v47240, uint64_t z_v47241) {
     }
     z_t55_t z_v47246 = z_t16047(z_v47240, z_v47243);
     uint64_t _ev1277 = {0};
-    bool _ret0 = ((_ev1277 = z_v47246.size, z_t55_free(&z_v47246), z_v47246 = (z_t55_t){0}, _ev1277) > 0ULL);
+    bool _ret0 = ((_ev1277 = z_v47246.size, z_t55_free(&z_v47246), memset(&z_v47246, 0, sizeof(z_v47246)), _ev1277) > 0ULL);
     z_t55_free(&z_v47246);
     return _ret0;
 }
@@ -156981,7 +156981,7 @@ z_t14102_t z_t15646(z_t13648_t* z_v44268, uint8_t z_v44269, z_t60_t z_v44270) {
     z_t55_t z_v44272 = z_t55_from_view(z_v44270);
     z_t4682_t _ev926 = {0};
     z_t4682_t _o0 = {0};
-    uint32_t z_v44273 = (_o0 = (_ev926 = z_t6260_get(z_v44268->f8, &z_v44272), z_t55_free(&z_v44272), z_v44272 = (z_t55_t){0}, _ev926), (_o0.tag == Z_T4682_TAG_1 ? _o0.data.a1 : (0U)));
+    uint32_t z_v44273 = (_o0 = (_ev926 = z_t6260_get(z_v44268->f8, &z_v44272), z_t55_free(&z_v44272), memset(&z_v44272, 0, sizeof(z_v44272)), _ev926), (_o0.tag == Z_T4682_TAG_1 ? _o0.data.a1 : (0U)));
     z_t55_free(&z_v44272);
     if (z_v44273 == 0U) {
         z_t8981_t _o1 = {0};
@@ -157729,7 +157729,7 @@ void z_t15604(z_t15536_t* z_v43014, z_t13595_t* z_v43015, const z_t13587_t* z_v4
         z_t55_t z_v43030 = z_t15609(z_v43017, z_v43028, ((z_t60_t){ .data = _zcs675_d, .size = 7 }));
         z_t60_t _o3 = {0};
         z_t13837_t _ev603 = {0};
-        z_t13836_t z_v43033 = z_t15641((_ev603 = (_o3 = ((z_t60_t){ .data = z_v43030.data, .size = z_v43030.size }), z_t15642(&z_v43015->f3, z_v43019, _o3)), z_t55_free(&z_v43030), z_v43030 = (z_t55_t){0}, _ev603));
+        z_t13836_t z_v43033 = z_t15641((_ev603 = (_o3 = ((z_t60_t){ .data = z_v43030.data, .size = z_v43030.size }), z_t15642(&z_v43015->f3, z_v43019, _o3)), z_t55_free(&z_v43030), memset(&z_v43030, 0, sizeof(z_v43030)), _ev603));
         z_t55_free(&z_v43030);
         z_t55_t _rr3 = z_t15643(z_v43017, z_v43028, ((z_t60_t){ .data = _zcs676_d, .size = 2 }));
         z_t55_free(&z_v43033.f4);
@@ -157754,7 +157754,7 @@ void z_t15604(z_t15536_t* z_v43014, z_t13595_t* z_v43015, const z_t13587_t* z_v4
         z_t55_t z_v43041 = z_t15609(z_v43017, z_v43039, ((z_t60_t){ .data = _zcs675_d, .size = 7 }));
         z_t60_t _o7 = {0};
         z_t13837_t _ev604 = {0};
-        z_t13836_t z_v43044 = z_t15641((_ev604 = (_o7 = ((z_t60_t){ .data = z_v43041.data, .size = z_v43041.size }), z_t15642(&z_v43015->f3, z_v43019, _o7)), z_t55_free(&z_v43041), z_v43041 = (z_t55_t){0}, _ev604));
+        z_t13836_t z_v43044 = z_t15641((_ev604 = (_o7 = ((z_t60_t){ .data = z_v43041.data, .size = z_v43041.size }), z_t15642(&z_v43015->f3, z_v43019, _o7)), z_t55_free(&z_v43041), memset(&z_v43041, 0, sizeof(z_v43041)), _ev604));
         z_t55_free(&z_v43041);
         z_t55_t _rr6 = z_t15643(z_v43017, z_v43039, ((z_t60_t){ .data = _zcs676_d, .size = 2 }));
         z_t55_free(&z_v43044.f4);
@@ -157782,7 +157782,7 @@ void z_t15604(z_t15536_t* z_v43014, z_t13595_t* z_v43015, const z_t13587_t* z_v4
         z_t55_t z_v43052 = z_t15609(z_v43017, z_v43050, ((z_t60_t){ .data = _zcs675_d, .size = 7 }));
         z_t60_t _o11 = {0};
         z_t13837_t _ev605 = {0};
-        z_t13836_t z_v43055 = z_t15641((_ev605 = (_o11 = ((z_t60_t){ .data = z_v43052.data, .size = z_v43052.size }), z_t15642(&z_v43015->f3, z_v43019, _o11)), z_t55_free(&z_v43052), z_v43052 = (z_t55_t){0}, _ev605));
+        z_t13836_t z_v43055 = z_t15641((_ev605 = (_o11 = ((z_t60_t){ .data = z_v43052.data, .size = z_v43052.size }), z_t15642(&z_v43015->f3, z_v43019, _o11)), z_t55_free(&z_v43052), memset(&z_v43052, 0, sizeof(z_v43052)), _ev605));
         z_t55_free(&z_v43052);
         z_t55_t _rr10 = z_t15609(z_v43017, z_v43050, ((z_t60_t){ .data = _zcs682_d, .size = 7 }));
         z_t55_free(&z_v43055.f1);
@@ -157853,7 +157853,7 @@ void z_t15610(z_t15536_t* z_v43136, z_t13595_t* z_v43137, const z_t13587_t* z_v4
     z_t60_t _o2 = {0};
     bool _ev606 = {0};
     bool _cc0 = {0};
-    if (z_v43145 = (z_t55_t){0}, _cc0 = (!((_ev606 = (_o0 = z_v43137, _o1 = z_v43141, _o2 = ((z_t60_t){ .data = z_v43143.data, .size = z_v43143.size }), z_v43145 = z_t15609(z_v43139, z_v43140, ((z_t60_t){ .data = _zcs481_d, .size = 4 })), z_t16017(z_v43136, _o0, _o1, _o2, ((z_t60_t){ .data = z_v43145.data, .size = z_v43145.size }))), z_t55_free(&z_v43145), z_v43145 = (z_t55_t){0}, _ev606))), z_t55_free(&z_v43145), _cc0) {
+    if (z_v43145 = (z_t55_t){0}, _cc0 = (!((_ev606 = (_o0 = z_v43137, _o1 = z_v43141, _o2 = ((z_t60_t){ .data = z_v43143.data, .size = z_v43143.size }), z_v43145 = z_t15609(z_v43139, z_v43140, ((z_t60_t){ .data = _zcs481_d, .size = 4 })), z_t16017(z_v43136, _o0, _o1, _o2, ((z_t60_t){ .data = z_v43145.data, .size = z_v43145.size }))), z_t55_free(&z_v43145), memset(&z_v43145, 0, sizeof(z_v43145)), _ev606))), z_t55_free(&z_v43145), _cc0) {
         z_t55_free(&z_v43143);
         return;
     }
@@ -157922,7 +157922,7 @@ void z_t15610(z_t15536_t* z_v43136, z_t13595_t* z_v43137, const z_t13587_t* z_v4
     z_t4907_destroy(&z_v43170);
     z_t55_t z_v43174 = z_t15656(z_v43139, z_v43140, ((z_t60_t){ .data = _zcs488_d, .size = 4 }));
     uint64_t _ev610 = {0};
-    z_v43166.f18 = ((_ev610 = z_t8214(&z_v43137->f3.f15, ((z_t60_t){ .data = z_v43174.data, .size = z_v43174.size })), z_t55_free(&z_v43174), z_v43174 = (z_t55_t){0}, _ev610) == 5);
+    z_v43166.f18 = ((_ev610 = z_t8214(&z_v43137->f3.f15, ((z_t60_t){ .data = z_v43174.data, .size = z_v43174.size })), z_t55_free(&z_v43174), memset(&z_v43174, 0, sizeof(z_v43174)), _ev610) == 5);
     z_t55_free(&z_v43174);
     z_v43166.f19 = z_t7690(z_t7583(&(*__borrow_z_v43142), z_v43140, ((z_t60_t){ .data = _zcs490_d, .size = 9 })));
     z_v43166.f20 = z_t7690(z_t7583(&(*__borrow_z_v43142), z_v43140, ((z_t60_t){ .data = _zcs491_d, .size = 11 })));
@@ -159648,7 +159648,7 @@ z_t55_t z_t15623(z_t13595_t* z_v43752, z_t14102_t z_v43753) {
         /* alias: z_v43774 => (*__borrow_z_v43774) */
         z_t55_t z_v43775 = z_t55_copy(&(*__borrow_z_v43774));
         z_t5595_t _ev624 = {0};
-        (void)(z_t5597_append(&z_v43752->f13, (_ev624 = z_t15718(&z_v43775, 0U), z_t55_free(&z_v43775), z_v43775 = (z_t55_t){0}, _ev624)));
+        (void)(z_t5597_append(&z_v43752->f13, (_ev624 = z_t15718(&z_v43775, 0U), z_t55_free(&z_v43775), memset(&z_v43775, 0, sizeof(z_v43775)), _ev624)));
         z_t55_free(&z_v43775);
     }
     z_t130_destroy(&z_v43764);
@@ -160321,7 +160321,7 @@ z_t14137_t z_t16586(const z_t13648_t* z_v50782, uint64_t z_v50783, const z_t1410
         z_v50792 = (z_v50792 + 1ULL);
         z_t55_t z_v50796 = z_t16589(z_v50782, z_v50783, z_v50784, z_v50791, z_v50794.f0);
         z_t55_t _ev1808 = {0};
-        z_t55_t z_v50798 = (_ev1808 = z_t16588(((z_t60_t){ .data = z_v50796.data, .size = z_v50796.size })), z_t55_free(&z_v50796), z_v50796 = (z_t55_t){0}, _ev1808);
+        z_t55_t z_v50798 = (_ev1808 = z_t16588(((z_t60_t){ .data = z_v50796.data, .size = z_v50796.size })), z_t55_free(&z_v50796), memset(&z_v50796, 0, sizeof(z_v50796)), _ev1808);
         (void)(z_t16231(&z_v50785, ((z_t60_t){ .data = z_v50798.data, .size = z_v50798.size })));
         z_t55_free(&z_v50798);
         z_t55_free(&z_v50796);
@@ -160332,14 +160332,14 @@ z_t14137_t z_t16586(const z_t13648_t* z_v50782, uint64_t z_v50783, const z_t1410
         z_t55_t _ev1809 = {0};
         z_t55_t z_v50814 = {0};
         z_t60_t _o3 = {0};
-        (void)((_o0 = z_t60_substring(&((z_t60_t){ .data = z_v50787.data, .size = z_v50787.size }), z_v50794.f4, z_v50794.f5), _o1 = z_t60_substring(&((z_t60_t){ .data = z_v50787.data, .size = z_v50787.size }), z_v50794.f6, z_v50794.f7), _o2 = z_v50794.f10, _o3 = z_t60_substring(&((z_t60_t){ .data = z_v50787.data, .size = z_v50787.size }), z_v50794.f8, z_v50794.f9), z_v50812 = z_t16589(z_v50782, z_v50783, z_v50784, z_v50794.f1, z_v50794.f2), z_v50814 = (_ev1809 = z_t16588(((z_t60_t){ .data = z_v50812.data, .size = z_v50812.size })), z_t55_free(&z_v50812), z_v50812 = (z_t55_t){0}, _ev1809), z_t16232(&z_v50785, _o0, _o1, _o2, _o3, ((z_t60_t){ .data = z_v50814.data, .size = z_v50814.size }))));
+        (void)((_o0 = z_t60_substring(&((z_t60_t){ .data = z_v50787.data, .size = z_v50787.size }), z_v50794.f4, z_v50794.f5), _o1 = z_t60_substring(&((z_t60_t){ .data = z_v50787.data, .size = z_v50787.size }), z_v50794.f6, z_v50794.f7), _o2 = z_v50794.f10, _o3 = z_t60_substring(&((z_t60_t){ .data = z_v50787.data, .size = z_v50787.size }), z_v50794.f8, z_v50794.f9), z_v50812 = z_t16589(z_v50782, z_v50783, z_v50784, z_v50794.f1, z_v50794.f2), z_v50814 = (_ev1809 = z_t16588(((z_t60_t){ .data = z_v50812.data, .size = z_v50812.size })), z_t55_free(&z_v50812), memset(&z_v50812, 0, sizeof(z_v50812)), _ev1809), z_t16232(&z_v50785, _o0, _o1, _o2, _o3, ((z_t60_t){ .data = z_v50814.data, .size = z_v50814.size }))));
         z_t55_free(&z_v50814);
         z_t55_free(&z_v50812);
         z_v50791 = z_v50794.f3;
     }
     z_t55_t z_v50816 = z_t16589(z_v50782, z_v50783, z_v50784, z_v50791, z_v50789);
     z_t55_t _ev1810 = {0};
-    z_t55_t z_v50818 = (_ev1810 = z_t16588(((z_t60_t){ .data = z_v50816.data, .size = z_v50816.size })), z_t55_free(&z_v50816), z_v50816 = (z_t55_t){0}, _ev1810);
+    z_t55_t z_v50818 = (_ev1810 = z_t16588(((z_t60_t){ .data = z_v50816.data, .size = z_v50816.size })), z_t55_free(&z_v50816), memset(&z_v50816, 0, sizeof(z_v50816)), _ev1810);
     (void)(z_t16231(&z_v50785, ((z_t60_t){ .data = z_v50818.data, .size = z_v50818.size })));
     z_t55_free(&z_v50818);
     z_t55_free(&z_v50816);
@@ -161815,7 +161815,7 @@ void z_t16115(const z_t13587_t* z_v44894, z_t13595_t* z_v44895, uint64_t z_v4489
     z_t422_t z_v44928 = z_t422_create((uint64_t)0);
     z_t130_t z_v44929 = z_t130_create((uint64_t)0);
     z_t55_t _ev1283 = {0};
-    z_t55_t z_v44930 = (_ev1283 = z_t15678(&z_v44895->f3, &z_v44925, &z_v44908, &z_v44917, &z_v44918, &z_v44928, &z_v44929, ((bool)Z_T47_TAG_1), z_v44906, &z_v44926), z_t422_destroy(&z_v44928), z_v44928 = (z_t422_t){0}, z_t130_destroy(&z_v44929), z_v44929 = (z_t130_t){0}, _ev1283);
+    z_t55_t z_v44930 = (_ev1283 = z_t15678(&z_v44895->f3, &z_v44925, &z_v44908, &z_v44917, &z_v44918, &z_v44928, &z_v44929, ((bool)Z_T47_TAG_1), z_v44906, &z_v44926), z_t422_destroy(&z_v44928), memset(&z_v44928, 0, sizeof(z_v44928)), z_t130_destroy(&z_v44929), memset(&z_v44929, 0, sizeof(z_v44929)), _ev1283);
     (void)(z_t55_append(z_v44897, (z_v44930).data, (z_v44930).size));
     z_t55_free(&z_v44930);
     z_t130_destroy(&z_v44929);
@@ -161828,7 +161828,7 @@ void z_t16115(const z_t13587_t* z_v44894, z_t13595_t* z_v44895, uint64_t z_v4489
         /* alias: z_v44931 => (*__borrow_z_v44931) */
         z_t55_t z_v44932 = z_t55_copy(&(*__borrow_z_v44931));
         z_t5595_t _ev1284 = {0};
-        (void)(z_t5597_append(&z_v44895->f13, (_ev1284 = z_t15718(&z_v44932, 0U), z_t55_free(&z_v44932), z_v44932 = (z_t55_t){0}, _ev1284)));
+        (void)(z_t5597_append(&z_v44895->f13, (_ev1284 = z_t15718(&z_v44932, 0U), z_t55_free(&z_v44932), memset(&z_v44932, 0, sizeof(z_v44932)), _ev1284)));
         z_t55_free(&z_v44932);
     }
     (void)(z_t55_append(z_v44897, (((z_t60_t){ .data = _zcs50_d, .size = 1 })).data, (((z_t60_t){ .data = _zcs50_d, .size = 1 })).size));
@@ -163816,7 +163816,7 @@ void z_t16555(const z_t13587_t* z_v49673, const z_t13648_t* z_v49674, uint64_t z
         uint64_t _ev941 = {0};
         uint64_t _o0 = {0};
         bool _cc0 = {0};
-        while (z_v49680 = (z_t422_t){0}, _cc0 = (_o0 = z_v49679, z_v49680 = z_t9180(z_v49673->f1, z_v49678), (_o0 < (_ev941 = z_v49680.length, z_t422_destroy(&z_v49680), z_v49680 = (z_t422_t){0}, _ev941))), z_t422_destroy(&z_v49680), _cc0) {
+        while (z_v49680 = (z_t422_t){0}, _cc0 = (_o0 = z_v49679, z_v49680 = z_t9180(z_v49673->f1, z_v49678), (_o0 < (_ev941 = z_v49680.length, z_t422_destroy(&z_v49680), memset(&z_v49680, 0, sizeof(z_v49680)), _ev941))), z_t422_destroy(&z_v49680), _cc0) {
             (void)(z_t8664_append(z_v49676, z_t9137(z_v49673->f1, z_v49675, z_v49679)));
             z_v49679 = (z_v49679 + 1ULL);
         }
@@ -164087,7 +164087,7 @@ z_t55_t z_t16545(const z_t13587_t* z_v52929, z_t13595_t* z_v52930, uint64_t z_v5
         z_t55_t z_v52944 = {0};
         bool _ev1847 = {0};
         bool _cc3 = {0};
-        if ((z_v52944 = (_s1846 = z_t55_create((uint64_t)22), z_t55_append(&_s1846, z_v52943.data, z_v52943.size), z_t55_append(&_s1846, "(void)", sizeof("(void)")-1), _s1846), _cc3 = (!((_ev1847 = z_t60_contains(&((z_t60_t){ .data = z_v52934->data, .size = z_v52934->size }), &((z_t60_t){ .data = z_v52944.data, .size = z_v52944.size })), z_t55_free(&z_v52944), z_v52944 = (z_t55_t){0}, _ev1847))), z_t55_free(&z_v52944), _cc3)) {
+        if ((z_v52944 = (_s1846 = z_t55_create((uint64_t)22), z_t55_append(&_s1846, z_v52943.data, z_v52943.size), z_t55_append(&_s1846, "(void)", sizeof("(void)")-1), _s1846), _cc3 = (!((_ev1847 = z_t60_contains(&((z_t60_t){ .data = z_v52934->data, .size = z_v52934->size }), &((z_t60_t){ .data = z_v52944.data, .size = z_v52944.size })), z_t55_free(&z_v52944), memset(&z_v52944, 0, sizeof(z_v52944)), _ev1847))), z_t55_free(&z_v52944), _cc3)) {
             z_t55_t z_v52945 = z_t16178(z_v52929, z_v52930, z_v52939, ((z_t60_t){ .data = _zcs463_d, .size = 4 }));
             z_t55_append(z_v52934, "static z_", sizeof("static z_")-1);
             z_t55_append(z_v52934, z_v52941.data, z_v52941.size);
@@ -164114,7 +164114,7 @@ z_t55_t z_t16545(const z_t13587_t* z_v52929, z_t13595_t* z_v52930, uint64_t z_v5
     z_t55_t z_v52947 = {0};
     bool _ev1850 = {0};
     bool _cc11 = {0};
-    if ((z_v52947 = (_s1849 = z_t55_create((uint64_t)17), z_t55_append(&_s1849, z_v52946.data, z_v52946.size), z_t55_append(&_s1849, "(", sizeof("(")-1), _s1849), _cc11 = (!((_ev1850 = z_t60_contains(&((z_t60_t){ .data = z_v52934->data, .size = z_v52934->size }), &((z_t60_t){ .data = z_v52947.data, .size = z_v52947.size })), z_t55_free(&z_v52947), z_v52947 = (z_t55_t){0}, _ev1850))), z_t55_free(&z_v52947), _cc11)) {
+    if ((z_v52947 = (_s1849 = z_t55_create((uint64_t)17), z_t55_append(&_s1849, z_v52946.data, z_v52946.size), z_t55_append(&_s1849, "(", sizeof("(")-1), _s1849), _cc11 = (!((_ev1850 = z_t60_contains(&((z_t60_t){ .data = z_v52934->data, .size = z_v52934->size }), &((z_t60_t){ .data = z_v52947.data, .size = z_v52947.size })), z_t55_free(&z_v52947), memset(&z_v52947, 0, sizeof(z_v52947)), _ev1850))), z_t55_free(&z_v52947), _cc11)) {
         z_t55_t z_v52949 = z_t16153(z_v52929, z_v52930, z_t9137(z_v52929->f1, z_v52939, 0ULL));
         uint64_t _o0 = {0};
         z_t55_t z_v52951 = (_o0 = z_v52939, z_t16530(z_v52929, z_v52930, _o0, ((z_t60_t){ .data = z_v52949.data, .size = z_v52949.size }), ((z_t60_t){ .data = _zcs1112_d, .size = 1 }), ((z_t60_t){ .data = _zcs463_d, .size = 4 })));
@@ -165334,7 +165334,7 @@ z_t55_t z_t16710(const z_t13587_t* z_v52390, z_t13595_t* z_v52391, const z_t904_
         z_t55_t z_v52397 = {0};
         uint64_t _ev1854 = {0};
         bool _cc0 = {0};
-        if (z_t10021(&z_v52395) && (z_v52397 = z_t16573(&z_v52391->f10.f1, z_v52395), _cc0 = ((_ev1854 = z_v52397.size, z_t55_free(&z_v52397), z_v52397 = (z_t55_t){0}, _ev1854) > 0ULL), z_t55_free(&z_v52397), _cc0)) {
+        if (z_t10021(&z_v52395) && (z_v52397 = z_t16573(&z_v52391->f10.f1, z_v52395), _cc0 = ((_ev1854 = z_v52397.size, z_t55_free(&z_v52397), memset(&z_v52397, 0, sizeof(z_v52397)), _ev1854) > 0ULL), z_t55_free(&z_v52397), _cc0)) {
             z_t14749_t z_v52398 = z_t14749_create(((bool)Z_T47_TAG_0), ((bool)Z_T47_TAG_0), ((bool)Z_T47_TAG_0), ((bool)Z_T47_TAG_0), ((bool)Z_T47_TAG_0), ((bool)Z_T47_TAG_0), ((bool)Z_T47_TAG_0), ((bool)Z_T47_TAG_0), ((bool)Z_T47_TAG_0));
             return z_t16571(z_v52390, z_v52391, z_v52393, z_v52395, &z_v52398);
         }
@@ -168313,7 +168313,7 @@ void z_t16462(const z_t13587_t* z_v56524, z_t13595_t* z_v56525, const z_t1017_t*
         z_t55_t z_v56547 = _s2347;
         z_t55_t z_v56548 = z_t55_copy(&z_v56547);
         z_t5595_t _ev2348 = {0};
-        (void)(z_t5597_append(&z_v56525->f13, (_ev2348 = z_t15718(&z_v56548, 0U), z_t55_free(&z_v56548), z_v56548 = (z_t55_t){0}, _ev2348)));
+        (void)(z_t5597_append(&z_v56525->f13, (_ev2348 = z_t15718(&z_v56548, 0U), z_t55_free(&z_v56548), memset(&z_v56548, 0, sizeof(z_v56548)), _ev2348)));
         z_t55_free(&z_v56548);
         (void)(z_t15356(z_v56525, ((z_t60_t){ .data = _zcs719_d, .size = 6 })));
         z_t55_t _s2349 = z_t55_create((uint64_t)49);
@@ -176835,7 +176835,7 @@ z_t55_t z_t16912(const z_t13587_t* z_v60083, z_t13595_t* z_v60084, z_t5375_t z_v
             z_t4710_t z_v60097 = {0};
             z_t55_t _ev2364 = {0};
             z_t14749_t _o1 = {0};
-            z_t55_t _ret0 = (_o1 = z_t15861(), z_v60097 = (_o0 = ((z_t60_t){ .data = z_v60091.data, .size = z_v60091.size }), z_t17328(_o0, z_v60094)), z_t15860(z_v60087, _o1, (_ev2364 = z_t15872(z_v60084, &z_v60097, z_v60094), z_t4710_destroy(&z_v60097), z_v60097 = (z_t4710_t){0}, _ev2364)));
+            z_t55_t _ret0 = (_o1 = z_t15861(), z_v60097 = (_o0 = ((z_t60_t){ .data = z_v60091.data, .size = z_v60091.size }), z_t17328(_o0, z_v60094)), z_t15860(z_v60087, _o1, (_ev2364 = z_t15872(z_v60084, &z_v60097, z_v60094), z_t4710_destroy(&z_v60097), memset(&z_v60097, 0, sizeof(z_v60097)), _ev2364)));
             z_t4710_destroy(&z_v60097);
             z_t55_free(&z_v60091);
             return _ret0;
@@ -177001,19 +177001,19 @@ z_t55_t z_t15872(z_t13595_t* z_v51411, const z_t4710_t* z_v51412, uint8_t z_v514
     z_t4710_t z_v51417 = z_t10737(z_v51412, z_v51414);
     z_t4710_t z_v51418 = z_t10736(&z_v51416, z_v51415);
     z_t4710_t _ev1653 = {0};
-    z_t4710_t z_v51419 = (_ev1653 = z_t10692(&z_v51418, &z_v51416), z_t4710_destroy(&z_v51418), z_v51418 = (z_t4710_t){0}, _ev1653);
+    z_t4710_t z_v51419 = (_ev1653 = z_t10692(&z_v51418, &z_v51416), z_t4710_destroy(&z_v51418), memset(&z_v51418, 0, sizeof(z_v51418)), _ev1653);
     z_t4710_t _ev1654 = {0};
-    z_t4710_t z_v51420 = (_ev1654 = z_t10731(&z_v51417, &z_v51419), z_t4710_destroy(&z_v51417), z_v51417 = (z_t4710_t){0}, z_t4710_destroy(&z_v51419), z_v51419 = (z_t4710_t){0}, _ev1654);
+    z_t4710_t z_v51420 = (_ev1654 = z_t10731(&z_v51417, &z_v51419), z_t4710_destroy(&z_v51417), memset(&z_v51417, 0, sizeof(z_v51417)), z_t4710_destroy(&z_v51419), memset(&z_v51419, 0, sizeof(z_v51419)), _ev1654);
     z_t10713_t _ev1655 = {0};
     z_t10713_t _o0 = {0};
-    int64_t z_v51421 = (_o0 = (_ev1655 = z_t10712(&z_v51420), z_t4710_destroy(&z_v51420), z_v51420 = (z_t4710_t){0}, _ev1655), ((_o0.tag != Z_T10713_TAG_1 ? z_panic("orPanic: result is err") : (void)0), _o0.data.a1));
+    int64_t z_v51421 = (_o0 = (_ev1655 = z_t10712(&z_v51420), z_t4710_destroy(&z_v51420), memset(&z_v51420, 0, sizeof(z_v51420)), _ev1655), ((_o0.tag != Z_T10713_TAG_1 ? z_panic("orPanic: result is err") : (void)0), _o0.data.a1));
     z_t4710_destroy(&z_v51420);
     z_t4710_destroy(&z_v51419);
     z_t4710_destroy(&z_v51418);
     z_t4710_destroy(&z_v51417);
     z_t4710_t z_v51422 = z_t10736(&z_v51416, z_v51414);
     z_t4710_t _ev1656 = {0};
-    z_t4710_t z_v51423 = (_ev1656 = z_t10692(&z_v51422, &z_v51416), z_t4710_destroy(&z_v51422), z_v51422 = (z_t4710_t){0}, _ev1656);
+    z_t4710_t z_v51423 = (_ev1656 = z_t10692(&z_v51422, &z_v51416), z_t4710_destroy(&z_v51422), memset(&z_v51422, 0, sizeof(z_v51422)), _ev1656);
     z_t4710_t z_v51424 = z_t10731(z_v51412, &z_v51423);
     z_t4710_destroy(&z_v51423);
     z_t4710_destroy(&z_v51422);
@@ -177543,7 +177543,7 @@ z_t55_t z_t16830(const z_t13587_t* z_v54885, z_t13595_t* z_v54886, const z_t919_
         z_t55_t z_v54895 = {0};
         uint64_t _ev2197 = {0};
         bool _cc1 = {0};
-        if (z_v54895 = z_t16047(z_v54885, z_v54888), _cc1 = ((_ev2197 = z_v54895.size, z_t55_free(&z_v54895), z_v54895 = (z_t55_t){0}, _ev2197) > 0ULL), z_t55_free(&z_v54895), _cc1) {
+        if (z_v54895 = z_t16047(z_v54885, z_v54888), _cc1 = ((_ev2197 = z_v54895.size, z_t55_free(&z_v54895), memset(&z_v54895, 0, sizeof(z_v54895)), _ev2197) > 0ULL), z_t55_free(&z_v54895), _cc1) {
             z_t55_t _ret2 = z_t16829(z_v54885, z_v54886, z_v54888, z_v54890);
             z_t55_free(&z_v54891);
             return _ret2;
@@ -182991,7 +182991,7 @@ z_t55_t z_t16677(const z_t13587_t* z_v56568, z_t13595_t* z_v56569, z_t60_t z_v56
     z_t55_t z_v56576 = {0};
     uint64_t _ev2211 = {0};
     bool _cc0 = {0};
-    if (z_v56576 = z_t15319(z_v56568, z_v56569, z_v56574), _cc0 = ((_ev2211 = z_v56576.size, z_t55_free(&z_v56576), z_v56576 = (z_t55_t){0}, _ev2211) == 0ULL), z_t55_free(&z_v56576), _cc0) {
+    if (z_v56576 = z_t15319(z_v56568, z_v56569, z_v56574), _cc0 = ((_ev2211 = z_v56576.size, z_t55_free(&z_v56576), memset(&z_v56576, 0, sizeof(z_v56576)), _ev2211) == 0ULL), z_t55_free(&z_v56576), _cc0) {
         return z_t55_from_view(((z_t60_t){ .data = _zs3141_d, .size = 0 }));
     }
     return z_t16996(z_v56568, z_v56569, z_v56570, z_v56574, z_v56575, ((bool)Z_T47_TAG_0));
@@ -183715,7 +183715,7 @@ z_t55_t z_t16651(const z_t13587_t* z_v56955, z_t13595_t* z_v56956, uint64_t z_v5
     z_t55_t z_v56962 = {0};
     uint64_t _ev2441 = {0};
     bool _cc0 = {0};
-    if (z_v56962 = z_t16256(z_v56955, z_v56956, z_v56957, z_v56958), _cc0 = ((_ev2441 = z_v56962.size, z_t55_free(&z_v56962), z_v56962 = (z_t55_t){0}, _ev2441) > 0ULL), z_t55_free(&z_v56962), _cc0) {
+    if (z_v56962 = z_t16256(z_v56955, z_v56956, z_v56957, z_v56958), _cc0 = ((_ev2441 = z_v56962.size, z_t55_free(&z_v56962), memset(&z_v56962, 0, sizeof(z_v56962)), _ev2441) > 0ULL), z_t55_free(&z_v56962), _cc0) {
         return ((z_t55_t){0});
     }
     z_t55_t z_v56963 = z_t16506(z_v56955, z_v56956, z_v56957, z_v56958);
@@ -184195,11 +184195,11 @@ z_t55_t z_t16594(const z_t13587_t* z_v51597, z_t13595_t* z_v51598, uint32_t z_v5
         z_t60_t z_v51611 = z_t60_substring(&((z_t60_t){ .data = (*__borrow_z_v51607).f3.data, .size = (*__borrow_z_v51607).f3.size }), 0ULL, ((*__borrow_z_v51607).f3.size - 1ULL));
         z_t55_append(&z_v51604, ", ", sizeof(", ")-1);
         z_t55_append(&z_v51604, z_v51611.data, z_v51611.size);
-        z_t55_append(&z_v51604, ", ", sizeof(", ")-1);
+        z_t55_append(&z_v51604, ", memset(&", sizeof(", memset(&")-1);
         z_t55_append(&z_v51604, (*__borrow_z_v51607).f0.data, (*__borrow_z_v51607).f0.size);
-        z_t55_append(&z_v51604, " = (", sizeof(" = (")-1);
-        z_t55_append(&z_v51604, (*__borrow_z_v51607).f2.data, (*__borrow_z_v51607).f2.size);
-        z_t55_append(&z_v51604, "){0}", sizeof("){0}")-1);
+        z_t55_append(&z_v51604, ", 0, sizeof(", sizeof(", 0, sizeof(")-1);
+        z_t55_append(&z_v51604, (*__borrow_z_v51607).f0.data, (*__borrow_z_v51607).f0.size);
+        z_t55_append(&z_v51604, "))", sizeof("))")-1);
     }
     if (z_v51604.size == 0ULL) {
         z_t55_free(&z_v51604);
@@ -202921,7 +202921,7 @@ z_t11923_t z_t11922(z_t60_t z_v25624, bool z_v25625, uint8_t z_v25626) {
         z_t60_t _o0 = {0};
         z_t55_t _ev1361 = {0};
         uint8_t _o1 = {0};
-        z_t11923_t _ret0 = (_o1 = z_v25629, z_t11923_create(_o1, ((bool)Z_T47_TAG_0), 0ULL, 0x0.0000000000000p0, (_ev1361 = (_o0 = z_v25624, z_v25631 = z_t6950(z_v25629), z_t10573(_o0, ((z_t60_t){ .data = z_v25631.data, .size = z_v25631.size }))), z_t55_free(&z_v25631), z_v25631 = (z_t55_t){0}, _ev1361), ((bool)Z_T47_TAG_0)));
+        z_t11923_t _ret0 = (_o1 = z_v25629, z_t11923_create(_o1, ((bool)Z_T47_TAG_0), 0ULL, 0x0.0000000000000p0, (_ev1361 = (_o0 = z_v25624, z_v25631 = z_t6950(z_v25629), z_t10573(_o0, ((z_t60_t){ .data = z_v25631.data, .size = z_v25631.size }))), z_t55_free(&z_v25631), memset(&z_v25631, 0, sizeof(z_v25631)), _ev1361), ((bool)Z_T47_TAG_0)));
         z_t55_free(&z_v25631);
         return _ret0;
     }
