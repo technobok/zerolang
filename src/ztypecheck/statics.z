@@ -7863,67 +7863,33 @@ reportNoValue: function {
 }
 
 # reportMissingQualifiedMember -- a unit-level definition with no value whose
-# value names `unit.Type.member`, when the unit has no such type or the type --
-# a sum or a list, whose members are values -- has no such member. It typed to
-# nothing and raised nothing, so every read reached the emitter. The unit may be
-# nested or reached through a path of units (`k.j.Nope.a`); a missing member of
-# it is reported in the body's words (reportUnknownUnitMember).
+# value names `unit.Name.member`, when the unit -- nested, or reached through a
+# path of units (`k.j.Nope.a`) -- declares no `Name`. It typed to nothing and
+# raised nothing, so every read reached the emitter; the report is the body's
+# for the same read (reportUnknownUnitMember). A type's missing member is the
+# shape check's to report.
 reportMissingQualifiedMember: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
     ast: Ast
     defnId: zast.nodeid
 } is {
-    memberId: zast.nameid
-    innerId: zast.nodeid
-    ln: u32
-    co: u32
-    {
-        dn: ast.nodes.getView i: defnId
-        ln = nodeLine n: dn
-        co = nodeCol n: dn
-        if dn.dottedpath then {
-            memberId = atomNameId :ast n: (ast.nodes.getView i: dn.child)
-            if (ast.nodes.get i: dn.parent).dottedpath then innerId = dn.parent
-        }
-    }
-    if memberId.isZero or innerId.isZero then return
-    tdp: dpRefAt :ast nid: innerId
+    dn: ast.nodes.getView i: defnId
+    if dn.dottedpath.not then return
+    # a path of two names (`X: k.nope`) has a plain name before its member,
+    # which dpRefAt reads as no path: its qualifier names no unit
+    tdp: dpRefAt :ast nid: dn.parent
     typeId: atomNameId :ast n: (ast.nodes.getView i: tdp.child)
-    if typeId.isZero then return
     ud: qualifierUnitDecl :st :scope :ast nid: tdp.parent
     if ud.isZero then return
-    if (st.typing.declFindChild parentDeclId: ud nameId: typeId).isZero then {
-        (
-            memberaccess.reportUnknownUnitMember
-            :st
-            :ast
-            dp: tdp
-            bt: (st.typing.declTypeOf declId: ud)
-            cnId: typeId
-        )
-        return
-    }
-    tt: (
-        (walkLookupTyperefById :st :scope :ast unitDecl: ud baseId: typeId).or
-        d: ztypes.tid.zero
-    )
-    if tt.isZero then return
-    if (st.reg.typetypeOf typeId: tt).isSum.not then return
-    if (st.typing.declChildOfId parentTypeId: tt nameId: memberId).some then return
-    typeName: zast.nameTextAt :ast ref: typeId
-    memberName: zast.nameTextAt :ast ref: memberId
+    if (st.typing.declFindChild parentDeclId: ud nameId: typeId).notZero then return
     (
-        addErrorWithHint
+        memberaccess.reportUnknownUnitMember
         :st
-        nodeid: defnId
-        lineno: ln
-        colno: co
-        e: zast.err.typeError
-        msg: "type '\{typeName}' has no member '\{memberName}'"
-        note: "".string
-        hint: "".string
-        width: typeName.length
+        :ast
+        dp: tdp
+        bt: (st.typing.declTypeOf declId: ud)
+        cnId: typeId
     )
 }
 
