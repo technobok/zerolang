@@ -2194,19 +2194,33 @@ bindTypeArgSub: function {
             )
             return
         }
-        # a type argument naming nothing at all, or naming a local, is its own
-        # error; inference stops there (inferGenericConstruction)
-        if (argNamesNothing :st :ast :unitDecl :opId) then {
-            reportUnknownTypeArg :st :ast :opId
-            return
-        }
-        lv: (st.lookup nameId: anId).or d: ztypes.tid.zero
-        if lv.notZero then refuseValueTypeArg :st :unitDecl :ast :arg vt: lv
+        # inference stops at a type argument that names no type
+        # (inferGenericConstruction)
+        refuseUnresolvedTypeArg :st :unitDecl :ast :arg baseId: anId
         return
     }
     pv2: argTid
     subs.set key: pk value: pv2
     boundParams.add item: pk
+}
+
+# refuseUnresolvedTypeArg -- the type argument `arg`, written with the base name
+# `baseId`, resolved to no type. One naming nothing at all, or naming a local,
+# is its own error: an unknown type, or a value where a type belongs
+# (refuseValueTypeArg).
+refuseUnresolvedTypeArg: function {
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    ast: Ast
+    arg: argref
+    baseId: zast.nameid
+} is {
+    if (argNamesNothing :st :ast :unitDecl opId: arg.operation) then {
+        reportUnknownTypeArg :st :ast opId: arg.operation
+        return
+    }
+    lv: (st.lookup nameId: baseId).or d: ztypes.tid.zero
+    if lv.notZero then refuseValueTypeArg :st :unitDecl :ast :arg vt: lv
 }
 
 # fieldParamIndexOf -- where `name` sits in the generic-bound field-name list,
@@ -3586,12 +3600,12 @@ checkArmPayload: function {
 } out ztypes.tid is {
     if isNullPay then {
         # a name, a unit-qualified path (optionval.none ztypes.zlockstate) or an
-        # instantiation ((array t: i64 to: 2)) as a whole
+        # instantiation ((array t: i64 to: 2)) as a whole; one that names no
+        # type is refused here, not taken for a value the arm is called with
         etn: paramTypeBaseNameId :ast op: (ast.nodes.getView i: farg.operation)
-        return (
-            ztypes.tid.create
-            from: (typeArgTid :st :ast :unitDecl opId: farg.operation baseId: etn)
-        )
+        named: typeArgTid :st :ast :unitDecl opId: farg.operation baseId: etn
+        if named.isZero then refuseUnresolvedTypeArg :st :unitDecl :ast arg: farg baseId: etn
+        return (ztypes.tid.create from: named)
     }
     errP: st.typing.reportCount
     argTid: (
