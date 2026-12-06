@@ -2410,7 +2410,10 @@ emitStmt: function {
 # iterator among them, end with the statement: their releases are emitted after
 # it, and dropped from the block's. A line the checker records as holding one --
 # a binding still locks it -- keeps them to the end of the block, and a line that
-# diverges has released them already, on its way out.
+# diverges has released them already, on its way out. A value that holds none of
+# the temporaries made inside it, such as an argument that is a number or a
+# `bool`, has ended them where it was read (values.endValueTemps), whatever line
+# it stands on.
 releaseStatementTemps: function {
     prog: Program.view
     ctx: Ctx.view
@@ -2431,37 +2434,12 @@ releaseStatementTemps: function {
     } else {
         return
     }
-    if (prog.typing.tempHoldingLines.has item: lineId) then {
-        emitUnheldTempFrees :prog :tmp :from :ind :buf
-        return
-    }
+    if (prog.typing.tempHoldingLines.has item: lineId) then return
     live: (stmtDiverges :prog :ctx sid: lineId).not
     for tmp.listFrees.length > from loop {
         o: tmp.listFrees.pop
         if live then appendOwed :buf :ind stmt: o.stmt.stringView
     }
-}
-
-# emitUnheldTempFrees -- a line a binding holds keeps its temporaries past the
-# statement, but not those made for an argument that is a number or a `bool`:
-# they end with the statement on such a line too.
-emitUnheldTempFrees: function {
-    prog: Program.view
-    tmp: FnTemps
-    from: u64
-    ind: StringView
-    buf: String.borrow
-} is {
-    kept: List OwedFree
-    for tmp.listFrees.length > from loop {
-        o: tmp.listFrees.pop
-        if (prog.typing.spentTemps.has item: o.vid) then {
-            appendOwed :buf :ind stmt: o.stmt.stringView
-        } else {
-            kept.append o
-        }
-    }
-    for kept.length > 0 loop tmp.listFrees.append kept.pop
 }
 
 # emitStmtParts -- one statement, whatever its shape.
