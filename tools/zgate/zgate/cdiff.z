@@ -12,7 +12,9 @@
 # (mintedPrefix), REORDER when it is equal as a set of blanked lines, REAL
 # otherwise, listing the lines only one side has. OUT/cdiff.txt,
 # OUT/logdiff.txt (an exit status or diagnostics that differ) and
-# OUT/dumpdiff.txt list the names. A subunit of zgate.
+# OUT/dumpdiff.txt list the names. One run at a time writes an OUT: two would
+# clear and fill each other's files, and print counts the lists do not hold, so
+# OUT/cdiff.lock names the run's pid. A subunit of zgate.
 
 # setWord -- the program sets, by the word --set takes
 setWord: list { corpus: "corpus" wide: "wide" } out staticlist StringView
@@ -72,17 +74,29 @@ runCdiffCommand: function {g: Gate.view p: cli.Parsed.view} out i32 is {
         return wrongUsage
     }
     refSys: optionText :p name: opt.refSystem d: "\{g.repo}/lib/system".stringView
+    outDir: absolute p: (operand :p name: "OUT").stringView
+    io.mkdirp path: outDir
+    lock: "\{outDir}/cdiff.lock"
+    owner: lockOwner lock: lock.stringView
+    if owner.length > 0 then {
+        io.eprintln "zgate cdiff: run \{owner} is writing \{outDir} -- wait for it, or give another OUT"
+        return wrongUsage
+    }
+    w: io.writeText path: lock content: "\{os.pid}\n"
+    w.drop
     r: (
         compare
         :g
         refZc: (absolute p: (operand :p name: "REF").stringView).stringView
         newZc: (absolute p: (operand :p name: "NEW").stringView).stringView
-        outDir: (absolute p: (operand :p name: "OUT").stringView).stringView
+        outDir: outDir.stringView
         wide: which == setWord.slot.wide
         refSys: (absolute p: refSys.stringView).stringView
         normalise: (p.hasFlag name: opt.normalise)
         lines: List String
     )
+    rm: io.remove path: lock
+    rm.drop
     if r.refusedMany then return 1
     if r.same.not then return 1
     return 0
