@@ -582,7 +582,7 @@ Builder: class {
             # next pass reads it as the call's own marker. A pair that goes takes
             # its marker with it
             kept: wp.before.marker and t.keepMarkers and needed
-            body = t.visitCall :id inParens: needed :kept
+            body = t.visitCall :id inParens: needed :kept lined: false
         } else {
             body = t.visitValueArm :id wrapped: inPair
         }
@@ -716,7 +716,7 @@ Builder: class {
             # between its operands and the dot was never typed, so the dotted
             # printer would both invent a `.` and desync the token cursor
             if n.infix then return (t.visitBinop :id :wrapped)
-            return (t.visitCall :id inParens: false kept: false)
+            return (t.visitCall :id inParens: false kept: false lined: false)
         } case dottedpath then {
             return (t.visitPath :id)
         } case atomid then {
@@ -1027,8 +1027,17 @@ Builder: class {
     # written opener of a pair round the call (`kept`). A last argument that breaks
     # on its own (an expanded construction, a block) is hugged: the call stays
     # on its line and the argument breaks inside its own delimiters. The
-    # callable continues the parenthesis budget of the chain
-    visitCall: function {t: this id: zast.nodeid inParens: bool kept: bool} out u32 is {
+    # callable continues the parenthesis budget of the chain. `lined` says the
+    # caller's pair already puts the call on a line of its own one step in (a
+    # match subject's): broken, the callable and each argument are lines at
+    # that step, and the call adds no line break or indent of its own
+    visitCall: function {
+        t: this
+        id: zast.nodeid
+        inParens: bool
+        kept: bool
+        lined: bool
+    } out u32 is {
         n: t.node :id
         if n.call.not then return 0
         callable: t.visitValue id: n.callable slot: slotkind.tight wrapped: false
@@ -1072,10 +1081,11 @@ Builder: class {
         body: ListVal u32
         inner: t.joinArgs callable: 0 :args :trails sep: t.idLine
         innerXs: ListVal u32
-        innerXs.append t.idSoft
+        if lined.not then innerXs.append t.idSoft
         innerXs.append callable
         innerXs.append inner
         if forced then innerXs.append t.idBreak
+        if lined then return (t.d.concat innerXs)
         body.append (t.d.indent (t.d.concat innerXs))
         # inside written parentheses the call breaks with them: a pair that does
         # not close on its line opens like a brace
@@ -1697,8 +1707,9 @@ Builder: class {
     # matchSubject -- the subject's pieces appended to the match group: an
     # opener, the subject one step in behind a softline, a softline and a
     # closer. The pair is inserted when the subject is bare or its
-    # parentheses are layout only, and written when it needs them; a call
-    # keeps its callable on the opener's line
+    # parentheses are layout only, and written when it needs them. A call
+    # stays on one line there when it fits, else its callable and each
+    # argument are lines one step in, as a broken call in a value's pair is
     matchSubject: function {t: this xs: ListVal u32 id: zast.nodeid} is {
         wp: t.openWritten
         g: wp.before
@@ -1711,8 +1722,9 @@ Builder: class {
         core: u32
         if isCall then {
             # the subject has lines of its own inside the pair, so the call
-            # stays on one when it fits there
-            core = t.d.group (t.visitCall :id inParens: true kept: false)
+            # stays on one when it fits there, and the pair's line and indent
+            # are the call's when it breaks
+            core = t.d.group (t.visitCall :id inParens: true kept: false lined: true)
         } else {
             core = t.visitValueArm :id wrapped: true
         }
