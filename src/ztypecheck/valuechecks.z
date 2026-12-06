@@ -384,7 +384,7 @@ reportUnknownBareAliasTarget: function {
     # a name the alias's own scope declares -- a generic unit's parameter, a
     # namespace's sibling -- is claimed wherever the resolution was asked from
     adp: st.typing.declParentOf declId: adecl
-    if (nameDeclaredOutward :st from: adp :nameId) then return false
+    if (nameDeclaredOutward :st :ast from: adp :nameId) then return false
     unknown: unresolvedBareName :ast :st :unitDecl :nameId
     if unknown.length == 0 then return false
     at: statics.aliasValueSite :st :ast :adecl
@@ -4758,7 +4758,7 @@ unresolvedBareName: function {
     # A type's fields and methods are no names in its methods' scope -- they
     # are reached through `this`, a value or the type -- so a type on the way
     # out claims only its constants and parameters, as resolution does.
-    if (nameDeclaredOutward :st from: st.curScope :nameId) then return "".string
+    if (nameDeclaredOutward :st :ast from: st.curScope :nameId) then return "".string
     ubw: bareNameTypeLookup :st :unitDecl :ast :nameId nid: zast.nodeid
     if ubw.some then {
         return "".string
@@ -4769,9 +4769,15 @@ unresolvedBareName: function {
 # nameDeclaredOutward -- a scope from `from` out to the program root declares
 # `nameId` as a name its body reads bare: a definition, a constant, a generic
 # parameter. A type's fields and methods are no such names -- they are reached
-# through `this`, a value or the type.
+# through `this`, a value or the type. A name whose definition failed and said
+# why where it is written (a function's `as` item naming nothing) is claimed
+# too, and the claim counts as a report (noteReport): the definition's report
+# stands for this read, as a dropped repeat does, so a guard asking whether
+# anything was reported since -- a construction inferring its parameters from
+# the read -- adds no report of its own.
 nameDeclaredOutward: function {
-    st: zenv.ZSymbolTable.view
+    st: zenv.ZSymbolTable
+    ast: Ast.view
     from: ztypes.declid
     nameId: zast.nameid
 } out bool is {
@@ -4779,6 +4785,10 @@ nameDeclaredOutward: function {
     for cur.notZero and (cur != st.typing.programRoot) loop {
         fc: st.typing.declFindChild parentDeclId: cur :nameId
         if fc.notZero when (declIsTypeMember :st declId: fc).not then return true
+        if fc.notZero when (memberaccess.memberDefinitionFailed :st :ast root: cur :nameId) then {
+            st.typing.noteReport
+            return true
+        }
         cur = st.typing.declParentOf declId: cur
     }
     return false
