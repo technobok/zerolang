@@ -272,9 +272,8 @@ compileSpec: function out cli.Spec is {
     return sp
 }
 
-# buildableSpec -- compileSpec's members but -o and --eager: what a test build
-# takes, whose executable is temporary and which checks what its tests reach,
-# never every definition
+# buildableSpec -- compileSpec's members but -o and --eager: the base of a
+# command whose executable is temporary, which no -o could place
 buildableSpec: function out cli.Spec is {
     sp: newSpec prog: "zc"
     addToolchain :sp
@@ -296,9 +295,8 @@ addEmitSwitches: function {sp: cli.Spec.borrow} is {
     addSwitch :sp name: opt.lineMarks
 }
 
-# buildSpec -- what `zc build` and `zc run` take: compileSpec's members, the
-# switches of a command that writes C, and --save-temps for the C a build
-# removes. What follows `--` is not read: `run` hands it to the program.
+# buildSpec -- what `zc build` takes: compileSpec's members, the switches of a
+# command that writes C, and --save-temps for the C a build removes
 buildSpec: function out cli.Spec is {
     sp: compileSpec
     addEmitSwitches :sp
@@ -306,8 +304,20 @@ buildSpec: function out cli.Spec is {
     return sp
 }
 
+# runSpec -- what `zc run` takes: build's flags but -o, since the executable it
+# runs is temporary. What follows `--` is not read: `run` hands it to the
+# program.
+runSpec: function out cli.Spec is {
+    sp: buildableSpec
+    addSwitch :sp name: opt.eager
+    addEmitSwitches :sp
+    addSwitch :sp name: opt.saveTemps
+    return sp
+}
+
 # testSpec -- what `zc test` takes: buildableSpec's members, the switches of a
-# command that writes C, and --save-temps
+# command that writes C, and --save-temps. No --eager: a test build checks what
+# its tests reach, never every definition.
 testSpec: function out cli.Spec is {
     sp: buildableSpec
     addEmitSwitches :sp
@@ -365,7 +375,7 @@ cobjSpec: function out cli.Spec is {
 # one with no command for any other slot
 commandSpec: function {subW: u64} out cli.Spec is {
     if subW == zcWord.slot.vBuild then return buildSpec
-    if subW == zcWord.slot.vRun then return buildSpec
+    if subW == zcWord.slot.vRun then return runSpec
     if subW == zcWord.slot.vTest then return testSpec
     if subW == zcWord.slot.vEmit then return emitSpec
     if subW == zcWord.slot.vDump then return dumpSpec
@@ -482,9 +492,9 @@ printCommandHelp: function {zv: zast.Vocab.view cmd: StringView} is {
         io.eprintln "       --nativec-files --mark-natives --line-marks"
     } else if w == zcWord.slot.vRun then {
         io.eprintln "usage: zc run <src> [flags] [-- args]"
-        io.eprintln "Build <src>, then run it. It takes the flags of build, before <src> or"
-        io.eprintln "after it. Everything after `--` is passed to the program as written, a"
-        io.eprintln "flag of its own among them; nothing before `--` is."
+        io.eprintln "Build <src> to a temporary file, then run it. It takes the flags of build"
+        io.eprintln "but -o, before <src> or after it. Everything after `--` is passed to the"
+        io.eprintln "program as written, a flag of its own among them; nothing before `--` is."
         io.eprintln "The program's own exit code is propagated."
     } else if w == zcWord.slot.vTest then {
         io.eprintln "usage: zc test [src] [flags]"
