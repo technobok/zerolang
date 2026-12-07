@@ -40,7 +40,8 @@
 
 [~ zc] is the self-hosted zerolang compiler. A [b command] is required: it
 compiles a zerolang unit ([~ .z]) and links it into a native executable
-([b build]), builds and runs it ([b run]), emits C ([b emit]), dumps the
+([b build]), builds and runs it ([b run]), builds and runs its tests
+([b test]), emits C ([b emit]), dumps the
 compiler's internal model ([b dump]), explains a diagnostic code
 ([b explain]), prints resolved settings ([b env]), or lints and formats
 source ([b lint] / [b fmt], thin shims for the standalone [~ zl] tool).
@@ -54,7 +55,8 @@ The unit named on the command line must declare [~ "main: function is { ... }"].
 Compilation is demand-driven: [~ main] is the root, and what it reaches is what
 gets checked and emitted, so a unit without one has nothing to compile it from
 ([b E0039]). Such a unit is a [_* library] — compile the program that opens it
-instead. Two modes ask a different question and so need no root: [b dump],
+instead. [b test] needs no [~ main] either: its roots are the unit's tests.
+Two modes ask a different question and so need no root: [b dump],
 which introspects a unit rather than building it, and [~ --eager], which
 resolves every definition rather than what a root reaches (which is why
 [~ zl lint --full] and the language server are unaffected).
@@ -79,6 +81,9 @@ an error — use [~ zc build <src>].
   [* [b run] [~ """<src> [-- args...]"""] — build to a temporary file, then run it
     with an inherited terminal, passing it the [~ args] written after [~ --]
     and propagating the program's exit code.]
+  [* [b test] [~ """[src]"""] — build the tests of [~ <src>] and run each one
+    in a process of its own (see [> to: testing Testing]). With no [~ <src>],
+    every unit directly in each source directory is tested.]
   [* [b emit] [~ <src>] — emit standalone C source to [~ -o OUT] (or stdout).]
   [* [b dump] [~ <src>] — write the typecheck model as SQL ([~ -o] or
     stdout); [~ --canon] writes the id-normalized model instead. It reads no
@@ -191,6 +196,40 @@ In a project, where [~ run] needs no unit, [~ zc run name] runs the unit
 position after a command, so [~ zc build --help] prints the help for
 [~ build]. A command line that [~ zc] refuses reports its error and prints no
 help.
+
+
+[== Testing]
+
+A unit's tests are the functions written directly in its [~ "tests:"] block,
+and in the [~ "tests:"] block of each unit nested in it (see the Tests blocks
+section of [> to: ./spec.html the language specification]).
+[~ zc test <src>] builds them into one executable whose roots are the tests
+-- not [~ main], which a test build does not run -- and runs each test in a
+process of its own, at most one a processor at once, so a test that panics
+or crashes fails alone. A test passes when its process exits with status 0.
+[~ zc test] then prints each test's verdict in source order, named by its
+unit, the units nested in it and its own name; under a failing test, the
+output its process wrote; and last the count. Its exit code is 1 when a test
+failed, else 0.
+
+[code """
+  $ zc test geo
+  ok    geo.shapes.buildsAShape
+  ok    geo.agreesWithSquare
+  FAIL  geo.failsAfterPrinting (exit status 1)
+      area of 2 is 4
+      zpanic: area of 2 is not 5
+
+  2 passed, 1 failed
+  """]
+
+With no [~ <src>], [~ zc test] tests every unit directly in each source
+directory ([~ --src], or the project's [~ sourceDirs]), in name order, and
+prints one count for them all; a unit with no tests is passed over, and with
+none anywhere it prints [~ no tests]. A unit whose tests do not compile stops
+the run, as a failing build does. [~ zc test] takes the flags of
+[~ build] but [~ --eager], which would check every definition where a test
+build checks what its tests reach, and [~ -o]: the executable is temporary.
 
 
 [== Projects]

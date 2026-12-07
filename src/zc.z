@@ -121,6 +121,7 @@ printPhases: function {t0: i64 t1: i64 t2: i64 t3: i64} is {
 zcWord: list {
     vBuild: "build"
     vRun: "run"
+    vTest: "test"
     vEmit: "emit"
     vDump: "dump"
     vNatives: "natives"
@@ -147,12 +148,13 @@ zcWord: list {
     stdoutPath: "-"
 } out staticlist StringView
 
-# isPipelineVerb -- the verbs that proceed to flag parsing: build/run/emit/dump
-# compile a unit; env prints settings. version/help/explain and init are handled
-# before this and exit early, so they are absent here.
+# isPipelineVerb -- the verbs that proceed to flag parsing: build/run/test/emit/
+# dump compile a unit; env prints settings. version/help/explain and init are
+# handled before this and exit early, so they are absent here.
 isPipelineVerb: function {w: u64} out bool is {
     if w == zcWord.slot.vBuild then return true
     if w == zcWord.slot.vRun then return true
+    if w == zcWord.slot.vTest then return true
     if w == zcWord.slot.vEmit then return true
     if w == zcWord.slot.vCobj then return true
     return (w == zcWord.slot.vDump) or (w == zcWord.slot.vEnv)
@@ -256,11 +258,7 @@ addToolchain: function {sp: cli.Spec.borrow} is {
 # roots, the toolchain, -o, and the settings the generated `z` unit records
 # for the build, which a program may read whatever the command writes
 compileSpec: function out cli.Spec is {
-    sp: newSpec prog: "zc"
-    addToolchain :sp
-    addValue :sp name: opt.src repeats: true
-    addValue :sp name: opt.cflags repeats: false
-    addValue :sp name: opt.ldflags repeats: false
+    sp: buildableSpec
     # -o has no long form: its name and its short alias are the same word
     (
         cli.addOption
@@ -270,10 +268,22 @@ compileSpec: function out cli.Spec is {
         help: "".string
         required: false
     )
+    addSwitch :sp name: opt.eager
+    return sp
+}
+
+# buildableSpec -- compileSpec's members but -o and --eager: what a test build
+# takes, whose executable is temporary and which checks what its tests reach,
+# never every definition
+buildableSpec: function out cli.Spec is {
+    sp: newSpec prog: "zc"
+    addToolchain :sp
+    addValue :sp name: opt.src repeats: true
+    addValue :sp name: opt.cflags repeats: false
+    addValue :sp name: opt.ldflags repeats: false
     addSwitch :sp name: opt.release
     addSwitch :sp name: opt.fastHash
     addSwitch :sp name: opt.readableNames
-    addSwitch :sp name: opt.eager
     addOperand :sp name: operand.src
     return sp
 }
@@ -291,6 +301,15 @@ addEmitSwitches: function {sp: cli.Spec.borrow} is {
 # removes. What follows `--` is not read: `run` hands it to the program.
 buildSpec: function out cli.Spec is {
     sp: compileSpec
+    addEmitSwitches :sp
+    addSwitch :sp name: opt.saveTemps
+    return sp
+}
+
+# testSpec -- what `zc test` takes: buildableSpec's members, the switches of a
+# command that writes C, and --save-temps
+testSpec: function out cli.Spec is {
+    sp: buildableSpec
     addEmitSwitches :sp
     addSwitch :sp name: opt.saveTemps
     return sp
@@ -347,6 +366,7 @@ cobjSpec: function out cli.Spec is {
 commandSpec: function {subW: u64} out cli.Spec is {
     if subW == zcWord.slot.vBuild then return buildSpec
     if subW == zcWord.slot.vRun then return buildSpec
+    if subW == zcWord.slot.vTest then return testSpec
     if subW == zcWord.slot.vEmit then return emitSpec
     if subW == zcWord.slot.vDump then return dumpSpec
     if subW == zcWord.slot.vEnv then return envSpec
@@ -412,6 +432,8 @@ printUsage: function is {
     io.eprintln "  build <src>          compile <src> to a native executable"
     io.eprintln "  run   <src> [-- args]"
     io.eprintln "                       build, then run it; args go to the program as written"
+    io.eprintln "  test  [src]          build the tests of <src> (else of every unit in the source"
+    io.eprintln "                       directories) and run each one in a process of its own"
     io.eprintln "  emit  <src>          emit standalone C (-o FILE, else stdout)"
     io.eprintln ""
     io.eprintln "project:"
@@ -464,6 +486,16 @@ printCommandHelp: function {zv: zast.Vocab.view cmd: StringView} is {
         io.eprintln "after it. Everything after `--` is passed to the program as written, a"
         io.eprintln "flag of its own among them; nothing before `--` is."
         io.eprintln "The program's own exit code is propagated."
+    } else if w == zcWord.slot.vTest then {
+        io.eprintln "usage: zc test [src] [flags]"
+        io.eprintln "Build the tests of <src> -- each function written directly in a `tests:`"
+        io.eprintln "block of the unit or of a unit nested in it -- and run each one in a process"
+        io.eprintln "of its own, at most one a processor at once. A test passes when its process"
+        io.eprintln "exits with status 0. Each test's verdict is printed in order, a failing"
+        io.eprintln "test's output after it, then the count; the exit code is 1 when a test"
+        io.eprintln "failed. With no <src>, every unit directly in each source directory (--src,"
+        io.eprintln "or project.zd's sourceDirs) is tested, in name order. It takes the flags of"
+        io.eprintln "build but --eager and -o."
     } else if w == zcWord.slot.vEmit then {
         io.eprintln "usage: zc emit <src> [flags]"
         io.eprintln "Emit standalone C17 to -o FILE (or stdout). The runtime is inlined,"
@@ -1750,17 +1782,18 @@ cOutputPath: function {zv: zast.Vocab.view cf: ZcFlags.view emitc: bool} out Str
     return tgt
 }
 
-# chooseExePath -- where a build writes its executable: a temporary under
-# `run`, `-o` when it names one, else `<unit>` with the target's suffix in the
-# project's output directory, or outside a project in the working directory.
+# chooseExePath -- where a build writes its executable: a temporary file when
+# it is `temporary` (`run`, `test`), `-o` when it names one, else `<unit>` with
+# the target's suffix in the project's output directory, or outside a project
+# in the working directory.
 chooseExePath: function {
-    isRun: bool
+    temporary: bool
     outPath: StringView
     outputDir: StringView
     unitname: StringView
     targetTriple: StringView
 } out String is {
-    if isRun then return (tempPath uname: unitname ext: ".bin")
+    if temporary then return (tempPath uname: unitname ext: ".bin")
     if outPath.length > 0 then return outPath.string
     file: "\{unitname}\{ztarget.targetExeSuffix triple: targetTriple}"
     if outputDir.length > 0 then {
@@ -1869,7 +1902,8 @@ runBuiltProgram: function {exe: StringView progArgs: (List String).view} is {
 }
 
 # buildAndRun -- the default output: write the C to a temporary, compile it
-# with the resolved toolchain, and under `run` execute the result.
+# with the resolved toolchain, and under `run` execute the result. Answers the
+# executable's path; under `run` and `test` it is a temporary file.
 buildAndRun: function {
     cf: ZcFlags.view
     csrc: StringView
@@ -1877,9 +1911,9 @@ buildAndRun: function {
     cc: StringView
     ccMode: StringView
     tccDir: StringView
-    isRun: bool
+    after: afterbuild
     zv: zast.Vocab.view
-} is {
+} out String is {
     tmpc: tempPath uname: cf.unitname.stringView ext: ".c"
     wrc: io.writeText path: tmpc content: csrc
     match (
@@ -1890,7 +1924,7 @@ buildAndRun: function {
     }
     exe: (
         chooseExePath
-        :isRun
+        temporary: after.keep.not
         outPath: cf.outPath.stringView
         outputDir: cf.outputDir.stringView
         unitname: cf.unitname.stringView
@@ -1946,7 +1980,8 @@ buildAndRun: function {
         removeTemp path: tmpc.stringView
     }
     reportBuildFailure :rc :inproc :cc ccTcc: ccTcc.stringView
-    if isRun then runBuiltProgram exe: exe.stringView progArgs: cf.progArgs
+    if after.run then runBuiltProgram exe: exe.stringView progArgs: cf.progArgs
+    return exe
 }
 
 # objectsForBuild -- the objects of the C sources an emitted file's header names
@@ -2264,7 +2299,10 @@ compileUnits: function {cf: ZcFlags zv: zast.Vocab.view sub: StringView subW: u6
         emitTarget: cf.emitTarget.stringView
         dumpSqlTarget: cf.dumpSqlTarget.stringView
     )
-    isRun: subW == zcWord.slot.vRun
+    after: afterbuild.keep
+    if subW == zcWord.slot.vRun then after = afterbuild.run
+    if subW == zcWord.slot.vTest then after = afterbuild.test
+    tally: TestTally
     units: unitsToCompile :cf :pf :subW
     k: u64
     for each u: units loop {
@@ -2272,8 +2310,39 @@ compileUnits: function {cf: ZcFlags zv: zast.Vocab.view sub: StringView subW: u6
         # no parse follows the last program's, so it keeps no prelude
         prelude.share = k < units.length
         cf.unitname = u.copy
-        compileUnit :cf :pf :zv :mode :isRun :prelude
+        compileUnit :cf :pf :zv :mode :after :tally :prelude
     }
+    if after.test then finishTests :tally
+}
+
+# afterbuild -- what is done with an executable once it is built
+afterbuild: variant {
+    # it stays where the build wrote it: `zc build`
+    keep: null
+    # it runs as the program, given the arguments after `--`: `zc run`
+    run: null
+    # its tests run, each in a process of its own: `zc test`
+    test: null
+}
+
+# TestTally -- what `zc test` counted over every unit it tested
+TestTally: class {
+    # the tests whose process exited with status 0
+    passed: 0.u64
+    # the tests whose process did not
+    failed: 0.u64
+}
+
+# finishTests -- the count `zc test` ends with, and its exit code: 1 when a test
+# failed
+finishTests: function {tally: TestTally.view} is {
+    if (tally.passed + tally.failed) == 0 then {
+        print "no tests"
+        os.exit code: 0
+    }
+    print "\n\{tally.passed} passed, \{tally.failed} failed"
+    if tally.failed > 0 then os.exit code: 1
+    os.exit code: 0
 }
 
 # unitsToCompile -- the unit the command line names, else the project's
@@ -2291,6 +2360,7 @@ unitsToCompile: function {
         r.append from: cf.unitname.copy
         return r
     }
+    if subW == zcWord.slot.vTest then return (unitsInSourceDirs :cf)
     if pf.programs.length == 0 then {
         io.eprintln "zc: no unit specified"
         os.exit code: 2
@@ -2314,15 +2384,54 @@ unitsToCompile: function {
     return r
 }
 
+# unitsInSourceDirs -- every unit directly in each source directory, in name
+# order, a name the first directory holds read there: what `zc test` tests when
+# no unit is named. Refused when there is no source directory to look in.
+unitsInSourceDirs: function {cf: ZcFlags.view} out List String is {
+    r: List String
+    if cf.srcdirs.length == 0 then {
+        io.eprintln "zc: no unit specified, and no source directory to find units in"
+        os.exit code: 2
+    }
+    seen: Set String
+    for each d: cf.srcdirs loop {
+        for each nm: (unitsInDir dir: d.stringView) loop {
+            if (seen.has item: nm).not then {
+                seen.add item: nm.copy
+                r.append from: nm.copy
+            }
+        }
+    }
+    return r
+}
+
+# unitsInDir -- the units whose files are directly in `dir`, in name order;
+# none when it cannot be read
+unitsInDir: function {dir: StringView} out List String is {
+    names: List String
+    ls: io.listDir path: dir
+    if ls.err then return names
+    for each e: ls loop {
+        if e.endsWith ".z" when e.length > 2 then {
+            names.append from: (stripDotZ p: e.stringView)
+        }
+    }
+    names.sort
+    return names
+}
+
 # compileUnit -- the pipeline for `cf.unitname`: parse, check, then the C, the
-# dump or the executable `mode` asks for, run when `run` asked for it. Any
-# error is reported and stops zc.
+# dump or the executable `mode` asks for, run when `run` asked for it and its
+# tests run when `test` did. Any error is reported and stops zc.
 compileUnit: function {
     cf: ZcFlags
     pf: zproject.ProjectFile.view
     zv: zast.Vocab.view
     mode: outmode
-    isRun: bool
+    # what is done with the executable, when `mode` builds one
+    after: afterbuild
+    # what `zc test` counted so far
+    tally: TestTally
     # the prelude the project read kept, which the parse reads on from where it
     # finds the same files
     prelude: zparser.PreludeStore
@@ -2373,17 +2482,20 @@ compileUnit: function {
     reg: ztypes.newRegistry
     reach: ztypecheck.checkreach.fromMain
     if cf.eagerCheck then reach = ztypecheck.checkreach.everything
+    if after.test then reach = ztypecheck.checkreach.tests
     st: (
         ztypecheck.typecheck
         program: prog
         :reg
         :reach
-        requireMain: wantRows.not
+        requireMain: wantRows.not and after.test.not
         dumpRows: wantRows
         filePaths: (ztypecheck.filePathsOf :vfs ast: prog)
     )
     checkStart: os.monotonicMillis
     reportTypeErrors :st :prog :vfs :mainFsno
+    # a unit with no tests has nothing to build
+    if after.test when st.typing.testRoots.length == 0 then return
     if mode.dumpcanon then {
         canonOut: zsqldump.dumpCanon program: prog symtab: st
         canonTarget: outTarget primary: "" fallback: cf.outPath.stringView
@@ -2439,7 +2551,7 @@ compileUnit: function {
     # the link line is the artifact's own: the reached units' libraries, the
     # ones the C backend added among them
     linkLibs: zcc.linksOf csrc: csrc.stringView
-    (
+    exe: (
         buildAndRun
         :cf
         csrc: csrc.stringView
@@ -2447,7 +2559,105 @@ compileUnit: function {
         cc: ccPath.stringView
         ccMode: ccMode.stringView
         tccDir: tccDir.stringView
-        :isRun
+        :after
         :zv
     )
+    if after.test then {
+        runUnitTests exe: exe.stringView names: (testNames :st ast: prog) :tally
+        removeTemp path: exe.stringView
+    }
+}
+
+# testNames -- each test of a test build as `zc test` prints it, in
+# typing.testRoots's order: the units it is written in, outermost first, then
+# its own name -- `geo.squaresTheSide`, `geo.shapes.squaresTheSide`.
+testNames: function {st: zenv.ZSymbolTable.view ast: zast.Ast.view} out List String is {
+    r: List String
+    for each td: st.typing.testRoots loop {
+        parts: List String
+        parts.append from: (zast.nameTextAt :ast ref: (st.typing.declNameOf declId: td)).copy
+        # the `tests:` block the test is written in is not named
+        d: st.typing.declParentOf declId: (st.typing.declParentOf declId: td)
+        for d.notZero while d != st.typing.programRoot loop {
+            parts.append from: (zast.nameTextAt :ast ref: (st.typing.declNameOf declId: d)).copy
+            d = st.typing.declParentOf declId: d
+        }
+        nm: String
+        for parts.length > 0 loop {
+            if nm.length > 0 then nm.append "."
+            nm.append parts.pop
+        }
+        r.append from: nm.take
+    }
+    return r
+}
+
+# runUnitTests -- run each test of the executable `exe`, named by `names` in
+# the order its dispatch numbers them, in a process of its own, at most one a
+# processor at once; then print each one's verdict in that order, a failing
+# test's output after its line, and count them in `tally`. A test passes when
+# its process exits with status 0.
+runUnitTests: function {exe: StringView names: (List String).view tally: TestTally} is {
+    jobs: List zjobs.PoolJob
+    i: u64
+    for each nm: names loop {
+        argv: List String
+        argv.append from: exe.string
+        argv.append from: "\{i}"
+        steps: List zjobs.PoolStep
+        (
+            steps.append
+            from: (
+                zjobs.mkStep
+                :argv
+                cwd: ""
+                outPath: (testOutputPath :exe :i ext: ".out").stringView
+                errPath: (testOutputPath :exe :i ext: ".err").stringView
+                timeoutSecs: 0
+                allowFail: true
+                zlinkFrom: ""
+            )
+        )
+        jobs.append from: (zjobs.mkJob name: nm.stringView :steps)
+        i = i + 1
+    }
+    statuses: ListVal i32
+    failSteps: ListVal i64
+    zjobs.runJobs :jobs maxJobs: os.cpuCount.u64.orPanic :statuses :failSteps
+    k: u64
+    for each nm: names loop {
+        status: statuses.get i: k
+        outp: testOutputPath :exe i: k ext: ".out"
+        errp: testOutputPath :exe i: k ext: ".err"
+        if status == 0 then {
+            print "ok    \{nm}"
+            tally.passed = tally.passed + 1
+        } else {
+            print "FAIL  \{nm} (exit status \{status})"
+            printIndented text: (zjobs.slurp path: outp.stringView).stringView
+            printIndented text: (zjobs.slurp path: errp.stringView).stringView
+            tally.failed = tally.failed + 1
+        }
+        removeTemp path: outp.stringView
+        removeTemp path: errp.stringView
+        k = k + 1
+    }
+}
+
+# testOutputPath -- where test `i` of the executable `exe` writes the stream
+# `ext` names (".out", ".err")
+testOutputPath: function {exe: StringView i: u64 ext: StringView} out String is {
+    p: exe.string
+    p.append "-"
+    p.append "\{i}"
+    p.append ext
+    return p
+}
+
+# printIndented -- each line of `text` behind four spaces, for a failing test's
+# output under its verdict
+printIndented: function {text: StringView} is {
+    for each ln: (text.split sep: "\n") loop {
+        if ln.length > 0 then print "    \{ln}"
+    }
 }

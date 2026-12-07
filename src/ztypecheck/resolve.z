@@ -3801,13 +3801,15 @@ scanDefCalls: function {
 }
 
 # scanMainBodyCalls -- record call-target demands for every function body in the
-# main unit (the body walk reaches them; demand must precede the pass).
+# main unit (the body walk reaches them; demand must precede the pass). A test
+# build's roots are its tests, whose calls their own walks demand.
 scanMainBodyCalls: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
     program: Ast.view
     rootOnly: bool
 } is {
+    if rootOnly when st.typing.testBuild then return
     {
         unitDecl: st.typing.mainUnitRoot
         for each uId: program.units loop {
@@ -3887,8 +3889,73 @@ resolveDemands: function {
     program: Ast
 } is {
     seedBodyWalkDemands :st :scope :program
+    seedTestDemands :st :program
     {
         resolveDemandedDefs :st ast: program
+    }
+}
+
+# seedTestDemands -- in a test build, demand each test of the main unit and
+# record it, in source order (typing.testRoots): they are the roots, as `main`
+# is in any other build.
+seedTestDemands: function {st: zenv.ZSymbolTable program: Ast.view} is {
+    if st.typing.testBuild.not then return
+    for each uId: program.units loop {
+        u: argRefAt ast: program nid: uId
+        if u.nid.notZero when u.name == st.reg.regMainUnitId then {
+            seedUnitTests :st ast: program unitDecl: st.typing.mainUnitRoot unitdefId: u.operation
+        }
+    }
+}
+
+# seedUnitTests -- the tests of the unit `unitdefId`, declared as `unitDecl`:
+# the functions of its `tests:` block, and those of each unit nested in it,
+# which is demanded too, so that its walk reaches them. Answers whether it
+# found any. A generic unit's tests are not reached: it has no instance to run
+# them in.
+seedUnitTests: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    unitDecl: ztypes.declid
+    unitdefId: zast.nodeid
+} out bool is {
+    found: false
+    for each mId: (zast.kidsOf :ast span: (zast.unitBodyIdsAt :ast unitId: unitdefId)) loop {
+        m: argRefAt :ast nid: mId
+        md: st.typing.declFindChild parentDeclId: unitDecl nameId: m.name
+        if (zast.unitOpKindIs :ast opId: m.operation k: zast.unitkind.tests) then {
+            demandDecl :st declId: md
+            seedBlockTests :st :ast testsDecl: md unitdefId: m.operation
+            found = true
+        } else if (zast.unitOpKindIs :ast opId: m.operation k: zast.unitkind.namespace) when (
+            seedUnitTests
+            :st
+            :ast
+            unitDecl: md
+            unitdefId: m.operation
+        ) then {
+            demandDecl :st declId: md
+            found = true
+        }
+    }
+    return found
+}
+
+# seedBlockTests -- demand and record each function written directly in the
+# `tests:` block `unitdefId`, declared as `testsDecl`.
+seedBlockTests: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    testsDecl: ztypes.declid
+    unitdefId: zast.nodeid
+} is {
+    for each mId: (zast.kidsOf :ast span: (zast.unitBodyIdsAt :ast unitId: unitdefId)) loop {
+        m: argRefAt :ast nid: mId
+        if (declare.isFunctionDefOp op: (ast.nodes.getView i: m.operation)) then {
+            td: st.typing.declFindChild parentDeclId: testsDecl nameId: m.name
+            demandDecl :st declId: td
+            st.typing.testRoots.append td
+        }
     }
 }
 
@@ -6900,6 +6967,7 @@ typecheck: function {
     ty.filePaths = filePaths.take
     ty.eagerAll = reach.everything
     ty.mainUnitAll = reach.mainUnit
+    ty.testBuild = reach.tests
     ty.requireMain = requireMain
     ty.dumpRows = dumpRows
     muNid: nameIdOf ast: program name: program.mainUnitName.stringView
