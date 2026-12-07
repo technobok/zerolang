@@ -2552,110 +2552,109 @@ checkTaggedCtorArg: function {
     arg2Id: zast.nodeid
 } is {
     arg: argRefAt :ast nid: arg2Id
-    if arg.nid.notZero then {
-        if arg.name.notZero when arg.name != zast.wellKnown.slot.wkFrom then {
-            uan: zast.nameTextCopy :ast ref: arg.name
-            uum: "unknown argument '\{uan}'"
+    if arg.nid.isZero then return
+    if arg.name.notZero when arg.name != zast.wellKnown.slot.wkFrom then {
+        uan: zast.nameTextCopy :ast ref: arg.name
+        uum: "unknown argument '\{uan}'"
+        (
+            addError
+            :st
+            nodeid: arg.nid
+            lineno: arg.lineno
+            colno: arg.colno
+            e: zast.err.callError
+            msg: uum
+        )
+    }
+    uErrs: st.typing.reportCount
+    uvt: valuechecks.checkMovedValueAt :st :unitDecl :ast nid: arg.operation owning: true
+    reportUnresolvedCastArg :st :unitDecl :ast argId: arg.operation vt: uvt errMark: uErrs
+    # an arm's payload is passed as an argument is: `(return)` has no value
+    if (numerics.refuseNeverArgument :st vt: uvt :arg) then return
+    # the value built keeps what its payload keeps
+    composePayloadRecord :st :ast nid: arg.operation tid: uvt :dtp armId: unionCtorArmId
+    (
+        moves.movePayloadIntoArm
+        :st
+        :ast
+        op: arg.operation
+        vt: uvt
+        nodeid: arg.nid
+        lineno: arg.lineno
+        colno: arg.colno
+        :dtp
+        armId: unionCtorArmId
+    )
+    uparmo: st.typing.declChildOfId parentTypeId: dtp nameId: unionCtorArmId
+    uparmid: uparmo.or d: ztypes.tid.zero
+    # a literal payload coerces at the arm's
+    # payload type (restamp the bare node).
+    if (isLiteralTypeId reg: st.reg tid: uvt) then {
+        if uparmid.notZero then {
+            uiid: stampNodeId n: (ast.nodes.getView i: arg.operation)
+            if uiid.notZero then {
+                setup: uparmid
+                stampGate :st nid: uiid tid: setup
+            }
+        }
+    } else {
+        # The parent is an ALREADY-monomorphised
+        # instance, so the arm's payload type is
+        # fixed and the value has to fit it. The
+        # generic leg above infers its mono from
+        # the payload; here there is nothing to
+        # infer, and without this check the call
+        # simply wears `dtp` whatever it holds --
+        # so the return / argument checks
+        # downstream compare that against itself
+        # and can never fire.
+        # A null-payload arm names a TYPE rather
+        # than passing a value (optionval.none
+        # u64), so it is not a payload at all.
+        upNull: conform.isNullTid reg: st.reg tid: uparmid
+        # a function fits an arm that carries one by its signature, as it
+        # fits a function-typed parameter
+        upFits: numerics.typesCompatible :ast :st a: uvt b: uparmid
+        upFn: (st.reg.typetypeOf typeId: uparmid) == ztypes.ztypetype.functionType
+        if upFits.not when upFn then upFits = (
+            conform.functionSignaturesMatch
+            :ast
+            :st
+            a: uvt
+            b: uparmid
+        )
+        if uparmid.notZero when uvt.notZero when upNull.not when upFits.not then {
+            upRt: numerics.reportTypeNames :st :ast expected: uparmid got: uvt
+            apn: upRt.got.copy
+            dtn: specWrittenName :st :ast tid: dtp
+            upExp: upRt.expected.copy
+            upm: "arm '\{unionCtorArm}' payload type mismatch: expected \{upExp}, got \{apn}"
+            # Name the rule for the one typedef
+            # shape that reaches here. The
+            # other direction (a typedef where
+            # its base is declared) is ALLOWED
+            # and never arrives: an arm payload
+            # is a typed slot like a parameter,
+            # so the whole-value substitution
+            # applies to it.
+            tdB: typedefBaseOf :st tid: uparmid
+            upn: String
+            if tdB == uvt when tdB.notZero then {
+                upn = "a base type does not stand in for a typedef of it -- that direction is never implicit".string
+            }
+            uph: "convert at the boundary, or declare the target as the '\{dtn}' the value actually makes"
             (
-                addError
+                addErrorWithHint
                 :st
                 nodeid: arg.nid
                 lineno: arg.lineno
                 colno: arg.colno
                 e: zast.err.callError
-                msg: uum
+                msg: upm
+                note: upn
+                hint: uph
+                width: 0
             )
-        }
-        uErrs: st.typing.reportCount
-        uvt: valuechecks.checkMovedValueAt :st :unitDecl :ast nid: arg.operation owning: true
-        reportUnresolvedCastArg :st :unitDecl :ast argId: arg.operation vt: uvt errMark: uErrs
-        # an arm's payload is passed as an argument is: `(return)` has no value
-        if (numerics.refuseNeverArgument :st vt: uvt :arg) then return
-        # the value built keeps what its payload keeps
-        composePayloadRecord :st :ast nid: arg.operation tid: uvt :dtp armId: unionCtorArmId
-        (
-            moves.movePayloadIntoArm
-            :st
-            :ast
-            op: arg.operation
-            vt: uvt
-            nodeid: arg.nid
-            lineno: arg.lineno
-            colno: arg.colno
-            :dtp
-            armId: unionCtorArmId
-        )
-        uparmo: st.typing.declChildOfId parentTypeId: dtp nameId: unionCtorArmId
-        uparmid: uparmo.or d: ztypes.tid.zero
-        # a literal payload coerces at the arm's
-        # payload type (restamp the bare node).
-        if (isLiteralTypeId reg: st.reg tid: uvt) then {
-            if uparmid.notZero then {
-                uiid: stampNodeId n: (ast.nodes.getView i: arg.operation)
-                if uiid.notZero then {
-                    setup: uparmid
-                    stampGate :st nid: uiid tid: setup
-                }
-            }
-        } else {
-            # The parent is an ALREADY-monomorphised
-            # instance, so the arm's payload type is
-            # fixed and the value has to fit it. The
-            # generic leg above infers its mono from
-            # the payload; here there is nothing to
-            # infer, and without this check the call
-            # simply wears `dtp` whatever it holds --
-            # so the return / argument checks
-            # downstream compare that against itself
-            # and can never fire.
-            # A null-payload arm names a TYPE rather
-            # than passing a value (optionval.none
-            # u64), so it is not a payload at all.
-            upNull: conform.isNullTid reg: st.reg tid: uparmid
-            # a function fits an arm that carries one by its signature, as it
-            # fits a function-typed parameter
-            upFits: numerics.typesCompatible :ast :st a: uvt b: uparmid
-            upFn: (st.reg.typetypeOf typeId: uparmid) == ztypes.ztypetype.functionType
-            if upFits.not when upFn then upFits = (
-                conform.functionSignaturesMatch
-                :ast
-                :st
-                a: uvt
-                b: uparmid
-            )
-            if uparmid.notZero when uvt.notZero when upNull.not when upFits.not then {
-                upRt: numerics.reportTypeNames :st :ast expected: uparmid got: uvt
-                apn: upRt.got.copy
-                dtn: specWrittenName :st :ast tid: dtp
-                upExp: upRt.expected.copy
-                upm: "arm '\{unionCtorArm}' payload type mismatch: expected \{upExp}, got \{apn}"
-                # Name the rule for the one typedef
-                # shape that reaches here. The
-                # other direction (a typedef where
-                # its base is declared) is ALLOWED
-                # and never arrives: an arm payload
-                # is a typed slot like a parameter,
-                # so the whole-value substitution
-                # applies to it.
-                tdB: typedefBaseOf :st tid: uparmid
-                upn: String
-                if tdB == uvt when tdB.notZero then {
-                    upn = "a base type does not stand in for a typedef of it -- that direction is never implicit".string
-                }
-                uph: "convert at the boundary, or declare the target as the '\{dtn}' the value actually makes"
-                (
-                    addErrorWithHint
-                    :st
-                    nodeid: arg.nid
-                    lineno: arg.lineno
-                    colno: arg.colno
-                    e: zast.err.callError
-                    msg: upm
-                    note: upn
-                    hint: uph
-                    width: 0
-                )
-            }
         }
     }
 }
