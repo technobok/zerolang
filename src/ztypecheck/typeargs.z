@@ -710,8 +710,9 @@ refuseConcreteHead: function {
 # applied to `i64`: an operator between two values), a path through a type to a
 # member it does not declare, the conversion of a number (`1.5.f128 f128`), or a
 # type that is not generic written through a marker (`pt.view i64`). Each is
-# refused at the head. A bare name waits, as a type reference that has not
-# settled yet does. Always 0.
+# refused at the head, and so is any other path: it names what its base holds
+# now (`pt.x.y i64`, `io.nope.deeper i64`). A bare name waits, as a type
+# reference that has not settled yet does. Always 0.
 refusePathHead: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
@@ -723,7 +724,12 @@ refusePathHead: function {
 } out ztypes.tid is {
     # the head's row, read through a view scoped to this block: the reports
     # below lend ast
+    isPath: false
+    # the path's first name, and whether the path is that name and one more:
+    # only then may the name alone be the type it applies
     rootId: zast.nameid
+    rootLeaf: false
+    qualNid: zast.nodeid
     ln: u32
     co: u32
     {
@@ -733,10 +739,14 @@ refusePathHead: function {
         match (
             hn
         ) case dottedpath then {
-            rootId = atomNameId :ast n: (ast.nodes.getView i: hn.parent)
+            isPath = true
+            qualNid = hn.parent
+            pn: ast.nodes.getView i: hn.parent
+            rootId = rootNameIdOf :ast n: pn
+            rootLeaf = pn.atomid
         } else null
     }
-    if rootId.isZero then return ztypes.tid.zero
+    if isPath.not then return ztypes.tid.zero
     if infix then {
         (
             declare.addResolveErrorAt
@@ -758,6 +768,15 @@ refusePathHead: function {
         :unitDecl
         op: callableNid
     ) then return ztypes.tid.zero
+    # a longer path's qualifier may itself be a type's missing member
+    if rootLeaf.not when (
+        typeref.reportMissingTypeMember
+        :st
+        :scope
+        :ast
+        :unitDecl
+        op: qualNid
+    ) then return ztypes.tid.zero
     if (isNumericLiteralNameAt :ast ref: rootId) then {
         (
             addError
@@ -776,11 +795,15 @@ refusePathHead: function {
     }
     # a type read through a marker (`pt.view`) is that type
     head: resolve.resolveDottedArgTid :st :scope :ast nid: callableNid
-    if head.isZero then head = (
+    if head.isZero when rootLeaf then head = (
         (walkLookupTyperefById :ast :st :unitDecl :scope baseId: rootId).or
         d: ztypes.tid.zero
     )
-    if head.notZero then refuseNonGenericApplication :st :ast tplId: head at: callableNid
+    if head.notZero then {
+        refuseNonGenericApplication :st :ast tplId: head at: callableNid
+        return ztypes.tid.zero
+    }
+    typeref.reportUnknownTypeHead :st :ast callableId: callableNid
     return ztypes.tid.zero
 }
 
