@@ -643,6 +643,8 @@ resolveMonoRefParts: function {
     callableNid: zast.nodeid
     arguments: (ListVal zast.nodeid).view
     nid: zast.nodeid
+    # the application is written as an operator between two values (`A B C`)
+    infix: bool
 } out ztypes.tid is {
     gp: refuseAppliedGenericParam :st :ast :scope :thisName :enclDecl :callableNid
     if gp.notZero then return gp
@@ -658,6 +660,7 @@ resolveMonoRefParts: function {
             :callableNid
             :arguments
             :nid
+            :infix
         )
     }
     cn: ast.nodes.get i: callableNid
@@ -665,12 +668,120 @@ resolveMonoRefParts: function {
     st.walk.bounds.siteLine = nodeLine n: cn
     st.walk.bounds.siteCol = nodeCol n: cn
     st.walk.bounds.siteFailArg = ztypes.tid.zero
-    r: mintMonoRefParts :st :scope :ast :unitDecl :thisName :enclDecl :callableNid :arguments :nid
+    r: (
+        mintMonoRefParts
+        :st
+        :scope
+        :ast
+        :unitDecl
+        :thisName
+        :enclDecl
+        :callableNid
+        :arguments
+        :nid
+        :infix
+    )
     st.walk.bounds.siteNid = zast.nodeid
     st.walk.bounds.siteLine = 0
     st.walk.bounds.siteCol = 0
     st.walk.bounds.siteFailArg = ztypes.tid.zero
     return r
+}
+
+# refuseConcreteHead -- a type application whose arguments did not all resolve:
+# when its head names a type that is not generic (`pt pt.view`), that is the
+# mistake, whatever the arguments are, and it is refused as completeApplication
+# refuses it. A generic head waits for its arguments, which a later pass may
+# resolve. Always 0: the application names no type.
+refuseConcreteHead: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    callableNid: zast.nodeid
+} out ztypes.tid is {
+    tpl: typeApplicationTemplate :st :scope :ast :unitDecl :callableNid
+    if tpl.notZero then refuseNonGenericApplication :st :ast tplId: tpl at: callableNid
+    return ztypes.tid.zero
+}
+
+# refusePathHead -- a type application whose head is a path that names no
+# template: three words in a row (`ListVal i64 i64`, which is `ListVal.i64`
+# applied to `i64`: an operator between two values), a path through a type to a
+# member it does not declare, the conversion of a number (`1.5.f128 f128`), or a
+# type that is not generic written through a marker (`pt.view i64`). Each is
+# refused at the head. A bare name waits, as a type reference that has not
+# settled yet does. Always 0.
+refusePathHead: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    callableNid: zast.nodeid
+    # the application is written as an operator between two values
+    infix: bool
+} out ztypes.tid is {
+    # the head's row, read through a view scoped to this block: the reports
+    # below lend ast
+    rootId: zast.nameid
+    ln: u32
+    co: u32
+    {
+        hn: ast.nodes.getView i: callableNid
+        ln = nodeLine n: hn
+        co = nodeCol n: hn
+        match (
+            hn
+        ) case dottedpath then {
+            rootId = atomNameId :ast n: (ast.nodes.getView i: hn.parent)
+        } else null
+    }
+    if rootId.isZero then return ztypes.tid.zero
+    if infix then {
+        (
+            declare.addResolveErrorAt
+            :st
+            nodeid: callableNid
+            lineno: ln
+            colno: co
+            e: zast.err.typeError
+            msg: "a type is one name or one application: this reads as an operator between two values, which names none".string
+            width: 1
+        )
+        return ztypes.tid.zero
+    }
+    if (
+        typeref.reportMissingTypeMember
+        :st
+        :scope
+        :ast
+        :unitDecl
+        op: callableNid
+    ) then return ztypes.tid.zero
+    if (isNumericLiteralNameAt :ast ref: rootId) then {
+        (
+            addError
+            :st
+            nodeid: callableNid
+            lineno: ln
+            colno: co
+            e: zast.err.typeError
+            msg: "'\{(
+                statics.typeExprText
+                :ast
+                nid: callableNid
+            )}' is a number, not a type: it takes no arguments"
+        )
+        return ztypes.tid.zero
+    }
+    # a type read through a marker (`pt.view`) is that type
+    head: resolve.resolveDottedArgTid :st :scope :ast nid: callableNid
+    if head.isZero then head = (
+        (walkLookupTyperefById :ast :st :unitDecl :scope baseId: rootId).or
+        d: ztypes.tid.zero
+    )
+    if head.notZero then refuseNonGenericApplication :st :ast tplId: head at: callableNid
+    return ztypes.tid.zero
 }
 
 # refuseLiteralTypeArgs -- each argument of a type reference to the template
@@ -714,6 +825,8 @@ mintMonoRefParts: function {
     callableNid: zast.nodeid
     arguments: (ListVal zast.nodeid).view
     nid: zast.nodeid
+    # the application is written as an operator between two values
+    infix: bool
 } out ztypes.tid is {
     {
         # the callee's name, an owned copy read through a view scoped to this
@@ -753,13 +866,13 @@ mintMonoRefParts: function {
             :strayNumbers
         )
         firstA: firstOut.get i: 0
-        if allOk.not then return ztypes.tid.zero
+        if allOk.not then return (refuseConcreteHead :st :scope :ast :unitDecl :callableNid)
         # no argument read is no application
         if (
             (typeSubs.length + valSubsR.length + strayNumbers.length) == 0
         ) then return ztypes.tid.zero
         if tplId.isZero then tplId = typeApplicationTemplate :st :scope :ast :unitDecl :callableNid
-        if tplId.isZero then return ztypes.tid.zero
+        if tplId.isZero then return (refusePathHead :st :scope :ast :unitDecl :callableNid :infix)
         refuseLiteralTypeArgs :st :ast :arguments :typeSubs :firstA :tplId
         if (
             completeApplication
@@ -910,6 +1023,7 @@ partialTyperefTid: function {
             callableNid: cr.callable
             arguments: argNodes
             nid: stampNid
+            infix: cr.infix
         )
         if partial.notZero when (st.reg.isPartialOf tid: partial) then return partial
         # a head that is a generic parameter is refused, and the parameter
@@ -1283,6 +1397,7 @@ resolveTyperefCallShell: function {
         callableNid: callableId
         arguments: argIds
         nid: zast.nodeid
+        infix: (statics.callRefAt :ast :nid).infix
     )
     if imid8.notZero then return imid8
     walkScope: scopeFor typing: st.typing :scope :unitDecl
