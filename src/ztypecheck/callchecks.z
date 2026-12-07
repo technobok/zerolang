@@ -2539,6 +2539,34 @@ checkTypedefOrProjectionCall: function {
     return (callleg handled: false tid: ztypes.tid)
 }
 
+# literalPayloadCoerces -- a number literal given to an arm whose payload type is
+# `armTid` is settled there as an argument is at its parameter's: it coerces
+# when its type fits, and checkNumericCoercion refuses one the type is too
+# narrow for (`U.b 300` for a u8 arm). False for any other value, and for a
+# literal of a type it does not fit at all (`U.s 41` for a String arm), which
+# is the caller's payload mismatch.
+literalPayloadCoerces: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    arg: argref
+    vt: ztypes.tid
+    armTid: ztypes.tid
+} out bool is {
+    if (isLiteralTypeId reg: st.reg tid: vt).not then return false
+    if armTid.notZero then (
+        numerics.checkNumericCoercion
+        :st
+        :ast
+        dstTid: armTid
+        srcTid: vt
+        valueNid: arg.nid
+        nodeid: arg.nid
+        lineno: arg.lineno
+        colno: arg.colno
+    )
+    return (numerics.typesCompatible :ast :st a: vt b: armTid)
+}
+
 # checkTaggedCtorArg -- one argument of a tagged-type constructor: check it
 # against the field or arm it fills, and take the ownership that field declares.
 checkTaggedCtorArg: function {
@@ -2586,9 +2614,9 @@ checkTaggedCtorArg: function {
     )
     uparmo: st.typing.declChildOfId parentTypeId: dtp nameId: unionCtorArmId
     uparmid: uparmo.or d: ztypes.tid.zero
-    # a literal payload coerces at the arm's
-    # payload type (restamp the bare node).
-    if (isLiteralTypeId reg: st.reg tid: uvt) then {
+    # a number literal payload that fits coerces at the arm's payload type
+    # (restamp the bare node); one that does not is the mismatch below
+    if (literalPayloadCoerces :st :ast :arg vt: uvt armTid: uparmid) then {
         if uparmid.notZero then {
             uiid: stampNodeId n: (ast.nodes.getView i: arg.operation)
             if uiid.notZero then {
