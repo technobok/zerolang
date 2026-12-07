@@ -447,6 +447,7 @@ Worker: class {
             keep: "\{w.work}/findings"
             io.writeText path: "\{keep}/\{name}.z" content: text
             io.writeText path: "\{keep}/\{name}.err" content: b.err
+            io.writeText path: "\{keep}/\{name}.sig" content: v
             rep.findings.append v.take
             rep.shown.append "\{name} (from \{files.get i: bi})"
         }
@@ -731,7 +732,10 @@ timeoutOf: function {p: cli.Parsed.view} out i32 is {
 corpusDirs: function {p: cli.Parsed.view} out List String is {
     dirs: List String
     corpus: optionOr :p name: "--corpus" d: ""
-    for each d: (corpus.stringView.split sep: ",") loop dirs.append (absolutePath p: d)
+    for each d: (corpus.stringView.split sep: ",") loop {
+        # `--corpus ""` names no folder: an empty piece is no root
+        if d.length > 0 then dirs.append (absolutePath p: d)
+    }
     return dirs
 }
 
@@ -1027,6 +1031,21 @@ quoteMarkAt: function {text: StringView at: u64} out u64 is {
     return 0
 }
 
+# savedVerdict -- the signature the finding `file` was saved with: its `.sig`,
+# or, for a finding saved before signatures were, what its saved standard error
+# says under the exit `status` of the build that shows it now. "" when neither
+# file is there.
+savedVerdict: function {file: StringView status: i32} out String is {
+    base: file.substring from: 0 to: file.length - 2
+    sigPath: "\{base}.sig"
+    sig: slurp path: sigPath.stringView
+    if sig.length > 0 then return sig.stringView.trim.string
+    errPath: "\{base}.err"
+    err: slurp path: errPath.stringView
+    if err.length == 0 then return "".string
+    return (verdict :status errText: err.stringView)
+}
+
 # reduceKey -- the signature `v` with every quoted name in it written `X`: a
 # reduction keeps the defect, whatever names its report carries
 reduceKey: function {v: StringView} out String is {
@@ -1233,6 +1252,11 @@ reduce: function {p: cli.Parsed.view} is {
         os.exit code: 1
     }
     r.want = reduceKey v: v.stringView
+    saved: savedVerdict file: file.stringView status: b.status
+    if saved.length > 0 when (reduceKey v: saved.stringView) != r.want then {
+        io.eprintln "zfuzz: \{file} shows \"\{v}\", not its own finding \"\{saved}\": nothing is reduced (check --zc, --system and --corpus)"
+        os.exit code: 1
+    }
     text = shrinkLines :r :text
     toks: Tokens.create text: text.copy
     pieces: List String
