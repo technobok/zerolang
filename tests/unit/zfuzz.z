@@ -251,12 +251,27 @@ normalise: function {line: StringView} out String is {
 }
 
 # firstLineWith -- the first line of `text` holding `needle`, normalised; ""
-# when none does
+# when none does. A line that quotes the program is skipped: its text is the
+# program's, and a mutant may hold any word (`zpanic`, `error:`).
 firstLineWith: function {text: StringView needle: StringView} out String is {
     for each ln: text.lines loop {
-        if ln.contains needle then return (normalise line: ln)
+        if (quotesSource :ln).not when ln.contains needle then return (normalise line: ln)
     }
     return "".string
+}
+
+# quotesSource -- a diagnostic's line that quotes the program: a line number and
+# a bar before the source text (`   4 |     print x`), or the bar alone before
+# the caret line under it. zc and the C compilers both write them so.
+quotesSource: function {ln: StringView} out bool is {
+    t: ln.trimStart
+    i: u64
+    for i < t.length loop {
+        if (ascii.isDigit b: ((t.byteAt :i).or d: ascii.space)).not then break
+        i = i + 1
+    }
+    rest: t.substring from: i to: t.length
+    return (rest.trimStart.startsWith "|")
 }
 
 # verdict -- what a build that ended with `status` and wrote `errText` to
@@ -1063,6 +1078,22 @@ reduceKey: function {v: StringView} out String is {
             i = i + 1
         }
     }
+    return (unnamedCPath key: r.stringView)
+}
+
+# unnamedCPath -- `key` with the program's name in zc's C file (`zc-N-fzN.c`,
+# `zc-N-fz.c`) written `X`: a finding is built under its case's name in a run
+# and under one fixed name when it is reduced, and the defect is the same
+unnamedCPath: function {key: StringView} out String is {
+    at: (key.indexOf needle: "zc-N-").or d: key.length
+    if at == key.length then return key.string
+    from: at + 5
+    rest: key.substring :from to: key.length
+    dot: (rest.indexOf needle: ".c").or d: rest.length
+    if dot == rest.length then return key.string
+    r: (key.substring from: 0 to: from).string
+    r.append "X"
+    r.append (rest.substring from: dot to: rest.length)
     return r
 }
 
