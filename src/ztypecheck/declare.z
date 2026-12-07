@@ -2344,6 +2344,7 @@ attachMethods: function {
         am: argRefAt :ast nid: amId
         if am.nid.notZero then {
             if am.name == zast.wellKnown.slot.wkCreate then hasCreate = true
+            refuseBodylessMethod :st :ast :am :defNameId inFieldBlock: false
             {
                 mop: ast.nodes.getView i: am.operation
                 if mop.functiondef then {
@@ -3449,6 +3450,7 @@ attachRecordIsItems: function {
         kFiter = kFiter + 1
         fm: argRefAt :ast nid: fmId
         if fm.nid.notZero when (refuseGenericFnptrField :st :ast :fm).not then {
+            refuseBodylessMethod :st :ast am: fm :defNameId inFieldBlock: true
             fname: zast.nameTextCopy :ast ref: fm.name
             mido: (
                 resolveMethodFnLazy
@@ -3665,6 +3667,7 @@ attachSumMethods: function {
         kAiter = kAiter + 1
         am: argRefAt :ast nid: amId
         if am.nid.notZero then {
+            refuseBodylessMethod :st :ast :am :defNameId inFieldBlock: false
             ownerNmId: defNameId
             mido: (
                 resolveMethodFnLazy
@@ -4352,6 +4355,7 @@ resolveClassMethodDecl: function {
     fm: argref
 } is {
     if (refuseGenericFnptrField :st :ast :fm) then return
+    refuseBodylessMethod :st :ast am: fm :defNameId inFieldBlock: true
     if (isFunctionDefOp op: (ast.nodes.getView i: fm.operation)) then {
         fname: zast.nameTextCopy :ast ref: fm.name
         produces: false
@@ -4803,6 +4807,8 @@ resolveClassAsMethods: function {
             produces: false
             isNative: functiondefIsNative op: (ast.nodes.getView i: item.operation)
             if isgen then {
+                # a plain class's methods are checked by attachMethods
+                refuseBodylessMethod :st :ast am: item :defNameId inFieldBlock: false
                 if isNative then {
                     if unitDecl == st.typing.collectionsUnitRoot then {
                         skipCreate: item.name == zast.wellKnown.slot.wkCreate
@@ -5255,6 +5261,44 @@ refuseSpecWithoutReceiver: function {
         )}' takes no receiver: a \{kind} value calls each spec on the value it holds"
         note: "".string
         hint: "give it a receiver (`t: this.view`), or declare it on each implementing type".string
+        width: mname.length
+    )
+}
+
+# refuseBodylessMethod -- a method `am` of the record, class, variant or union
+# `defNameId`, written with no body and not native, is refused where the type's
+# methods are attached: only a spec is declared without a body, and a call of
+# the method would reach a function nothing defines. `inFieldBlock` says it is
+# written among the fields, where every function but `create`, `==` and `!=` is
+# a function-typed field (a spec) and is left alone.
+refuseBodylessMethod: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    am: argref
+    defNameId: zast.nameid
+    inFieldBlock: bool
+} is {
+    if inFieldBlock when (fnFieldFlaggableName nameId: am.name) then return
+    fn: bodies.fnRefAt :ast nid: am.operation
+    if fn.nid.isZero or fn.body.notZero or fn.isNative then return
+    mname: zast.nameTextCopy :ast ref: am.name
+    note: String
+    if inFieldBlock then note = "in the field block, `create`, `==` and `!=` are methods; every other function there is a function-typed field".string
+    n: ast.nodes.getView i: am.nid
+    (
+        addErrorWithHint
+        :st
+        nodeid: am.nid
+        lineno: (nodeLine :n)
+        colno: (nodeCol :n)
+        e: zast.err.typeError
+        msg: "method '\{mname}' of '\{(
+            zast.nameTextAt
+            :ast
+            ref: defNameId
+        )}' has no body: only a spec is declared without one -- a function at unit level, a member of a protocol or a facet, or a function-typed field"
+        note: note.take
+        hint: "give it a body (`is { ... }`)".string
         width: mname.length
     )
 }
