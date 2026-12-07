@@ -2938,7 +2938,7 @@ markKeyOpsUsed: function {ast: Ast.view st: zenv.ZSymbolTable tid: ztypes.tid} i
 
 # markValOpUsed -- `tid`'s `==`, `!=`, `hash` or `compare` is used. A written
 # member is marked used. A generated one is built from its parts' members, so
-# theirs are, and a `==` negated from a written `!=` uses that; the generated
+# theirs are, and a `==` or `!=` negated from its written partner uses that; the generated
 # member itself is not marked, as only a read of it by name asks the emitter to
 # write it out as a function.
 markValOpUsed: function {
@@ -2965,6 +2965,14 @@ markValOpUsedSeen: function {
     # an untyped number compares and hashes as the number it is emitted as,
     # with no member of its own
     if (isLiteralTypeId reg: st.reg :tid) then return
+    # a `==` or `!=` a type does not write is the negation of the partner it
+    # writes, which it calls -- the type's own partner before its typedef
+    # base's (memberaccess.derivedInequalityMember)
+    partner: comparisonPartner :nameId
+    if (negatesWrittenPartner :ast typing: st.typing owner: tid :nameId) then {
+        markValOpUsedSeen :ast :st :tid nameId: partner :seen
+        return
+    }
     owner: valOpOwner typing: st.typing :tid :nameId
     if owner.isZero then return
     md: st.typing.declMemberIdOf parentTypeId: owner :nameId
@@ -2973,14 +2981,8 @@ markValOpUsedSeen: function {
         st.walk.usedMemberDecl.add item: md
         return
     }
-    if nameId == zast.wellKnown.slot.wkOpEq when (
-        valOpWritten
-        :ast
-        typing: st.typing
-        :owner
-        nameId: zast.wellKnown.slot.wkOpNe
-    ) then {
-        markValOpUsedSeen :ast :st tid: owner nameId: zast.wellKnown.slot.wkOpNe :seen
+    if partner.notZero when (valOpWritten :ast typing: st.typing :owner nameId: partner) then {
+        markValOpUsedSeen :ast :st tid: owner nameId: partner :seen
         return
     }
     if (seen.has item: owner) then return
@@ -2990,6 +2992,28 @@ markValOpUsedSeen: function {
     for each pt: parts loop {
         markValOpUsedSeen :ast :st tid: pt :nameId :seen
     }
+}
+
+# negatesWrittenPartner -- `owner` writes the partner of comparison `nameId`
+# and not `nameId` itself, which is then that partner negated
+negatesWrittenPartner: function {
+    ast: Ast.view
+    typing: ztyping.ZTyping.view
+    owner: ztypes.tid
+    nameId: zast.nameid
+} out bool is {
+    partner: comparisonPartner :nameId
+    if partner.isZero then return false
+    if (valOpWritten :ast :typing :owner :nameId) then return false
+    return (valOpWritten :ast :typing :owner nameId: partner)
+}
+
+# comparisonPartner -- `!=` for `==` and `==` for `!=`: the member one of them
+# negates when the other is the one written. Zero for any other name.
+comparisonPartner: function {nameId: zast.nameid} out zast.nameid is {
+    if nameId == zast.wellKnown.slot.wkOpEq then return zast.wellKnown.slot.wkOpNe
+    if nameId == zast.wellKnown.slot.wkOpNe then return zast.wellKnown.slot.wkOpEq
+    return zast.nameid.zero
 }
 
 # valOpSource -- where `tid`'s member `nameId` (`==`, `hash` or `compare`)
