@@ -8116,6 +8116,9 @@ constDefNeedsValue: function {
         callableId: call.callable
     ).notZero then return true
     cn: ast.nodes.get i: call.callable
+    # a callee that is itself a call (`(f n: 1) 2`) calls what that call
+    # answers, which only a body computes
+    if cn.call then return true
     # a constant written with arguments (`C 1`, `1 1`) is a call of a value,
     # which has none
     base: call.callable
@@ -8385,18 +8388,7 @@ unfoldedCallWhy: function {
         st.walk.consts.fail = held
         if rv.isConst then named = constValueTid :st :scope :ast v: rv
     }
-    if named.isZero then {
-        (
-            reportUnfolded
-            :st
-            :ast
-            :nid
-            width: 1
-            msg: "a call has no compile-time value".string
-            hint: "only `error` and the string constant methods are evaluated at compile time".string
-        )
-        return true
-    }
+    if named.isZero then return (unfoldedCalleeWhy :ast :st :unitDecl :scope :nid :call :visiting)
     ctx: typeExprText :ast nid: call.callable
     (
         reportUnfolded
@@ -8406,6 +8398,58 @@ unfoldedCallWhy: function {
         width: 1
         msg: "'\{ctx}' has no compile-time value"
         hint: "only a function body can call it: it runs there, at run time".string
+    )
+    return true
+}
+
+# unfoldedCalleeWhy -- a unit-level call `nid` whose callee is neither a
+# function nor a method of a constant. A callee that is itself a call is asked
+# first, as an argument is. Then a callee that names nothing is refused for
+# that name, as a definition's own callee is (resolveCalledConstantDef): a path
+# through a unit to a member the unit does not declare, or a bare name that
+# resolves to nothing. Any other callee: the call has no compile-time value.
+# Always true: a reason is reported.
+unfoldedCalleeWhy: function {
+    ast: Ast
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    nid: zast.nodeid
+    call: callref
+    visiting: ListVal zast.nodeid
+} out bool is {
+    if (ast.nodes.get i: call.callable).call when (
+        unfoldedWhy
+        :ast
+        :st
+        :unitDecl
+        :scope
+        nid: call.callable
+        :visiting
+    ) then return true
+    if (reportMissingHeadMember :st :scope :ast callable: call.callable) then return true
+    unknown: valuechecks.unresolvedBareCallable :ast :st :unitDecl nid: call.nid
+    if unknown.length > 0 then {
+        cn: ast.nodes.getView i: call.callable
+        (
+            reportUnitConstantRef
+            :st
+            nodeid: call.callable
+            lineno: (nodeLine n: cn)
+            colno: (nodeCol n: cn)
+            width: unknown.length
+            msg: "Unknown reference '\{unknown}'"
+        )
+        return true
+    }
+    (
+        reportUnfolded
+        :st
+        :ast
+        :nid
+        width: 1
+        msg: "a call has no compile-time value".string
+        hint: "only `error` and the string constant methods are evaluated at compile time".string
     )
     return true
 }
