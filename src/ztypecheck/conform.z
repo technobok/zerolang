@@ -1610,7 +1610,6 @@ constraintHolds: function {
         return (st.reg.isReftypeOf tid: argTid)
     } case valHashable then {
         if (st.reg.isValtypeOf tid: argTid).not then return false
-        forceValParts :st :ast tid: argTid
         if (typeIsHashable :st :ast tid: argTid).not then return false
         st.typing.hashUsed.add item: argTid
         st.walk.hashKeys.add item: argTid
@@ -3248,45 +3247,6 @@ valHashMissingPartSeen: function {
     return ztypes.tid
 }
 
-# forceValParts -- resolve the fields a generated `==` of `tid` is built from,
-# all the way down, so valEqMissingPart reads complete declarations. A field
-# that has not been resolved carries no type and would read as a part with none.
-forceValParts: function {
-    st: zenv.ZSymbolTable
-    ast: Ast
-    tid: ztypes.tid
-} is {
-    seen: IdSet ztypes.tid
-    forceValPartsSeen :st :ast :tid :seen
-}
-
-# forceValPartsSeen -- forceValParts' walk; `seen` holds the types it forced, so
-# a containment cycle is forced once and the walk ends.
-forceValPartsSeen: function {
-    st: zenv.ZSymbolTable
-    ast: Ast
-    tid: ztypes.tid
-    seen: IdSet ztypes.tid
-} is {
-    if (seen.has item: tid) then return
-    seen.add item: tid
-    if (
-        valOpSource
-        :ast
-        reg: st.reg
-        typing: st.typing
-        :tid
-        nameId: zast.wellKnown.slot.wkOpEq
-    ).generated.not then return
-    owner: valOpOwner typing: st.typing :tid nameId: zast.wellKnown.slot.wkOpEq
-    forceAllFields :st :ast tid: owner
-    parts: ListVal ztypes.tid
-    valPartTids reg: st.reg typing: st.typing tid: owner :parts
-    for each p: parts loop {
-        forceValPartsSeen :st :ast tid: p :seen
-    }
-}
-
 # refuseListMemberWithoutElemOp -- `contains`, `==` or `!=` read on a list
 # whose element type has no `==` of its own, or `sort` on one whose element
 # type has no `compare`: the members use the element's, so for such an
@@ -3369,7 +3329,6 @@ listElemHasCompare: function {st: zenv.ZSymbolTable ast: Ast elem: ztypes.tid} o
 # type by the generated-`==` rule, a reference type by declaring one.
 listElemHasEq: function {st: zenv.ZSymbolTable ast: Ast elem: ztypes.tid} out bool is {
     if (st.reg.isValtypeOf tid: elem) then {
-        forceValParts :st :ast tid: elem
         return (valEqMissingPart :ast :st tid: elem).isZero
     }
     et: typedefChaseTid typing: st.typing tid: elem
@@ -3390,7 +3349,6 @@ refuseHashWithoutPartHash: function {
     mo: ztypes.tid
 } out bool is {
     if (st.reg.isPartialOf tid: bt) then return false
-    forceValParts :st :ast tid: bt
     miss: valHashMissingPart :ast :st tid: bt
     if miss.isZero then {
         st.typing.hashUsed.add item: bt
@@ -3443,7 +3401,6 @@ refuseEqWithoutPartEq: function {
     ) case some then {
         miss = known
     } case none then {
-        forceValParts :st :ast tid: bt
         miss = valEqMissingPart :ast :st tid: bt
         st.walk.valEqMissing.set key: bt value: miss
     }
