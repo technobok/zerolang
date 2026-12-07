@@ -499,13 +499,13 @@ printCommandHelp: function {zv: zast.Vocab.view cmd: StringView} is {
     } else if w == zcWord.slot.vTest then {
         io.eprintln "usage: zc test [src] [flags]"
         io.eprintln "Build the tests of <src> -- each function written directly in a `tests:`"
-        io.eprintln "block of the unit or of a unit nested in it -- and run each one in a process"
-        io.eprintln "of its own, at most one a processor at once. A test passes when its process"
-        io.eprintln "exits with status 0. Each test's verdict is printed in order, a failing"
-        io.eprintln "test's output after it, then the count; the exit code is 1 when a test"
-        io.eprintln "failed. With no <src>, every unit directly in each source directory (--src,"
-        io.eprintln "or project.zd's sourceDirs) is tested, in name order. It takes the flags of"
-        io.eprintln "build but --eager and -o."
+        io.eprintln "block of the unit, of a unit nested in it, or of a subunit in its folder --"
+        io.eprintln "and run each one in a process of its own, at most one a processor at once."
+        io.eprintln "A test passes when its process exits with status 0. Each test's verdict is"
+        io.eprintln "printed in order, a failing test's output after it, then the count; the exit"
+        io.eprintln "code is 1 when a test failed. With no <src>, every unit directly in each"
+        io.eprintln "source directory (--src, or project.zd's sourceDirs) is tested, in name"
+        io.eprintln "order. It takes the flags of build but --eager and -o."
     } else if w == zcWord.slot.vEmit then {
         io.eprintln "usage: zc emit <src> [flags]"
         io.eprintln "Emit standalone C17 to -o FILE (or stdout). The runtime is inlined,"
@@ -2489,6 +2489,12 @@ compileUnit: function {
     if (zast.isErrorAt ast: prog id: prog.root) then {
         reportParseError :prog :vfs fallbackFsno: mainFsno
     }
+    if after.test then {
+        # the parser loads into the tree it holds
+        p.ast swap prog
+        loadSubunitsForTests :p :vfs :rootid unitFile: mainFsno unitname: cf.unitname.stringView
+        p.ast swap prog
+    }
     reg: ztypes.newRegistry
     reach: ztypecheck.checkreach.fromMain
     if cf.eagerCheck then reach = ztypecheck.checkreach.everything
@@ -2576,6 +2582,100 @@ compileUnit: function {
         runUnitTests exe: exe.stringView names: (testNames :st ast: prog) :tally
         removeTemp path: exe.stringView
     }
+}
+
+# loadSubunitsForTests -- a test build's unit `unitname`, whose file is
+# `unitFile`, with every implementation subunit its folder holds, and every
+# subunit their folders hold in turn: a subunit's tests are its unit's, and a
+# subunit the unit does not name is loaded by nothing else. One that does not
+# load is reported, and stops zc. The tree is the parser's while this runs.
+loadSubunitsForTests: function {
+    p: zparser.Parser
+    vfs: zvfs.ZVfs
+    rootid: zvfs.fsno
+    unitFile: zvfs.fsno
+    unitname: StringView
+} is {
+    unitOp: zast.nodeid
+    nameId: zast.poolFind pool: p.ast.names text: unitname
+    for each uId: p.ast.units loop {
+        u: p.ast.nodes.getView i: uId
+        if u.namedoperation when u.name == nameId then unitOp = u.operation
+    }
+    if unitOp.notZero then loadFolderSubunits :p :vfs :rootid :unitOp :unitFile :unitname
+}
+
+# loadFolderSubunits -- load each unit file directly in the folder of the unit
+# `unitname` (its definition `unitOp`, its file `unitFile`) as a member of it,
+# those it already holds left as they are; then the same for each subunit it
+# holds. The tree is the parser's while this runs.
+loadFolderSubunits: function {
+    p: zparser.Parser
+    vfs: zvfs.ZVfs
+    rootid: zvfs.fsno
+    unitOp: zast.nodeid
+    unitFile: zvfs.fsno
+    unitname: StringView
+} is {
+    dirid: vfs.siblingDir fileid: unitFile name: unitname
+    if (vfs.arm dentryid: dirid).dir.not then return
+    for each sub: (unitsInDir dir: (vfs.displayPath dentryid: dirid).stringView) loop {
+        members: ListVal zast.nodeid
+        units: ListVal zast.nodeid
+        res: (
+            p.loadSubunit
+            :vfs
+            :rootid
+            :dirid
+            ownerOp: unitOp
+            unitname: sub.stringView
+            outMembers: members
+            outUnits: units
+        )
+        reportLoadError :p :vfs :res fallbackFsno: unitFile
+    }
+    subOps: ListVal zast.nodeid
+    subNames: List String
+    for each mId: (
+        zast.kidsOf
+        ast: p.ast
+        span: (zast.unitBodyIdsAt ast: p.ast unitId: unitOp)
+    ) loop {
+        m: zast.namedSiteAt ast: p.ast nid: mId
+        if (zast.unitOpKindIs ast: p.ast opId: m.operation k: zast.unitkind.subunit) then {
+            subOps.append m.operation
+            subNames.append from: (zast.poolTextAt pool: p.ast.names ref: m.name).copy
+        }
+    }
+    k: u64
+    for each subName: subNames loop {
+        subFile: vfs.walk parent: dirid name: "\{subName}.z".stringView
+        (
+            loadFolderSubunits
+            :p
+            :vfs
+            :rootid
+            unitOp: (subOps.get i: k)
+            unitFile: subFile
+            unitname: subName.stringView
+        )
+        k = k + 1
+    }
+}
+
+# reportLoadError -- the error a subunit's load answered, rendered as a parse
+# error is, and stop; nothing when it answered none
+reportLoadError: function {
+    p: zparser.Parser.view vfs: zvfs.ZVfs res: zast.astnode.view fallbackFsno: zvfs.fsno
+} is {
+    match (
+        res
+    ) case error then {
+        emsg: errorMessage e: (zast.errorDataOf ast: p.ast row: res) :vfs ast: p.ast :fallbackFsno
+        io.eprintln emsg
+        io.eprintln "1 error found"
+        os.exit code: 1
+    } else null
 }
 
 # testNames -- each test of a test build as `zc test` prints it, in

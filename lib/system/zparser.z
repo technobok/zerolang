@@ -481,6 +481,83 @@ Parser: class {
         )
     }
 
+    # unitdefOf -- the unit of kind `kind` whose body is `bodySpan`, written at
+    # `pos`; the error when a generic body holds a `tests:` block
+    # (testsInGenericError)
+    unitdefOf: function {
+        t: this bodySpan: zast.kidspan pos: zlexer.tokpos kind: zast.unitkind
+    } out astnode is {
+        tge: t.testsInGenericError items: bodySpan
+        if (Parser.isError node: tge) then return tge
+        return (astnode.unitdef (
+            zast.unitrow
+            nodeid: t.nextId
+            lineno: pos.lineno
+            colno: pos.colno
+            :kind
+            body: bodySpan
+            isGeneric: (zast.itemsHaveGenericParam ast: t.ast items: bodySpan)
+        )
+        )
+    }
+
+    # appendNamedUnit -- a file unit's node, as unitdefOf answers it, appended
+    # to `outBody` under the name `name`; an `atomid` named `ok` then, else the
+    # error unitdefOf answered
+    appendNamedUnit: function {
+        t: this
+        outBody: ListVal zast.nodeid
+        bodySpan: zast.kidspan
+        pos: zlexer.tokpos
+        kind: zast.unitkind
+        name: StringView
+    } out astnode is {
+        root: t.unitdefOf :bodySpan :pos :kind
+        if (Parser.isError node: root) then return root
+        outBody.append (t.intern n: (
+            t.mkNamedOp
+            name: (t.internName :name)
+            operation: root
+            line: pos.lineno
+            col: pos.colno
+        )
+        )
+        return (astnode.atomid (
+            zast.atomidrow
+            nodeid: t.nextId
+            lineno: 0
+            colno: 0
+            name: (t.internName name: "ok")
+        )
+        )
+    }
+
+    # testsInGenericError -- when the unit body `items` declares a generic
+    # parameter and holds a `tests:` block, the error for that block: there is
+    # no instance of a generic unit for `zc test` to run its tests in. An
+    # unminted `atomid` otherwise.
+    testsInGenericError: function {t: this items: zast.kidspan} out astnode is {
+        if (zast.itemsHaveGenericParam ast: t.ast :items).not then return okNode
+        found: false
+        line: u32
+        col: u32
+        for each id: (zast.kidsOf ast: t.ast span: items) loop {
+            site: zast.namedSiteAt ast: t.ast nid: id
+            if (zast.unitOpKindIs ast: t.ast opId: site.operation k: zast.unitkind.tests) then {
+                found = true
+                line = site.line
+                col = site.col
+            }
+        }
+        if found.not then return okNode
+        return (
+            t.mkErrorAt
+            pos: (zlexer.tokpos fsno: t.curFile lineno: line colno: col width: 5)
+            code: zast.err.badTest
+            msg: "a generic unit holds no `tests:` block: there is no instance of it to run the tests in; test an instance from another unit's `tests:` block".string
+        )
+    }
+
     # True when `node` is an `error` arm (propagate malformed sub-results).
     isError: function {node: astnode.view} out bool is {
         match (
@@ -3937,19 +4014,13 @@ Parser: class {
                 # the span is claimed once and answers both the generic probe
                 # and the node's own children
                 bodySpan: zast.kidsAdd kids: t.ast.kids xs: body
-                isGeneric: zast.itemsHaveGenericParam ast: t.ast items: bodySpan
                 uk: kind
-                if kind.namespace when isGeneric then uk = zast.unitkind.template
-                return (astnode.unitdef (
-                    zast.unitrow
-                    nodeid: t.nextId
-                    lineno: startPos.lineno
-                    colno: startPos.colno
-                    kind: uk
-                    body: bodySpan
-                    :isGeneric
-                )
-                )
+                if kind.namespace when (
+                    zast.itemsHaveGenericParam
+                    ast: t.ast
+                    items: bodySpan
+                ) then uk = zast.unitkind.template
+                return (t.unitdefOf :bodySpan pos: startPos kind: uk)
             }
         }
     }
@@ -4490,32 +4561,16 @@ Parser: class {
             # token, so they report from the unit's file, not the loader's
             t.curFile = fsid
             bodySpan: zast.kidsAdd kids: t.ast.kids xs: body
-            root: astnode.unitdef (
-                zast.unitrow
-                nodeid: t.nextId
-                lineno: firstPos.lineno
-                colno: firstPos.colno
+            res: (
+                t.appendNamedUnit
+                :outBody
+                :bodySpan
+                pos: firstPos
                 :kind
-                body: bodySpan
-                isGeneric: (zast.itemsHaveGenericParam ast: t.ast items: bodySpan)
-            )
-            outBody.append (t.intern n: (
-                t.mkNamedOp
-                name: (t.internName name: unitname.stringView)
-                operation: root
-                line: firstPos.lineno
-                col: firstPos.colno
-            )
+                name: unitname.stringView
             )
             t.curFile = outerFile
-            return (astnode.atomid (
-                zast.atomidrow
-                nodeid: t.nextId
-                lineno: 0
-                colno: 0
-                name: (t.internName name: "ok")
-            )
-            )
+            return res
         }
         # a folder or an unreadable file where the unit's file should be
         return (astnode.error (
@@ -4737,13 +4792,14 @@ Parser: class {
     }
 
     # loadSubunit -- load `unitname`, a subunit file in the folder `dirid`, into
-    # the finished tree the parser holds as a member of the unit `ownerOp`, as that unit's
-    # own load would have: a sibling it names is loaded beside it, and every
-    # other unit it names that the tree does not hold yet is loaded at
-    # `rootid`. The new members go to the end of the owner's body and to
-    # `outMembers`, the new top-level units to the tree's units and
-    # `outUnits`. False, with the tree's units as they were, when the file is
-    # missing or a load fails.
+    # the finished tree the parser holds as a member of the unit `ownerOp`, as
+    # that unit's own load would have: a sibling it names is loaded beside it,
+    # and every other unit it names that the tree does not hold yet is loaded
+    # at `rootid`. The new members go to the end of the owner's body and to
+    # `outMembers`, the new top-level units to the tree's units and `outUnits`.
+    # Answers the `error` node of a load that failed, with the tree's units as
+    # they were, else an unminted `atomid`. A file the folder does not hold
+    # loads nothing and is no error.
     loadSubunit: function {
         t: this
         vfs: zvfs.ZVfs
@@ -4753,7 +4809,7 @@ Parser: class {
         unitname: StringView
         outMembers: ListVal zast.nodeid
         outUnits: ListVal zast.nodeid
-    } out bool is {
+    } out astnode is {
         coreNames: t.unitDefNames unitName: "core"
         tried: IdSet zast.nameid
         {
@@ -4778,33 +4834,30 @@ Parser: class {
             :tried
             outExterns: externs
         )
-        ok: (Parser.isError node: res).not and (body.length > 0)
+        if (Parser.isError node: res) then return res
+        if body.length == 0 then return okNode
         units: ListVal zast.nodeid
-        if ok then {
-            defNames: t.loadedUnitNames
-            queue: List String
-            for each e: externs loop enqueueUnit :queue :defNames name: e.copy
-            r2: (
-                t.loadQueued
-                :vfs
-                :rootid
-                :coreNames
-                :defNames
-                :queue
-                :units
-                required: ""
-            )
-            ok = (Parser.isError node: r2).not
+        defNames: t.loadedUnitNames
+        queue: List String
+        for each e: externs loop enqueueUnit :queue :defNames name: e.copy
+        r2: (
+            t.loadQueued
+            :vfs
+            :rootid
+            :coreNames
+            :defNames
+            :queue
+            :units
+            required: ""
+        )
+        if (Parser.isError node: r2) then return r2
+        t.appendToUnit unitId: ownerOp extra: body
+        for each m: body loop outMembers.append m
+        for each u: units loop {
+            t.ast.units.append u
+            outUnits.append u
         }
-        if ok then {
-            t.appendToUnit unitId: ownerOp extra: body
-            for each m: body loop outMembers.append m
-            for each u: units loop {
-                t.ast.units.append u
-                outUnits.append u
-            }
-        }
-        return ok
+        return okNode
     }
 
     # appendToUnit -- add the members `extra` to the end of unit `unitId`'s
