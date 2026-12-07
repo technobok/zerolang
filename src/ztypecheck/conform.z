@@ -1610,7 +1610,7 @@ constraintHolds: function {
         return (st.reg.isReftypeOf tid: argTid)
     } case valHashable then {
         if (st.reg.isValtypeOf tid: argTid).not then return false
-        forceValParts :st :ast tid: argTid depth: 0
+        forceValParts :st :ast tid: argTid
         if (typeIsHashable :st :ast tid: argTid).not then return false
         st.typing.hashUsed.add item: argTid
         st.walk.hashKeys.add item: argTid
@@ -2557,7 +2557,7 @@ valHashableUnmetReason: function {
     tid: ztypes.tid
 } out String is {
     kn: specWrittenName :st :ast :tid
-    em: valEqMissingPart :ast :st :tid depth: 0
+    em: valEqMissingPart :ast :st :tid
     if em == tid then {
         eo: valOpOwner typing: st.typing :tid nameId: zast.wellKnown.slot.wkOpEq
         if (st.typing.declIsMethodId parentTypeId: eo nameId: zast.wellKnown.slot.wkOpEq) then {
@@ -2566,7 +2566,7 @@ valHashableUnmetReason: function {
         return "'\{kn}' has no '=='"
     }
     if em.notZero then return "its part '\{specWrittenName :st :ast tid: em}' has no '=='"
-    hm: valHashMissingPart :ast :st :tid depth: 0
+    hm: valHashMissingPart :ast :st :tid
     if hm.isZero then return "".string
     if hm != tid then return "its part '\{specWrittenName :st :ast tid: hm}' has no 'hash'"
     hsrc: valOpSource :ast reg: st.reg typing: st.typing :tid nameId: zast.wellKnown.slot.wkHash
@@ -2593,8 +2593,8 @@ typeIsHashable: function {
 } out bool is {
     if tid.isZero then return false
     if (st.reg.isValtypeOf :tid) then {
-        if (valEqMissingPart :ast :st :tid depth: 0).notZero then return false
-        return (valHashMissingPart :ast :st :tid depth: 0).isZero
+        if (valEqMissingPart :ast :st :tid).notZero then return false
+        return (valHashMissingPart :ast :st :tid).isZero
     }
     # a reference type declares both itself; a typedef takes each from the
     # first link of its chain that declares it, and a `null` shell is no method
@@ -2932,8 +2932,8 @@ markSpecMembersUsed: function {st: zenv.ZSymbolTable impl: ztypes.tid spec: ztyp
 # markKeyOpsUsed -- a Map or Set key is hashed and compared by the container,
 # which no member reference spells.
 markKeyOpsUsed: function {ast: Ast.view st: zenv.ZSymbolTable tid: ztypes.tid} is {
-    markValOpUsed :ast :st :tid nameId: zast.wellKnown.slot.wkHash depth: 0
-    markValOpUsed :ast :st :tid nameId: zast.wellKnown.slot.wkOpEq depth: 0
+    markValOpUsed :ast :st :tid nameId: zast.wellKnown.slot.wkHash
+    markValOpUsed :ast :st :tid nameId: zast.wellKnown.slot.wkOpEq
 }
 
 # markValOpUsed -- `tid`'s `==`, `!=`, `hash` or `compare` is used. A written
@@ -2946,9 +2946,22 @@ markValOpUsed: function {
     st: zenv.ZSymbolTable
     tid: ztypes.tid
     nameId: zast.nameid
-    depth: u64
 } is {
-    if tid.isZero or (depth > 64) then return
+    seen: IdSet ztypes.tid
+    markValOpUsedSeen :ast :st :tid :nameId :seen
+}
+
+# markValOpUsedSeen -- markValOpUsed's walk; `seen` holds the types whose parts
+# it walked, so a value type that reaches itself (a containment cycle, refused
+# where it resolves) is walked once and the walk ends.
+markValOpUsedSeen: function {
+    ast: Ast.view
+    st: zenv.ZSymbolTable
+    tid: ztypes.tid
+    nameId: zast.nameid
+    seen: IdSet ztypes.tid
+} is {
+    if tid.isZero then return
     # an untyped number compares and hashes as the number it is emitted as,
     # with no member of its own
     if (isLiteralTypeId reg: st.reg :tid) then return
@@ -2967,13 +2980,15 @@ markValOpUsed: function {
         :owner
         nameId: zast.wellKnown.slot.wkOpNe
     ) then {
-        markValOpUsed :ast :st tid: owner nameId: zast.wellKnown.slot.wkOpNe depth: depth + 1
+        markValOpUsedSeen :ast :st tid: owner nameId: zast.wellKnown.slot.wkOpNe :seen
         return
     }
+    if (seen.has item: owner) then return
+    seen.add item: owner
     parts: ListVal ztypes.tid
     valPartTids reg: st.reg typing: st.typing tid: owner :parts
     for each pt: parts loop {
-        markValOpUsed :ast :st tid: pt :nameId depth: depth + 1
+        markValOpUsedSeen :ast :st tid: pt :nameId :seen
     }
 }
 
@@ -3136,12 +3151,24 @@ valEqMissingPart: function {
     ast: Ast.view
     st: zenv.ZSymbolTable.view
     tid: ztypes.tid
-    depth: u64
+} out ztypes.tid is {
+    seen: IdSet ztypes.tid
+    return (valEqMissingPartSeen :ast :st :tid :seen)
+}
+
+# valEqMissingPartSeen -- valEqMissingPart's walk; a type whose parts it is
+# already walking answers zero, so a containment cycle ends the walk.
+valEqMissingPartSeen: function {
+    ast: Ast.view
+    st: zenv.ZSymbolTable.view
+    tid: ztypes.tid
+    seen: IdSet ztypes.tid
 } out ztypes.tid is {
     src: valOpSource :ast reg: st.reg typing: st.typing :tid nameId: zast.wellKnown.slot.wkOpEq
     if src.none then return tid
     if src.generated.not then return ztypes.tid
-    if depth > 64 then return tid
+    if (seen.has item: tid) then return ztypes.tid
+    seen.add item: tid
     owner: valOpOwner typing: st.typing :tid nameId: zast.wellKnown.slot.wkOpEq
     parts: ListVal ztypes.tid
     valPartTids reg: st.reg typing: st.typing tid: owner :parts
@@ -3149,7 +3176,7 @@ valEqMissingPart: function {
         # an untyped number holds the i64 or f64 it is emitted as, and compares
         # as that number does
         if (isLiteralTypeId reg: st.reg tid: p) then continue
-        if (valEqMissingPart :ast :st tid: p depth: depth + 1).notZero then return p
+        if (valEqMissingPartSeen :ast :st tid: p :seen).notZero then return p
     }
     return ztypes.tid
 }
@@ -3164,14 +3191,26 @@ valHashMissingPart: function {
     ast: Ast.view
     st: zenv.ZSymbolTable.view
     tid: ztypes.tid
-    depth: u64
+} out ztypes.tid is {
+    seen: IdSet ztypes.tid
+    return (valHashMissingPartSeen :ast :st :tid :seen)
+}
+
+# valHashMissingPartSeen -- valHashMissingPart's walk; a type whose parts it is
+# already walking answers zero, so a containment cycle ends the walk.
+valHashMissingPartSeen: function {
+    ast: Ast.view
+    st: zenv.ZSymbolTable.view
+    tid: ztypes.tid
+    seen: IdSet ztypes.tid
 } out ztypes.tid is {
     src: valOpSource :ast reg: st.reg typing: st.typing :tid nameId: zast.wellKnown.slot.wkHash
     if src.none then return tid
     if src.generated.not then return ztypes.tid
     eqSrc: valOpSource :ast reg: st.reg typing: st.typing :tid nameId: zast.wellKnown.slot.wkOpEq
     if (eqSrc.generated or eqSrc.builtin).not then return tid
-    if depth > 64 then return tid
+    if (seen.has item: tid) then return ztypes.tid
+    seen.add item: tid
     owner: valOpOwner typing: st.typing :tid nameId: zast.wellKnown.slot.wkHash
     parts: ListVal ztypes.tid
     valPartTids reg: st.reg typing: st.typing tid: owner :parts
@@ -3180,7 +3219,7 @@ valHashMissingPart: function {
         # hash, so neither has a floatliteral
         if p == st.reg.literalFloatTid then return p
         if p == st.reg.literalIntTid then continue
-        if (valHashMissingPart :ast :st tid: p depth: depth + 1).notZero then return p
+        if (valHashMissingPartSeen :ast :st tid: p :seen).notZero then return p
     }
     return ztypes.tid
 }
@@ -3192,9 +3231,21 @@ forceValParts: function {
     st: zenv.ZSymbolTable
     ast: Ast
     tid: ztypes.tid
-    depth: u64
 } is {
-    if depth > 64 then return
+    seen: IdSet ztypes.tid
+    forceValPartsSeen :st :ast :tid :seen
+}
+
+# forceValPartsSeen -- forceValParts' walk; `seen` holds the types it forced, so
+# a containment cycle is forced once and the walk ends.
+forceValPartsSeen: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    tid: ztypes.tid
+    seen: IdSet ztypes.tid
+} is {
+    if (seen.has item: tid) then return
+    seen.add item: tid
     if (
         valOpSource
         :ast
@@ -3208,7 +3259,7 @@ forceValParts: function {
     parts: ListVal ztypes.tid
     valPartTids reg: st.reg typing: st.typing tid: owner :parts
     for each p: parts loop {
-        forceValParts :st :ast tid: p depth: depth + 1
+        forceValPartsSeen :st :ast tid: p :seen
     }
 }
 
@@ -3242,11 +3293,11 @@ refuseListMemberWithoutElemOp: function {
     if elem.isZero then return false
     if (st.reg.typetypeOf typeId: elem) == ztypes.ztypetype.genericParam then return false
     if isCmp when (listElemHasEq :st :ast :elem) then {
-        markValOpUsed :ast :st tid: elem nameId: zast.wellKnown.slot.wkOpEq depth: 0
+        markValOpUsed :ast :st tid: elem nameId: zast.wellKnown.slot.wkOpEq
         return false
     }
     if isSort when (listElemHasCompare :st :ast :elem) then {
-        markValOpUsed :ast :st tid: elem nameId: zast.wellKnown.slot.wkCompare depth: 0
+        markValOpUsed :ast :st tid: elem nameId: zast.wellKnown.slot.wkCompare
         return false
     }
     cn: zast.nameTextAt :ast ref: cnId
@@ -3294,8 +3345,8 @@ listElemHasCompare: function {st: zenv.ZSymbolTable ast: Ast elem: ztypes.tid} o
 # type by the generated-`==` rule, a reference type by declaring one.
 listElemHasEq: function {st: zenv.ZSymbolTable ast: Ast elem: ztypes.tid} out bool is {
     if (st.reg.isValtypeOf tid: elem) then {
-        forceValParts :st :ast tid: elem depth: 0
-        return (valEqMissingPart :ast :st tid: elem depth: 0).isZero
+        forceValParts :st :ast tid: elem
+        return (valEqMissingPart :ast :st tid: elem).isZero
     }
     et: typedefChaseTid typing: st.typing tid: elem
     return (st.typing.declIsMethodId parentTypeId: et nameId: zast.wellKnown.slot.wkOpEq)
@@ -3315,8 +3366,8 @@ refuseHashWithoutPartHash: function {
     mo: ztypes.tid
 } out bool is {
     if (st.reg.isPartialOf tid: bt) then return false
-    forceValParts :st :ast tid: bt depth: 0
-    miss: valHashMissingPart :ast :st tid: bt depth: 0
+    forceValParts :st :ast tid: bt
+    miss: valHashMissingPart :ast :st tid: bt
     if miss.isZero then {
         st.typing.hashUsed.add item: bt
         st.reg.setReturnType typeId: mo value: (stdTid :ast :st wk: zast.wellKnown.slot.tyU64)
@@ -3368,8 +3419,8 @@ refuseEqWithoutPartEq: function {
     ) case some then {
         miss = known
     } case none then {
-        forceValParts :st :ast tid: bt depth: 0
-        miss = valEqMissingPart :ast :st tid: bt depth: 0
+        forceValParts :st :ast tid: bt
+        miss = valEqMissingPart :ast :st tid: bt
         st.walk.valEqMissing.set key: bt value: miss
     }
     if miss.isZero then return false
@@ -3482,7 +3533,7 @@ checkResolvedMember: function {
         # the emitter needs to know which INSTANCE was used
         stdtypes.markMemberUsed :st ownerTid: bt nameId: cnId
         # a generated comparison or hash reaches its parts' own
-        if (isValOpName :cnId) then markValOpUsed :ast :st tid: bt nameId: cnId depth: 0
+        if (isValOpName :cnId) then markValOpUsed :ast :st tid: bt nameId: cnId
         # a typedef's view conversion (`Bytes.byteView`) IS its base's listView,
         # which the emitter writes only for a base instance something used
         markTypedefListViewUse :st :bt :cnId
