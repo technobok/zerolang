@@ -224,6 +224,81 @@ checkMainSignature: function {
     }
 }
 
+# checkTestsBlock -- when the unit `unitdefId` is a `tests:` block, its
+# members: every function is a test, which `zc test` must be able to run
+# (checkTestSignature), and a `tests:` block among them is refused. Every
+# member is judged when the block is walked, a test nothing demanded included.
+checkTestsBlock: function {st: zenv.ZSymbolTable ast: Ast.view unitdefId: zast.nodeid} is {
+    if (zast.unitOpKindIs :ast opId: unitdefId k: zast.unitkind.tests).not then return
+    for each mId: (zast.kidsOf :ast span: (zast.unitBodyIdsAt :ast unitId: unitdefId)) loop {
+        m: argRefAt :ast nid: mId
+        if (declare.isFunctionDefOp op: (ast.nodes.getView i: m.operation)) then {
+            checkTestSignature :st :ast at: m fn: (fnRefAt :ast nid: m.operation)
+        } else if (zast.unitOpKindIs :ast opId: m.operation k: zast.unitkind.tests) then {
+            refuseNestedTests :st at: m
+        }
+    }
+}
+
+# checkTestSignature -- refuse a test, a function written directly in a
+# `tests:` block, that `zc test` could not run: one that declares parameters
+# or a result, or has no body. `at` positions the diagnostic on the definition.
+checkTestSignature: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    at: argref
+    fn: fnref
+} is {
+    if fn.nparams > 0 then {
+        badTestError :st :ast :at msg: "a test takes no parameters: `zc test` calls it with none"
+    }
+    if fn.returntype.notZero then {
+        badTestError :st :ast :at msg: "a test declares no result: `zc test` has no use for one"
+    }
+    if fn.body.isZero when fn.isNative.not then {
+        badTestError :st :ast :at msg: "a test has no body: there is nothing for `zc test` to run"
+    }
+}
+
+# badTestError -- E0043 at the test `at`, named in the message.
+badTestError: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    at: argref
+    msg: StringView
+} is {
+    nm: zast.nameTextAt :ast ref: at.name
+    (
+        addErrorWithHint
+        :st
+        nodeid: at.nid
+        lineno: at.lineno
+        colno: at.colno
+        e: zast.err.badTest
+        msg: "'\{nm}' is in a `tests:` block, and \{msg}"
+        note: "every function written directly in a `tests:` block is a test".string
+        hint: "a helper goes in the unit, or in a unit nested in the `tests:` block".string
+        width: nm.length
+    )
+}
+
+# refuseNestedTests -- E0043 at `at`, a `tests:` block written in a `tests:`
+# block.
+refuseNestedTests: function {st: zenv.ZSymbolTable at: argref} is {
+    (
+        addErrorWithHint
+        :st
+        nodeid: at.nid
+        lineno: at.lineno
+        colno: at.colno
+        e: zast.err.badTest
+        msg: "a `tests:` block holds no `tests:` block of its own".string
+        note: "".string
+        hint: "".string
+        width: 5
+    )
+}
+
 # isFunctionDefWithBody -- true when a node is a functiondef carrying a non-empty body
 # (a real method, not a facet/protocol spec signature whose body is none).
 isFunctionDefWithBody: function {o: astnode.view} out bool is {
@@ -1712,6 +1787,7 @@ checkNamespaceBodies: function {
             }
         }
     }
+    checkTestsBlock :st :ast :unitdefId
     bodyIds: zast.unitBodyIdsAt :ast unitId: unitdefId
     bn: bodyIds.count.u64
     bi: u64

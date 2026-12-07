@@ -3059,6 +3059,7 @@ scanUnitVisibility: function {
         if sawPub then pubFound = true
     }
     if pubFound.not then return
+    refusePublicTestsBlock :st :ast :unitdefId
     for each mnidU: memberNameList loop {
         if (pubIds.has item: mnidU).not then st.walk.privacySeen = true
     }
@@ -3083,6 +3084,66 @@ scanUnitVisibility: function {
         }
         if okU then st.typing.renameSeen = true
     }
+}
+
+# refusePublicTestsBlock -- a `public:` entry of unit `unitdefId` that names
+# the unit's `tests:` block (`:tests`, `t: tests`) is refused: only the block's
+# own tests read it.
+refusePublicTestsBlock: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    unitdefId: zast.nodeid
+} is {
+    if (unitMemberOfKind :ast :unitdefId k: zast.unitkind.tests).isZero then return
+    pubOp: unitMemberOfKind :ast :unitdefId k: zast.unitkind.publicNs
+    if pubOp.isZero then return
+    pop: ast.nodes.getView i: pubOp
+    if pop.unitdef.not then return
+    for each bId: (zast.kidsOf :ast span: pop.body) loop refusePublicTestsEntry :st :ast nid: bId
+}
+
+# unitMemberOfKind -- the operation of the first member of unit `unitdefId`
+# that is a unit of kind `k`; 0 when none is.
+unitMemberOfKind: function {
+    ast: Ast.view unitdefId: zast.nodeid k: zast.unitkind
+} out zast.nodeid is {
+    for each umId: (zast.kidsOf :ast span: (zast.unitBodyIdsAt :ast unitId: unitdefId)) loop {
+        um: argRefAt :ast nid: umId
+        if um.nid.notZero when (
+            zast.unitOpKindIs
+            :ast
+            opId: um.operation
+            :k
+        ) then return um.operation
+    }
+    return zast.nodeid.zero
+}
+
+# refusePublicTestsEntry -- the `public:` entry `nid` when it names the unit's
+# `tests:` block: `:tests` names it in the entry's own label, `t: tests` in its
+# value.
+refusePublicTestsEntry: function {st: zenv.ZSymbolTable ast: Ast.view nid: zast.nodeid} is {
+    bn: argRefAt :ast :nid
+    if bn.nid.isZero then return
+    target: bn.name
+    at: nid
+    bop: ast.nodes.getView i: bn.operation
+    if bop.atomid then {
+        target = bop.name
+        at = bn.operation
+    }
+    if target != zast.wellKnown.slot.wkTests then return
+    an: ast.nodes.getView i: at
+    (
+        addResolveErrorAt
+        :st
+        nodeid: (zast.nodeIdOf n: an)
+        lineno: (nodeLine n: an)
+        colno: (nodeCol n: an)
+        e: zast.err.typeError
+        msg: "the `tests:` block cannot be public: only its own tests read it".string
+        width: 5
+    )
 }
 
 # applyUnitVisibility -- run scanUnitVisibility for every file unit that

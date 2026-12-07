@@ -2895,6 +2895,17 @@ declIsHiddenSubunit: function {
     ast: Ast.view
     declId: ztypes.declid
 } out bool is {
+    return (declUnitKindIs :st :ast :declId k: zast.unitkind.subunit)
+}
+
+# declUnitKindIs -- the declaration `declId` was written as a unit of kind `k`.
+declUnitKindIs: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    declId: ztypes.declid
+    k: zast.unitkind
+} out bool is {
+    if declId.isZero then return false
     dn: zast.nodeid
     decl: st.typing.decls.get i: declId
     dn = decl.node
@@ -2902,7 +2913,64 @@ declIsHiddenSubunit: function {
     opNode: zast.nodeid
     nn: ast.nodes.getView i: dn
     if nn.namedoperation then opNode = nn.operation
-    return (zast.unitOpKindIs :ast opId: opNode k: zast.unitkind.subunit)
+    return (zast.unitOpKindIs :ast opId: opNode :k)
+}
+
+# refuseTestsBlockRead -- `testsDecl` read at `at` from `scope`: when it is a
+# unit's `tests:` block and `scope` lies outside it, E0101 and true. Only the
+# block's own tests read it, which is what keeps a normal build from reaching
+# it: `zc test` is the one build that does.
+refuseTestsBlockRead: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    scope: ztypes.declid
+    testsDecl: ztypes.declid
+    at: zast.nodeid
+} out bool is {
+    if (declUnitKindIs :st :ast declId: testsDecl k: zast.unitkind.tests).not then return false
+    if (scopeIsInside :st :scope outer: testsDecl) then return false
+    owner: st.typing.declParentOf declId: testsDecl
+    un: zast.nameTextAt :ast ref: (st.typing.declNameOf declId: owner)
+    an: ast.nodes.getView i: (pathLeafNode :ast nid: at)
+    (
+        addErrorWithHint
+        :st
+        nodeid: (zast.nodeIdOf n: an)
+        lineno: (nodeLine n: an)
+        colno: (nodeCol n: an)
+        e: zast.err.notPublic
+        msg: "the `tests:` block of unit '\{un}' is read only by its own tests"
+        note: "`zc test` builds and runs it; no other build reaches it".string
+        hint: "".string
+        width: 5
+    )
+    return true
+}
+
+# refuseTestsBlockAccess -- a path reads member `cnId` of the unit `ud`, the
+# unit written at `parentAt` and the member at `childAt`: refused when either
+# is a `tests:` block and `scope` lies outside it (refuseTestsBlockRead) --
+# `tests.t1` in the block's own unit, `math.tests` anywhere outside the block.
+refuseTestsBlockAccess: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    scope: ztypes.declid
+    ud: ztypes.declid
+    cnId: zast.nameid
+    parentAt: zast.nodeid
+    childAt: zast.nodeid
+} out bool is {
+    if (refuseTestsBlockRead :st :ast :scope testsDecl: ud at: parentAt) then return true
+    md: st.typing.declFindChild parentDeclId: ud nameId: cnId
+    return (refuseTestsBlockRead :st :ast :scope testsDecl: md at: childAt)
+}
+
+# pathLeafNode -- the node naming the last segment of the path `nid`: its child
+# when it is a dotted path, else `nid` itself.
+pathLeafNode: function {ast: Ast.view nid: zast.nodeid} out zast.nodeid is {
+    n: ast.nodes.getView i: nid
+    if n.dottedpath then return n.child
+    return nid
 }
 
 # unitMemberTypeOf -- the type a member of unit `unitTid` names: the scope that
@@ -3502,7 +3570,8 @@ isScalarTagSource: function {
 # unitMemberEffectiveName -- the name a unit-qualified member actually resolves
 # under. From ANOTHER unit a public alias translates to the internal def it
 # exposes, and a private (unlisted) definition is rejected: E0101 and an empty
-# answer, which leaves the path untyped.
+# answer, which leaves the path untyped. So is a read into a `tests:` block from
+# outside it, from any unit (refuseTestsBlockAccess).
 unitMemberEffectiveName: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
@@ -3519,6 +3588,16 @@ unitMemberEffectiveName: function {
     # the unit a dotted base names, by id: two units may share a spelling,
     # so the DECLARATION that minted the unit type is the identity here
     btUd: templateDeclOf reg: st.reg typing: st.typing tid: bt
+    if (
+        refuseTestsBlockAccess
+        :st
+        :ast
+        scope: st.curScope
+        ud: btUd
+        :cnId
+        parentAt: dp.parent
+        childAt: dp.child
+    ) then return zast.nameid
     if st.walk.privacySeen when btUd != unitDecl then {
         aliasHitU: false
         if st.typing.renameSeen then {
@@ -3618,9 +3697,19 @@ refusePrivateUnitPath: function {
     }
     ud: statics.qualifierUnitDecl :st :scope :ast nid: parentId
     if ud.isZero then return
-    if (scopeIsInside :st :scope outer: ud) then return
     cnId: atomNameId :ast n: (ast.nodes.getView i: childId)
     if cnId.isZero then return
+    if (
+        refuseTestsBlockAccess
+        :st
+        :ast
+        :scope
+        :ud
+        :cnId
+        parentAt: parentId
+        childAt: childId
+    ) then return
+    if (scopeIsInside :st :scope outer: ud) then return
     un: zast.nameTextAt :ast ref: (st.typing.declNameOf declId: ud)
     pn: st.typing.declPublicNsOf owner: ud
     if pn.isZero then {

@@ -218,6 +218,9 @@ err: variant {
     badToken: null
     # `main` declares a shape the entry point cannot have
     badMain: null
+    # a test declares a shape `zc test` cannot run, or a `tests:` block stands
+    # where it cannot
+    badTest: null
     # a data file (`.zd`) holds a construct that is not data
     dataFile: null
     # an expression is nested or chained past the limit (nestingLimit)
@@ -319,6 +322,9 @@ unitkind: variant {
     template: null
     # a `public:` block: the unit's or type's exported interface
     publicNs: null
+    # a `tests:` block: a unit's tests, read only from inside the block and
+    # built only by `zc test`
+    tests: null
 } as { tag: u8.tag }
 
 # The AST node, as a reftype tagged sum. The arm is the
@@ -730,6 +736,13 @@ errFacts: list {
         label: "BADMAIN"
         explain: "malformed main\n\n`main` is the program's entry point, written `main: function is { ... }`. It has a body, because the program starts in it. It takes no parameters, because the runtime has none to pass it, and declares no result, because there is no caller to return one to. Read the command line with `os.args`, and end with a status through `os.exit code: n`."
     )
+    badTest: (
+        errfacts
+        arm: err.badTest
+        code: 43
+        label: "BADTEST"
+        explain: "malformed test\n\nEvery function written directly in a unit's `tests:` block is a test, and `zc test` runs each one in a process of its own, calling it with no arguments. A test therefore takes no parameters, declares no result and has a body: write it `name: function is { ... }`. A helper that takes parameters or returns a value belongs in the unit, or in a unit nested in the `tests:` block, whose functions are not tests. A `tests:` block holds no `tests:` block of its own."
+    )
     dataFile: (
         errfacts
         arm: err.dataFile
@@ -885,6 +898,7 @@ wellKnown: list {
     wkDrop: "drop"
     wkPrivate: "private"
     wkPublic: "public"
+    wkTests: "tests"
     wkYield: "yield"
     # the collection methods the emitter writes out only when a program calls
     # them: a template method nobody uses is dead C in every program that names
@@ -2201,6 +2215,8 @@ unitkindname: function {uk: unitkind} out String is {
         return "TEMPLATE".string
     } case publicNs then {
         return "PUBLIC".string
+    } case tests then {
+        return "TESTS".string
     }
 }
 
@@ -3999,8 +4015,9 @@ unitOpKindIs: function {ast: Ast.view opId: nodeid k: unitkind} out bool is {
 
 # unitOpDeclaresUnit -- does this op declare a UNIT of static definitions: a
 # file unit root, an inline `m: unit { }` (both `namespace`) or a hidden
-# implementation subunit (`subunit`), or a `public:` block -- a nested unit
-# named `public` whose body designates the unit's surface? False for a
+# implementation subunit (`subunit`), a `public:` block -- a nested unit
+# named `public` whose body designates the unit's surface -- or a `tests:`
+# block, a nested unit holding the unit's tests? False for a
 # `template` and for the `private:` block form, which are not
 # units.
 #
@@ -4013,6 +4030,7 @@ unitOpKindIs: function {ast: Ast.view opId: nodeid k: unitkind} out bool is {
 unitOpDeclaresUnit: function {ast: Ast.view opId: nodeid} out bool is {
     if (unitOpKindIs :ast :opId k: unitkind.namespace) then return true
     if (unitOpKindIs :ast :opId k: unitkind.publicNs) then return true
+    if (unitOpKindIs :ast :opId k: unitkind.tests) then return true
     if (unitOpKindIs :ast :opId k: unitkind.subunit).not then return false
     # a generic subunit is a template (unitOpIsTemplate), private to its parent
     return (unitIsGeneric :ast unitId: opId).not
