@@ -472,6 +472,7 @@ recordTyperef: function {
         return
     }
     if kind.dottedpath then {
+        if (refuseMissingUnitMemberType :st :ast :scope uk: nid) then return
         recordDottedTyperef :st :ast :unitDecl :scope :thisName :nid
         return
     }
@@ -1144,6 +1145,48 @@ resolveTyperefShell: function {
     # refused, and the member is declared with no type (memberDefinitionFailed)
     st.typing.refusedValues.add item: nid
     return ztypes.tid.zero
+}
+
+# refuseMissingUnitMemberType -- the declared type-ref `uk` is a path whose
+# qualifier names a unit that declares no member of its leaf name (`k.nope`),
+# in its body or its `public:` block. It is the body's report for the same
+# name (reportUnknownUnitMember), and the ref is refused: forcing it would mint
+# a shell of that name, which a parameter took silently and a field's record
+# carried to the emitter with no fields. True when it refused.
+refuseMissingUnitMemberType: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    scope: ztypes.declid
+    uk: zast.nodeid
+} out bool is {
+    # an application's head is refuseUnknownPathHead's to judge, and a name
+    # under strip markers (`t.view`) is no path through a unit
+    if st.mode.typerefHead then return false
+    if (typeargs.markedBareAtom :ast nid: uk).notZero then return false
+    tdp: statics.dpRefAt :ast nid: uk
+    leafId: atomNameId :ast n: (ast.nodes.getView i: tdp.child)
+    if leafId.isZero then return false
+    ud: statics.qualifierUnitDecl :st :scope :ast nid: tdp.parent
+    if ud.isZero then return false
+    if (st.typing.declFindChild parentDeclId: ud nameId: leafId).notZero then return false
+    pb: st.typing.declPublicNsOf owner: ud
+    inPublic: pb.notZero and (st.typing.declFindChild parentDeclId: pb nameId: leafId).notZero
+    if inPublic then return false
+    # a generic parameter in scope hides a unit of its name
+    rootId: rootNameIdOf :ast n: (ast.nodes.getView i: tdp.parent)
+    if (resolve.isParamOfEnclosing :st :scope nameId: rootId) then return false
+    # a unit nothing has read yet has no type of its own: resolving it names it
+    if (st.typing.declTypeOf declId: ud).isZero then resolve.resolveDemandedDecl :st :ast declId: ud
+    (
+        memberaccess.reportUnknownUnitMember
+        :st
+        :ast
+        dp: tdp
+        bt: (st.typing.declTypeOf declId: ud)
+        cnId: leafId
+    )
+    st.typing.refusedValues.add item: uk
+    return true
 }
 
 # refuseUnknownPathHead -- the head of a type application is a path that names
