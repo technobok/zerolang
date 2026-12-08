@@ -45,6 +45,8 @@
 #   picodoc  the tree and the errors the Picodoc parser reads from each fixture
 #            (src/ztestrunner/pdoc.z)
 #   --heavy adds the self-host ASan run and the byte-identity fixpoint.
+# Every kind: the programs the runner starts make their temporary files in the
+# run's own directory, and a file a zc run left there is a failure, FAIL(temp).
 # These kinds run only by `--only KIND` (each a Makefile leg):
 #   emitted  what the emitted C of every program holds, read from one shared
 #            emit (src/ztestrunner/emitted.z; baselines in expected.z)
@@ -5099,6 +5101,14 @@ runKinds: function {r: Runner} is {
         sysAbs: path.join a: (absoluteRoot :r).stringView b: "lib/system"
         os.setEnv key: "ZEROLANG_SYSTEM" value: sysAbs.stringView
     }
+    # Every program the runner starts makes its temporary files in the run's
+    # own directory (TMPDIR; TMP and TEMP on Windows), where finishRun finds
+    # what a zc run left there.
+    tmpFiles: tempFilesDir :r
+    io.mkdirp path: tmpFiles
+    os.setEnv key: "TMPDIR" value: tmpFiles.stringView
+    os.setEnv key: "TMP" value: tmpFiles.stringView
+    os.setEnv key: "TEMP" value: tmpFiles.stringView
 
     r.lapFrom = os.monotonicMillis
     if r.only < kindWord.length then {
@@ -5196,9 +5206,11 @@ runOtherKinds: function {r: Runner} is {
     lap :r kind: "docs"
 }
 
-# finishRun -- the scratch directory removed unless kept, the counts printed,
-# and the runner's exit: 0 when no case failed, or with --report
+# finishRun -- a failure for each temporary file a zc run left, the scratch
+# directory removed unless kept, the counts printed, and the runner's exit: 0
+# when no case failed, or with --report
 finishRun: function {r: Runner} is {
+    reportLeftTemps :r
     if r.saveTemps then {
         print "kept test artifacts at \{r.tmp.stringView}"
     } else {
@@ -5216,6 +5228,26 @@ finishRun: function {r: Runner} is {
     } else {
         print "CORPUS GATE FAILED (\{r.fails})"
         os.exit code: 1
+    }
+}
+
+# tempFilesDir -- the directory the programs the runner starts make their
+# temporary files in
+tempFilesDir: function {r: Runner.view} out String is {
+    return (path.join a: r.tmp.stringView b: "tmp")
+}
+
+# reportLeftTemps -- a failure for each temporary file a zc run left: zc
+# removes each file it makes there (zc-<pid>-<unit>...), and --save-temps, which
+# keeps one, is a flag no passing case gives
+reportLeftTemps: function {r: Runner} is {
+    ls: io.listDir path: (tempFilesDir :r)
+    if ls.err then return
+    for each e: ls loop {
+        if e.startsWith "zc-" then {
+            print "FAIL(temp) \{e}: a zc run left this temporary file"
+            r.fails = r.fails + 1
+        }
     }
 }
 
