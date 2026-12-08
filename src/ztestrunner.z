@@ -3873,8 +3873,9 @@ runVfsCases: function {r: Runner} is {
 # arguments, where `$ROOT` stands
 # for the repository root, `$SCRATCH` for an empty directory of the case's own
 # and `$HOST` for this host's target triple. The driver runs in the repository
-# root, or in the scratch directory when the case's `cwd` file says `scratch`.
-# Its exit code is compared with the number in expected.exit; its stderr, when
+# root, or in the scratch directory when the case's `cwd` file says `scratch`,
+# with each KEY=VALUE line of the case's `env` file set in its environment
+# (`$ROOT` and `$SCRATCH` read so there too). Its exit code is compared with the number in expected.exit; its stderr, when
 # the case has an expected.err, with that; its stdout, when it has an
 # expected.out (or an expected.<os>.out for the system it runs on), with that;
 # and each line of an expected.lines must be a line of its stdout. The root's
@@ -3909,6 +3910,7 @@ runUsageCase: function {r: Runner.view dir: StringView name: StringView} out boo
     if (
         (words.slotOf text: cwdText.stringView.trim) == runnerWord.slot.scratchCwd
     ) then cwd = scratch.copy
+    envs: usageEnv caseDir: src.stringView root: rootAbs.stringView scratch: scratch.stringView
     rc: (
         os.spawn
         argv: (
@@ -3924,6 +3926,7 @@ runUsageCase: function {r: Runner.view dir: StringView name: StringView} out boo
         errPath: errP.stringView
         timeoutSecs: r.timeoutSecs
     )
+    for each e: envs loop restoreEnv key: e.key.stringView was: e.was
     exitP: "\{src}/expected.exit"
     gotExit: "\{rc}"
     gotErr: usageText path: errP.stringView root: rootAbs.stringView scratch: scratch.stringView
@@ -3951,6 +3954,43 @@ runUsageCase: function {r: Runner.view dir: StringView name: StringView} out boo
         got: gotOut.stringView
     ) then return false
     return (usageLinesIn want: "\{src}/expected.lines".stringView got: gotOut.stringView)
+}
+
+# EnvWas -- a variable a usage case's `env` file set, and what it held before
+EnvWas: class {
+    key: String
+    was: Option String
+}
+
+# usageEnv -- each KEY=VALUE line of the `env` file in `caseDir`, when it has
+# one, set in the environment, `$ROOT` and `$SCRATCH` in a value read as
+# `root` and `scratch`; each variable answered with what it held before, for
+# restoreEnv to put back
+usageEnv: function {caseDir: StringView root: StringView scratch: StringView} out List EnvWas is {
+    saved: List EnvWas
+    envText: slurp path: "\{caseDir}/env".stringView
+    for each ln: envText.stringView.lines loop {
+        eq: ln.indexOf needle: "="
+        if eq.none then continue
+        key: ln.substring from: 0 to: eq
+        v1: (ln.substring from: eq + 1 to: ln.length).replace needle: "$ROOT" replacement: root
+        value: v1.stringView.replace needle: "$SCRATCH" replacement: scratch
+        saved.append (EnvWas key: key.string was: (os.env :key))
+        set: os.setEnv :key value: value.stringView
+        set.drop
+    }
+    return saved
+}
+
+# restoreEnv -- `key` as it was before a kind set it: `was`, or unset
+restoreEnv: function {key: StringView was: (Option String).view} is {
+    match (
+        was
+    ) case some then {
+        os.setEnv :key value: was.stringView
+    } case none then {
+        os.unsetEnv :key
+    }
 }
 
 # rewriteIfThere -- the file at `path`, when there is one, holds `text`
