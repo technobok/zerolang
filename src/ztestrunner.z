@@ -597,6 +597,8 @@ opt: list {
     cc: "--cc"
     ccflags: "--ccflags"
     root: "--root"
+    src: "--src"
+    tools: "--tools"
     jobs: "--jobs"
     timeout: "--timeout"
     target: "--target"
@@ -747,6 +749,12 @@ Runner: class {
     dumpgold: String
     # the compiler's own source, which the arch and doc ratchets walk
     srcDir: String
+    # the compiler source the runner builds its drivers from (zls, the fmt
+    # dump, the self-host runs): --src, else srcDir
+    driverSrc: String
+    # where a driver a case runs (zl, zls) is looked for before the root's
+    # bin: --tools, empty for none
+    toolsDir: String
     # the unit-test directory
     unitDir: String
     # how many cases passed
@@ -776,7 +784,7 @@ runArchCases: function {r: Runner} is {
         r.skip = r.skip + 1
         return
     }
-    zl: "\{r.root.stringView}/bin/zl"
+    zl: toolPath :r name: "zl"
     srcs: List String
     archSrcFiles root: r.root.stringView into: srcs
     archUnitFiles root: r.root.stringView sub: "lib/system" into: srcs
@@ -1152,7 +1160,7 @@ doccodeJobs: function {
     emitAt: ListVal i64
     fmtAt: ListVal i64
 } is {
-    zl: "\{r.root.stringView}/bin/zl"
+    zl: toolPath :r name: "zl"
     bi: u64
     for bi < blocks.length loop {
         b: blocks.get i: bi
@@ -1867,7 +1875,7 @@ runDocCases: function {r: Runner} is {
         r.skip = r.skip + 1
         return
     }
-    zl: "\{r.root.stringView}/bin/zl"
+    zl: toolPath :r name: "zl"
     srcs: List String
     archSrcFiles root: r.root.stringView into: srcs
     archUnitFiles root: r.root.stringView sub: "lib/system" into: srcs
@@ -2573,7 +2581,7 @@ runLspCases: function {r: Runner} is {
     # compiler for Windows that does not add .exe (tcc) leaves a file that
     # CreateProcessW, given a name with no extension, looks for with .exe added
     zlsB: "\{r.tmp.stringView}/zls.bin"
-    srcD: "\{r.root.stringView}/src"
+    srcD: r.driverSrc.copy
     stage: (
         buildTool
         :r
@@ -3435,7 +3443,7 @@ runZdataCases: function {r: Runner} is {
         )
         pool.append (zjobs.mkJob name: nm :steps)
         largv: List String
-        largv.append from: "\{r.root.stringView}/bin/zl"
+        largv.append from: (toolPath :r name: "zl")
         largv.append from: "lint".string
         largv.append from: "--full".string
         largv.append from: "--system".string
@@ -3904,6 +3912,7 @@ runUsageCase: function {r: Runner.view dir: StringView name: StringView} out boo
         argv: (
             usageArgv
             root: rootAbs.stringView
+            tools: (toolsAbs :r).stringView
             zc: (absoluteFrom base: workingDir.stringView p: r.zc.stringView).stringView
             caseDir: src.stringView
             scratch: scratch.stringView
@@ -4007,10 +4016,14 @@ hostTriple: function out String is {
 
 # usageArgv -- the command a USAGE case's `args` line gives. Its first word
 # names a driver: for `zc` the compiler under test (`zc`, its path), for
-# `ztestrunner` the running runner itself, else that program in the `bin`
-# directory under `root`.
+# `ztestrunner` the running runner itself, else that program in `tools` when
+# it holds one, or in the `bin` directory under `root`.
 usageArgv: function {
-    root: StringView zc: StringView caseDir: StringView scratch: StringView
+    root: StringView
+    tools: StringView
+    zc: StringView
+    caseDir: StringView
+    scratch: StringView
 } out List String is {
     argsP: "\{caseDir}/args"
     argsLine: slurp path: argsP.stringView
@@ -4029,10 +4042,16 @@ usageArgv: function {
         } else if (words.slotOf text: arg.stringView) == runnerWord.slot.zcName then {
             argv.append from: zc.string
         } else {
-            argv.append from: "\{root}/bin/\{arg}"
+            argv.append from: (driverIn :tools :root name: arg.stringView)
         }
     }
     return argv
+}
+
+# toolsAbs -- --tools from the working directory; empty for none
+toolsAbs: function {r: Runner.view} out String is {
+    if r.toolsDir.length == 0 then return "".string
+    return (absoluteFrom base: workingDir.stringView p: r.toolsDir.stringView)
 }
 
 # ownPath -- the running runner's own file, for a USAGE case that runs it; its
@@ -4326,7 +4345,7 @@ runFmtCases: function {r: Runner} is {
     zfB: "\{r.tmp.stringView}/F_zfmt.bin"
     # the unit's own directory first, then src, as a case file lists them
     srcs: oneDir d: r.unitDir.stringView
-    srcs.append from: r.srcDir.copy
+    srcs.append from: r.driverSrc.copy
     built: false
     if (
         buildTool
@@ -4547,7 +4566,7 @@ runSelfhostAsan: function {r: Runner} is {
             :r
             zc: r.zc.stringView
             name: "zc"
-            srcdirs: (oneDir d: r.srcDir.stringView)
+            srcdirs: (oneDir d: r.driverSrc.stringView)
             csrc: zcaC.stringView
             bin: zcaB.stringView
             asan: true
@@ -4647,7 +4666,7 @@ runFixpoint: function {r: Runner} is {
             :r
             zc: r.zc.stringView
             name: "zc"
-            srcdirs: (oneDir d: r.srcDir.stringView)
+            srcdirs: (oneDir d: r.driverSrc.stringView)
             csrc: fp1.stringView
             bin: fp1bin.stringView
             asan: false
@@ -4657,7 +4676,7 @@ runFixpoint: function {r: Runner} is {
                 zc: fp1bin.stringView
                 ccFwd: r.ccFwd.stringView
                 name: "zc"
-                srcdirs: (oneDir d: r.srcDir.stringView)
+                srcdirs: (oneDir d: r.driverSrc.stringView)
                 sys: r.sys.stringView
                 outc: fp2.stringView
             )
@@ -4697,6 +4716,10 @@ printUsage: function is {
     io.eprintln "  --ccflags STR   flags passed to that C compiler"
     io.eprintln "  --cc-forward    pass --cc on to zc, which then runs that compiler itself"
     io.eprintln "  --root DIR      the repository root (default .)"
+    io.eprintln "  --src DIR       the compiler source the runner builds its drivers from"
+    io.eprintln "                  (default ROOT/src)"
+    io.eprintln "  --tools DIR     where the drivers a case runs (zl, zls) are found first,"
+    io.eprintln "                  before ROOT/bin"
     io.eprintln "  --jobs N        how many cases run at once (default: one per processor)"
     io.eprintln "  --timeout N     the seconds one step of a case may take (default 60)"
     io.eprintln "  --tmp DIR       the scratch directory (default: its own, under the system's)"
@@ -4780,6 +4803,8 @@ runnerSpec: function out cli.Spec is {
     addValue :sp name: opt.cc
     addValue :sp name: opt.ccflags
     addValue :sp name: opt.root
+    addValue :sp name: opt.src
+    addValue :sp name: opt.tools
     addValue :sp name: opt.jobs
     addValue :sp name: opt.timeout
     addValue :sp name: opt.target
@@ -4986,6 +5011,8 @@ runnerFrom: function {p: cli.Parsed.view} out Runner is {
         corpusDir: String
         dumpgold: String
         srcDir: String
+        driverSrc: (textOr :p name: opt.src d: "")
+        toolsDir: (textOr :p name: opt.tools d: "")
         unitDir: String
         passN: 0
         leakclean: 0
@@ -5007,7 +5034,24 @@ runnerPathsUnderRoot: function {r: Runner} is {
     r.corpusDir = "\{root}/tests/fixtures/emitc_corpus"
     r.dumpgold = "\{root}/tests/fixtures/dump_golden"
     r.srcDir = "\{root}/src"
+    if r.driverSrc.length == 0 then r.driverSrc = r.srcDir.copy
     r.unitDir = "\{root}/tests/unit"
+}
+
+# toolPath -- the driver `name` a case runs: the one --tools holds, when it
+# holds one, else the one in the root's bin
+toolPath: function {r: Runner.view name: StringView} out String is {
+    return (driverIn tools: r.toolsDir.stringView root: r.root.stringView :name)
+}
+
+# driverIn -- the driver `name`: in `tools` when that directory holds it, else
+# in the `bin` directory under `root`
+driverIn: function {tools: StringView root: StringView name: StringView} out String is {
+    if tools.length > 0 then {
+        own: path.join a: tools b: name
+        if (io.exists path: own) then return own
+    }
+    return "\{root}/bin/\{name}"
 }
 
 # sweepStaleTmp -- remove the scratch trees crashed prior runs left behind in
@@ -5048,6 +5092,13 @@ runKinds: function {r: Runner} is {
     # timeout with its report unwritten. The runner never reaches the network:
     # symbols come from the binaries' own DWARF.
     os.setEnv key: "DEBUGINFOD_URLS" value: ""
+    # The drivers --tools holds lie outside the tree: each finds the tree's
+    # stdlib through ZEROLANG_SYSTEM, as the tree's own drivers find it beside
+    # themselves.
+    if r.toolsDir.length > 0 then {
+        sysAbs: path.join a: (absoluteRoot :r).stringView b: "lib/system"
+        os.setEnv key: "ZEROLANG_SYSTEM" value: sysAbs.stringView
+    }
 
     r.lapFrom = os.monotonicMillis
     if r.only < kindWord.length then {

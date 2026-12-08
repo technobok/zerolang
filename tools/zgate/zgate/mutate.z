@@ -6,8 +6,10 @@
 #   - A mutant on a line the last coverage run (DIR, out/coverage when not
 #     given) did not execute is not run: no test can fail for it. It is
 #     recorded `uncovered`.
-#   - bin/zc builds the mutant from a copy of src/ with the edit. A mutant
-#     bin/zc refuses is `stillborn`: it is no program, and is not counted.
+#   - bin/zc builds the mutant from a copy of src/ with the edit: zc, and the zl
+#     and zls the test stage's cases run (the runner's --tools), whose lsp
+#     cases build their zls from the same copy (--src). A mutant bin/zc
+#     refuses is `stillborn`: it is no program, and is not counted.
 #   - Three stages follow, and the first that fails kills the mutant: it
 #     compiles zc's own source (`self`); the test runner's default kinds pass
 #     with it, stopped early at a failure (`test`); the generator's fixed-seed
@@ -78,7 +80,10 @@ stepOf: list {
     place: "place"
     emit: "emit"
     cc: "cc"
-    tools: "tools"
+    emitZl: "emit-zl"
+    ccZl: "cc-zl"
+    emitZls: "emit-zls"
+    ccZls: "cc-zls"
     self: "self"
     test: "test"
     fuzz: "fuzz"
@@ -113,8 +118,11 @@ Run: class {
     cc: String
     optFlag: String
     # what a mutant links with beside its own C: the objects and libraries of
-    # zc's units (zc cobj --link)
+    # zc's units (zc cobj --link), and of zl's and zls's, which each mutant's
+    # source builds too
     links: List String
+    zlLinks: List String
+    zlsLinks: List String
     # how many mutants run at once, and the jobs each one's stages get
     atOnce: u64
     jobsEach: u64
@@ -259,7 +267,9 @@ newRun: function {g: Gate.view p: cli.Parsed.view rel: StringView} out Run is {
         hows: List String
         cc: cc.copy
         optFlag: (optionText :p name: opt.opt d: "-O0")
-        links: (linkWords :g dir: dir.stringView cc: cc.stringView)
+        links: (linkWords :g dir: dir.stringView cc: cc.stringView prog: "zc")
+        zlLinks: (linkWords :g dir: dir.stringView cc: cc.stringView prog: "zl")
+        zlsLinks: (linkWords :g dir: dir.stringView cc: cc.stringView prog: "zls")
         :atOnce
         :jobsEach
         fuzzSeed: "\{(known.integerAt path: "seed").orPanic}"
@@ -286,23 +296,26 @@ numberOr: function {text: StringView d: u64} out u64 is {
     return d
 }
 
-# linkWords -- what a zc built by `cc` links with beside its own C: bin/zc
-# emits zc into `dir`/ref and names its units' objects and libraries. None,
-# with the reason printed, when a step fails.
-linkWords: function {g: Gate.view dir: StringView cc: StringView} out List String is {
+# linkWords -- what the program `prog` (zc, zl, zls) built by `cc` links with
+# beside its own C: bin/zc emits it into `dir`/ref and names its units' objects
+# and libraries. None, with the reason printed, when a step fails.
+linkWords: function {
+    g: Gate.view dir: StringView cc: StringView prog: StringView
+} out List String is {
     nothing: List String
     emit: List String
     emit.append from: "\{g.repo}/bin/zc"
-    for each w: (wordsOf text: "zc --src src --system lib/system --emit-c") loop (
+    emit.append from: prog.string
+    for each w: (wordsOf text: "--src src --system lib/system --emit-c") loop (
         emit.append
         from: w.copy
     )
-    emit.append from: "\{dir}/ref/zc.c"
+    emit.append from: "\{dir}/ref/\{prog}.c"
     if (runTo argv: emit cwd: g.repo.stringView outPath: "" errPath: "") != 0 then return nothing
     ask: List String
     ask.append from: "\{g.repo}/bin/zc"
     ask.append from: "cobj".string
-    ask.append from: "\{dir}/ref/zc.c"
+    ask.append from: "\{dir}/ref/\{prog}.c"
     ask.append from: "--link".string
     ask.append from: "--cc".string
     ask.append from: cc.string
@@ -460,13 +473,54 @@ mutantJob: function {r: Run.view i: u64} out PoolJob is {
     place.append from: "\{m}/mutated.z"
     place.append from: "\{m}/\{r.rel}"
     steps.append (stepIn :r :m name: stepOf.place argv: place limit: 0)
-    steps.append (stepIn :r :m name: stepOf.emit argv: (emitArgv :r :m) limit: 0)
-    steps.append (stepIn :r :m name: stepOf.cc argv: (ccArgv :r :m) limit: 0)
-    tools: wordsOf text: "ln -sf"
-    tools.append from: "\{r.repo}/bin/zl"
-    tools.append from: "\{r.repo}/bin/zls"
-    tools.append from: "\{m}/bin/"
-    steps.append (stepIn :r :m name: stepOf.tools argv: tools limit: 0)
+    steps.append (
+        stepIn
+        :r
+        :m
+        name: stepOf.emit
+        argv: (emitArgv :r :m prog: "zc" step: stepOf.emit)
+        limit: 0
+    )
+    steps.append (
+        stepIn
+        :r
+        :m
+        name: stepOf.cc
+        argv: (ccArgv :r :m prog: "zc" links: r.links step: stepOf.cc)
+        limit: 0
+    )
+    steps.append (
+        stepIn
+        :r
+        :m
+        name: stepOf.emitZl
+        argv: (emitArgv :r :m prog: "zl" step: stepOf.emitZl)
+        limit: 0
+    )
+    steps.append (
+        stepIn
+        :r
+        :m
+        name: stepOf.ccZl
+        argv: (ccArgv :r :m prog: "zl" links: r.zlLinks step: stepOf.ccZl)
+        limit: 0
+    )
+    steps.append (
+        stepIn
+        :r
+        :m
+        name: stepOf.emitZls
+        argv: (emitArgv :r :m prog: "zls" step: stepOf.emitZls)
+        limit: 0
+    )
+    steps.append (
+        stepIn
+        :r
+        :m
+        name: stepOf.ccZls
+        argv: (ccArgv :r :m prog: "zls" links: r.zlsLinks step: stepOf.ccZls)
+        limit: 0
+    )
     steps.append (
         stepIn
         :r
@@ -519,23 +573,33 @@ stepIn: function {
     )
 }
 
-# emitArgv -- bin/zc emitting the mutant's source in `m` as C
-emitArgv: function {r: Run.view m: StringView} out List String is {
-    a: timed secsFile: "\{m}/log/\{stepOf.emit}.secs".stringView
+# emitArgv -- bin/zc emitting the program `prog` from the mutant's source in
+# `m` as C, as the step `step`
+emitArgv: function {
+    r: Run.view m: StringView prog: StringView step: StringView
+} out List String is {
+    a: timed secsFile: "\{m}/log/\{step}.secs".stringView
     a.append from: "\{r.repo}/bin/zc"
-    a.append from: "zc".string
+    a.append from: prog.string
     a.append from: "--src".string
     a.append from: "\{m}/src"
     a.append from: "--system".string
     a.append from: "\{r.repo}/lib/system"
     a.append from: "--emit-c".string
-    a.append from: "\{m}/bin/zc.c"
+    a.append from: "\{m}/bin/\{prog}.c"
     return a
 }
 
-# ccArgv -- the C compiler building the mutant in `m` from its C
-ccArgv: function {r: Run.view m: StringView} out List String is {
-    a: timed secsFile: "\{m}/log/\{stepOf.cc}.secs".stringView
+# ccArgv -- the C compiler building the program `prog` of the mutant in `m`
+# from its C, with `links`, as the step `step`
+ccArgv: function {
+    r: Run.view
+    m: StringView
+    prog: StringView
+    links: (List String).view
+    step: StringView
+} out List String is {
+    a: timed secsFile: "\{m}/log/\{step}.secs".stringView
     a.append from: r.cc.copy
     if (zcc.ccFamilyOf ccPath: r.cc.stringView).tcc then {
         a.append from: "-B".string
@@ -546,9 +610,9 @@ ccArgv: function {r: Run.view m: StringView} out List String is {
     }
     a.append from: "-w".string
     a.append from: "-o".string
-    a.append from: "\{m}/bin/zc"
-    a.append from: "\{m}/bin/zc.c"
-    for each w: r.links loop a.append from: w.copy
+    a.append from: "\{m}/bin/\{prog}"
+    a.append from: "\{m}/bin/\{prog}.c"
+    for each w: links loop a.append from: w.copy
     a.append from: "-lm".string
     return a
 }
@@ -578,6 +642,10 @@ testArgv: function {r: Run.view m: StringView} out List String is {
     a.append from: mutWord.stepLimit.string
     a.append from: "--tmp".string
     a.append from: "\{m}/tmp"
+    a.append from: "--src".string
+    a.append from: "\{m}/src"
+    a.append from: "--tools".string
+    a.append from: "\{m}/bin"
     return a
 }
 
