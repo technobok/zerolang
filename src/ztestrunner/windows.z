@@ -13,7 +13,9 @@
 #   paths      zc and zl given a file by its drive path from another
 #              directory name it, and the system unit, natively, and zl finds
 #              the file's project;
-#   cl         zc build --cc cl builds sqlite_hello to its golden;
+#   cl         zc build --cc cl builds sqlite_hello to its golden, and zc run
+#              --cc cl runs it to its golden and leaves no file in the
+#              temporary directory (the runner's temp check);
 #   make ci    every gate on Windows itself, the Linux-only ones saying so.
 # --tmp is the guest's work directory: the binaries in its build/, the shim
 # test as shim-msvc.exe and shim-gcc.exe, the console reader as
@@ -35,9 +37,10 @@ runWindowsCases: function {r: Runner} is {
     windowsConsole :r
     windowsPaths :r
     windowsCl :r
+    windowsClRun :r
     ci: windowsMakeCi :r
     if r.fails == failsBefore then {
-        print "windows-guest OK: the thread shim under MSVC and UCRT64 gcc; \{passed} run-corpus binaries match their goldens on Windows, the rest as under wine; non-ASCII text on a console; drive paths; zc build --cc cl; make ci with the native tools (\{ci})"
+        print "windows-guest OK: the thread shim under MSVC and UCRT64 gcc; \{passed} run-corpus binaries match their goldens on Windows, the rest as under wine; non-ASCII text on a console; drive paths; zc build and zc run --cc cl; make ci with the native tools (\{ci})"
     }
 }
 
@@ -264,6 +267,29 @@ windowsCl: function {r: Runner} is {
         :r
         what: "zc build --cc cl does not build sqlite_hello to its golden"
         detail: (tailOf text: (logText log: log.stringView).stringView n: 10).stringView
+    )
+}
+
+# windowsClRun -- zc run --cc cl runs sqlite_hello and prints its golden; the
+# object cl writes and the debug file beside the temporary executable go with
+# the run, which the runner's temp check sees
+windowsClRun: function {r: Runner} is {
+    a: List String
+    a.append from: (nativePath p: r.zc.stringView)
+    a.append from: "run".string
+    a.append from: "tests/fixtures/emitc_corpus/sqlite_hello.z".string
+    a.append from: "--cc".string
+    a.append from: "cl".string
+    res: "\{r.tmp}/sqlite-cl-run.out"
+    rc: spawnLogged argv: a cwd: r.root.stringView log: res.stringView timeoutSecs: 600
+    if rc == 0 when (
+        (slurp path: res.stringView) == (slurp path: "\{r.rungold}/sqlite_hello.out".stringView)
+    ) then return
+    (
+        guestFail
+        :r
+        what: "zc run --cc cl does not run sqlite_hello to its golden"
+        detail: (tailOf text: (logText log: res.stringView).stringView n: 10).stringView
     )
 }
 

@@ -872,7 +872,8 @@ buildExe: function {
 # buildExeMsvc -- buildExe for MSVC's cl, in its own spellings (zcc): -O2 for a
 # release and -Od with debug information (-Z7, a .pdb beside the .exe, no
 # incremental-link file) otherwise; the C file's object written beside it
-# rather than into the directory zc runs in; libraries as `<name>.lib`; the
+# rather than into the directory zc runs in, and removed once cl is done, as
+# the other compilers remove theirs; libraries as `<name>.lib`; the
 # linker's own options after `-link`. cl's default C runtime is the static one,
 # so the .exe needs no DLL beside it, as -static gives gcc's. cl names each C
 # file it compiles on its output, which zc drops: the rest -- warnings and
@@ -913,6 +914,8 @@ buildExeMsvc: function {
     }
     outp: "\{tempC}.cl.txt"
     rc: zcc.spawnCompiler argv: a f: zcc.ccfamily.msvc src: tempC scratch: outp.stringView
+    obj: withExtension p: tempC old: ".c" ext: ".obj"
+    removeTemp path: obj.stringView
     return rc
 }
 
@@ -979,6 +982,28 @@ removeTemp: function {path: StringView} is {
     match (
         rr
     ) case ok then null case err then null
+}
+
+# removeTempExe -- a temporary executable (chooseExePath's `.bin`) deleted,
+# with the debug file that a debug build by cl writes beside it: its name with
+# `.pdb` in place of `.bin`
+removeTempExe: function {exe: StringView} is {
+    removeTemp path: exe
+    pdb: withExtension p: exe old: ".bin" ext: ".pdb"
+    removeTemp path: pdb.stringView
+}
+
+# withExtension -- the path `p` with `old`, the extension its name ends in,
+# replaced by `ext`: the name cl gives a file it writes beside `p`
+withExtension: function {p: StringView old: StringView ext: StringView} out String is {
+    stem: p.stripSuffix s: old
+    match (
+        stem
+    ) case some then {
+        return "\{stem}\{ext}"
+    } case none then {
+        return "\{p}\{ext}"
+    }
 }
 
 # parseECode -- the numeric code in an "E0200"/"e0200"/"0200"/"200" string; 0
@@ -1907,7 +1932,7 @@ runBuiltProgram: function {exe: StringView progArgs: (List String).view} is {
         sargs.append from: pe.copy
     }
     prc: os.spawn argv: sargs cwd: "" outPath: "" errPath: "" timeoutSecs: 0
-    removeTemp path: exe
+    removeTempExe :exe
     os.exit code: prc
 }
 
@@ -2581,7 +2606,7 @@ compileUnit: function {
     )
     if after.test then {
         runUnitTests exe: exe.stringView names: (testNames :st ast: prog) :tally
-        removeTemp path: exe.stringView
+        removeTempExe exe: exe.stringView
     }
 }
 

@@ -500,9 +500,9 @@ ci-windows: bin/zc bin/zgate $(BUILDDIR)/ztestrunner $(BUILDDIR)/wineprefix/.rea
 # make, UCRT64 gcc), then the runner's windows kind judges them and what
 # ci-windows built: the shim under both compilers, every run-corpus binary
 # natively against its goldens with the failure set of $(MINGW_KNOWN), non-ASCII
-# text on a console, drive paths, zc build --cc cl, and `make ci` with the
-# native tools (src/ztestrunner/windows.z says each check). cl's flags are
-# spelled -flag: MSYS2 rewrites a /flag argument as a path.
+# text on a console, drive paths, zc build and zc run --cc cl, and `make ci`
+# with the native tools (src/ztestrunner/windows.z says each check). cl's flags
+# are spelled -flag: MSYS2 rewrites a /flag argument as a path.
 windows-guest: $(NATIVEC_INC)/zthread_shim.inc
 	@d=$(WINDOWS_DIR); fail=0; t=tests/c/zthread_shim_test.c; c=tests/c/zconsole_read.c; \
 	cl -nologo -std:c17 -experimental:c11atomics -W3 -O2 -I$(NATIVEC_INC) $$t -Fe:$$d/shim-msvc.exe -Fo:$$d/ > $$d/cl.log 2>&1 \
@@ -1355,7 +1355,7 @@ perf: $(PERFBIN) bin/zgate
 # deletes write-only allocations; perf-elision measures that), a failed run and
 # allocs != frees. Above ALLOC_BASELINE fails; a commit raising it says why in
 # its message, and one lowering the count lowers it here.
-ALLOC_BASELINE := 2417844
+ALLOC_BASELINE := 2418123
 
 ifdef WINDOWS_HOST
 perf-strict:
