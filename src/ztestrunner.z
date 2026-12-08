@@ -686,6 +686,9 @@ Runner: class {
     # the scratch directory (--tmp, else a pid-named one under os.tempDir); kept when
     # saveTemps is set, removed otherwise
     tmp: String
+    # what tempVars held when the runner started, before runKinds set them to
+    # the run's own directory
+    startTemp: List EnvWas
     # the RUN cases' expected failures (--known): a file of `<case> (<why>)`
     # lines; empty when none is given, and every failure fails
     known: String
@@ -5027,6 +5030,7 @@ runnerFrom: function {p: cli.Parsed.view} out Runner is {
         :ccFwdOn
         sys: String
         tmp: (textOr :p name: opt.tmp d: "")
+        startTemp: List EnvWas
         known: (textOr :p name: opt.known d: "")
         cases: (p.optionAll name: opt.cases)
         cases2: (p.optionAll name: opt.casesNaming)
@@ -5127,6 +5131,10 @@ runKinds: function {r: Runner} is {
         own: "ztr_\{mypid}"
         r.tmp = path.join a: tdir.stringView b: own.stringView
         sweepStaleTmp tmp: tdir.stringView myPidS: myPidS.stringView
+    } else {
+        # named absolute, as the default is: a program started in a directory
+        # of its own reads it, as TMPDIR or as a usage case's $SCRATCH
+        r.tmp = path.join a: workingDir.stringView b: r.tmp.stringView
     }
     io.mkdirp path: r.tmp
     # A sanitizer's symbolizer fetches debug info over the network where
@@ -5142,13 +5150,11 @@ runKinds: function {r: Runner} is {
         os.setEnv key: "ZEROLANG_SYSTEM" value: sysAbs.stringView
     }
     # Every program the runner starts makes its temporary files in the run's
-    # own directory (TMPDIR; TMP and TEMP on Windows), where finishRun finds
-    # what a zc run left there.
-    tmpFiles: tempFilesDir :r
-    io.mkdirp path: tmpFiles
-    os.setEnv key: "TMPDIR" value: tmpFiles.stringView
-    os.setEnv key: "TMP" value: tmpFiles.stringView
-    os.setEnv key: "TEMP" value: tmpFiles.stringView
+    # own directory, where finishRun finds what a zc run left there. What
+    # tempVars held before is kept for the windows kind's make ci.
+    for each v: tempVars loop r.startTemp.append (EnvWas key: v.string was: (os.env key: v))
+    io.mkdirp path: (tempFilesDir :r)
+    useRunTemp :r
 
     r.lapFrom = os.monotonicMillis
     if r.only < kindWord.length then {
@@ -5275,6 +5281,16 @@ finishRun: function {r: Runner} is {
 # temporary files in
 tempFilesDir: function {r: Runner.view} out String is {
     return (path.join a: r.tmp.stringView b: "tmp")
+}
+
+# tempVars -- the variables that name the directory for temporary files:
+# TMPDIR, and TMP and TEMP on Windows
+tempVars: list { "TMPDIR" "TMP" "TEMP" } out staticlist StringView
+
+# useRunTemp -- tempVars set to the run's own directory for temporary files
+useRunTemp: function {r: Runner.view} is {
+    dir: tempFilesDir :r
+    for each v: tempVars loop os.setEnv key: v value: dir.stringView
 }
 
 # reportLeftTemps -- a failure for each temporary file a zc run left: zc
