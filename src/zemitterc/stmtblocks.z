@@ -953,7 +953,7 @@ plainLiteralText: function {prog: Program.view n: astnode.view} out String is {
 }
 
 # emitErrorStmt -- an `error` call the fold pass could not eliminate. Behind
-# a runtime guard it traps via z_panic (reachability is not provable); in
+# a runtime guard it panics at the call's place (reachability is not provable); in
 # unconditional position the spec says compilation fails: the message is
 # recorded for the driver and the trap emitted as a placeholder.
 emitErrorStmt: function {
@@ -979,16 +979,13 @@ emitErrorStmt: function {
     }
     okArg: false
     if got when avF.failed.not then okArg = true
+    msg: "\"(compile-time error)\"".string
     if okArg then {
         flushArgHoists :ctx :ind :tmp :buf
-        preludeNeed :ctx memb: "@panic"
-        el: "\{ind}z_panic((const char*)\{av}.data);\n"
-        buf.append el
-    } else {
-        preludeNeed :ctx memb: "@panic"
-        ef: "\{ind}z_panic(\"(compile-time error)\");\n"
-        buf.append ef
+        msg = "(const char*)\{av}.data"
     }
+    pc: consts.panicCallC :prog :ctx nid: call.callable msg: msg.stringView
+    buf.append "\{ind}\{pc};\n"
     # proved: every path through the function reaches it, assuming each loop
     # ends. An early exit before it can skip it, so it stays a run-time trap
     if ctx.stmt.condDepth == 0 when ctx.gen.active.not when ctx.stmt.returnEmitted.not when (
@@ -1009,9 +1006,10 @@ emitErrorStmt: function {
     }
 }
 
-# emitPanicStmt -- `panic "msg"` routes through the shared z_panic runtime
-# helper. msg is a StringLike (String/StringView); both expose `.data` as a
-# char pointer. A non-string or unhandled arg falls back to a bare marker.
+# emitPanicStmt -- `panic "msg"` ends the program with the message and the
+# place of the `panic` (consts.panicCallC). msg is a StringLike (String or
+# StringView); both expose `.data` as a char pointer. A non-string or
+# unhandled argument falls back to a bare marker.
 emitPanicStmt: function {
     prog: Program.view
     ctx: Ctx
@@ -1033,16 +1031,13 @@ emitPanicStmt: function {
     }
     okArg: false
     if got when avF.failed.not then okArg = true
+    msg: "\"(panic)\"".string
     if okArg then {
         flushArgHoists :ctx :ind :tmp :buf
-        preludeNeed :ctx memb: "@panic"
-        pl: "\{ind}z_panic((const char*)\{av}.data);\n"
-        buf.append pl
-    } else {
-        preludeNeed :ctx memb: "@panic"
-        pf: "\{ind}z_panic(\"(panic)\");\n"
-        buf.append pf
+        msg = "(const char*)\{av}.data"
     }
+    pc: consts.panicCallC :prog :ctx nid: call.callable msg: msg.stringView
+    buf.append "\{ind}\{pc};\n"
 }
 
 # emitDiscardedResult -- a statement-position call (explicit, dotted auto-call,
@@ -2576,9 +2571,8 @@ emitGenericDissect: function {
         pnmT: zast.poolTextAt pool: prog.ast.names ref: paramName
         cnm: "generic match on '\{pnmT}' has no case for '\{subjDesc}' and no else"
         ctx.emitErrors.append (nativepieces.emitterFailure what: cnm.copy line: 0)
-        preludeNeed :ctx memb: "@panic"
-        ef: "\{ind}z_panic(\"(compile-time error)\");\n"
-        buf.append ef
+        pc: consts.panicCallC :prog :ctx nid: m.nodeid msg: "\"(compile-time error)\""
+        buf.append "\{ind}\{pc};\n"
     }
 }
 

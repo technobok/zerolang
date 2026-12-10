@@ -1679,15 +1679,61 @@ constLitView: function {ctx: Ctx ci: u64} out String is {
     return "((\{svT}){ .data = _zcs\{ci}_d, .size = \{sz} })"
 }
 
+# panicCallC -- the C call that ends the program with message `msg` (a C
+# `const char*`) and names node `nid`'s source place: z_panic_at, or z_panic
+# for a node no source file holds
+panicCallC: function {prog: Program.view ctx: Ctx nid: zast.nodeid msg: StringView} out String is {
+    at: placeRef :prog :ctx :nid
+    if at.length == 0 then {
+        preludeNeed :ctx memb: "@panic"
+        return "z_panic(\{msg})"
+    }
+    preludeNeed :ctx memb: "@panic_at"
+    return "z_panic_at(\{at}, \{msg})"
+}
+
+# placeRef -- the address of node `nid`'s source place (`&_zpN`), which
+# z_panic_at reports: the file as a diagnostic names it, the line and the
+# column. "" for a node no source file holds
+placeRef: function {prog: Program.view ctx: Ctx nid: zast.nodeid} out String is {
+    known: (ctx.literals.placeIndex.get key: nid).or d: 0
+    if known > 0 then return "&_zp\{known}"
+    fs: prog.ast.fsnoForNode nodeid: nid
+    fi: (ctx.literals.placeFiles.get key: fs).or d: 0
+    if fi == 0 then {
+        p: prog.typing.filePaths.get key: fs
+        match (
+            p
+        ) case some then {
+            ctx.literals.placePaths.append (cEscape text: p.stringView)
+        } case none then {
+            return "".string
+        }
+        fi = ctx.literals.placePaths.length
+        ctx.literals.placeFiles.set key: fs value: fi
+    }
+    ctx.literals.places.append (
+        placerow
+        file: fi
+        pos: (zast.posOf n: (prog.ast.nodes.getView i: nid))
+    )
+    known = ctx.literals.places.length
+    ctx.literals.placeIndex.set key: nid value: known
+    return "&_zp\{known}"
+}
+
 # emitLiteralPools -- the two string pools, written ahead of the code they serve:
 # the source literals, filtered to the ones an emission actually referenced, and
 # the folded-constant pool, whose every entry was minted BY an emission and so
-# has nothing unused to skip.
+# has nothing unused to skip. The source places panics name follow them.
 emitLiteralPools: function {
-    literals: LiteralState.view
+    ctx: Ctx
     litTexts: (List String).view
     poolBuf: String.borrow
 } is {
+    # the place records are written with the type z_panic_at's piece declares
+    if ctx.literals.places.length > 0 then preludeNeed :ctx memb: "@panic_at"
+    literals: ctx.literals
     pi: u64
     pn: literals.ids.length
     for pi < pn loop {
@@ -1715,6 +1761,16 @@ emitLiteralPools: function {
         constDataDecl: "static const char _zcs\{cidx}_d[] = \"\{cesc}\";\n"
         poolBuf.append constDataDecl
         ci = ci + 1
+    }
+    fi: u64
+    for each fp: literals.placePaths loop {
+        fi = fi + 1
+        poolBuf.append "static const char _zf\{fi}[] = \"\{fp}\";\n"
+    }
+    k: u64
+    for each pr: literals.places loop {
+        k = k + 1
+        poolBuf.append "static const z_place _zp\{k} = { _zf\{pr.file}, \{pr.pos.line}, \{pr.pos.col} };\n"
     }
 }
 
