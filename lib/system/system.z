@@ -72,6 +72,7 @@ public: unit {
     :error
     :panic
     :place
+    :callerPlace
     :return
     :break
     :continue
@@ -2995,16 +2996,19 @@ Result: union {
     # the error type; making it a parameter is what lets each subsystem name its
     # own failures
     E: AnyRef.generic
-    # the ok payload, viewed, or a panic with the error's text -- for an err
-    # that means a bug, not a case to handle. Only where the error has text:
-    # `E` must be StringViewable (a method bound)
-    orPanic: function as { E: StringViewable.generic } in {r: this.view} outx T.view is {
+    # the ok payload, viewed, or a panic with the error's text at the place of
+    # the call -- for an err that means a bug, not a case to handle. Only where
+    # the error has text: `E` must be StringViewable (a method bound)
+    orPanic: function as { E: StringViewable.generic } in {
+        r: this.view
+        at: callerPlace
+    } outx T.view is {
         match (
             r
         ) case ok then {
             return r
         } case err then {
-            panic msg: r.stringView
+            panic msg: r.stringView :at
         }
     }
 }
@@ -3026,13 +3030,16 @@ ResultVR: union {
     E: AnyRef.generic
     # the ok value, or a panic with the error's text, as Result's: only where
     # `E` is StringViewable
-    orPanic: function as { E: StringViewable.generic } in {r: this.view} out t is {
+    orPanic: function as { E: StringViewable.generic } in {
+        r: this.view
+        at: callerPlace
+    } out t is {
         match (
             r
         ) case ok then {
             return r
         } case err then {
-            panic msg: r.stringView
+            panic msg: r.stringView :at
         }
     }
 }
@@ -3053,13 +3060,16 @@ ResultView: union {
     E: AnyRef.generic
     # the viewed value, or a panic with the error's text, as Result's: only
     # where `E` is StringViewable
-    orPanic: function as { E: StringViewable.generic } in {r: this.view} outx T.view is {
+    orPanic: function as { E: StringViewable.generic } in {
+        r: this.view
+        at: callerPlace
+    } outx T.view is {
         match (
             r
         ) case ok then {
             return r
         } case err then {
-            panic msg: r.stringView
+            panic msg: r.stringView :at
         }
     }
 }
@@ -3190,8 +3200,10 @@ Box: class is native as { t: anyval.generic }
 # raise a recoverable error carrying message `msg`; does not return.
 error: function as { T: StringLike.generic } in {msg: T.view} out never is native
 
-# abort the program with message `msg`; does not return.
-panic: function as { T: StringLike.generic } in {msg: T.view} out never is native
+# abort the program with message `msg` and the place `at` in the source, the
+# place of this call unless one is given; does not return. A function that
+# panics for its caller passes on the place it took (`:at`).
+panic: function as { T: StringLike.generic } in {msg: T.view at: callerPlace} out never is native
 
 # place -- a place in the source: a file, a line and a column, as zc's
 # diagnostics name them. A parameter declared `at: z.callerPlace` takes the
@@ -3205,6 +3217,7 @@ place: record {
         :file
         :line
         :column
+        :string
     }
     # the file, its path as zc's diagnostics write it; "" for no place
     file: function {p: this} out StringView is {
@@ -3218,7 +3231,21 @@ place: record {
     column: function {p: this} out u64 is {
         return p.bits & 65535
     }
+    # the place as zc's diagnostics write one: `<path>:<line>:<col>`
+    string: function {p: this} out String is {
+        t: p.file.string
+        t.append ":"
+        t.append "\{p.line}"
+        t.append ":"
+        t.append "\{p.column}"
+        return t
+    }
 }
+
+# callerPlace -- `place`, as the type of a parameter that takes the place of
+# each call of its function as its default (`at: callerPlace`; a program
+# writes `at: z.callerPlace`)
+callerPlace: place
 
 # placeFile -- the path of the file a place's bits name, as zc's diagnostics
 # write it; "" for none
