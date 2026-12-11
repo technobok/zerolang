@@ -4454,18 +4454,20 @@ foundation: (
                             c.piece
                             name: "panic_at_fn_threaded"
                             demand: list { "@panic_at" }
-                            needs: list { "@end_claim" "@write_line" "@noreturn" }
+                            needs: list { "@end_claim" "@write_line" "@noreturn" "@place_file" }
                             text: """
-                                /* z_place -- a place in the source: the file as zc's diagnostics name it,
-                                   and the line and column, counted from 1 */
-                                typedef struct z_place { const char* file; uint32_t line; uint32_t col; } z_place;
-                                static Z_NORETURN void z_panic_at(const z_place* at, const char* msg) {
+                                /* z_panic_at -- z_panic, naming the place `at` (Z_PLACE) in front of the
+                                   message: `zpanic: <path>:<line>:<col>: <msg>`. Place 0 names none. */
+                                static Z_NORETURN void z_panic_at(uint64_t at, const char* msg) {
+                                    const char* file = z_place_file((uint32_t)(at >> 48));
                                     char lc[32];
-                                    int n = snprintf(lc, sizeof(lc), ":%lu:%lu: ", (unsigned long)at->line, (unsigned long)at->col);
+                                    int n = snprintf(lc, sizeof(lc), ":%lu:%lu: ", (unsigned long)((at >> 16) & 0xFFFFFFFFu), (unsigned long)(at & 0xFFFFu));
                                     z_end_claim();
                                     z_write_line(2, "zpanic: ", 8, 0);
-                                    z_write_line(2, at->file, strlen(at->file), 0);
-                                    z_write_line(2, lc, (size_t)n, 0);
+                                    if (file[0] != 0) {
+                                        z_write_line(2, file, strlen(file), 0);
+                                        z_write_line(2, lc, (size_t)n, 0);
+                                    }
                                     z_write_line(2, msg, strlen(msg), 1);
                                     fflush(NULL);
                                     _exit(1);
@@ -4511,17 +4513,19 @@ foundation: (
                             c.piece
                             name: "panic_at_fn"
                             demand: list { "@panic_at" }
-                            needs: list { "@write_line" "@noreturn" }
+                            needs: list { "@write_line" "@noreturn" "@place_file" }
                             text: """
-                                /* z_place -- a place in the source: the file as zc's diagnostics name it,
-                                   and the line and column, counted from 1 */
-                                typedef struct z_place { const char* file; uint32_t line; uint32_t col; } z_place;
-                                static Z_NORETURN void z_panic_at(const z_place* at, const char* msg) {
+                                /* z_panic_at -- z_panic, naming the place `at` (Z_PLACE) in front of the
+                                   message: `zpanic: <path>:<line>:<col>: <msg>`. Place 0 names none. */
+                                static Z_NORETURN void z_panic_at(uint64_t at, const char* msg) {
+                                    const char* file = z_place_file((uint32_t)(at >> 48));
                                     char lc[32];
-                                    int n = snprintf(lc, sizeof(lc), ":%lu:%lu: ", (unsigned long)at->line, (unsigned long)at->col);
+                                    int n = snprintf(lc, sizeof(lc), ":%lu:%lu: ", (unsigned long)((at >> 16) & 0xFFFFFFFFu), (unsigned long)(at & 0xFFFFu));
                                     z_write_line(2, "zpanic: ", 8, 0);
-                                    z_write_line(2, at->file, strlen(at->file), 0);
-                                    z_write_line(2, lc, (size_t)n, 0);
+                                    if (file[0] != 0) {
+                                        z_write_line(2, file, strlen(file), 0);
+                                        z_write_line(2, lc, (size_t)n, 0);
+                                    }
                                     z_write_line(2, msg, strlen(msg), 1);
                                     exit(1);
                                 }
@@ -8089,6 +8093,30 @@ foundation: (
                         #else
                         #define Z_NORETURN _Noreturn
                         #endif
+                        """
+                )
+                (
+                    c.piece
+                    name: "place"
+                    demand: list { "@place" }
+                    text: """
+
+                        /* Z_PLACE -- a place in the source as one value: the number of its file
+                           (z_place_file), its line and its column, each counted from 1. Place 0 is no
+                           place. */
+                        #define Z_PLACE(f, l, c) (((uint64_t)(f) << 48) | ((uint64_t)(l) << 16) | (uint64_t)(c))
+                        """
+                )
+                (
+                    c.piece
+                    name: "place_file"
+                    demand: list { "@place_file" }
+                    text: """
+
+                        /* z_place_file -- the path of a place's file, by its number, as zc's
+                           diagnostics write it; "" for 0. The emitter writes its body last, once every
+                           place of the program is known. */
+                        static const char* z_place_file(uint32_t n);
                         """
                 )
                 (c.piece text: "")

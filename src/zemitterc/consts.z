@@ -1683,57 +1683,74 @@ constLitView: function {ctx: Ctx ci: u64} out String is {
 # `const char*`) and names node `nid`'s source place: z_panic_at, or z_panic
 # for a node no source file holds
 panicCallC: function {prog: Program.view ctx: Ctx nid: zast.nodeid msg: StringView} out String is {
-    at: placeRef :prog :ctx :nid
-    if at.length == 0 then {
+    if (placeFileOf :prog :ctx :nid) == 0 then {
         preludeNeed :ctx memb: "@panic"
         return "z_panic(\{msg})"
     }
     preludeNeed :ctx memb: "@panic_at"
-    return "z_panic_at(\{at}, \{msg})"
+    return "z_panic_at(\{placeArg :prog :ctx :nid}, \{msg})"
 }
 
-# placeRef -- the address of node `nid`'s source place (`&_zpN`), which
-# z_panic_at reports: the file as a diagnostic names it, the line and the
-# column. "" for a node no source file holds
-placeRef: function {prog: Program.view ctx: Ctx nid: zast.nodeid} out String is {
-    known: (ctx.literals.placeIndex.get key: nid).or d: 0
-    if known > 0 then return "&_zp\{known}"
+# placeArg -- node `nid`'s source place as the C value z_panic_at reports:
+# `Z_PLACE(file, line, column)`, the file by its number (placeFileOf). "0", no
+# place, for a node no source file holds. A column past 65535 is written as
+# 65535, the most the value holds.
+placeArg: function {prog: Program.view ctx: Ctx nid: zast.nodeid} out String is {
+    fi: placeFileOf :prog :ctx :nid
+    if fi == 0 then return "0".string
+    preludeNeed :ctx memb: "@place"
+    pos: zast.posOf n: (prog.ast.nodes.getView i: nid)
+    col: pos.col
+    if col > 65535 then col = 65535
+    return "Z_PLACE(\{fi}, \{pos.line}, \{col})"
+}
+
+# placeFileOf -- the number of the file that holds node `nid`, as z_place_file
+# names it: 1 for the first file a place names, and on. 0 for a node no source
+# file holds, and past the 65535 files a place can number.
+placeFileOf: function {prog: Program.view ctx: Ctx nid: zast.nodeid} out u64 is {
     fs: prog.ast.fsnoForNode nodeid: nid
     fi: (ctx.literals.placeFiles.get key: fs).or d: 0
-    if fi == 0 then {
-        p: prog.typing.filePaths.get key: fs
-        match (
-            p
-        ) case some then {
-            ctx.literals.placePaths.append (cEscape text: p.stringView)
-        } case none then {
-            return "".string
-        }
-        fi = ctx.literals.placePaths.length
-        ctx.literals.placeFiles.set key: fs value: fi
+    if fi > 0 then return fi
+    if ctx.literals.placePaths.length == 65535 then return 0
+    p: prog.typing.filePaths.get key: fs
+    match (
+        p
+    ) case some then {
+        ctx.literals.placePaths.append (cEscape text: p.stringView)
+    } case none then {
+        return 0
     }
-    ctx.literals.places.append (
-        placerow
-        file: fi
-        pos: (zast.posOf n: (prog.ast.nodes.getView i: nid))
-    )
-    known = ctx.literals.places.length
-    ctx.literals.placeIndex.set key: nid value: known
-    return "&_zp\{known}"
+    fi = ctx.literals.placePaths.length
+    ctx.literals.placeFiles.set key: fs value: fi
+    return fi
+}
+
+# emitPlaceFiles -- z_place_file's body: the path of each file a place names,
+# by its number, and "" for 0 and for a number no file has
+emitPlaceFiles: function {ctx: Ctx buf: String.borrow} is {
+    preludeNeed :ctx memb: "@place_file"
+    buf.append "static const char* z_place_file(uint32_t n) {\n"
+    buf.append "    static const char* const files[] = { \"\""
+    for each fp: ctx.literals.placePaths loop {
+        buf.append ", \""
+        buf.append fp
+        buf.append "\""
+    }
+    buf.append " };\n"
+    buf.append "    return n < sizeof(files) / sizeof(files[0]) ? files[n] : \"\";\n"
+    buf.append "}\n"
 }
 
 # emitLiteralPools -- the two string pools, written ahead of the code they serve:
 # the source literals, filtered to the ones an emission actually referenced, and
 # the folded-constant pool, whose every entry was minted BY an emission and so
-# has nothing unused to skip. The source places panics name follow them.
+# has nothing unused to skip.
 emitLiteralPools: function {
-    ctx: Ctx
+    literals: LiteralState.view
     litTexts: (List String).view
     poolBuf: String.borrow
 } is {
-    # the place records are written with the type z_panic_at's piece declares
-    if ctx.literals.places.length > 0 then preludeNeed :ctx memb: "@panic_at"
-    literals: ctx.literals
     pi: u64
     pn: literals.ids.length
     for pi < pn loop {
@@ -1761,16 +1778,6 @@ emitLiteralPools: function {
         constDataDecl: "static const char _zcs\{cidx}_d[] = \"\{cesc}\";\n"
         poolBuf.append constDataDecl
         ci = ci + 1
-    }
-    fi: u64
-    for each fp: literals.placePaths loop {
-        fi = fi + 1
-        poolBuf.append "static const char _zf\{fi}[] = \"\{fp}\";\n"
-    }
-    k: u64
-    for each pr: literals.places loop {
-        k = k + 1
-        poolBuf.append "static const z_place _zp\{k} = { _zf\{pr.file}, \{pr.pos.line}, \{pr.pos.col} };\n"
     }
 }
 
