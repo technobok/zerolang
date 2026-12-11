@@ -79,6 +79,20 @@ svCallOf: function {prog: Program.view ctx: Ctx.view nameId: zast.nameid} out sv
     return (ctx.pieces.rows.rows.get i: row).call
 }
 
+# svPlaceArg -- the place of call `call` (consts.placeArg) when the StringView
+# native named `nameId` takes it first (its row's `place`); "" when it does not
+svPlaceArg: function {
+    prog: Program.view ctx: Ctx call: zast.callrow.view nameId: zast.nameid
+} out String is {
+    row: (
+        ctx.pieces.rows.ofName
+        n: (nativerows.rowNameOfMember :prog pieces: ctx.pieces owner: ctx.known.svTid name: nameId)
+    )
+    if row == 0 then return "".string
+    if (ctx.pieces.rows.rows.get i: row).place.not then return "".string
+    return (consts.placeArg :prog :ctx nid: call.callable)
+}
+
 # emit the else-arm of a C ternary expression.
 ternaryElse: function {
     prog: Program.view
@@ -391,16 +405,18 @@ svValueFormAt: function {
     return (svValueForm :prog :ctx :expr :isStr :vid :facts)
 }
 
-# svNativeCall -- `<svC>_<m>(&recv, args)` for an sv-native method. `&` needs an
-# LVALUE, and a receiver that is itself a CALL is not one: `a.trim.concat other:
-# b` would spell `&z_t_trim(...)`. Such a receiver is read into its temp first,
-# ahead of the arguments (orderAddressOf). A StringView owns nothing, so the
-# temp frees nothing; a compound literal is already an lvalue and is spelled
-# directly.
+# svNativeCall -- `<svC>_<m>(&recv, args)` for an sv-native method, with the
+# place of the call ahead of the receiver for a native that takes it (`at`,
+# svPlaceArg). `&` needs an LVALUE, and a receiver that is itself a CALL is not
+# one: `a.trim.concat other: b` would spell `&z_t_trim(...)`. Such a receiver is
+# read into its temp first, ahead of the arguments (orderAddressOf). A
+# StringView owns nothing, so the temp frees nothing; a compound literal is
+# already an lvalue and is spelled directly.
 svNativeCall: function {
     prog: Program.view
     ctx: Ctx
     m: StringView
+    at: StringView
     recv: StringView
     recvF: exprfacts
     args: StringView
@@ -419,7 +435,14 @@ svNativeCall: function {
             prefix: pre
         )
     }
-    c: "\{ctx.known.svC}_\{m}(\{addr}\{args})"
+    c: "\{ctx.known.svC}_\{m}("
+    if at.length > 0 then {
+        c.append at
+        c.append ", "
+    }
+    c.append addr
+    c.append args
+    c.append ")"
     return (memberreads.orderWrap prefix: pre call: c)
 }
 
@@ -768,6 +791,7 @@ emitSvArgNativeCall: function {
                 :prog
                 :ctx
                 m: "byteAt"
+                at: (svPlaceArg :prog :ctx :call nameId: mnId).stringView
                 recv: bnv
                 recvF: bnvF
                 args: bargs.stringView
@@ -789,7 +813,16 @@ emitSvArgNativeCall: function {
             argx.append afrag
         }
         aargs: ", \{argx}"
-        ea: svNativeCall :prog :ctx m: mnv recv: bnv recvF: bnvF args: aargs.stringView
+        ea: (
+            svNativeCall
+            :prog
+            :ctx
+            m: mnv
+            at: (svPlaceArg :prog :ctx :call nameId: mnId).stringView
+            recv: bnv
+            recvF: bnvF
+            args: aargs.stringView
+        )
         return (stating :facts from: callFacts text: ea)
     }
     return "".string
@@ -852,6 +885,7 @@ emitSvSimpleCall: function {
             :prog
             :ctx
             m: mnv
+            at: (svPlaceArg :prog :ctx :call nameId: mnId).stringView
             recv: recvS.stringView
             recvF: recvSF
             args: args.stringView

@@ -35,15 +35,15 @@ implementation: (
             c.row
             key: "@load_order"
             demand: list { "@load_order" }
-            needs: list { "memory_order" "prelude.@panic" }
+            needs: list { "memory_order" "prelude.@panic_at" }
             fragments: list {
                 """
                 /* a load's order. A load cannot release: that order is a broken program, so
                    it panics rather than reach C as undefined behaviour. */
-                static z_order_t z_sync_load_order(z_@memoryorder@_t o);
-                static z_order_t z_sync_load_order(z_@memoryorder@_t o) {
+                static z_order_t z_sync_load_order(uint64_t _at, z_@memoryorder@_t o);
+                static z_order_t z_sync_load_order(uint64_t _at, z_@memoryorder@_t o) {
                     z_order_t c = z_sync_order(o);
-                    if (c == Z_RELEASE || c == Z_ACQREL) z_panic("atomic load: a load cannot take release ordering");
+                    if (c == Z_RELEASE || c == Z_ACQREL) z_panic_at(_at, "atomic load: a load cannot take release ordering");
                     return c;
                 }
                 """
@@ -53,15 +53,15 @@ implementation: (
             c.row
             key: "@store_order"
             demand: list { "@store_order" }
-            needs: list { "memory_order" "prelude.@panic" }
+            needs: list { "memory_order" "prelude.@panic_at" }
             fragments: list {
                 """
                 /* a store's order. A store cannot acquire: that order is a broken program,
                    so it panics rather than reach C as undefined behaviour. */
-                static z_order_t z_sync_store_order(z_@memoryorder@_t o);
-                static z_order_t z_sync_store_order(z_@memoryorder@_t o) {
+                static z_order_t z_sync_store_order(uint64_t _at, z_@memoryorder@_t o);
+                static z_order_t z_sync_store_order(uint64_t _at, z_@memoryorder@_t o) {
                     z_order_t c = z_sync_order(o);
-                    if (c == Z_ACQUIRE || c == Z_ACQREL) z_panic("atomic store: a store cannot take acquire ordering");
+                    if (c == Z_ACQUIRE || c == Z_ACQREL) z_panic_at(_at, "atomic store: a store cannot take acquire ordering");
                     return c;
                 }
                 """
@@ -291,9 +291,10 @@ implementation: (
                     c.section
                     member: "load"
                     needs: list { "prelude.@atomic_load" "sync.@load_order" }
+                    place: true
                     text: """
-                        static @@t@@ z_@@NAME@@_load(const z_@@NAME@@_t* a, z_@memoryorder@_t order) {
-                            return Z_ATOMIC_LOAD(&a->b->v, z_sync_load_order(order));
+                        static @@t@@ z_@@NAME@@_load(uint64_t _at, const z_@@NAME@@_t* a, z_@memoryorder@_t order) {
+                            return Z_ATOMIC_LOAD(&a->b->v, z_sync_load_order(_at, order));
                         }
                         """
                 )
@@ -302,9 +303,10 @@ implementation: (
                     c.section
                     member: "store"
                     needs: list { "prelude.@atomic_store" "sync.@store_order" }
+                    place: true
                     text: """
-                        static void z_@@NAME@@_store(z_@@NAME@@_t* a, @@t@@ value, z_@memoryorder@_t order) {
-                            Z_ATOMIC_STORE(&a->b->v, value, z_sync_store_order(order));
+                        static void z_@@NAME@@_store(uint64_t _at, z_@@NAME@@_t* a, @@t@@ value, z_@memoryorder@_t order) {
+                            Z_ATOMIC_STORE(&a->b->v, value, z_sync_store_order(_at, order));
                         }
                         """
                 )
@@ -424,9 +426,10 @@ implementation: (
                     c.section
                     member: "load"
                     needs: list { "prelude.@atomic_load" "sync.@load_order" }
+                    place: true
                     text: """
-                        static bool z_@@NAME@@_load(const z_@@NAME@@_t* a, z_@memoryorder@_t order) {
-                            return Z_ATOMIC_LOAD(&a->b->v, z_sync_load_order(order));
+                        static bool z_@@NAME@@_load(uint64_t _at, const z_@@NAME@@_t* a, z_@memoryorder@_t order) {
+                            return Z_ATOMIC_LOAD(&a->b->v, z_sync_load_order(_at, order));
                         }
                         """
                 )
@@ -435,9 +438,10 @@ implementation: (
                     c.section
                     member: "store"
                     needs: list { "prelude.@atomic_store" "sync.@store_order" }
+                    place: true
                     text: """
-                        static void z_@@NAME@@_store(z_@@NAME@@_t* a, bool value, z_@memoryorder@_t order) {
-                            Z_ATOMIC_STORE(&a->b->v, value, z_sync_store_order(order));
+                        static void z_@@NAME@@_store(uint64_t _at, z_@@NAME@@_t* a, bool value, z_@memoryorder@_t order) {
+                            Z_ATOMIC_STORE(&a->b->v, value, z_sync_store_order(_at, order));
                         }
                         """
                 )
@@ -498,15 +502,16 @@ implementation: (
                     c.section
                     member: "create"
                     needs: list {
-                        "prelude.@cond_init" "prelude.@mutex_init" "prelude.@panic"
+                        "prelude.@cond_init" "prelude.@mutex_init" "prelude.@panic_at"
                         "prelude.@xmalloc"
                     }
+                    place: true
                     text: """
-                        static z_@@NAME@@_t z_@@NAME@@_create(uint64_t count) {
+                        static z_@@NAME@@_t z_@@NAME@@_create(uint64_t _at, uint64_t count) {
                             z_@@NAME@@_t br;
                             br.b = (z_@@NAME@@_blk*)z_xmalloc(sizeof(z_@@NAME@@_blk));
                             if (z_mutex_init(&br.b->m) != 0 || z_cond_init(&br.b->c) != 0) {
-                                z_panic("sync.Barrier: the operating system could not make a lock");
+                                z_panic_at(_at, "sync.Barrier: the operating system could not make a lock");
                             }
                             br.b->count = count == 0 ? 1 : count;
                             br.b->waiting = 0;
@@ -606,12 +611,13 @@ implementation: (
                 (
                     c.section
                     member: "create"
-                    needs: list { "prelude.@cond_init" "prelude.@panic" "prelude.@xmalloc" }
+                    needs: list { "prelude.@cond_init" "prelude.@panic_at" "prelude.@xmalloc" }
+                    place: true
                     text: """
-                        static z_@@NAME@@_t z_@@NAME@@_create(void) {
+                        static z_@@NAME@@_t z_@@NAME@@_create(uint64_t _at) {
                             z_@@NAME@@_t cv;
                             cv.b = (z_@@NAME@@_blk*)z_xmalloc(sizeof(z_@@NAME@@_blk));
-                            if (z_cond_init(&cv.b->c) != 0) z_panic("sync.Condvar: the operating system could not make a condition variable");
+                            if (z_cond_init(&cv.b->c) != 0) z_panic_at(_at, "sync.Condvar: the operating system could not make a condition variable");
                             atomic_init(&cv.b->refs, 1);
                             return cv;
                         }
@@ -702,12 +708,13 @@ implementation: (
                 (
                     c.section
                     member: "create"
-                    needs: list { "prelude.@mutex_init" "prelude.@panic" "prelude.@xmalloc" }
+                    needs: list { "prelude.@mutex_init" "prelude.@panic_at" "prelude.@xmalloc" }
+                    place: true
                     text: """
-                        static z_@@NAME@@_t z_@@NAME@@_create(@@P0@@ value) {
+                        static z_@@NAME@@_t z_@@NAME@@_create(uint64_t _at, @@P0@@ value) {
                             z_@@NAME@@_t mx;
                             mx.b = (z_@@NAME@@_blk*)z_xmalloc(sizeof(z_@@NAME@@_blk));
-                            if (z_mutex_init(&mx.b->m) != 0) z_panic("sync.Mutex: the operating system could not make a lock");
+                            if (z_mutex_init(&mx.b->m) != 0) z_panic_at(_at, "sync.Mutex: the operating system could not make a lock");
                             atomic_init(&mx.b->refs, 1);
                             mx.b->value = value;
                             return mx;
@@ -750,11 +757,12 @@ implementation: (
                 (
                     c.section
                     member: "lock"
-                    needs: list { "prelude.@mutex_lock" "prelude.@panic" }
+                    needs: list { "prelude.@mutex_lock" "prelude.@panic_at" }
+                    place: true
                     text: """
-                        static z_@@OUT.lock@@_t z_@@NAME@@_lock(z_@@NAME@@_t* mx) {
+                        static z_@@OUT.lock@@_t z_@@NAME@@_lock(uint64_t _at, z_@@NAME@@_t* mx) {
                             z_@@OUT.lock@@_t g;
-                            if (z_mutex_lock(&mx->b->m) != 0) z_panic("sync.Mutex: lock failed");
+                            if (z_mutex_lock(&mx->b->m) != 0) z_panic_at(_at, "sync.Mutex: lock failed");
                             g.m = &mx->b->m;
                             g.value = &mx->b->value;
                             return g;
@@ -822,10 +830,11 @@ implementation: (
                 (
                     c.section
                     member: "wait"
-                    needs: list { "prelude.@cond_wait" "prelude.@panic" }
+                    needs: list { "prelude.@cond_wait" "prelude.@panic_at" }
+                    place: true
                     text: """
-                        static void z_@@NAME@@_wait(z_@@NAME@@_t* g, z_@@ARG.wait.cond@@_t cond) {
-                            if (z_cond_wait(&cond.b->c, g->m) != 0) z_panic("sync.Condvar: wait failed");
+                        static void z_@@NAME@@_wait(uint64_t _at, z_@@NAME@@_t* g, z_@@ARG.wait.cond@@_t cond) {
+                            if (z_cond_wait(&cond.b->c, g->m) != 0) z_panic_at(_at, "sync.Condvar: wait failed");
                         }
                         """
                 )
@@ -833,11 +842,12 @@ implementation: (
                 (
                     c.section
                     member: "waitTimeout"
-                    needs: list { "prelude.@cond_timedwait" "prelude.@panic" }
+                    needs: list { "prelude.@cond_timedwait" "prelude.@panic_at" }
+                    place: true
                     text: """
-                        static bool z_@@NAME@@_waitTimeout(z_@@NAME@@_t* g, z_@@ARG.waitTimeout.cond@@_t cond, uint64_t ms) {
+                        static bool z_@@NAME@@_waitTimeout(uint64_t _at, z_@@NAME@@_t* g, z_@@ARG.waitTimeout.cond@@_t cond, uint64_t ms) {
                             int e = z_cond_timedwait(&cond.b->c, g->m, ms);
-                            if (e != 0 && e != ETIMEDOUT) z_panic("sync.Condvar: wait failed");
+                            if (e != 0 && e != ETIMEDOUT) z_panic_at(_at, "sync.Condvar: wait failed");
                             return e == ETIMEDOUT;
                         }
                         """
@@ -918,10 +928,11 @@ implementation: (
                     c.section
                     member: "create"
                     needs: list { "destroyElem" "prelude.@chan_new" }
+                    place: true
                     text: """
-                        static z_@@NAME@@_t z_@@NAME@@_create(uint64_t capacity) {
+                        static z_@@NAME@@_t z_@@NAME@@_create(uint64_t _at, uint64_t capacity) {
                             z_@@NAME@@_t r;
-                            r.b = z_chan_new(sizeof(@@P0@@), z_@@NAME@@_destroyElem, capacity);
+                            r.b = z_chan_new(_at, sizeof(@@P0@@), z_@@NAME@@_destroyElem, capacity);
                             return r;
                         }
                         """
@@ -1072,12 +1083,13 @@ implementation: (
                 (
                     c.section
                     member: "create"
-                    needs: list { "prelude.@rwlock_init" "prelude.@panic" "prelude.@xmalloc" }
+                    needs: list { "prelude.@rwlock_init" "prelude.@panic_at" "prelude.@xmalloc" }
+                    place: true
                     text: """
-                        static z_@@NAME@@_t z_@@NAME@@_create(@@P0@@ value) {
+                        static z_@@NAME@@_t z_@@NAME@@_create(uint64_t _at, @@P0@@ value) {
                             z_@@NAME@@_t rw;
                             rw.b = (z_@@NAME@@_blk*)z_xmalloc(sizeof(z_@@NAME@@_blk));
-                            if (z_rwlock_init(&rw.b->l) != 0) z_panic("sync.RwLock: the operating system could not make a lock");
+                            if (z_rwlock_init(&rw.b->l) != 0) z_panic_at(_at, "sync.RwLock: the operating system could not make a lock");
                             atomic_init(&rw.b->refs, 1);
                             rw.b->value = value;
                             return rw;
@@ -1122,11 +1134,12 @@ implementation: (
                 (
                     c.section
                     member: "read"
-                    needs: list { "prelude.@rwlock_rdlock" "prelude.@panic" }
+                    needs: list { "prelude.@rwlock_rdlock" "prelude.@panic_at" }
+                    place: true
                     text: """
-                        static z_@@OUT.read@@_t z_@@NAME@@_read(z_@@NAME@@_t* rw) {
+                        static z_@@OUT.read@@_t z_@@NAME@@_read(uint64_t _at, z_@@NAME@@_t* rw) {
                             z_@@OUT.read@@_t g;
-                            if (z_rwlock_rdlock(&rw->b->l) != 0) z_panic("sync.RwLock: read lock failed");
+                            if (z_rwlock_rdlock(&rw->b->l) != 0) z_panic_at(_at, "sync.RwLock: read lock failed");
                             g.l = &rw->b->l;
                             g.value = &rw->b->value;
                             return g;
@@ -1137,11 +1150,12 @@ implementation: (
                 (
                     c.section
                     member: "write"
-                    needs: list { "prelude.@rwlock_wrlock" "prelude.@panic" }
+                    needs: list { "prelude.@rwlock_wrlock" "prelude.@panic_at" }
+                    place: true
                     text: """
-                        static z_@@OUT.write@@_t z_@@NAME@@_write(z_@@NAME@@_t* rw) {
+                        static z_@@OUT.write@@_t z_@@NAME@@_write(uint64_t _at, z_@@NAME@@_t* rw) {
                             z_@@OUT.write@@_t g;
-                            if (z_rwlock_wrlock(&rw->b->l) != 0) z_panic("sync.RwLock: write lock failed");
+                            if (z_rwlock_wrlock(&rw->b->l) != 0) z_panic_at(_at, "sync.RwLock: write lock failed");
                             g.l = &rw->b->l;
                             g.value = &rw->b->value;
                             return g;

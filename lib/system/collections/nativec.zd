@@ -55,13 +55,15 @@ implementation: (
             c.row
             key: "@window"
             needs: list { "prelude.@oob_window" }
+            place: true
             fragments: list {
                 """
                 /* the bounds of a window over [from, to) of `len` elements: a list's or an
-                   array's storage lent as a SpanVal or a view, or a window split in two. */
-                static void z_coll_window_check(uint64_t _from, uint64_t _to, uint64_t _len, const char* _who);
-                static void z_coll_window_check(uint64_t _from, uint64_t _to, uint64_t _len, const char* _who) {
-                    if (_from > _to || _to > _len) z_oob_window(_who, _from, _to, _len);
+                   array's storage lent as a SpanVal or a view, or a window split in two. The
+                   panic names the place `_at` of the call (Z_PLACE). */
+                static void z_coll_window_check(uint64_t _at, uint64_t _from, uint64_t _to, uint64_t _len, const char* _who);
+                static void z_coll_window_check(uint64_t _at, uint64_t _from, uint64_t _to, uint64_t _len, const char* _who) {
+                    if (_from > _to || _to > _len) z_oob_window(_at, _who, _from, _to, _len);
                 }
                 """
             }
@@ -1067,10 +1069,11 @@ implementation: (
                     c.section
                     member: "set"
                     needs: list { "prelude.@oob" }
+                    place: true
                     text: """
-                        static @@ELEM_T@@ z_@@NAME@@_set(z_@@NAME@@_t* _this, uint64_t _idx, @@ELEM_T@@ _val);
-                        static @@ELEM_T@@ z_@@NAME@@_set(z_@@NAME@@_t* _this, uint64_t _idx, @@ELEM_T@@ _val) {
-                            if (_idx >= _this->length) z_oob("List set", _idx, _this->length);
+                        static @@ELEM_T@@ z_@@NAME@@_set(uint64_t _at, z_@@NAME@@_t* _this, uint64_t _idx, @@ELEM_T@@ _val);
+                        static @@ELEM_T@@ z_@@NAME@@_set(uint64_t _at, z_@@NAME@@_t* _this, uint64_t _idx, @@ELEM_T@@ _val) {
+                            if (_idx >= _this->length) z_oob(_at, "List set", _idx, _this->length);
                             @@ELEM_T@@ _old = _this->data[_idx];
                             _this->data[_idx] = _val;
                             return _old;
@@ -1080,12 +1083,13 @@ implementation: (
                 (
                     c.section
                     member: "pop"
-                    needs: list { "prelude.@panic" }
+                    needs: list { "prelude.@panic_at" }
+                    place: true
                     text: """
-                        static @@ELEM_T@@ z_@@NAME@@_pop(z_@@NAME@@_t* _this);
-                        static @@ELEM_T@@ z_@@NAME@@_pop(z_@@NAME@@_t* _this) {
+                        static @@ELEM_T@@ z_@@NAME@@_pop(uint64_t _at, z_@@NAME@@_t* _this);
+                        static @@ELEM_T@@ z_@@NAME@@_pop(uint64_t _at, z_@@NAME@@_t* _this) {
                             if (_this->length == 0) {
-                                z_panic("List pop: empty list");
+                                z_panic_at(_at, "List pop: empty list");
                             }
                             _this->length--;
                             return _this->data[_this->length];
@@ -1171,12 +1175,12 @@ implementation: (
                 (
                     c.section
                     text: """
-                        static void z_@@NAME@@_insert(z_@@NAME@@_t* _this, @@ELEM_T@@ _val, uint64_t _at);
-                        static void z_@@NAME@@_insert(z_@@NAME@@_t* _this, @@ELEM_T@@ _val, uint64_t _at) {
-                            if (_at > _this->length) z_oob("List insert", _at, _this->length);
+                        static void z_@@NAME@@_insert(uint64_t _at, z_@@NAME@@_t* _this, @@ELEM_T@@ _val, uint64_t _pos);
+                        static void z_@@NAME@@_insert(uint64_t _at, z_@@NAME@@_t* _this, @@ELEM_T@@ _val, uint64_t _pos) {
+                            if (_pos > _this->length) z_oob(_at, "List insert", _pos, _this->length);
                             z_@@NAME@@_grow(_this, _this->length + 1);
-                            memmove(&_this->data[_at + 1], &_this->data[_at], (_this->length - _at) * sizeof(@@ELEM_T@@));
-                            _this->data[_at] = _val;
+                            memmove(&_this->data[_pos + 1], &_this->data[_pos], (_this->length - _pos) * sizeof(@@ELEM_T@@));
+                            _this->data[_pos] = _val;
                             _this->length++;
                         }
                         """
@@ -1890,9 +1894,9 @@ implementation: (
                 (
                     c.section
                     text: """
-                        static @@ELEM_T@@ z_@@NAME@@_set(z_@@NAME@@_t* _this, uint64_t _idx, @@ELEM_T@@ _val);
-                        static @@ELEM_T@@ z_@@NAME@@_set(z_@@NAME@@_t* _this, uint64_t _idx, @@ELEM_T@@ _val) {
-                            if (_idx >= _this->length) z_oob("SpanVal set", _idx, _this->length);
+                        static @@ELEM_T@@ z_@@NAME@@_set(uint64_t _at, z_@@NAME@@_t* _this, uint64_t _idx, @@ELEM_T@@ _val);
+                        static @@ELEM_T@@ z_@@NAME@@_set(uint64_t _at, z_@@NAME@@_t* _this, uint64_t _idx, @@ELEM_T@@ _val) {
+                            if (_idx >= _this->length) z_oob(_at, "SpanVal set", _idx, _this->length);
                             @@ELEM_T@@ _old = _this->data[_idx];
                             _this->data[_idx] = _val;
                             return _old;
@@ -1909,9 +1913,9 @@ implementation: (
                 (
                     c.section
                     text: """
-                        static z_@@NAME@@_t z_@@NAME@@_slice(z_@@NAME@@_t* _this, uint64_t _from, uint64_t _to);
-                        static z_@@NAME@@_t z_@@NAME@@_slice(z_@@NAME@@_t* _this, uint64_t _from, uint64_t _to) {
-                            if (_from > _to || _to > _this->length) z_oob_window("SpanVal slice", _from, _to, _this->length);
+                        static z_@@NAME@@_t z_@@NAME@@_slice(uint64_t _at, z_@@NAME@@_t* _this, uint64_t _from, uint64_t _to);
+                        static z_@@NAME@@_t z_@@NAME@@_slice(uint64_t _at, z_@@NAME@@_t* _this, uint64_t _from, uint64_t _to) {
+                            if (_from > _to || _to > _this->length) z_oob_window(_at, "SpanVal slice", _from, _to, _this->length);
                             return (z_@@NAME@@_t){ .length = _to - _from, .data = _this->data + _from };
                         }
                         """
@@ -1947,10 +1951,11 @@ implementation: (
                     c.section
                     member: "get"
                     needs: list { "prelude.@oob" }
+                    place: true
                     text: """
-                        static @@ELEM_T@@ z_@@NAME@@_get(z_@@NAME@@_t _this, uint64_t _idx);
-                        static @@ELEM_T@@ z_@@NAME@@_get(z_@@NAME@@_t _this, uint64_t _idx) {
-                            if (_idx >= @@LEN@@) z_oob("array get", _idx, @@LEN@@);
+                        static @@ELEM_T@@ z_@@NAME@@_get(uint64_t _at, z_@@NAME@@_t _this, uint64_t _idx);
+                        static @@ELEM_T@@ z_@@NAME@@_get(uint64_t _at, z_@@NAME@@_t _this, uint64_t _idx) {
+                            if (_idx >= @@LEN@@) z_oob(_at, "array get", _idx, @@LEN@@);
                             return _this.data[_idx];
                         }
                         """
@@ -1959,10 +1964,11 @@ implementation: (
                     c.section
                     member: "set"
                     needs: list { "prelude.@oob" }
+                    place: true
                     text: """
-                        static @@ELEM_T@@ z_@@NAME@@_set(z_@@NAME@@_t* _this, uint64_t _idx, @@ELEM_T@@ _val);
-                        static @@ELEM_T@@ z_@@NAME@@_set(z_@@NAME@@_t* _this, uint64_t _idx, @@ELEM_T@@ _val) {
-                            if (_idx >= @@LEN@@) z_oob("array set", _idx, @@LEN@@);
+                        static @@ELEM_T@@ z_@@NAME@@_set(uint64_t _at, z_@@NAME@@_t* _this, uint64_t _idx, @@ELEM_T@@ _val);
+                        static @@ELEM_T@@ z_@@NAME@@_set(uint64_t _at, z_@@NAME@@_t* _this, uint64_t _idx, @@ELEM_T@@ _val) {
+                            if (_idx >= @@LEN@@) z_oob(_at, "array set", _idx, @@LEN@@);
                             @@ELEM_T@@ _old = _this->data[_idx];
                             _this->data[_idx] = _val;
                             return _old;

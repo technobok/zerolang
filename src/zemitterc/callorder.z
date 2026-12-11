@@ -1109,6 +1109,7 @@ emitOperatorCallForm: function {
         :prog
         :ctx
         lineno: call.lineno
+        atNid: call.callable
         :opId
         :owner
         :method
@@ -1495,11 +1496,15 @@ emitCtorDefaultsFill: function {
             cargs.append cav
         }
         ccb: spelledCname :ctx tid: cco
-        # a templated class creates through its template's function
+        # a templated class creates through its template's function; a create
+        # that takes the place of its call gets none here, where no call is
+        at: ""
         if (nativerows.tmplClassRowOf :prog pieces: ctx.pieces :tid) > 0 then {
             noteMemberUse :ctx mono: tid member: memberWord.slot.create
             ccb = "\{spelledCname :ctx :tid}_create"
+            at = noPlaceArg :prog pieces: ctx.pieces inst: tid
         }
+        cargs = consts.withPlace :at args: cargs.take
         return (stating :facts from: callFacts text: "\{ccb}(\{cargs})")
     }
     sp: fieldsOf :prog :tid
@@ -1564,6 +1569,9 @@ userCreateCtor: function {
     # the callee's C name when it is not cco's own: an instance of a templated
     # class creates through its template's function (emitTmplClassMono)
     named: ""
+    # the place of the call, passed ahead of the arguments to a native create
+    # that takes it (methodPlaceArg); "" for none
+    at: ""
 } out String is {
     cpi: ListVal ztypes.tid
     cpiNm: ListVal zast.nameid
@@ -1634,7 +1642,12 @@ userCreateCtor: function {
         stating
         :facts
         from: callFacts
-        text: (orderClose prefix: oprefix callee: ccb.stringView args: cargs.stringView)
+        text: (
+            orderClose
+            prefix: oprefix
+            callee: ccb.stringView
+            args: (consts.withPlace :at args: cargs.take).stringView
+        )
     )
 }
 
@@ -1653,12 +1666,31 @@ emitRecordCtor: function {
     if cco.notZero then {
         # a native create is its row's fragment, written under the class's name
         named: String
+        at: String
         if (prog.reg.isNativeOf tid: cco) then {
             noteMemberUse :ctx mono: tid member: memberWord.slot.create
             demandMethodRow :prog :ctx mfid: cco
             named = "\{spelledCname :ctx :tid}_create"
+            at = (
+                methodPlaceArg
+                :prog
+                :ctx
+                cid: tid
+                mnId: zast.wellKnown.slot.wkCreate
+                mtid: cco
+                nid: call.callable
+            )
         }
-        return (userCreateCtor :prog :ctx :call :cco :facts named: named.stringView)
+        return (
+            userCreateCtor
+            :prog
+            :ctx
+            :call
+            :cco
+            :facts
+            named: named.stringView
+            at: at.stringView
+        )
     }
     fids: ListVal ztypes.tid
     fidsNm: ListVal zast.nameid
@@ -3067,7 +3099,25 @@ tmplInstCreate: function {
     if cco.isZero then return "".string
     noteMemberUse :ctx mono: ct member: memberWord.slot.create
     named: "\{spelledCname :ctx tid: ct}_create"
-    return (userCreateCtor :prog :ctx :call :cco :facts named: named.stringView)
+    at: (
+        methodPlaceArg
+        :prog
+        :ctx
+        cid: ct
+        mnId: zast.wellKnown.slot.wkCreate
+        mtid: cco
+        nid: call.callable
+    )
+    return (
+        userCreateCtor
+        :prog
+        :ctx
+        :call
+        :cco
+        :facts
+        named: named.stringView
+        at: at.stringView
+    )
 }
 
 # emitNativeMemberCall -- a NATIVE method: it has no body to call, so its
@@ -3434,6 +3484,8 @@ emitOperatorAt: function {
     prog: Program.view
     ctx: Ctx
     lineno: u32
+    # the node whose place a row that can panic names (@AT@)
+    atNid: zast.nodeid
     opId: zast.nameid
     owner: ztypes.tid
     method: ztypes.tid
@@ -3517,6 +3569,7 @@ emitOperatorAt: function {
         :prog
         :ctx
         :lineno
+        :atNid
         :opId
         :owner
         :isNat
@@ -3888,9 +3941,71 @@ noteTmplMemberUse: function {prog: Program.view ctx: Ctx cid: ztypes.tid mnId: z
 
 # nativeMethodCallOpen -- `<class>_<method>(<receiver>`, the open call of a
 # native method's fragment function, which the caller closes after its
-# arguments
-nativeMethodCallOpen: function {fc: StringView mn: StringView recv: StringView} out String is {
-    return "\{fc}_\{mn}(\{recv}"
+# arguments; `<class>_<method>(<place>, <receiver>` for a function that takes
+# the place of the call (`at`, placeArg), "" for one that does not
+nativeMethodCallOpen: function {
+    fc: StringView mn: StringView at: StringView recv: StringView
+} out String is {
+    r: "\{fc}_\{mn}("
+    if at.length > 0 then {
+        r.append at
+        r.append ", "
+    }
+    r.append recv
+    return r
+}
+
+# tmplMemberTakesPlace -- member `member` of templated class instance `inst`
+# takes the place of the call: its template section's `place`
+tmplMemberTakesPlace: function {
+    prog: Program.view
+    pieces: PieceState.view
+    inst: ztypes.tid
+    member: StringView
+} out bool is {
+    cr: nativerows.tmplClassRowOf :prog :pieces tid: inst
+    if cr == 0 then return false
+    mi: pieces.demands.names.find s: member
+    if mi.isZero then return false
+    tn: (pieces.classRows.get i: cr - 1).tmpl.copy
+    ti: (pieces.textIds.get key: tn).or d: 0
+    if ti == 0 then return false
+    tk: textkey kind: textkind.template.tag name: ti
+    return ((pieces.placeMembers.get key: (placemember tmpl: tk member: mi)).or d: false)
+}
+
+# noPlaceArg -- "0", no place, for a create of templated class instance `inst`
+# that takes the place of its call but is written where no call is (a
+# default); "" for one that does not take it
+noPlaceArg: function {
+    prog: Program.view pieces: PieceState.view inst: ztypes.tid
+} out StringView is {
+    if (tmplMemberTakesPlace :prog :pieces :inst member: "create") then return "0"
+    return ""
+}
+
+# methodPlaceArg -- the place of the call at node `nid` (consts.placeArg) when
+# native method `mtid`, named `mnId`, of class `cid` takes it: its template
+# section's `place` for an instance of a templated class, its row's for any
+# other. "" when the method does not take it.
+methodPlaceArg: function {
+    prog: Program.view
+    ctx: Ctx
+    cid: ztypes.tid
+    mnId: zast.nameid
+    mtid: ztypes.tid
+    nid: zast.nodeid
+} out String is {
+    takes: false
+    if (nativerows.tmplClassRowOf :prog pieces: ctx.pieces tid: cid) > 0 then {
+        mn: zast.nameTextAt ast: prog.ast ref: mnId
+        takes = tmplMemberTakesPlace :prog pieces: ctx.pieces inst: cid member: mn.stringView
+    } else {
+        row: methodFragRow :prog pieces: ctx.pieces mfid: mtid
+        if row > 0 then takes = (ctx.pieces.rows.rows.get i: row).place
+    }
+    if takes.not then return "".string
+    return (consts.placeArg :prog :ctx :nid)
 }
 
 # demandMethodRow -- what calling native method `mfid` demands, through the
@@ -3992,10 +4107,17 @@ emitClassNativeCall: function {
     if valRecv.isZero then recvExpr = nativeCallRecvExpr :prog :ctx recvNid: rcvNid :bn :bnid
     sp: fieldsOf :prog tid: mtid
     mn: zast.nameTextAt ast: prog.ast ref: mnId
+    at: methodPlaceArg :prog :ctx :cid :mnId :mtid nid: call.callable
     # the receiver is parameter 0; a method taking nothing else is a plain call
     np: sp.count.u64
     if np < 2 then {
-        c0: nativeMethodCallOpen fc: fc.stringView mn: mn.stringView recv: recvExpr.stringView
+        c0: (
+            nativeMethodCallOpen
+            fc: fc.stringView
+            mn: mn.stringView
+            at: at.stringView
+            recv: recvExpr.stringView
+        )
         c0.append ")"
         return (stating :facts from: callFacts text: c0)
     }
@@ -4070,7 +4192,16 @@ emitClassNativeCall: function {
     orderDropPositions order: ctx.order base: wbase
     r: orderFinish order: ctx.order st: ord
     opened: r.length > 0
-    r.append (nativeMethodCallOpen fc: fc.stringView mn: mn.stringView recv: recvExpr.stringView)
+    (
+        r.append
+        (
+            nativeMethodCallOpen
+            fc: fc.stringView
+            mn: mn.stringView
+            at: at.stringView
+            recv: recvExpr.stringView
+        )
+    )
     r.append ", "
     r.append (orderJoinSlots :ctx st: ord count: na)
     r.append ")"
@@ -4091,9 +4222,13 @@ emitClassNativeRead: function {
     mfid: ztypes.tid
     recv: StringView
     recvVid: ztypes.vid
+    # the read's node, whose place a method that can panic names
+    atNid: zast.nodeid
     facts: exprfacts.borrow
 } out String is {
-    if (prog.reg.typetypeOf typeId: cid) != ztypes.ztypetype.classType then return "".string
+    if mfid.isZero or ((prog.reg.typetypeOf typeId: cid) != ztypes.ztypetype.classType) then {
+        return "".string
+    }
     # an instance of a templated class reads through its template's function,
     # which no row of its own implements
     tmplInst: (nativerows.tmplClassRowOf :prog pieces: ctx.pieces tid: cid) > 0
@@ -4125,6 +4260,7 @@ emitClassNativeRead: function {
         nativeMethodCallOpen
         fc: fc.stringView
         mn: (zast.nameTextAt ast: prog.ast ref: mnId).stringView
+        at: (methodPlaceArg :prog :ctx :cid :mnId mtid: mfid nid: atNid).stringView
         recv: rexp.stringView
     )
     k = 1
@@ -4404,12 +4540,42 @@ emitNativeFreeFnCall: function {
     }
     args: orderJoinSlots :ctx st: ord count: m
     orderEnd order: ctx.order st: ord
+    at: freeFnPlaceArg :prog :ctx :call :row viaMember: viaMember.stringView
     return (
         stating
         :facts
         from: callFacts
-        text: (orderClose prefix: oprefix callee: callee.stringView args: args.stringView)
+        text: (
+            orderClose
+            prefix: oprefix
+            callee: callee.stringView
+            args: (consts.withPlace at: at.stringView args: args.take).stringView
+        )
     )
+}
+
+# freeFnPlaceArg -- the place of call `call` (consts.placeArg) when native free
+# function row `row` takes it first: a via function by its template section's
+# `place` (tmplMemberTakesPlace), a fragment's function by its row's. "" when
+# it does not.
+freeFnPlaceArg: function {
+    prog: Program.view
+    ctx: Ctx
+    call: zast.callrow.view
+    row: u64
+    # the member of the instance a via function is (rowVia); "" for none
+    viaMember: StringView
+} out String is {
+    takes: (ctx.pieces.rows.rows.get i: row).place
+    if viaMember.length > 0 then takes = (
+        tmplMemberTakesPlace
+        :prog
+        pieces: ctx.pieces
+        inst: (stampIdOf :prog nid: call.nodeid)
+        member: viaMember
+    )
+    if takes.not then return "".string
+    return (consts.placeArg :prog :ctx nid: call.callable)
 }
 
 # orderNativeFreeArgs -- a native free function's `count` arguments lowered from

@@ -712,6 +712,7 @@ servedRow: function {
     x.value = r.form.value
     x.byPointer = r.byPointer
     x.callsEquals = r.callsEquals
+    x.place = r.place
     x.call = servedCall c: r.call
     if r.via.length > 0 then x.via = ctx.pieces.demands.names.intern s: r.via.stringView
     if x.constMask == 0 when w.owner.notZero when r.needs.length > 0 then {
@@ -1120,10 +1121,19 @@ checkedUnit: function {
     }
     for each t: (zdata.itemsOf :f v: (checkedField :u name: "templates")) loop {
         x: newPiecedText
+        tn: checkedText :u v: t name: "name"
+        k: nativerows.tmplKey pieces: ctx.pieces name: tn.stringView
         for each s: (zdata.itemsOf :f v: (zdata.fieldOf :f v: t name: "sections")) loop {
             mb: checkedText :u v: s name: "member"
             rd: checkedText :u v: s name: "reached"
             tx: checkedText :u v: s name: "text"
+            (
+                notePlaceMember
+                pieces: ctx.pieces
+                tmpl: k
+                member: mb.stringView
+                takes: (zdata.boolOf v: (zdata.fieldOf :f v: s name: "place"))
+            )
             if mb.length == 0 when rd.length == 0 then {
                 x.plain text: tx.stringView
             } else {
@@ -1137,8 +1147,6 @@ checkedUnit: function {
                 )
             }
         }
-        tn: checkedText :u v: t name: "name"
-        k: nativerows.tmplKey pieces: ctx.pieces name: tn.stringView
         ctx.pieces.tmplNeeds.set key: k value: (checkedTexts :u v: t name: "needs")
         ctx.pieces.piecedTexts.set key: k value: x.take
         if ctx.pieces.markNatives then markTemplate pieces: ctx.pieces :u :t name: tn.stringView
@@ -1209,6 +1217,7 @@ checkedRow: function {
     )
     x.byPointer = zdata.boolOf v: (zdata.fieldOf :f v: r name: "byPointer")
     x.callsEquals = zdata.boolOf v: (zdata.fieldOf :f v: r name: "callsEquals")
+    x.place = zdata.boolOf v: (zdata.fieldOf :f v: r name: "place")
     x.call = callOfArm pieces: ctx.pieces arm: (checkedArm :u v: r name: "call").stringView
     via: checkedText :u v: r name: "via"
     if via.length > 0 then x.via = ctx.pieces.demands.names.intern s: via.stringView
@@ -1565,7 +1574,9 @@ servedUnitOrder: function {fd: schema.foundation} out ListVal u64 is {
 # (PiecedText) and its needs kept by its key (tmplTextOf)
 servedTemplate: function {pieces: PieceState t: schema.template} is {
     x: newPiecedText
+    k: nativerows.tmplKey :pieces name: t.name.stringView
     for each s: t.sections loop {
+        notePlaceMember :pieces tmpl: k member: s.member.stringView takes: s.place
         if s.member.length == 0 when s.reached.length == 0 then {
             x.plain text: s.text.stringView
         } else {
@@ -1579,9 +1590,16 @@ servedTemplate: function {pieces: PieceState t: schema.template} is {
             )
         }
     }
-    k: nativerows.tmplKey :pieces name: t.name.stringView
     pieces.tmplNeeds.set key: k value: (servedList xs: t.needs)
     pieces.piecedTexts.set key: k value: x.take
+}
+
+# notePlaceMember -- member `member` of template `tmpl` takes the place of
+# the call, when its section's `place` says it does (`takes`)
+notePlaceMember: function {pieces: PieceState tmpl: textkey member: StringView takes: bool} is {
+    if takes.not then return
+    pm: placemember :tmpl member: (pieces.demands.names.intern s: member)
+    pieces.placeMembers.set key: pm value: true
 }
 
 # servedPieces -- pieces `ps` of `owner` zc carries as the text the emitter

@@ -127,9 +127,10 @@ implementation: (
                 (
                     c.section
                     member: "create"
-                    needs: list { "run" "prelude.@thread_start" }
+                    needs: list { "run" "prelude.@thread_start" "prelude.@panic_at" }
+                    place: true
                     text: """
-                        static z_@@NAME@@_t z_@@NAME@@_create(z_@@ARG.create.task@@_t task, @@StringView@@_t name, uint64_t stackSize) {
+                        static z_@@NAME@@_t z_@@NAME@@_create(uint64_t _at, z_@@ARG.create.task@@_t task, @@StringView@@_t name, uint64_t stackSize) {
                             z_@@NAME@@_t h;
                             h.b = (z_@@NAME@@_blk*)z_xmalloc(sizeof(z_@@NAME@@_blk));
                             memset(h.b, 0, sizeof(z_@@NAME@@_blk));
@@ -139,7 +140,7 @@ implementation: (
                             if (n > 0) memcpy(nm, name.data, n);
                             nm[n] = 0;
                             if (z_thread_start(&h.b->th, z_@@NAME@@_run, h.b, stackSize, nm) != 0) {
-                                z_panic("thread.spawn: the operating system could not start a thread");
+                                z_panic_at(_at, "thread.spawn: the operating system could not start a thread");
                             }
                             return h;
                         }
@@ -151,12 +152,14 @@ implementation: (
                     member: "wait"
                     needs: list {
                         "prelude.@atomic_store" "prelude.@release" "prelude.@thread_join"
-                        "prelude.@panic"
+                        "prelude.@panic_at"
                     }
                     text: """
-                        static void z_@@NAME@@_wait(z_@@NAME@@_blk* b) {
+                        /* the thread's end, waited for once: a join that fails names the place
+                           `_at` of the call that waits (0 for none) */
+                        static void z_@@NAME@@_wait(uint64_t _at, z_@@NAME@@_blk* b) {
                             if (b->joined) return;
-                            if (z_thread_join(&b->th) != 0) z_panic("thread: join failed");
+                            if (z_thread_join(&b->th) != 0) z_panic_at(_at, "thread: join failed");
                             b->joined = true;
                             Z_ATOMIC_STORE(&b->tid, 0, Z_RELEASE);
                         }
@@ -166,12 +169,13 @@ implementation: (
                 (
                     c.section
                     member: "join"
-                    needs: list { "wait" "prelude.@panic" }
+                    needs: list { "wait" "prelude.@panic_at" }
+                    place: true
                     text: """
                         /* the result, moved out: destroy then leaves it to its new owner */
-                        static @@P0@@ z_@@NAME@@_join(z_@@NAME@@_t* h) {
-                            z_@@NAME@@_wait(h->b);
-                            if (h->b->taken) z_panic("thread: join called twice on one handle");
+                        static @@P0@@ z_@@NAME@@_join(uint64_t _at, z_@@NAME@@_t* h) {
+                            z_@@NAME@@_wait(_at, h->b);
+                            if (h->b->taken) z_panic_at(_at, "thread: join called twice on one handle");
                             h->b->taken = true;
                             return h->b->result;
                         }
@@ -205,15 +209,16 @@ implementation: (
                     member: "detach"
                     needs: list {
                         "prelude.@acqrel" "prelude.@atomic_add" "prelude.@thread_detach"
-                        "prelude.@panic"
+                        "prelude.@panic_at"
                     }
+                    place: true
                     text: """
                         /* let the thread run on its own: it destroys the result and frees the block
                            when it finishes, or this does now if it already has */
-                        static void z_@@NAME@@_detach(z_@@NAME@@_t* h) {
+                        static void z_@@NAME@@_detach(uint64_t _at, z_@@NAME@@_t* h) {
                             z_@@NAME@@_blk* b = h->b;
                             h->b = NULL;
-                            if (z_thread_detach(&b->th) != 0) z_panic("thread: detach failed");
+                            if (z_thread_detach(&b->th) != 0) z_panic_at(_at, "thread: detach failed");
                             if (Z_ATOMIC_ADD(&b->done, 1, Z_ACQREL) == 1) {
                                 @@P0_DESTROY@@(&b->result);
                                 free(b);
@@ -229,7 +234,7 @@ implementation: (
                     text: """
                         static void z_@@NAME@@_destroy(z_@@NAME@@_t* h) {
                             if (h->b == NULL) return;
-                            z_@@NAME@@_wait(h->b);
+                            z_@@NAME@@_wait(0, h->b);
                             if (!h->b->taken) @@P0_DESTROY@@(&h->b->result);
                             free(h->b);
                             h->b = NULL;

@@ -19,7 +19,8 @@
 #include <string.h>
 #include <time.h>
 
-static void z_panic(const char* msg) {
+static void z_panic_at(uint64_t at, const char* msg) {
+    (void)at;
     fprintf(stderr, "zpanic: %s\n", msg);
     exit(1);
 }

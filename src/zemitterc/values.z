@@ -879,7 +879,7 @@ emitSvSubstringCall: function {
                 mono: ztypes.tid.zero
                 cb: svc.stringView
                 m: "substring"
-                lead: lead.stringView
+                lead: (memberreads.placeLead :prog :ctx :call recv: lead.stringView).stringView
                 a: zast.wellKnown.slot.wkFrom
                 aForm: argform.labelled
                 b: zast.wellKnown.slot.wkTo
@@ -1734,18 +1734,23 @@ emitDottedNestedBase: function {
         baseAtomF = pathFacts
         baseVid = ztypes.vid
     }
+    # a native method read off the base (`this.m.lock`) takes the place the
+    # base names: its deref when the base is a pointer to it
+    nb: placeOfBase base: baseAtom.stringView isPtr: nstPtr
     tnr: (
-        nativerows.tmplNestedRead
+        callorder.emitClassNativeRead
         :prog
         :ctx
-        :nlid
+        cid: nlid
         :mnId
-        base: baseAtom.stringView
-        :nstPtr
+        mfid: (nativerows.tmplInstNativeMethod :prog pieces: ctx.pieces inst: nlid :mnId)
+        recv: nb.stringView
+        recvVid: ztypes.vid
+        atNid: n.nodeid
         :facts
     )
     if tnr.length > 0 then return tnr
-    cnr: classNestedRead :prog :ctx :nlid :mnId base: baseAtom.stringView :nstPtr :facts
+    cnr: classNestedRead :prog :ctx :nlid :mnId base: nb.stringView atNid: n.nodeid :facts
     if cnr.length > 0 then return cnr
     return (
         memberreads.nestedBaseMember
@@ -1763,9 +1768,16 @@ emitDottedNestedBase: function {
     )
 }
 
+# placeOfBase -- the place a nested base names: `base` itself, or its deref when
+# `base` is a pointer to the place
+placeOfBase: function {base: StringView isPtr: bool} out String is {
+    if isPtr then return "(*\{base})"
+    return base.string
+}
+
 # classNestedRead -- a class's native method read off a nested or computed
 # base (`(files.getMut i: k).close`) that a fragment row implements: the row's
-# call, taking the place the base names (emitClassNativeRead); "" for any other
+# call, taking the place `base` names (emitClassNativeRead); "" for any other
 # member
 classNestedRead: function {
     prog: Program.view
@@ -1773,8 +1785,8 @@ classNestedRead: function {
     nlid: ztypes.tid
     mnId: zast.nameid
     base: StringView
-    # the base is a pointer to the place
-    nstPtr: bool
+    # the read's node, whose place a method that can panic names
+    atNid: zast.nodeid
     facts: exprfacts.borrow
 } out String is {
     mo: prog.typing.declChildOfId parentTypeId: nlid nameId: mnId
@@ -1782,8 +1794,6 @@ classNestedRead: function {
         mo
     ) case some then {
         if (prog.reg.isNativeOf tid: mo).not then return "".string
-        tb: base.string
-        if nstPtr then tb = "(*\{base})"
         return (
             callorder.emitClassNativeRead
             :prog
@@ -1791,8 +1801,9 @@ classNestedRead: function {
             cid: nlid
             :mnId
             mfid: mo
-            recv: tb.stringView
+            recv: base
             recvVid: ztypes.vid
+            :atNid
             :facts
         )
     } case none then return "".string

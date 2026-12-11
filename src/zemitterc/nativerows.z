@@ -415,8 +415,8 @@ listIterEmitted: function {ctx: Ctx.view tid: ztypes.tid} out bool is {
 
 # nativeBodyFill -- a native row's body `body` (keyed `key`) filled for `call`:
 # the operand holes from `argIds`/`argVals`, a record built by the row as @RT@
-# (the call's own type) and text's view type as @StringView@. One fill for a
-# method's row and a free function's.
+# (the call's own type), text's view type as @StringView@ and the place of the
+# call as @AT@. One fill for a method's row and a free function's.
 nativeBodyFill: function {
     prog: Program.view
     ctx: Ctx
@@ -445,6 +445,24 @@ nativeBodyFill: function {
         bn.append (rtHoleId slot: rtHole.slot.holeStringView)
         preludeNeed :ctx memb: "@StringView_t"
         bv.append from: ctx.known.svC.copy
+    }
+    if (rtHas pieces: ctx.pieces id: body slot: rtHole.slot.holeAT) then {
+        ri: argIds.copy
+        rv: List String
+        for each av: argVals loop rv.append from: av.copy
+        ri.append (rtHoleId slot: rtHole.slot.holeAT)
+        rv.append from: (consts.placeArg :prog :ctx nid: call.callable)
+        return (
+            rtFillForCtx
+            :prog
+            :ctx
+            id: body
+            path: key
+            bindIds: bn
+            bindVals: bv
+            rawIds: ri
+            rawVals: rv
+        )
     }
     return (
         rtFillForCtx
@@ -499,34 +517,6 @@ isColGetMutRef: function {
     eG: listElemType :prog monoId: ownG
     if (elemBorrowsByPtr :prog :ctx tid: eG) then return false
     return (elemRefByPtr :prog :ctx tid: eG)
-}
-
-# tmplNestedRead -- a templated class's native method read off a nested base
-# (`this.m.lock`): its template's function, taking the place the base names;
-# "" for any other member
-tmplNestedRead: function {
-    prog: Program.view
-    ctx: Ctx
-    nlid: ztypes.tid
-    mnId: zast.nameid
-    base: StringView
-    # the base is a pointer to the place
-    nstPtr: bool
-    facts: exprfacts.borrow
-} out String is {
-    if (tmplClassRowOf :prog pieces: ctx.pieces tid: nlid) == 0 then return "".string
-    tb: base.string
-    if nstPtr then tb = "(*\{base})"
-    return (
-        tmplInstMemberRead
-        :prog
-        :ctx
-        inst: nlid
-        :mnId
-        bn2: tb.stringView
-        bn2v: ztypes.vid
-        :facts
-    )
 }
 
 # convRowNameOf -- the key of the row of the runtime numeric conversion a
@@ -584,6 +574,8 @@ emitOperatorByRow: function {
     prog: Program.view
     ctx: Ctx
     lineno: u32
+    # the node whose place a row that can panic names (@AT@)
+    atNid: zast.nodeid
     opId: zast.nameid
     owner: ztypes.tid
     # the operator's declaration is native
@@ -644,6 +636,7 @@ emitOperatorByRow: function {
         :label
         :body
         :constRow
+        :atNid
         :lhsNid
         :rhsNid
         :facts
@@ -717,6 +710,8 @@ emitOperatorRow: function {
     label: String
     body: rtid
     constRow: bool
+    # the node whose place a row that can panic names (@AT@)
+    atNid: zast.nodeid
     lhsNid: zast.nodeid
     rhsNid: zast.nodeid
     facts: exprfacts.borrow
@@ -759,6 +754,13 @@ emitOperatorRow: function {
         tcnTid = ztypecheck.typedefChaseTid typing: prog.typing tid: owner
     }
     if r.callsEquals then emitplan.noteEqUse :prog :ctx tid: tcnTid
+    # the operands are built, so no nested operator reuses the bindings now
+    operatorBinds :ctx
+    at: String
+    if (rtHas pieces: ctx.pieces id: body slot: rtHole.slot.holeAT) then {
+        at = consts.placeArg :prog :ctx nid: atNid
+    }
+    ctx.order.opRawVals.set i: 2 val: at
     filled: fillOperatorRow :prog :ctx :ord :body :label :tcnTid
     # a value row with no temps ahead of it reads as its operands do
     if oprefix.length == 0 when r.value then {
@@ -770,6 +772,23 @@ emitOperatorRow: function {
         from: callFacts
         text: (memberreads.orderWrap prefix: oprefix call: filled)
     )
+}
+
+# operatorBinds -- the binding lists fillOperatorRow fills an operator row
+# through, made once: the type holes @StringView@ and @T@ bound, the values
+# @L@, @R@ and @AT@ raw
+operatorBinds: function {ctx: Ctx} is {
+    if ctx.order.opBindIds.length > 0 then return
+    ctx.order.opBindIds.append (rtHoleId slot: rtHole.slot.holeStringView)
+    ctx.order.opBindIds.append (rtHoleId slot: rtHole.slot.holeT)
+    ctx.order.opBindVals.append from: ctx.known.svC.copy
+    ctx.order.opBindVals.append from: String
+    ctx.order.opRawIds.append (rtHoleId slot: rtHole.slot.holeL)
+    ctx.order.opRawIds.append (rtHoleId slot: rtHole.slot.holeR)
+    ctx.order.opRawIds.append (rtHoleId slot: rtHole.slot.holeAT)
+    ctx.order.opRawVals.append from: String
+    ctx.order.opRawVals.append from: String
+    ctx.order.opRawVals.append from: String
 }
 
 # fillOperatorRow -- a native operator row's C: its holes filled from the
@@ -793,16 +812,6 @@ fillOperatorRow: function {
     bv swap ctx.order.opBindVals
     rn swap ctx.order.opRawIds
     rv swap ctx.order.opRawVals
-    if bn.length == 0 then {
-        bn.append (rtHoleId slot: rtHole.slot.holeStringView)
-        bn.append (rtHoleId slot: rtHole.slot.holeT)
-        bv.append from: ctx.known.svC.copy
-        bv.append from: String
-        rn.append (rtHoleId slot: rtHole.slot.holeL)
-        rn.append (rtHoleId slot: rtHole.slot.holeR)
-        rv.append from: String
-        rv.append from: String
-    }
     # every row is offered both bindings; only a hole its body holds spells the
     # type, so only that records it (a `bool ==` row spells neither)
     if (rtHas pieces: ctx.pieces id: body slot: rtHole.slot.holeStringView) then {
@@ -1962,12 +1971,12 @@ emitColGet: function {
     # Both names are spelled LITERALLY -- view-guard reads these string literals
     # to learn which declaration each emitted function backs, and cannot see
     # through an interpolated method name.
-    guard: "    if (_idx >= _this->length) z_oob(\"\{kind} get\", _idx, _this->length);\n"
+    guard: "    if (_idx >= _this->length) z_oob(_at, \"\{kind} get\", _idx, _this->length);\n"
     preludeNeed :ctx memb: "@oob"
     if hasGet then {
-        s0: "static \{rt} z_\{nm}_get(const z_\{nm}_t* _this, uint64_t _idx);\n"
+        s0: "static \{rt} z_\{nm}_get(uint64_t _at, const z_\{nm}_t* _this, uint64_t _idx);\n"
         buf.append s0
-        s1: "static \{rt} z_\{nm}_get(const z_\{nm}_t* _this, uint64_t _idx) {\n"
+        s1: "static \{rt} z_\{nm}_get(uint64_t _at, const z_\{nm}_t* _this, uint64_t _idx) {\n"
         buf.append s1
         buf.append guard
         buf.append rv
@@ -1984,9 +1993,9 @@ emitColGet: function {
             mrt = "\{ect}*"
             mrv = "    return &_this->data[_idx];\n".string
         }
-        m0: "static \{mrt} z_\{nm}_getMut(z_\{nm}_t* _this, uint64_t _idx);\n"
+        m0: "static \{mrt} z_\{nm}_getMut(uint64_t _at, z_\{nm}_t* _this, uint64_t _idx);\n"
         buf.append m0
-        m1: "static \{mrt} z_\{nm}_getMut(z_\{nm}_t* _this, uint64_t _idx) {\n"
+        m1: "static \{mrt} z_\{nm}_getMut(uint64_t _at, z_\{nm}_t* _this, uint64_t _idx) {\n"
         buf.append m1
         buf.append guard
         buf.append mrv
@@ -2002,9 +2011,9 @@ emitColGet: function {
             vrt = "\{ect}*"
             vrv = "    return (\{vrt})&_this->data[_idx];\n"
         }
-        v0: "static \{vrt} z_\{nm}_getView(const z_\{nm}_t* _this, uint64_t _idx);\n"
+        v0: "static \{vrt} z_\{nm}_getView(uint64_t _at, const z_\{nm}_t* _this, uint64_t _idx);\n"
         buf.append v0
-        v1: "static \{vrt} z_\{nm}_getView(const z_\{nm}_t* _this, uint64_t _idx) {\n"
+        v1: "static \{vrt} z_\{nm}_getView(uint64_t _at, const z_\{nm}_t* _this, uint64_t _idx) {\n"
         buf.append v1
         buf.append guard
         buf.append vrv
@@ -2028,11 +2037,11 @@ emitColSlice: function {
     kind: StringView
     buf: String.borrow
 } is {
-    s0: "static \{lvc}_t z_\{nm}_slice(const z_\{nm}_t* _this, uint64_t _from, uint64_t _to);\n"
+    s0: "static \{lvc}_t z_\{nm}_slice(uint64_t _at, const z_\{nm}_t* _this, uint64_t _from, uint64_t _to);\n"
     buf.append s0
-    s1: "static \{lvc}_t z_\{nm}_slice(const z_\{nm}_t* _this, uint64_t _from, uint64_t _to) {\n"
+    s1: "static \{lvc}_t z_\{nm}_slice(uint64_t _at, const z_\{nm}_t* _this, uint64_t _from, uint64_t _to) {\n"
     buf.append s1
-    s2: "    if (_from > _to || _to > _this->length) z_oob_window(\"\{kind} slice\", _from, _to, _this->length);\n"
+    s2: "    if (_from > _to || _to > _this->length) z_oob_window(_at, \"\{kind} slice\", _from, _to, _this->length);\n"
     buf.append s2
     preludeNeed :ctx memb: "@oob_window"
     s3: "    return (\{lvc}_t){ .length = _to - _from, .data = _this->data + _from };\n"
@@ -2386,9 +2395,9 @@ emitStaticListMono: function {
         buf.append "\n"
     }
     if (memberUsed reach: ctx.reach mono: monoId member: memberWord.slot.getOne) then {
-        buf.append "static \{ect} z_\{nm}_index(z_\{nm}_t _this, uint64_t _idx);\n"
-        buf.append "static \{ect} z_\{nm}_index(z_\{nm}_t _this, uint64_t _idx) {\n"
-        buf.append "    if (_idx >= _this.length) z_oob(\"list index\", _idx, _this.length);\n"
+        buf.append "static \{ect} z_\{nm}_index(uint64_t _at, z_\{nm}_t _this, uint64_t _idx);\n"
+        buf.append "static \{ect} z_\{nm}_index(uint64_t _at, z_\{nm}_t _this, uint64_t _idx) {\n"
+        buf.append "    if (_idx >= _this.length) z_oob(_at, \"list index\", _idx, _this.length);\n"
         preludeNeed :ctx memb: "@oob"
         buf.append "    return _this.data[_idx];\n"
         buf.append "}\n\n"
@@ -4251,33 +4260,21 @@ nativeCallOwner: function {
     return (nativeMethodOwnerOfTid :prog tid: ownerTid :mnId)
 }
 
-# tmplInstMemberRead -- a templated class's native method read as a member of
-# an instance: its template's function (emitClassNativeRead), ahead of the
-# class leg, which would name the template's member; "" for anything else
-tmplInstMemberRead: function {
+# tmplInstNativeMethod -- the native method `mnId` of an instance of a
+# templated class, which its template's function implements: a read of it is
+# that function's call (emitClassNativeRead), ahead of the class leg, which
+# would name the template's member. Zero for anything else.
+tmplInstNativeMethod: function {
     prog: Program.view
-    ctx: Ctx
+    pieces: PieceState.view
     inst: ztypes.tid
     mnId: zast.nameid
-    bn2: StringView
-    bn2v: ztypes.vid
-    facts: exprfacts.borrow
-} out String is {
-    if (tmplClassRowOf :prog pieces: ctx.pieces tid: inst) == 0 then return "".string
-    tmo: prog.typing.declChildOfId parentTypeId: inst nameId: mnId
-    if tmo.none then return "".string
-    if (prog.reg.isNativeOf tid: tmo).not then return "".string
-    return (
-        callorder.emitClassNativeRead
-        :prog
-        :ctx
-        cid: inst
-        :mnId
-        mfid: tmo
-        recv: bn2
-        recvVid: bn2v
-        :facts
-    )
+} out ztypes.tid is {
+    if (tmplClassRowOf :prog :pieces tid: inst) == 0 then return ztypes.tid.zero
+    tmo: (prog.typing.declChildOfId parentTypeId: inst nameId: mnId).or d: ztypes.tid.zero
+    if tmo.isZero then return tmo
+    if (prog.reg.isNativeOf tid: tmo).not then return ztypes.tid.zero
+    return tmo
 }
 
 # viaParams -- the types the template function a `via=` native call runs takes
