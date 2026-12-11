@@ -719,29 +719,48 @@ protocol value, borrowed otherwise.</p>
 <p>The <code>.take</code> operation transfers ownership from one variable to another,
 nullifying the source to prevent double-free.</p>
 <h3 id="unrecoverable-errors"><a href="#unrecoverable-errors">8.8. Unrecoverable Errors</a></h3>
-<p>All runtime-terminal exits route through a single helper emitted in
-the stdlib preamble of every program:</p>
-<pre><code class="language-c">  static _Noreturn void z_panic(const char* msg) {
-      fprintf(stderr, "zpanic: %s\\n", msg);
-      exit(1);
-  }</code></pre>
-<p>User-level <code>panic msg: ...</code> lowers to a direct call to this
-helper. Internal unrecoverable exit sites -- allocation failure in
-<code>z_xmalloc</code> / <code>z_xcalloc</code> / <code>z_xrealloc</code>, bounds checks on
-arrays, lists, listviews and stringviews, numeric cast overflow,
-empty-list pop -- all funnel through <code>z_panic</code> too, so every
-termination produces a <code>zpanic: &lt;msg&gt;</code> line on stderr and an
-exit code of <code>1</code>.</p>
+<p>A program ends on an unrecoverable error through one of two helpers in
+the prelude of the emitted C:</p>
+<pre><code class="language-c">  static Z_NORETURN void z_panic_at(uint64_t at, const char* msg);
+  static Z_NORETURN void z_panic(const char* msg);</code></pre>
+<p><code>z_panic_at</code> writes <code>zpanic: &lt;path&gt;:&lt;line&gt;:&lt;col&gt;: &lt;msg&gt;</code> on
+stderr and exits with code <code>1</code>. Its first argument is a place in the
+source as one value, <code>Z_PLACE(file, line, column)</code>: the number of the
+file, the line and the column. <code>z_place_file</code> gives the file's path,
+as zc's diagnostics write it, from a table that the emitter writes at
+the end of the C, and only in a program that calls it. Place 0 names
+no place: the message is written alone. <code>z_panic</code> writes
+<code>zpanic: &lt;msg&gt;</code>. Allocation failure in <code>z_xmalloc</code> /
+<code>z_xcalloc</code> / <code>z_xrealloc</code> and <code>z_unreachable</code> use it, because
+no place in the source causes them.</p>
+<p>The place is where the program's own code made the call that failed:</p>
+<ul>
+<li>A <code>panic</code> statement names its own place, or the place <code>at</code> it
+    is given (<code>panic msg: m :at</code>).</li>
+<li>A check the emitter writes in the code -- <code>orPanic</code> on a value
+    result, an <code>error</code> behind a run-time guard, a list append past the
+    range of its index type -- names the place of that code.</li>
+<li>A native function that can panic for its caller -- a bounds check,
+    an integer division, a pop, a substring, a lock -- takes the place of
+    the call as its first parameter, <code>uint64_t _at</code>, and names it. A row
+    or a template section marks such a function with <code>place</code> (a value
+    row names the place as its <code>@AT@</code> hole), and the emitter passes the
+    place of each call of it. A call that no source writes -- a
+    destructor's join, the decimal formatter's division by ten -- passes
+    0.</li>
+<li>A zerolang function takes its caller's place through a parameter
+    declared <code>at: z.callerPlace</code> (the specification's Default
+    values), and passes it on with <code>:at</code>: the default is the place of
+    each call, written where the call leaves it out.</li>
+</ul>
 <p>Formatted messages (bounds with indices, numeric cast overflow)
-use a small stack buffer and <code>snprintf</code> at the call site to
-build the full message before invoking <code>z_panic</code>. The helper
-itself takes a plain <code>const char*</code> -- no variadic <code>&lt;stdarg.h&gt;</code>
-is pulled in. <code>_Noreturn</code> is C17 and lets GCC's control-flow
-analysis eliminate any "control may reach end of non-void
-function" diagnostics in callers that panic on every path.</p>
-<p>Source location (<code>.z</code> file + line) is intentionally not included
-in the <code>zpanic:</code> output; the panic message text itself is the
-post-mortem link back to the emitting site.</p>
+use a small stack buffer and <code>snprintf</code> to build the full message
+before invoking the helper. The helpers take a plain
+<code>const char*</code> -- no variadic <code>&lt;stdarg.h&gt;</code> is pulled in.
+<code>Z_NORETURN</code> is C17's <code>_Noreturn</code> (tcc's attribute form under
+tcc), and lets the C compiler's control-flow analysis drop "control
+may reach end of non-void function" diagnostics in callers that panic
+on every path.</p>
 <h3 id="collection-choice"><a href="#collection-choice">8.9. Collection Choice</a></h3>
 <p>Compiler data structures follow a measured policy. Id-keyed tables (node
 stamps, declarations, registries) are <code>IdMap</code> / <code>IdSet</code>: a stack struct

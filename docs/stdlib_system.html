@@ -129,6 +129,8 @@
 </li>
 <li><a href="#panic">panic</a>
 </li>
+<li><a href="#place">place</a>
+</li>
 <li><a href="#return">return</a>
 </li>
 <li><a href="#break">break</a>
@@ -486,9 +488,9 @@ compiler and at every optimisation level: the emitted C never lets a signed
 operation overflow in C, so no compiler flag is needed (<code>make
 test-ub</code> runs the corpus with C's undefined behaviour trapping).
 The smallest signed value divided by -1 wraps back to itself, and its
-remainder is 0. An integer division or remainder by zero panics
-(<code>zpanic: division by zero</code>); a constant zero divisor is a compile-time
-error.</p>
+remainder is 0. An integer division or remainder by zero panics, naming the
+place of the division (<code>zpanic: &lt;path&gt;:&lt;line&gt;:&lt;col&gt;: division by zero</code>);
+a constant zero divisor is a compile-time error.</p>
 <p>Six methods of every integer type do not wrap:</p>
 <ul>
 <li><code>a.addChecked rhs: b</code>, <code>a.subChecked rhs: b</code>, <code>a.mulChecked rhs: b</code>
@@ -1005,7 +1007,8 @@ the <code>ok</code> arm built with <code>from:</code> from a named source:
 <p><strong>orPanic.</strong> <code>Result</code>, <code>ResultVR</code> and <code>ResultView</code> answer
 their success through <code>r.orPanic</code> -- the <code>ok</code> payload (a view
 of it for the reference forms, the value for <code>ResultVR</code>), or a
-panic whose message is the error's own text. It is for an
+panic whose message is the error's own text, at the place of the
+<code>orPanic</code> in the source. It is for an
 <code>err</code> that means a bug, not a case worth handling. Because it
 prints the error, it exists only on the instances whose error type
 is <code>StringViewable</code> (a <a href="./spec.html#function">method
@@ -1140,29 +1143,49 @@ that must be statically dead; the <code>never</code> return type lets
   }</code></pre>
 <h2 id="panic"><a href="#panic">26. panic</a></h2>
 <p>Runtime terminal error. <code>panic msg: ...</code> prints
-<code>zpanic: &lt;msg&gt;</code> to stderr and exits the process with status
-<code>1</code>. Use <code>panic</code> for programmer errors that should never occur
-at runtime (invariants, unreachable defaults, bounds preconditions
-the caller is responsible for maintaining); for recoverable errors
-prefer <code>Result t: T e: E</code>.</p>
+<code>zpanic: &lt;path&gt;:&lt;line&gt;:&lt;col&gt;: &lt;msg&gt;</code> to stderr and exits the
+process with status <code>1</code>. The place is where the <code>panic</code> is in the
+source, its path written as zc's diagnostics write it. Use <code>panic</code>
+for programmer errors that should never occur at runtime (invariants,
+unreachable defaults, bounds preconditions the caller is responsible
+for maintaining); for recoverable errors prefer <code>Result t: T e: E</code>.</p>
+<p>A function that panics because of what its caller did takes its
+caller's place with a parameter declared <code>at: z.callerPlace</code> and
+gives it to <code>panic</code> (<code>panic msg: ... :at</code>): the message then names
+the place of the call. The library's checks do the same -- a bounds
+check, a division by zero, <code>orPanic</code> on an <code>err</code> -- so the message
+names the line in the program that called them. Running out of memory
+names no place: <code>zpanic: out of memory</code>.</p>
 <p>The distinction from <code>error</code>: <code>error</code> is a compile-time
 construct -- an <code>error msg: ...</code> call in a statically-reachable
-branch aborts compilation. <code>panic</code> is the runtime counterpart,
-emitted as a call to the shared <code>z_panic</code> helper in the emitted
-C runtime. All internal unrecoverable exits (OOM, bounds checks,
-numeric cast overflow, stringView bounds) also funnel through
-<code>z_panic</code>, so every termination produces a consistent
-<code>zpanic:</code> prefixed diagnostic.</p>
+branch aborts compilation. <code>panic</code> is the runtime counterpart.</p>
 <pre><code class="language-zerolang">  check_positive: function {n: i64} out i64 is {
       if n &lt;= 0 then {
           panic msg: "expected a positive integer"
       }
       return n
+  }
+
+  # the panic names the line that called need, not this one
+  need: function {ok: bool at: z.callerPlace} is {
+      if ok.not then panic msg: "a need failed" :at
   }</code></pre>
 <p>Panics are terminal: there is no <code>recover</code> mechanism. The
 <code>never</code> return type ensures any code after a <code>panic</code> is
 statically unreachable.</p>
-<h2 id="return"><a href="#return">27. return</a></h2>
+<h2 id="place"><a href="#place">27. place</a></h2>
+<p>A place in the source: a file, a line and a column, as zc's
+diagnostics name them. A program names the type <code>z.place</code>. A
+parameter declared <code>at: z.callerPlace</code> takes the place of each
+call of its function (see Default values in
+<a href="./spec.html">the language specification</a>).</p>
+<ul>
+<li><code>at.file</code> -- the file, its path as zc's diagnostics write it;
+    empty for no place.</li>
+<li><code>at.line</code>, <code>at.column</code> -- counted from 1; 0 for no place.</li>
+<li><code>at.string</code> -- the place as <code>&lt;path&gt;:&lt;line&gt;:&lt;col&gt;</code>.</li>
+</ul>
+<h2 id="return"><a href="#return">28. return</a></h2>
 <p>Return from the enclosing function. Spelled as a function for
 uniformity with the control-flow dispatch model -- <code>return x</code>
 is a call with a single positional argument.</p>
@@ -1176,7 +1199,7 @@ applies.</p>
 return-ownership annotation; see <a href="./ownership.html">ownership</a>
 for <code>.borrow</code> / <code>.view</code> interactions and the
 lock-escape rules for view returns.</p>
-<h2 id="break"><a href="#break">28. break</a></h2>
+<h2 id="break"><a href="#break">29. break</a></h2>
 <p>Leaves the enclosing loop. Takes no argument. The <code>never</code> return
 type propagates through the enclosing block. Declared in
 <code>system.z</code> as a native statement and re-exported by <code>core</code>, like
@@ -1186,7 +1209,7 @@ type propagates through the enclosing block. Declared in
       if i == 50 then break
       i = i + 1
   }</code></pre>
-<h2 id="continue"><a href="#continue">29. continue</a></h2>
+<h2 id="continue"><a href="#continue">30. continue</a></h2>
 <p>Goes on to the enclosing loop's next iteration. Takes no argument.
 Declared and re-exported as <code>break</code> is.</p>
 <pre><code class="language-zerolang">  i: 0
