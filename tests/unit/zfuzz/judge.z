@@ -51,11 +51,12 @@ Judge: class {
 }
 
 # Expect -- what a program must do: print `stdout`, then exit with `exit`; a
-# panic's message is `err`, the first line of its standard error
+# panic's message is `msg`, which the first line of its standard error names
+# after the place of the panic (see panicMatches)
 Expect: class {
     stdout: String
     exit: i32
-    err: String
+    msg: String
 }
 
 # Verdict -- what judging found: `kind` empty for a pass, else the finding's
@@ -295,17 +296,20 @@ runConfig: function {
             detail: (fromError :line).stringView
         )
     }
-    v: runBinary :j :cfg bin: bin.stringView :dir :want
+    src: "\{dir}/\{name}.z"
+    v: runBinary :j :cfg bin: bin.stringView :dir src: src.stringView :want
     io.remove path: bin
     return v
 }
 
-# runBinary -- the built program `bin` run and compared with `want`
+# runBinary -- the built program `bin`, emitted from the file `src`, run and
+# compared with `want`
 runBinary: function {
     j: Judge.view
     cfg: config
     bin: StringView
     dir: StringView
+    src: StringView
     want: Expect.view
 } out Verdict is {
     outPath: "\{bin}.out"
@@ -358,13 +362,39 @@ runBinary: function {
         ex: "exit \{status}"
         return (finding kind: "panic: missing" config: cfg.name.stringView detail: ex.stringView)
     }
-    if want.exit != 0 when (firstLine text: err.stringView) != want.err then return (
+    first: firstLine text: err.stringView
+    if want.exit != 0 when (
+        panicMatches
+        line: first.stringView
+        :src
+        msg: want.msg.stringView
+    ).not then return (
         finding
         kind: "panic: message"
         config: cfg.name.stringView
-        detail: (firstLine text: err.stringView).stringView
+        detail: first.stringView
     )
     return pass
+}
+
+# panicMatches -- whether `line`, the first line of a panicking run's standard
+# error, is `zpanic: <src>:<line>:<col>: <msg>`: the program file `src` at a
+# line and a column, each a number from 1, and the model's message `msg`. The
+# model does not know where the printer put the panicking expression, so the
+# line and the column are not compared; the usage cases check them.
+panicMatches: function {line: StringView src: StringView msg: StringView} out bool is {
+    lead: "zpanic: \{src}:"
+    tail: ": \{msg}"
+    if line.length < (lead.length + tail.length) then return false
+    if (line.startsWith lead.stringView).not then return false
+    if (line.endsWith tail.stringView).not then return false
+    place: line.substring from: lead.length to: line.length - tail.length
+    colon: place.indexOf needle: ":"
+    at: u64
+    match colon case some then { at = colon } case none then return false
+    row: (place.substring from: 0 to: at).parseU64.or d: 0
+    col: (place.substring from: at + 1 to: place.length).parseU64.or d: 0
+    return (row > 0) and (col > 0)
 }
 
 # compareOutput -- the first line where `got` and `want` differ: a mismatch
