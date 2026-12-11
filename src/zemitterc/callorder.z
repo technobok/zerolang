@@ -866,7 +866,16 @@ orderMethodParam: function {
         nameId: pname
     ) then {
         # a parameter the call leaves out is its declared default
-        one.append (paramDefaultText :prog :ctx cco: mco nameId: pname :pid facts: oneF)
+        one.append (
+            paramDefaultText
+            :prog
+            :ctx
+            cco: mco
+            nameId: pname
+            :pid
+            atNid: call.callable
+            facts: oneF
+        )
     } else {
         (
             argforms.instanceMethodArg
@@ -1364,6 +1373,7 @@ userCreateCallC: function {
                 cco: fid
                 nameId: (pidsNm.get i: pi)
                 pid: (pids.get i: pi)
+                atNid: call.callable
                 facts: dvF
             )
             orderSetSlot order: ctx.order st: ord slot: pi text: dv tf: dvF
@@ -1458,6 +1468,9 @@ paramDefaultText: function {
     nameId: zast.nameid
     # the parameter's type
     pid: ztypes.tid
+    # the call's node, whose place a `z.callerPlace` default is; 0 where no
+    # call is written (a create for a default)
+    atNid: zast.nodeid
     facts: exprfacts.borrow
 } out String is {
     nm: nameId
@@ -1468,7 +1481,7 @@ paramDefaultText: function {
         text: "0".string
     )
     cdt: prog.typing.declDefaultOfId parentTypeId: cco nameId: nm
-    return (consts.renderDefault :prog :ctx dv: cdt targetTid: pid :facts)
+    return (consts.renderDefault :prog :ctx dv: cdt targetTid: pid :atNid :facts)
 }
 
 # emitCtorDefaultsFill -- the zero-argument construction of a record/class
@@ -1490,7 +1503,16 @@ emitCtorDefaultsFill: function {
         for ci < csp.count loop {
             argFacts: exprfacts
             cf: fieldAt :prog sp: csp i: ci
-            cav: paramDefaultText :prog :ctx :cco nameId: cf.name pid: cf.tid facts: argFacts
+            cav: (
+                paramDefaultText
+                :prog
+                :ctx
+                :cco
+                nameId: cf.name
+                pid: cf.tid
+                atNid: zast.nodeid
+                facts: argFacts
+            )
             ci = ci + 1
             if cargs.length > 0 then cargs.append ", "
             cargs.append cav
@@ -1543,9 +1565,11 @@ createArgText: function {
     # the parameter's type
     pid: ztypes.tid
     pnameId: zast.nameid
+    # the call's node, whose place a `z.callerPlace` default is
+    atNid: zast.nodeid
     facts: exprfacts.borrow
 } out String is {
-    if ca.nid.isZero then return (paramDefaultText :prog :ctx :cco :nameId :pid :facts)
+    if ca.nid.isZero then return (paramDefaultText :prog :ctx :cco :nameId :pid :atNid :facts)
     return (
         argforms.userFnArgTextWith
         :prog
@@ -1600,6 +1624,7 @@ userCreateCtor: function {
             nameId: (cpiNm.get i: ci)
             pid: (cpi.get i: ci)
             pnameId: (cpiNm.get i: ci)
+            atNid: call.callable
             facts: cavF
         )
         # the parameter takes the argument by pointer; an unsupplied default never
@@ -2159,6 +2184,8 @@ appendSlotOrDefault: function {
     # the parameter's name id (a raw pool index) and type
     nameId: zast.nameid
     pid: ztypes.tid
+    # the call's node, whose place a `z.callerPlace` default is
+    atNid: zast.nodeid
     args: String.borrow
 } is {
     vo: orderSlotText t: ctx st: ord :slot
@@ -2172,7 +2199,7 @@ appendSlotOrDefault: function {
     if (prog.typing.declHasDefaultId parentTypeId: fid nameId: nm).not then return
     if args.length > 0 then args.append ", "
     facts: exprfacts
-    args.append (paramDefaultText :prog :ctx cco: fid :nameId :pid :facts)
+    args.append (paramDefaultText :prog :ctx cco: fid :nameId :pid :atNid :facts)
 }
 
 # emitFnCallWithFid -- the argument work a call shares once its callee is
@@ -2230,6 +2257,7 @@ emitFnCallWithFid: function {
             slot: pi
             nameId: (paramNameIds.get i: pi)
             pid: (fpIds.get i: pi)
+            atNid: call.callable
             args: argTids
         )
         pi = pi + 1
@@ -2778,6 +2806,7 @@ emitUserFnCall: function {
                     :ctx
                     dv: pddt
                     targetTid: pdpid
+                    atNid: call.callable
                     facts: argFacts
                 )
                 if emitted > 0 then args.append ", "
@@ -3558,6 +3587,7 @@ emitOperatorAt: function {
             :owner
             :call
             :callName
+            :atNid
             :lhsNid
             :rhsNid
             :neg
@@ -3592,6 +3622,8 @@ emitDeclaredOperator: function {
     owner: ztypes.tid
     call: ztypes.tid
     callName: zast.nameid
+    # the operator's node, whose place a `z.callerPlace` default is
+    atNid: zast.nodeid
     lhsNid: zast.nodeid
     rhsNid: zast.nodeid
     neg: bool
@@ -3666,14 +3698,18 @@ emitDeclaredOperator: function {
         sl: memberC :prog :ctx :owner kind: memberkind.slot nameId: callName
         # the ordering pass kept the address as written, or read it into a temp,
         # whose name is a place
+        dflt: operatorDefaultsC :prog :ctx fid: call :atNid
         rs0: orderSlotText t: ctx st: ord slot: 0
         if (orderSlotFacts t: ctx st: ord slot: 0).place then recvPlace = "".string
+        arg: String
+        arg.append (orderSlotText t: ctx st: ord slot: 1)
+        arg.append dflt
         (
             appendVtableOperator
             buf: r
             recv: rs0
             place: recvPlace.stringView
-            arg: (orderSlotText t: ctx st: ord slot: 1)
+            arg: arg.stringView
             slot: sl.stringView
             :isFacet
         )
@@ -3684,11 +3720,31 @@ emitDeclaredOperator: function {
         r.append (orderSlotText t: ctx st: ord slot: 0)
         r.append ", "
         r.append (orderSlotText t: ctx st: ord slot: 1)
+        r.append (operatorDefaultsC :prog :ctx fid: call :atNid)
         r.append ")"
     }
     if opened then r.append ")"
     orderEnd order: ctx.order st: ord
     return (stating :facts from: callFacts text: r)
+}
+
+# operatorDefaultsC -- `, <default>` for each parameter of operator method
+# `fid` after its receiver and `rhs`: an operator call supplies those two, and
+# each one after them takes its default (paramDefaultText); "" for none
+operatorDefaultsC: function {
+    prog: Program.view ctx: Ctx fid: ztypes.tid atNid: zast.nodeid
+} out String is {
+    r: String
+    sp: fieldsOf :prog tid: fid
+    k: 2.u64
+    for k < sp.count loop {
+        f: fieldAt :prog :sp i: k
+        dF: exprfacts
+        r.append ", "
+        r.append (paramDefaultText :prog :ctx cco: fid nameId: f.name pid: f.tid :atNid facts: dF)
+        k = k + 1
+    }
+    return r
 }
 
 # isListCompare -- `==` or `!=` on a ListVal, which its mono's generated
@@ -4151,6 +4207,7 @@ emitClassNativeCall: function {
                 cco: mtid
                 nameId: pnb
                 pid: (fieldAt :prog :sp i: best + 1).tid
+                atNid: call.callable
                 facts: dF
             )
             (
@@ -4274,6 +4331,7 @@ emitClassNativeRead: function {
             cco: mfid
             nameId: (fieldAt :prog :sp i: k).name
             pid: (fieldAt :prog :sp i: k).tid
+            :atNid
             facts: dF
         )
         k = k + 1

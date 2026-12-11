@@ -246,12 +246,33 @@ literalC: function {lex: StringView} out String is {
     return vl
 }
 
-# renderDefault -- a member's recorded default as a C expression. A literal
-# re-renders from its expression node; a constant renders the member's folded
-# value, a string as its `_zcsN`; a function default is the target
-# FUNCTION type's symbol (the parameter IS that function); an arm default is a
-# tag-only struct literal of the target.
+# renderDefault -- a member's recorded default as a C expression: the place
+# of the call at `atNid` for a `z.callerPlace` default (placeValueC), any other
+# as renderStoredDefault writes it
 renderDefault: function {
+    prog: Program.view
+    ctx: Ctx
+    dv: ztyping.defaultval
+    targetTid: ztypes.tid
+    # the call's node, whose place a `z.callerPlace` default is; 0 for none
+    atNid: zast.nodeid
+    facts: exprfacts.borrow
+} out String is {
+    if dv.caller then return (
+        stating
+        :facts
+        from: values.literalFacts
+        text: (placeValueC :prog :ctx placeTid: targetTid nid: atNid)
+    )
+    return (renderStoredDefault :prog :ctx :dv :targetTid :facts)
+}
+
+# renderStoredDefault -- a default the declaration stores, as a C expression.
+# A literal re-renders from its expression node; a constant renders the
+# member's folded value, a string as its `_zcsN`; a function default is the
+# target FUNCTION type's symbol (the parameter IS that function); an arm
+# default is a tag-only struct literal of the target.
+renderStoredDefault: function {
     prog: Program.view
     ctx: Ctx
     dv: ztyping.defaultval
@@ -340,6 +361,8 @@ emitAllDefaultedCall: function {
     ctx: Ctx
     fnTid: ztypes.tid
     fcn: StringView
+    # the reference's node: the call's place for a `z.callerPlace` default
+    atNid: zast.nodeid
 } out String is {
     sp: callorder.fieldsOf :prog tid: fnTid
     m: sp.count.u64
@@ -362,7 +385,7 @@ emitAllDefaultedCall: function {
         f: callorder.fieldAt :prog :sp i: k
         dt: prog.typing.declDefaultOfId parentTypeId: fnTid nameId: f.name
         facts: exprfacts
-        rv: renderDefault :prog :ctx dv: dt targetTid: f.tid :facts
+        rv: renderDefault :prog :ctx dv: dt targetTid: f.tid :atNid :facts
         if k > 0 then args.append ", "
         args.append rv
         k = k + 1
@@ -831,7 +854,7 @@ fnRefOrCallC: function {
         from: pathFacts
         text: cname.string
     )
-    fad: emitAllDefaultedCall :prog :ctx :fnTid fcn: cname
+    fad: emitAllDefaultedCall :prog :ctx :fnTid fcn: cname atNid: nid
     if fad.length > 0 then return (stating :facts from: callFacts text: fad)
     nat: types.nativeNoArgCallC :prog :ctx :fnTid
     if nat.length > 0 then return (stating :facts from: callFacts text: nat)
@@ -1691,6 +1714,23 @@ panicCallC: function {prog: Program.view ctx: Ctx nid: zast.nodeid msg: StringVi
     return "z_panic_at(\{placeArg :prog :ctx :nid}, \{msg})"
 }
 
+# panicPlaceC -- the C call that ends the program with message `msg` (a C
+# `const char*`) and the place the `place` value `atC` (of type `placeTid`)
+# holds: `panic` given its caller's place (`panic msg: m :at`)
+panicPlaceC: function {
+    prog: Program.view ctx: Ctx atC: StringView placeTid: ztypes.tid msg: StringView
+} out String is {
+    preludeNeed :ctx memb: "@panic_at"
+    r: "z_panic_at((".string
+    r.append atC
+    r.append ")."
+    r.append (placeBitsMember :prog :ctx :placeTid)
+    r.append ", "
+    r.append msg
+    r.append ")"
+    return r
+}
+
 # placeArg -- node `nid`'s source place as the C value z_panic_at reports:
 # `Z_PLACE(file, line, column)`, the file by its number (placeFileOf). "0", no
 # place, for a node no source file holds. A column past 65535 is written as
@@ -1703,6 +1743,28 @@ placeArg: function {prog: Program.view ctx: Ctx nid: zast.nodeid} out String is 
     col: pos.col
     if col > 65535 then col = 65535
     return "Z_PLACE(\{fi}, \{pos.line}, \{col})"
+}
+
+# placeValueC -- a `place` value (system.place, of type `placeTid`) holding
+# node `nid`'s place: the record's one field set to placeArg
+placeValueC: function {
+    prog: Program.view ctx: Ctx placeTid: ztypes.tid nid: zast.nodeid
+} out String is {
+    return "((\{spelledCname :ctx tid: placeTid}_t){ .\{placeBitsMember :prog :ctx :placeTid} = \{(
+        placeArg
+        :prog
+        :ctx
+        :nid
+    )} })"
+}
+
+# placeBitsMember -- the C member of a `place` record (of type `placeTid`) that
+# holds its packed place: its one field
+placeBitsMember: function {prog: Program.view ctx: Ctx placeTid: ztypes.tid} out String is {
+    ids: ListVal ztypes.tid
+    nms: ListVal zast.nameid
+    types.recFieldIds :prog tid: placeTid :ids nameIds: nms
+    return (memberC :prog :ctx owner: placeTid kind: memberkind.field nameId: (nms.get i: 0))
 }
 
 # withPlace -- a call's arguments `args` with the place `at` (placeArg) ahead

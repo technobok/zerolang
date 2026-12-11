@@ -1006,8 +1006,9 @@ emitErrorStmt: function {
     }
 }
 
-# emitPanicStmt -- `panic "msg"` ends the program with the message and the
-# place of the `panic` (consts.panicCallC). msg is a StringLike (String or
+# emitPanicStmt -- `panic "msg"` ends the program with the message and a
+# place: the `at` it is given (consts.panicPlaceC), else the place of the
+# `panic` itself (consts.panicCallC). msg is a StringLike (String or
 # StringView); both expose `.data` as a char pointer. A non-string or
 # unhandled argument falls back to a bare marker.
 emitPanicStmt: function {
@@ -1018,17 +1019,20 @@ emitPanicStmt: function {
     tmp: FnTemps
     buf: String.borrow
 } is {
+    atNid: argforms.labelArgNode :prog :call label: zast.wellKnown.slot.wkAt form: argform.value
     av: String
     avF: exprfacts
     got: false
     for each aId: (zast.kidsOf ast: prog.ast span: call.arguments) loop {
         a: prog.ast.nodes.getView i: aId
-        if a.namedoperation when got.not then {
+        if a.namedoperation when got.not when a.operation != atNid then {
             got = true
             aOpNode: prog.ast.nodes.getView i: a.operation
             av = emitExprWith :prog :ctx n: aOpNode facts: avF
         }
     }
+    atC: String
+    if atNid.notZero then atC = emitExpr :prog :ctx n: (prog.ast.nodes.getView i: atNid)
     okArg: false
     if got when avF.failed.not then okArg = true
     msg: "\"(panic)\"".string
@@ -1037,6 +1041,14 @@ emitPanicStmt: function {
         msg = "(const char*)\{av}.data"
     }
     pc: consts.panicCallC :prog :ctx nid: call.callable msg: msg.stringView
+    if atC.length > 0 then pc = (
+        consts.panicPlaceC
+        :prog
+        :ctx
+        atC: atC.stringView
+        placeTid: (stampIdOf :prog nid: atNid)
+        msg: msg.stringView
+    )
     buf.append "\{ind}\{pc};\n"
 }
 
