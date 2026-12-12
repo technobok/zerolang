@@ -904,7 +904,9 @@ listElemRef: function {
 }
 
 # emitListMethodCall -- a method call on a List-mono receiver. Maps the
-# labeled arguments to the runtime method's positional C signature.
+# labeled arguments to the runtime method's positional C signature. "" for a
+# method that takes none, which is written as its read is
+# (emitNestedCollectionBase).
 emitListMethodCall: function {
     prog: Program.view
     ctx: Ctx
@@ -1040,9 +1042,6 @@ emitListMethodCall: function {
         noteMemberUse :ctx mono: bt member: memberWord.slot.contains
         e6: "\{cb}_contains(\{recvR}, \{vc})"
         return (stating :facts from: callFacts text: e6)
-    }
-    if mnId == zast.wellKnown.slot.wkSort then {
-        return (nativerows.sortCallC :prog :ctx mono: bt recv: recvR nid: call.callable :facts)
     }
     return "".string
 }
@@ -1925,10 +1924,12 @@ nestedStrMember: function {
     return "".string
 }
 
-# emitNestedCollectionBase -- a str or collection mono reached through a FIELD.
+# emitNestedCollectionBase -- a member of a str or collection mono, reached
+# through a FIELD or, for a list method that takes no argument, by a name too.
 # Set and Map are heap pointers and pass directly; the id-keyed pair are stack
 # structs and go by address. `recvIsPtr` is whether the base expression is
-# already a pointer, which picks the accessor a counter reads through.
+# already a pointer, which picks the accessor a counter reads through. `atNid`
+# is the read itself, whose place a member that can panic is given.
 emitNestedCollectionBase: function {
     prog: Program.view
     ctx: Ctx
@@ -1938,6 +1939,7 @@ emitNestedCollectionBase: function {
     baseAtom: StringView
     baseAtomF: exprfacts
     baseNid: zast.nodeid
+    atNid: zast.nodeid
     baseVid: ztypes.vid
     recvIsPtr: bool
     facts: exprfacts.borrow
@@ -1982,11 +1984,11 @@ emitNestedCollectionBase: function {
         recvB: colRecvRef :ctx bn: baseAtom vid: baseVid
         if mnId == zast.wellKnown.slot.wkPop then {
             noteMemberUse :ctx mono: nlid member: memberWord.slot.pop
-            at: consts.placeArg :prog :ctx nid: baseNid
+            at: consts.placeArg :prog :ctx nid: atNid
             return (stating :facts from: callFacts text: "\{nlcb}_pop(\{at}, \{recvB})")
         }
         if mnId == zast.wellKnown.slot.wkSort then {
-            return (nativerows.sortCallC :prog :ctx mono: nlid recv: recvB nid: baseNid :facts)
+            return (nativerows.sortCallC :prog :ctx mono: nlid recv: recvB nid: atNid :facts)
         }
         if (ztypecheck.isListViewMember nameId: mnId) then {
             noteMemberUse :ctx mono: nlid member: memberWord.slot.listView
@@ -2204,6 +2206,7 @@ nestedBaseMember: function {
         baseAtom: base
         :baseAtomF
         baseNid: n.parent
+        atNid: n.nodeid
         :baseVid
         recvIsPtr: nstPtr
         :facts
@@ -2712,9 +2715,11 @@ windowMemberRead: function {
 }
 
 # emitCollectionMemberRead -- a counter or no-arg method on a builtin collection
-# receiver, keyed on the template the receiver's mono came from. The id-keyed
-# pair are STACK structs, so their counters are read through `.` or `->` exactly
-# as a List's are, not through the unconditional `->` a heap Map uses.
+# receiver, keyed on the template the receiver's mono came from. "" for a list
+# method that moves or orders its elements, or lends the list: those are written
+# in one place, emitNestedCollectionBase. The id-keyed pair are STACK structs, so
+# their counters are read through `.` or `->` exactly as a List's are, not
+# through the unconditional `->` a heap Map uses.
 emitCollectionMemberRead: function {
     prog: Program.view
     ctx: Ctx
@@ -2821,27 +2826,10 @@ emitCollectionMemberRead: function {
             return (stating :facts from: callFacts text: "\{monoC}\{w8}\{recv})")
         }
     }
-    if (types.isListOriginOf :prog :ctx tid: bstamp) then {
-        if mnId == zast.wellKnown.slot.wkCapacity then {
-            return (stating :facts from: (memberFacts b: bn2F) text: "\{bn2}\{acc}capacity")
-        }
-        baseC: spelledCname :ctx tid: bstamp
-        if mnId == zast.wellKnown.slot.wkPop then {
-            noteMemberUse :ctx mono: bstamp member: memberWord.slot.pop
-            at: consts.placeArg :prog :ctx nid: n.nodeid
-            return (stating :facts from: callFacts text: "\{baseC}_pop(\{at}, \{recv})")
-        }
-        if mnId == zast.wellKnown.slot.wkSort then {
-            return (nativerows.sortCallC :prog :ctx mono: bstamp :recv nid: n.nodeid :facts)
-        }
-        if (ztypecheck.isListViewMember nameId: mnId) then {
-            noteMemberUse :ctx mono: bstamp member: memberWord.slot.listView
-            return (stating :facts from: callFacts text: "\{baseC}_listView(\{recv})")
-        }
-        if mnId == zast.wellKnown.slot.wkIterateMut then {
-            noteMemberUse :ctx mono: bstamp member: memberWord.slot.iterateMut
-            return (stating :facts from: callFacts text: "\{baseC}_iterateMut(\{recv})")
-        }
+    if (types.isListOriginOf :prog :ctx tid: bstamp) when (
+        mnId == zast.wellKnown.slot.wkCapacity
+    ) then {
+        return (stating :facts from: (memberFacts b: bn2F) text: "\{bn2}\{acc}capacity")
     }
     # the id-keyed pair are STACK structs, so their counters are read
     # through `acc` (`.` or `->`) exactly as a List's are, not through
