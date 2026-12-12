@@ -169,10 +169,16 @@ BigInt: class {
     # pair), toNegativeInf floors, toPositiveInf ceils and toNearestEven rounds
     # half to even. Panics on a zero divisor, and on the two modes an integer
     # division has no use for
-    divide: function {t: this.view by: BigInt.view mode: rounding.roundingmode} out BigDivision is {
+    divide: function {
+        t: this.view
+        by: BigInt.view
+        mode: rounding.roundingmode
+        at: system.callerPlace
+    } out BigDivision is {
+        if by.words.length == 0 then panic msg: "division by zero" :at
         q: ListVal system.u64
         r: ListVal system.u64
-        signs: divideInto :q :r x: t y: by :mode
+        signs: divideInto :q :r x: t y: by :mode :at
         quo: BigInt.fromParts neg: signs.quoNeg abs: q.take
         rem: BigInt.fromParts neg: signs.remNeg abs: r.take
         return (BigDivision :quo :rem)
@@ -390,7 +396,9 @@ BigInt: class {
     # 1 for y <= 0. A negative y with a modulus raises this's inverse mod m to
     # |y|, and panics when there is none. With a modulus the result lies in
     # [0, |m|)
-    exp: function {t: this.view y: BigInt.view m: BigInt.view} out BigInt is {
+    exp: function {
+        t: this.view y: BigInt.view m: BigInt.view at: system.callerPlace
+    } out BigInt is {
         if y.negative and (m.words.length == 0) then return (BigInt from: 1)
         base: t.copy
         if y.negative then {
@@ -400,7 +408,7 @@ BigInt: class {
             ) case some then {
                 base = inv.take
             } case none then {
-                panic msg: "math: exp with a negative exponent of a value with no inverse"
+                panic msg: "math: exp with a negative exponent of a value with no inverse" :at
             }
         }
         r: ListVal system.u64
@@ -448,8 +456,8 @@ BigInt: class {
 
     # floor(sqrt(this)), the largest integer whose square is at most this.
     # Panics on a negative value
-    sqrt: function {t: this.view} out BigInt is {
-        if t.negative then panic msg: "square root of negative number"
+    sqrt: function {t: this.view at: system.callerPlace} out BigInt is {
+        if t.negative then panic msg: "square root of negative number" :at
         r: ListVal system.u64
         natexp.natSqrt z: r x: t.words.listView
         return (BigInt.fromParts neg: false abs: r.take)
@@ -457,10 +465,10 @@ BigInt: class {
 
     # the Jacobi symbol (this/y), -1, 0 or 1, for an odd y -- as Go's Jacobi.
     # Panics on an even y
-    jacobi: function {t: this.view y: BigInt.view} out i32 is {
+    jacobi: function {t: this.view y: BigInt.view at: system.callerPlace} out i32 is {
         even: true
         if y.words.length > 0 then even = ((y.words.get i: 0) & 1) == 0
-        if even then panic msg: "big: invalid 2nd argument to jacobi: need odd integer"
+        if even then panic msg: "big: invalid 2nd argument to jacobi: need odd integer" :at
         a: t.copy
         b: y.copy
         j: 1.i32
@@ -536,8 +544,9 @@ BigInt: class {
         t.words swap r
     }
 
-    # quo -- this /= x, in place, truncated as `/`
-    quo: function {t: this x: BigInt.view} is {
+    # quo -- this /= x, in place, truncated as `/`. Panics on a zero divisor
+    quo: function {t: this x: BigInt.view at: system.callerPlace} is {
+        if x.words.length == 0 then panic msg: "division by zero" :at
         q: ListVal system.u64
         r: ListVal system.u64
         natdiv.natDiv :q :r u: t.words.listView v: x.words.listView
@@ -545,8 +554,10 @@ BigInt: class {
         t.words swap q
     }
 
-    # rem -- this %= x, in place, with the dividend's sign as `%`
-    rem: function {t: this x: BigInt.view} is {
+    # rem -- this %= x, in place, with the dividend's sign as `%`. Panics on a
+    # zero divisor
+    rem: function {t: this x: BigInt.view at: system.callerPlace} is {
+        if x.words.length == 0 then panic msg: "division by zero" :at
         q: ListVal system.u64
         r: ListVal system.u64
         natdiv.natDiv :q :r u: t.words.listView v: x.words.listView
@@ -561,7 +572,7 @@ BigInt: class {
     # 61. The whole text must be the number: `empty` when it holds no digit,
     # `invalidDigit` for anything else. Panics on any other base, as Go's
     # SetString does
-    parse: function {text: StringView.view base: system.u64} out (
+    parse: function {text: StringView.view base: system.u64 at: system.callerPlace} out (
         ResultRV
         BigInt
         e: parseerror
@@ -578,7 +589,7 @@ BigInt: class {
             }
         }
         a: ListVal system.u64
-        sc: natconv.natScan z: a :text from: pos :base fracOk: false
+        sc: natconv.natScan z: a :text from: pos :base fracOk: false :at
         match (
             sc.fault
         ) case noDigits then {
@@ -601,8 +612,8 @@ BigInt: class {
     # the value in base 2 to 62, a leading '-' when it is negative: digits
     # 0-9, then a-z, then A-Z -- the spelling parse reads back in the same base.
     # Panics on any other base
-    text: function {t: this.view base: system.u64} out String is {
-        d: natconv.natText x: t.words.listView :base
+    text: function {t: this.view base: system.u64 at: system.callerPlace} out String is {
+        d: natconv.natText x: t.words.listView :base :at
         if t.negative.not then return d
         r: "-".string
         r.append d
@@ -649,6 +660,7 @@ divideInto: function {
     x: BigInt.view
     y: BigInt.view
     mode: rounding.roundingmode
+    at: system.callerPlace
 } out divsigns is {
     natdiv.natDiv :q :r u: x.words.listView v: y.words.listView
     neg: x.negative != y.negative
@@ -679,7 +691,7 @@ divideInto: function {
                 rNeg = x.negative
             }
         } else {
-            panic msg: "unsupported rounding mode"
+            panic msg: "unsupported rounding mode" :at
         }
         if away then {
             c: u64
