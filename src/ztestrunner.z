@@ -2083,7 +2083,7 @@ runRunCases: function {r: Runner} is {
             markUnselected :known :met name: c.name.stringView
         } else if c.posix when windows then {
             # what it checks has no Windows counterpart: listed, not run
-            runOutcome :r :known :met name: c.name.stringView why: runWhy.slot.posix
+            runOutcome :r :known :met name: c.name.stringView status: 0 why: runWhy.slot.posix
         } else runPool.append (runCaseJob :r :c)
         if (sliceIsFull :r jobs: runPool) then {
             runRunSlice :r :known :met jobs: runPool :passed
@@ -2179,6 +2179,7 @@ runCaseJob: function {r: Runner.view c: CaseProgram.view} out PoolJob is {
     cpath: "\{r.tmp.stringView}/\{name}.c"
     bpath: "\{r.tmp.stringView}/\{name}.bin"
     opath: "\{r.tmp.stringView}/\{name}.out"
+    said: buildSaidPath :r :name
     rdir: "\{r.tmp.stringView}/run_\{name}"
     io.mkdirp path: rdir
     steps: List PoolStep
@@ -2188,7 +2189,7 @@ runCaseJob: function {r: Runner.view c: CaseProgram.view} out PoolJob is {
             argv: (zcBuildArgv :r :name srcdirs: srcAbs bin: bpath.stringView)
             cwd: ""
             outPath: os.nullDevice.stringView
-            errPath: os.nullDevice.stringView
+            errPath: said.stringView
             timeoutSecs: 0
             allowFail: false
             zlinkFrom: ""
@@ -2213,7 +2214,7 @@ runCaseJob: function {r: Runner.view c: CaseProgram.view} out PoolJob is {
             argv: za
             cwd: ""
             outPath: os.nullDevice.stringView
-            errPath: os.nullDevice.stringView
+            errPath: said.stringView
             timeoutSecs: 0
             allowFail: false
             zlinkFrom: ""
@@ -2232,7 +2233,7 @@ runCaseJob: function {r: Runner.view c: CaseProgram.view} out PoolJob is {
             argv: ga
             cwd: ""
             outPath: os.nullDevice.stringView
-            errPath: os.nullDevice.stringView
+            errPath: said.stringView
             timeoutSecs: 0
             allowFail: false
             zlinkFrom: cpath.stringView
@@ -2250,6 +2251,12 @@ runCaseJob: function {r: Runner.view c: CaseProgram.view} out PoolJob is {
         zlinkFrom: ""
     )
     return (zjobs.mkJob :name :steps)
+}
+
+# buildSaidPath -- the file holding the stderr of the last build step RUN case
+# `name` ran: zc's, then its C compiler's
+buildSaidPath: function {r: Runner.view name: StringView} out String is {
+    return "\{r.tmp}/\{name}.built.err"
 }
 
 # zcBuildArgv -- `zc build` of RUN case `name` into `bin` with the C compiler
@@ -2305,11 +2312,11 @@ judgeRunCase: function {
     failStep: i64
 } out bool is {
     if failStep == 0 then {
-        runOutcome :r :known :met :name why: runWhy.slot.zc
+        runOutcome :r :known :met :name :status why: runWhy.slot.zc
         return false
     }
     if failStep == 1 then {
-        runOutcome :r :known :met :name why: runWhy.slot.cc
+        runOutcome :r :known :met :name :status why: runWhy.slot.cc
         return false
     }
     gold: goldenFor :r :name ext: ".out"
@@ -2322,7 +2329,7 @@ judgeRunCase: function {
         r.passN = r.passN + 1
         return true
     }
-    runOutcome :r :known :met :name why: runWhy.slot.run
+    runOutcome :r :known :met :name :status why: runWhy.slot.run
     return false
 }
 
@@ -2512,13 +2519,15 @@ falseFlags: function {n: u64} out ListVal bool is {
 
 # runOutcome -- RUN case `name` failed (or, for `posix`, was listed and not
 # run) for reason `why`: an expected failure when `known` holds it (marked in
-# `met`), a failure otherwise. A `posix` case is a skip when no --known is
-# given, the leg having none to compare with.
+# `met`), a failure otherwise, and then a build that failed is shown with the
+# exit `status` of the step that did and the end of what it said. A `posix`
+# case is a skip when no --known is given, the leg having none to compare with.
 runOutcome: function {
     r: Runner
     known: (List KnownCase).view
     met: ListVal bool
     name: StringView
+    status: i32
     why: u64
 } is {
     i: u64
@@ -2538,7 +2547,36 @@ runOutcome: function {
     }
     print "FAIL(run) \{name} (\{runWhy.get i: why})"
     if r.known.length > 0 then print "  not in \{r.known}: a new failure"
+    if (why == runWhy.slot.zc) or (why == runWhy.slot.cc) then (
+        showBuildFailure
+        :r
+        :name
+        :status
+    )
     r.fails = r.fails + 1
+}
+
+# showBuildFailure -- why RUN case `name` did not build: the exit `status` of
+# the build step that failed, and the last lines of its stderr. A failure that
+# does not come back is known only from here.
+showBuildFailure: function {r: Runner.view name: StringView status: i32} is {
+    print "  exit status \{status}"
+    said: slurp path: (buildSaidPath :r :name).stringView
+    for each ln: (tailOf text: said.stringView n: 10).stringView.lines loop print "  \{ln}"
+}
+
+# tailOf -- the last `n` lines of `text`
+tailOf: function {text: StringView n: u64} out String is {
+    all: List String
+    for each ln: text.lines loop all.append ln.string
+    res: String
+    i: u64
+    if all.length > n then i = all.length - n
+    for i < all.length loop {
+        res.append "\{all.get :i}\n"
+        i = i + 1
+    }
+    return res
 }
 
 # knownLeft -- each expected failure that did not happen fails: the case

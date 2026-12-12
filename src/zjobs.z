@@ -249,7 +249,7 @@ JobPool: class {
 # launchReady -- start the next step of jobs that have one, up to the cap: the
 # resumed jobs first, then those not started, in order. Each job is looked at
 # once per step, however many jobs the pool holds. A spawn that cannot start
-# ends the job as 127 at that step.
+# ends the job as 127 at that step, with the reason in the step's errPath.
 launchReady: function {
     jobs: (List PoolJob).view
     pool: JobPool
@@ -286,6 +286,8 @@ launchReady: function {
                     pool.deadlines.set i: ji val: 0
                 }
             } case err then {
+                why: startFailure e: started
+                noteStartFailure step: st why: why.stringView
                 statuses.set i: ji val: 127
                 failSteps.set i: ji val: jstep.i64.orPanic
                 pool.doneN = pool.doneN + 1
@@ -293,6 +295,34 @@ launchReady: function {
         } else {
             pool.doneN = pool.doneN + 1
         }
+    }
+}
+
+# noteStartFailure -- `why` the program of `step` did not start, written where
+# its stderr would have gone: a report that shows a failed step's stderr then
+# shows this. Nothing when the step's stderr is the pool's own.
+noteStartFailure: function {step: PoolStep.view why: StringView} is {
+    if step.errPath.length == 0 then return
+    program: "a program".string
+    if step.argv.length > 0 then program = (step.argv.get i: 0).copy
+    written: io.writeText path: step.errPath content: "\{program} could not be started: \{why}\n"
+    written.drop
+}
+
+# startFailure -- what a spawn's error `e` says, in words
+startFailure: function {e: io.IoError.view} out String is {
+    match (
+        e
+    ) case notfound then {
+        return "no such program".string
+    } case permissiondenied then {
+        return "permission denied".string
+    } case invalidpath then {
+        return "the path '\{e}' is malformed"
+    } case other then {
+        return e.copy
+    } else {
+        return "the system gave no reason".string
     }
 }
 
