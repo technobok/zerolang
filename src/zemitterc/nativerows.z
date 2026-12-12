@@ -1191,12 +1191,12 @@ demandListElemCalls: function {
         reach: ctx.reach
         mono: monoId
         member: memberWord.slot.contains
-    ) then emitplan.noteFnUse :ctx tid: (refElemEqFid :prog :elem)
+    ) then emitplan.noteImpliedCall :prog :ctx fid: (refElemEqFid :prog :elem) given: 2
     if (memberUsed reach: ctx.reach mono: monoId member: memberWord.slot.sort) when (
         sortCallsWritten
         :prog
         :elem
-    ) then emitplan.noteFnUse :ctx tid: (sortCompareFid :prog :elem)
+    ) then emitplan.noteImpliedCall :prog :ctx fid: (sortCompareFid :prog :elem) given: 2
 }
 
 # fnJobUnwritten -- `tid` is a function the program's units could write and
@@ -1833,11 +1833,22 @@ emitListContains: function {
         # a reference element compares with the `==` its type declares, by
         # address, as a Set's element does
         late = true
+        fid: refElemEqFid :prog :elem
         body.append "        { \{ect} _e = _this->data[i]; if ("
-        body.append (spelledCname :ctx tid: (refElemEqFid :prog :elem))
+        body.append (spelledCname :ctx tid: fid)
         body.append "(&_e, "
         if (elemBorrowsByPtr :prog :ctx tid: elem) then body.append "&"
-        body.append "_needle)) return true; }\n"
+        body.append "_needle"
+        body.append (
+            callorder.impliedDefaultsC
+            :prog
+            :ctx
+            :fid
+            given: 2
+            atNid: zast.nodeid
+            at: ""
+        )
+        body.append ")) return true; }\n"
     } else if (parttexts.partIsCScalar :prog tid: elem) when (
         partCallsWritten
         :prog
@@ -1896,7 +1907,8 @@ sortCallsWritten: function {prog: Program.view elem: ztypes.tid} out bool is {
 
 # sortLessC -- `_a` sorts before `_b`, by the element's own `compare`: a
 # scalar's C `<`, a str's bytes up to the shorter length and then the
-# lengths, and otherwise the author's `compare` below zero. The checker has
+# lengths, and otherwise the author's `compare` below zero, given the place of
+# the sort when it takes its caller's (sortTakesPlace). The checker has
 # refused a `sort` whose element has none.
 sortLessC: function {
     prog: Program.view
@@ -1919,8 +1931,42 @@ sortLessC: function {
     if (prog.reg.isValtypeOf tid: elem).not when (elemBorrowsByPtr :prog :ctx tid: elem) then {
         rhs = "&_b"
     }
-    fc: spelledCname :ctx tid: (sortCompareFid :prog :elem)
-    return "\{fc}(&_a, \{rhs}) < 0"
+    fid: sortCompareFid :prog :elem
+    dflt: callorder.impliedDefaultsC :prog :ctx :fid given: 2 atNid: zast.nodeid at: sortPlace
+    return "\{spelledCname :ctx tid: fid}(&_a, \{rhs}\{dflt}) < 0"
+}
+
+# sortPlace -- the parameter of a sort's C functions that holds the place of
+# the sort call, for a `compare` that takes its caller's (sortTakesPlace)
+sortPlace: "_at"
+
+# sortTakesPlace -- a list of `elem` sorts by a `compare` that takes its
+# caller's place, so its sort is given the place of its own call
+sortTakesPlace: function {prog: Program.view elem: ztypes.tid} out bool is {
+    if (sortCallsWritten :prog :elem).not then return false
+    fid: sortCompareFid :prog :elem
+    # a text's `compare` is the runtime's
+    if fid.isZero or (prog.reg.isNativeOf tid: fid) then return false
+    return (callorder.anyCallerPlace :prog :fid)
+}
+
+# sortCallC -- the C call that sorts the list at `recv`, a pointer to an
+# instance `mono`; node `nid` is the call's
+sortCallC: function {
+    prog: Program.view
+    ctx: Ctx
+    mono: ztypes.tid
+    recv: String.view
+    nid: zast.nodeid
+    facts: exprfacts.borrow
+} out String is {
+    noteMemberUse :ctx :mono member: memberWord.slot.sort
+    at: String
+    if (sortTakesPlace :prog elem: (listElemType :prog monoId: mono)) then {
+        at = consts.placeArg :prog :ctx :nid
+    }
+    args: consts.withPlace at: at.stringView args: recv.copy
+    return (stating :facts from: callFacts text: "\{spelledCname :ctx tid: mono}_sort(\{args})")
 }
 
 # sortCompareFid -- the `compare` the author wrote that orders `elem`
@@ -2272,7 +2318,15 @@ emitListSort: function {
     isSv: bool
     buf: String.borrow
 } is {
-    s0: "static int z_\{nm}_sort_lt(\{ect} _a, \{ect} _b)"
+    # the place of the sort call, as each function's first parameter and as
+    # the first argument of its calls
+    pp: ""
+    pa: ""
+    if isStr.not when isSv.not when (sortTakesPlace :prog :elem) then {
+        pp = "uint64_t _at, "
+        pa = "_at, "
+    }
+    s0: "static int z_\{nm}_sort_lt(\{pp}\{ect} _a, \{ect} _b)"
     lt: String
     if isStr.not when isSv.not then lt = sortLessC :prog :ctx :elem
     if isStr then {
@@ -2287,11 +2341,11 @@ emitListSort: function {
     } else {
         buf.append "\{s0} { return \{lt}; }\n"
     }
-    s1: "static void z_\{nm}_sort_merge(\{ect}* data, \{ect}* scratch, uint64_t lo, uint64_t mid, uint64_t hi) {\n"
+    s1: "static void z_\{nm}_sort_merge(\{pp}\{ect}* data, \{ect}* scratch, uint64_t lo, uint64_t mid, uint64_t hi) {\n"
     buf.append s1
     buf.append "    uint64_t i = lo, j = mid, k = lo;\n"
     buf.append "    while (i < mid && j < hi) {\n"
-    sm: "        if (!z_\{nm}_sort_lt(data[j], data[i])) scratch[k++] = data[i++];\n"
+    sm: "        if (!z_\{nm}_sort_lt(\{pa}data[j], data[i])) scratch[k++] = data[i++];\n"
     buf.append sm
     buf.append "        else scratch[k++] = data[j++];\n"
     buf.append "    }\n"
@@ -2299,24 +2353,27 @@ emitListSort: function {
     buf.append "    while (j < hi) scratch[k++] = data[j++];\n"
     buf.append "    memcpy(&data[lo], &scratch[lo], (hi - lo) * sizeof(*data));\n"
     buf.append "}\n"
-    s2: "static void z_\{nm}_sort_rec(\{ect}* data, \{ect}* scratch, uint64_t lo, uint64_t hi) {\n"
+    s2: "static void z_\{nm}_sort_rec(\{pp}\{ect}* data, \{ect}* scratch, uint64_t lo, uint64_t hi) {\n"
     buf.append s2
     buf.append "    if (hi - lo <= 1) return;\n"
     buf.append "    uint64_t mid = lo + (hi - lo) / 2;\n"
-    sr1: "    z_\{nm}_sort_rec(data, scratch, lo, mid);\n"
+    sr1: "    z_\{nm}_sort_rec(\{pa}data, scratch, lo, mid);\n"
     buf.append sr1
-    sr2: "    z_\{nm}_sort_rec(data, scratch, mid, hi);\n"
+    sr2: "    z_\{nm}_sort_rec(\{pa}data, scratch, mid, hi);\n"
     buf.append sr2
-    sr3: "    z_\{nm}_sort_merge(data, scratch, lo, mid, hi);\n"
+    sr3: "    z_\{nm}_sort_merge(\{pa}data, scratch, lo, mid, hi);\n"
     buf.append sr3
     buf.append "}\n"
-    s3: "static void z_\{nm}_sort(z_\{nm}_t* _this) {\n"
+    s3: "static void z_\{nm}_sort("
     buf.append s3
+    buf.append pp
+    s4: "z_\{nm}_t* _this) {\n"
+    buf.append s4
     buf.append "    if (_this->length < 2) return;\n"
     preludeNeed :ctx memb: "@xmalloc"
     sa: "    \{ect}* scratch = (\{ect}*)z_xmalloc(_this->length * sizeof(\{ect}));\n"
     buf.append sa
-    sd: "    z_\{nm}_sort_rec(_this->data, scratch, 0, _this->length);\n"
+    sd: "    z_\{nm}_sort_rec(\{pa}_this->data, scratch, 0, _this->length);\n"
     buf.append sd
     buf.append "    free(scratch);\n"
     buf.append "}\n\n"

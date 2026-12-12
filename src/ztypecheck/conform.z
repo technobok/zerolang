@@ -2931,8 +2931,19 @@ markSpecMembersUsed: function {st: zenv.ZSymbolTable impl: ztypes.tid spec: ztyp
 # markKeyOpsUsed -- a Map or Set key is hashed and compared by the container,
 # which no member reference spells.
 markKeyOpsUsed: function {ast: Ast.view st: zenv.ZSymbolTable tid: ztypes.tid} is {
-    markValOpUsed :ast :st :tid nameId: zast.wellKnown.slot.wkHash
-    markValOpUsed :ast :st :tid nameId: zast.wellKnown.slot.wkOpEq
+    markValOpUsed :ast :st :tid nameId: zast.wellKnown.slot.wkHash how: opuse.counted
+    markValOpUsed :ast :st :tid nameId: zast.wellKnown.slot.wkOpEq how: opuse.counted
+}
+
+# opuse -- how a use reaches a type's `==`, `hash` or `compare`
+opuse: variant {
+    # it is only marked used: what it is called with is judged elsewhere (a Map
+    # or Set key, checkHashKeys), or no use calls it yet (a sweep)
+    counted: null
+    # the program writes the call; a generated member then calls its parts' own
+    spelled: null
+    # no call is written: a list's `sort` or `contains`, a generated member
+    implied: null
 }
 
 # markValOpUsed -- `tid`'s `==`, `!=`, `hash` or `compare` is used. A written
@@ -2945,9 +2956,10 @@ markValOpUsed: function {
     st: zenv.ZSymbolTable
     tid: ztypes.tid
     nameId: zast.nameid
+    how: opuse
 } is {
     seen: IdSet ztypes.tid
-    markValOpUsedSeen :ast :st :tid :nameId :seen
+    markValOpUsedSeen :ast :st :tid :nameId :how :seen
 }
 
 # markValOpUsedSeen -- markValOpUsed's walk; `seen` holds the types whose parts
@@ -2958,6 +2970,7 @@ markValOpUsedSeen: function {
     st: zenv.ZSymbolTable
     tid: ztypes.tid
     nameId: zast.nameid
+    how: opuse
     seen: IdSet ztypes.tid
 } is {
     if tid.isZero then return
@@ -2969,7 +2982,7 @@ markValOpUsedSeen: function {
     # base's (memberaccess.derivedInequalityMember)
     partner: comparisonPartner :nameId
     if (negatesWrittenPartner :ast typing: st.typing owner: tid :nameId) then {
-        markValOpUsedSeen :ast :st :tid nameId: partner :seen
+        markValOpUsedSeen :ast :st :tid nameId: partner :how :seen
         return
     }
     owner: valOpOwner typing: st.typing :tid :nameId
@@ -2977,11 +2990,11 @@ markValOpUsedSeen: function {
     md: st.typing.declMemberIdOf parentTypeId: owner :nameId
     if md.isZero then return
     if (st.typing.declMemberIsSynth parentTypeId: owner :nameId).not then {
-        st.walk.usedMemberDecl.add item: md
+        noteWrittenOpUse :st :md :how
         return
     }
     if partner.notZero when (valOpWritten :ast typing: st.typing :owner nameId: partner) then {
-        markValOpUsedSeen :ast :st tid: owner nameId: partner :seen
+        markValOpUsedSeen :ast :st tid: owner nameId: partner :how :seen
         return
     }
     if (seen.has item: owner) then return
@@ -2989,8 +3002,88 @@ markValOpUsedSeen: function {
     parts: ListVal ztypes.tid
     valPartTids reg: st.reg typing: st.typing tid: owner :parts
     for each pt: parts loop {
-        markValOpUsedSeen :ast :st tid: pt :nameId :seen
+        markValOpUsedSeen :ast :st tid: pt :nameId how: (useOfParts :how) :seen
     }
+}
+
+# noteWrittenOpUse -- the written member `md` is used as `how` says
+noteWrittenOpUse: function {st: zenv.ZSymbolTable md: ztypes.declid how: opuse} is {
+    st.walk.usedMemberDecl.add item: md
+    if how.implied then st.walk.impliedCalls.add item: md
+}
+
+# useOfParts -- how a generated member used as `how` uses its parts' own: it
+# calls them, and the program writes none of those calls
+useOfParts: function {how: opuse} out opuse is {
+    if how.spelled then return opuse.implied
+    return how
+}
+
+# checkImpliedCalls -- each `==`, `hash` or `compare` the program has called for
+# it (WalkState.impliedCalls) gives a default to every parameter such a call
+# does not pass. Run once the members are resolved, as checkHashKeys is, and
+# reported at the member for the same reason.
+checkImpliedCalls: function {ast: Ast st: zenv.ZSymbolTable} is {
+    mds: ListVal ztypes.declid
+    for each d: st.walk.impliedCalls loop mds.append from: d
+    for each md: mds loop {
+        nameId: st.typing.declNameOf declId: md
+        owner: st.typing.declTypeOf declId: (st.typing.declParentOf declId: md)
+        dn: (st.typing.decls.get i: md).node
+        isHash: nameId == zast.wellKnown.slot.wkHash
+        given: 1.u64
+        if isHash then given = 0
+        pn: undefaultedParam :st mid: (st.typing.declTypeOf declId: md) :given
+        if pn.isZero then continue
+        mn: zast.nameTextAt :ast ref: nameId
+        tn: specWrittenName :st :ast tid: owner
+        note: "the generated '\{mn}' of a type that holds it, and a list's members, call it with the other value only"
+        if isHash then {
+            note = "the generated 'hash' of a type that holds it calls it with no argument".string
+        }
+        if nameId == zast.wellKnown.slot.wkCompare then {
+            note = "a list's 'sort' calls it with the other value only".string
+        }
+        mnode: ast.nodes.getView i: dn
+        (
+            addErrorWithHint
+            :st
+            nodeid: dn
+            lineno: (nodeLine n: mnode)
+            colno: (nodeCol n: mnode)
+            e: zast.err.callError
+            msg: "'\{mn}' of '\{tn}' needs a default for its parameter '\{(
+                zast.nameTextAt
+                :ast
+                ref: pn
+            )}'"
+            :note
+            hint: "".string
+            width: mn.length
+        )
+    }
+}
+
+# undefaultedParam -- the first parameter of method `mid` after its receiver and
+# the next `given` that has no default: what a call that passes no more than
+# those lacks. Zero when there is none.
+undefaultedParam: function {
+    st: zenv.ZSymbolTable.view mid: ztypes.tid given: u64
+} out zast.nameid is {
+    recv: st.reg.thisParamNameIdOf tid: mid
+    n: st.typing.declRowSlots ownerTid: mid
+    passed: u64
+    i: u64
+    for i < n loop {
+        row: st.typing.declRowAt ownerTid: mid membersOnly: false slot: i
+        i = i + 1
+        if row.keep.not or (row.name == zast.wellKnown.slot.wkThis) then continue
+        if recv.notZero when row.name == recv then continue
+        passed = passed + 1
+        if passed <= given then continue
+        if (st.typing.declHasDefaultId parentTypeId: mid nameId: row.name).not then return row.name
+    }
+    return zast.nameid.zero
 }
 
 # negatesWrittenPartner -- `owner` writes the partner of comparison `nameId`
@@ -3277,11 +3370,11 @@ refuseListMemberWithoutElemOp: function {
     if elem.isZero then return false
     if (st.reg.typetypeOf typeId: elem) == ztypes.ztypetype.genericParam then return false
     if isCmp when (listElemHasEq :st :ast :elem) then {
-        markValOpUsed :ast :st tid: elem nameId: zast.wellKnown.slot.wkOpEq
+        markValOpUsed :ast :st tid: elem nameId: zast.wellKnown.slot.wkOpEq how: opuse.implied
         return false
     }
     if isSort when (listElemHasCompare :st :ast :elem) then {
-        markValOpUsed :ast :st tid: elem nameId: zast.wellKnown.slot.wkCompare
+        markValOpUsed :ast :st tid: elem nameId: zast.wellKnown.slot.wkCompare how: opuse.implied
         return false
     }
     cn: zast.nameTextAt :ast ref: cnId
@@ -3514,7 +3607,7 @@ checkResolvedMember: function {
         # the emitter needs to know which INSTANCE was used
         stdtypes.markMemberUsed :st ownerTid: bt nameId: cnId
         # a generated comparison or hash reaches its parts' own
-        if (isValOpName :cnId) then markValOpUsed :ast :st tid: bt nameId: cnId
+        if (isValOpName :cnId) then markValOpUsed :ast :st tid: bt nameId: cnId how: opuse.spelled
         # a typedef's view conversion (`Bytes.byteView`) IS its base's listView,
         # which the emitter writes only for a base instance something used
         markTypedefListViewUse :st :bt :cnId

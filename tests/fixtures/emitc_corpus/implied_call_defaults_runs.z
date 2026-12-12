@@ -1,0 +1,144 @@
+# A call the program does not write passes the defaults of the parameters it
+# does not give, as a written call does: the `==` and `hash` of a part that a
+# generated `==` or `hash` calls, the element's `==` in a list's `contains`
+# and `==`, its `compare` in `sort`, and the `call` of an iterator in a loop.
+# Each place has a type of its own.
+flip: function {n: i64} out i64 is {
+    return 0 - n
+}
+
+limit: 2
+
+mode: variant { near: null far: null }
+
+# every form a default takes: a tag, a text, a constant, an arm, a function
+field: record { v: i64 } as {
+    ==: function {
+        t: this.view
+        rhs: field
+        strict: false
+        tag: "eq"
+        by: limit
+        how: mode.far
+        f: flip
+    } out bool is {
+        if strict or how.near or (tag != "eq") then return false
+        return (f n: t.v - rhs.v) < by
+    }
+    hash: function {t: this.view salt: limit strict: false} out u64 is {
+        if strict then return 0
+        return salt.u64.orPanic
+    }
+}
+
+holder: record { a: field b: i64 }
+
+payload: record { v: i64 } as {
+    ==: function {t: this.view rhs: payload strict: true} out bool is {
+        return strict and (t.v == rhs.v)
+    }
+}
+
+picked: variant { one: payload none: null }
+
+slot: record { v: i64 } as {
+    ==: function {t: this.view rhs: slot by: 1} out bool is {
+        return (t.v - rhs.v) <= by
+    }
+}
+
+# only `!=` is written: `==` is its negation
+other: record { v: i64 } as {
+    !=: function {t: this.view rhs: other strict: true} out bool is {
+        return strict and (t.v != rhs.v)
+    }
+}
+
+holdsOther: record { a: other }
+
+item: record { v: i64 } as {
+    ==: function {t: this.view rhs: item strict: true how: mode.far} out bool is {
+        return strict and how.far and (t.v == rhs.v)
+    }
+}
+
+Ref: class { v: i64 } as {
+    ==: function {t: this.view rhs: Ref.view how: mode.far tag: "ref"} out bool is {
+        return how.far and (tag == "ref") and (t.v == rhs.v)
+    }
+    compare: function {t: this.view rhs: Ref.view down: true} out i32 is {
+        if down then return (rhs.v.compare rhs: t.v)
+        return (t.v.compare rhs: rhs.v)
+    }
+}
+
+ranked: record { v: i64 } as {
+    compare: function {t: this.view rhs: ranked strict: false tag: "cmp" f: flip} out i32 is {
+        if strict or (tag != "cmp") then return 0
+        return ((f n: t.v).compare rhs: (f n: rhs.v))
+    }
+}
+
+Walk: class { n: i64 } as {
+    call: function {w: this step: limit tag: "go" how: mode.far} out optionval i64 is {
+        if (w.n >= 5) or (tag != "go") or how.near then return (optionval.none i64)
+        w.n = w.n + step
+        return (optionval.some w.n)
+    }
+}
+
+Box: class { n: i64 } as {
+    iterate: function {b: this.view} out Walk is {
+        return (Walk n: b.n)
+    }
+}
+
+generated: function is {
+    x: holder a: (field v: 1) b: 2
+    y: holder a: (field v: 4) b: 2
+    print "field \{x == y} \{y == x} \{x.hash == y.hash}"
+    p: picked.one (payload v: 1)
+    q: picked.one (payload v: 2)
+    print "payload \{p == q} \{p == p}"
+    c: array slot to: 2
+    d: array slot to: 2
+    print "array \{c == d}"
+    g: holdsOther a: (other v: 1)
+    h: holdsOther a: (other v: 2)
+    print "negated \{g == h} \{g == g}"
+}
+
+lists: function is {
+    l: ListVal item
+    l.append (item v: 4)
+    print "contains \{l.contains item: (item v: 4)} \{l.contains item: (item v: 5)}"
+    m: l.copy
+    print "lists \{l == m}"
+    r: List Ref
+    r.append (Ref v: 4)
+    r.append (Ref v: 9)
+    k: Ref v: 4
+    print "refs \{r.contains item: k}"
+    r.sort
+    for each e: r loop print "ref \{e.v}"
+    s: ListVal ranked
+    s.append (ranked v: 4)
+    s.append (ranked v: 9)
+    s.append (ranked v: 1)
+    s.sort
+    for each e: s loop print "ranked \{e.v}"
+}
+
+loops: function is {
+    b: Box n: 1
+    for each i: b loop print "each \{i}"
+    for each i: (Walk n: 2) loop print "built \{i}"
+    w: Walk n: 0
+    for i: w loop print "plain \{i}"
+}
+
+main: function is {
+    generated
+    lists
+    loops
+}

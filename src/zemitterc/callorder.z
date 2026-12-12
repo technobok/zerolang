@@ -3699,7 +3699,7 @@ emitDeclaredOperator: function {
         sl: memberC :prog :ctx :owner kind: memberkind.slot nameId: callName
         # the ordering pass kept the address as written, or read it into a temp,
         # whose name is a place
-        dflt: operatorDefaultsC :prog :ctx fid: call :atNid
+        dflt: impliedDefaultsC :prog :ctx fid: call given: 2 :atNid at: ""
         rs0: orderSlotText t: ctx st: ord slot: 0
         if (orderSlotFacts t: ctx st: ord slot: 0).place then recvPlace = "".string
         arg: String
@@ -3721,7 +3721,7 @@ emitDeclaredOperator: function {
         r.append (orderSlotText t: ctx st: ord slot: 0)
         r.append ", "
         r.append (orderSlotText t: ctx st: ord slot: 1)
-        r.append (operatorDefaultsC :prog :ctx fid: call :atNid)
+        r.append (impliedDefaultsC :prog :ctx fid: call given: 2 :atNid at: "")
         r.append ")"
     }
     if opened then r.append ")"
@@ -3729,23 +3729,54 @@ emitDeclaredOperator: function {
     return (stating :facts from: callFacts text: r)
 }
 
-# operatorDefaultsC -- `, <default>` for each parameter of operator method
-# `fid` after its receiver and `rhs`: an operator call supplies those two, and
-# each one after them takes its default (paramDefaultText); "" for none
-operatorDefaultsC: function {
-    prog: Program.view ctx: Ctx fid: ztypes.tid atNid: zast.nodeid
+# impliedDefaultsC -- `, <default>` for each parameter of function `fid` after
+# its first `given`, the receiver counted: a call the program does not spell in
+# full -- an operator, a generated `==` or `hash`, a list's `contains` or
+# `sort`, the `call` of a `for` -- gives those `given`, and each one after them
+# takes its default. The caller's place is the C text `at`, or the place of
+# node `atNid` when `at` is "". "" for no such parameter
+impliedDefaultsC: function {
+    prog: Program.view
+    ctx: Ctx
+    fid: ztypes.tid
+    given: u64
+    atNid: zast.nodeid
+    at: StringView
 } out String is {
     r: String
     sp: fieldsOf :prog tid: fid
-    k: 2.u64
+    k: given
     for k < sp.count loop {
         f: fieldAt :prog :sp i: k
-        dF: exprfacts
-        r.append ", "
-        r.append (paramDefaultText :prog :ctx cco: fid nameId: f.name pid: f.tid :atNid facts: dF)
         k = k + 1
+        r.append ", "
+        if at.length > 0 when (takesCallerPlace :prog :fid nameId: f.name) then {
+            r.append (consts.placeOfC :prog :ctx placeTid: f.tid :at)
+            continue
+        }
+        dF: exprfacts
+        r.append (paramDefaultText :prog :ctx cco: fid nameId: f.name pid: f.tid :atNid facts: dF)
     }
     return r
+}
+
+# takesCallerPlace -- parameter `nameId` of function `fid` takes its caller's
+# place as its default (`at: z.callerPlace`)
+takesCallerPlace: function {prog: Program.view fid: ztypes.tid nameId: zast.nameid} out bool is {
+    if (prog.typing.declHasDefaultId parentTypeId: fid :nameId).not then return false
+    return (prog.typing.declDefaultOfId parentTypeId: fid :nameId).caller
+}
+
+# anyCallerPlace -- some parameter of function `fid` takes its caller's place as
+# its default
+anyCallerPlace: function {prog: Program.view fid: ztypes.tid} out bool is {
+    sp: fieldsOf :prog tid: fid
+    k: u64
+    for k < sp.count loop {
+        if (takesCallerPlace :prog :fid nameId: (fieldAt :prog :sp i: k).name) then return true
+        k = k + 1
+    }
+    return false
 }
 
 # isListCompare -- `==` or `!=` on a ListVal, which its mono's generated
