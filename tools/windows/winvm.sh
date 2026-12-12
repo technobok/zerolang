@@ -131,6 +131,14 @@ refuse_when_busy() {
     return 0
 }
 
+# fresh_vars FROM -- the VM's firmware variables start as FROM. Removed first:
+# libvirt gives the file back to us when the VM stops, but not when the host
+# went down with the VM running, and then only the directory is ours.
+fresh_vars() {
+    rm -f "$IMG/run_VARS.fd"
+    cp "$1" "$IMG/run_VARS.fd"
+}
+
 cmd_init() {
     check_host
     mkdir -p "$STATE"; chmod 0700 "$STATE"
@@ -194,7 +202,7 @@ cmd_golden() {
     cmd_mkiso
     rm -f "$IMG/golden.qcow2" "$IMG/run.qcow2" "$STATE/known_hosts"
     qemu-img create -q -f qcow2 "$IMG/golden.qcow2" "${DISK_GB}G"
-    cp "$OVMF_VARS" "$IMG/run_VARS.fd"
+    fresh_vars "$OVMF_VARS"
     define "$IMG/golden.qcow2" "$IMG/win11.iso" "$IMG/virtio-win.iso" "$IMG/setup.iso"
     V start "$DOM" > /dev/null
     # the Windows ISO waits for a key ("Press any key to boot from CD or DVD")
@@ -213,7 +221,7 @@ cmd_up() {
     if [ "$(state)" != "running" ]; then
         rm -f "$IMG/run.qcow2"
         qemu-img create -q -f qcow2 -b "$IMG/golden.qcow2" -F qcow2 "$IMG/run.qcow2"
-        cp "$IMG/golden_VARS.fd" "$IMG/run_VARS.fd"
+        fresh_vars "$IMG/golden_VARS.fd"
         define "$IMG/run.qcow2"
         V start "$DOM" > /dev/null
     fi
@@ -231,7 +239,7 @@ cmd_down() {
 cmd_update_golden() {
     refuse_when_busy
     [ "$(state)" = "running" ] && die "zlwin is running (winvm.sh down first)"
-    cp "$IMG/golden_VARS.fd" "$IMG/run_VARS.fd"
+    fresh_vars "$IMG/golden_VARS.fd"
     define "$IMG/golden.qcow2"
     V start "$DOM" > /dev/null
     wait_ssh 300 || die "no ssh to the golden image"
