@@ -2507,19 +2507,28 @@ ZSymbolTable: class {
         return (optionval.none u64)
     }
 
-    # takenInInnermost -- whether a take was laid over `declId` in the
-    # innermost scope, whatever rows were laid after it.
+    # movedSince -- the rows from `start` up leave the local moved out: a take
+    # there has no refill after it. A refill leaves the take's row in place, so
+    # the newest row of the two decides; any other row says nothing of either.
+    movedSince: function {t: this.view declId: ztypes.declid start: u64} out bool is {
+        if (t.typing.declRowsOf :declId) == 0 then return false
+        i: t.entries.length
+        for i > start loop {
+            i = i - 1
+            e: t.entries.get :i
+            if e.declId != declId then continue
+            if e.isTaken then return true
+            if e.refills then return false
+        }
+        return false
+    }
+
+    # takenInInnermost -- whether the innermost scope leaves `declId` moved
+    # out (movedSince).
     takenInInnermost: function {t: this.view declId: ztypes.declid} out bool is {
         n: t.open.length
         if n == 0 then return false
-        ko: t.takenIndexDecl :declId
-        match (
-            ko
-        ) case some then {
-            return ko >= (t.open.get i: n - 1).start
-        } case none then {
-            return false
-        }
+        return (t.movedSince :declId start: (t.open.get i: n - 1).start)
     }
 
     # refilledInInnermost -- the locals of enclosing scopes the innermost scope
@@ -4092,9 +4101,9 @@ ZSymbolTable: class {
     }
 
     # recordLoopTakes -- at a `continue`, or at a `break` (`leaving`), every
-    # move made since the innermost loop opened, in whatever scope inside it:
-    # a `continue` carries them to the loop's next iteration, a `break` past
-    # its end (relayBreakTakes)
+    # local moved out since the innermost loop opened, in whatever scope inside
+    # it, and not refilled: a `continue` carries them to the loop's next
+    # iteration, a `break` past its end (relayBreakTakes)
     recordLoopTakes: function {t: this leaving: bool} is {
         n: t.loopRuns.length
         if n == 0 then return
@@ -4103,8 +4112,8 @@ ZSymbolTable: class {
         for i < t.entries.length loop {
             d: t.takenDeclAt :i
             i = i + 1
-            if d.notZero when leaving then t.loopBreakTakes.append d
-            if d.notZero when leaving.not then t.loopContinueTakes.append d
+            if d.isZero or (t.movedSince declId: d start: i - 1).not then continue
+            if leaving then t.loopBreakTakes.append d else t.loopContinueTakes.append d
         }
     }
 
@@ -4134,27 +4143,11 @@ ZSymbolTable: class {
         return names
     }
 
-    # hasTakenRow -- has a take been laid over `declId` (whatever narrowing
-    # or lock rows were laid after it)?
-    hasTakenRow: function {t: this.view declId: ztypes.declid} out bool is {
-        if declId.isZero then return false
-        if (t.typing.declRowsOf :declId) == 0 then return false
-        ne: t.entries.length
-        j: ne
-        for j > 0 loop {
-            j2: j - 1
-            e: t.entries.get i: j2
-            if e.declId == declId when e.isTaken then return true
-            j = j - 1
-        }
-        return false
-    }
-
     # Live (defined, not taken) owned locals, by DECLARATION -- owned resources
     # to snapshot before if/match arms. Each declaration's liveness is its own
-    # taken row's, so a shadow of a name inside an arm neither hides the outer
-    # local nor lends it the shadow's state; a narrowing laid over a binding is
-    # a row of the same declaration and does not hide a take under it.
+    # rows' (movedSince), so a shadow of a name inside an arm neither hides the
+    # outer local nor lends it the shadow's state; a narrowing laid over a
+    # binding is a row of the same declaration and does not hide a take under it.
     getLiveOwnedVars: function {t: this.view} out IdSet ztypes.declid is {
         decls: IdSet ztypes.declid
         cur: t.curScope
@@ -4173,7 +4166,7 @@ ZSymbolTable: class {
                     # a reftype moves on a take whether or not it has anything to
                     # destroy
                     owned: (t.reg.needsDestructor typeId: dt) or (t.reg.isReftypeOf tid: dt)
-                    if owned when (t.hasTakenRow declId: kd).not then decls.add item: kd
+                    if owned when (t.movedSince declId: kd start: 0).not then decls.add item: kd
                 }
             }
             cur = t.typing.declParentOf declId: cur
