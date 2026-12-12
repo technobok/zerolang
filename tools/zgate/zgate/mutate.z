@@ -28,6 +28,9 @@
 # measure the cost; --limit 0 runs none and writes the report. --list writes mutants.zd and the counts and runs nothing.
 # M mutants run at once (a quarter of --jobs, so each has four), the jobs
 # shared among them.
+# Each mutant runs in a root of its own, OUT/m<id>/root, whose entries are links
+# to the repository's: a mutant that puts a file where it runs puts it there,
+# and the report names the mutant and the file.
 # Each stage runs in a systemd scope with a memory limit and under `timeout`,
 # which ends the whole process group: a mutant that loops or allocates without
 # end stops there and leaves nothing behind. Linux only; never run by make ci.
@@ -72,6 +75,10 @@ mutWord: list {
     # the copy of FILE a run mutated, in OUT: --resume reads an earlier run's
     # outcomes against it
     sourceCopy: "source.z"
+    # where a mutant's stages run, in the mutant's directory (linkRoot)
+    rootDir: "root"
+    # what every zc that runs in a project writes there
+    projectDir: ".zerolang"
 } out staticlist StringView
 
 # stepOf -- a mutant's job, step by step: the index of each in its job
@@ -123,6 +130,10 @@ Run: class {
     links: List String
     zlLinks: List String
     zlsLinks: List String
+    # the entries of the repository a mutant's root links to
+    rootNames: List String
+    # what the mutants wrote where they ran, as "#<id> <file>"
+    strays: List String
     # how many mutants run at once, and the jobs each one's stages get
     atOnce: u64
     jobsEach: u64
@@ -173,6 +184,7 @@ runMutateCommand: function {g: Gate.view p: cli.Parsed.view} out i32 is {
         printKinds :r
         return 0
     }
+    before: workTree :g
     t0: os.monotonicMillis
     done: u64
     for done < todo.length loop {
@@ -188,8 +200,34 @@ runMutateCommand: function {g: Gate.view p: cli.Parsed.view} out i32 is {
     writeData :r path: dataPath.stringView
     mutreport.writeSurvivors :r path: "\{r.dir}/survivors.md".stringView
     printCosts :r
+    for each s: r.strays loop print "mutate: wrote where it ran: \{s}"
+    after: workTree :g
+    if after != before then {
+        print "mutate: the repository's work tree changed during the run; git status now says:"
+        print after
+    }
     print "mutate: \{mutreport.summary :r}; \{r.dir}/survivors.md"
     return 0
+}
+
+# workTree -- what `git status` says of the repository. A mutant's write
+# through a link of its root lands there, and no mutant can be named for it.
+workTree: function {g: Gate.view} out String is {
+    argv: gitArgv repo: g.repo.stringView words: "status --porcelain"
+    c: captured :g :argv cwd: "" tag: "mutstatus"
+    return c.text.copy
+}
+
+# rootNamesOf -- what a mutant's root links to: the repository's tracked
+# entries, and bin and out, whose programs the runner's cases run. What else
+# lies in the repository is left out.
+rootNamesOf: function {g: Gate.view} out List String is {
+    argv: gitArgv repo: g.repo.stringView words: "ls-tree --name-only HEAD"
+    c: captured :g :argv cwd: "" tag: "mutroot"
+    names: wordsOf text: c.text.stringView
+    names.append from: "bin".string
+    names.append from: "out".string
+    return names
 }
 
 # printKinds -- how many sites each kind of edit has, and how many of them
@@ -270,6 +308,8 @@ newRun: function {g: Gate.view p: cli.Parsed.view rel: StringView} out Run is {
         links: (linkWords :g dir: dir.stringView cc: cc.stringView prog: "zc")
         zlLinks: (linkWords :g dir: dir.stringView cc: cc.stringView prog: "zl")
         zlsLinks: (linkWords :g dir: dir.stringView cc: cc.stringView prog: "zls")
+        rootNames: (rootNamesOf :g)
+        strays: List String
         :atOnce
         :jobsEach
         fuzzSeed: "\{(known.integerAt path: "seed").orPanic}"
@@ -449,6 +489,32 @@ runChunk: function {
     }
 }
 
+# linkRoot -- the root the mutant in `m` runs in: a directory that holds a link
+# to each of the repository's entries, so a stage reads what it would there
+linkRoot: function {r: Run.view m: StringView} is {
+    io.mkdirp path: "\{m}/\{mutWord.rootDir}"
+    for each nm: r.rootNames loop {
+        link: "\{m}/\{mutWord.rootDir}/\{nm}"
+        made: io.symlink target: "\{r.repo}/\{nm}" :link
+        # a root with an entry missing would fail a stage, and count as a kill
+        if made.err then panic msg: "zgate mutate: cannot make the link \{link}"
+    }
+}
+
+# noteStrays -- what site `i`'s mutant, in `m`, wrote where it ran: each entry
+# of its root that is not a link
+noteStrays: function {r: Run i: u64 m: StringView} is {
+    root: "\{m}/\{mutWord.rootDir}"
+    names: io.listDir path: root
+    if names.err then return
+    for each nm: names loop {
+        st: io.lstat path: "\{root}/\{nm}"
+        if st.err then continue
+        if st.kind.symlink or (nm.stringView == mutWord.projectDir) then continue
+        r.strays.append "#\{i + 1} \{nm}"
+    }
+}
+
 # mutantJob -- site `i`'s job: its directory made and its source written
 # here, then a copy of src/ with that source in place, the build, and the
 # three stages
@@ -458,6 +524,7 @@ mutantJob: function {r: Run.view i: u64} out PoolJob is {
     io.removeTree path: m
     io.mkdirp path: "\{m}/log"
     io.mkdirp path: "\{m}/bin"
+    linkRoot :r :m
     w: io.writeText path: "\{m}/mutated.z" content: (
         mutsites.applied
         text: r.text.stringView
@@ -548,8 +615,8 @@ mutantJob: function {r: Run.view i: u64} out PoolJob is {
     return (zjobs.mkJob name: "m\{i + 1}".stringView :steps)
 }
 
-# stepIn -- `argv` as a step of the mutant in `m`, run in the repository, its
-# output `m`/log/<name>.log and .err. With a `limit` the pool ends it that many
+# stepIn -- `argv` as a step of the mutant in `m`, run in its root, its output
+# `m`/log/<name>.log and .err. With a `limit` the pool ends it that many
 # seconds, and the backstop, after it starts: the stage's own `timeout` ends
 # it first.
 stepIn: function {
@@ -564,7 +631,7 @@ stepIn: function {
     return (
         zjobs.mkStep
         :argv
-        cwd: r.repo.stringView
+        cwd: "\{m}/\{mutWord.rootDir}".stringView
         outPath: "\{m}/log/\{name}.log".stringView
         errPath: "\{m}/log/\{name}.err".stringView
         timeoutSecs: wait
@@ -695,6 +762,7 @@ judge: function {r: Run i: u64 failStep: i64} is {
     }
     r.outcomes.set :i val: outcome
     r.stages.set :i val: stage
+    noteStrays :r :i m: m.stringView
     if failStep >= 0 then {
         was: r.hows.set :i val: (
             firstReport
@@ -716,7 +784,7 @@ judge: function {r: Run i: u64 failStep: i64} is {
         io.removeTree path: m.stringView
         return
     }
-    for each part: (wordsOf text: "src bin tmp fuzz") loop (
+    for each part: (wordsOf text: "root src bin tmp fuzz") loop (
         io.removeTree
         path: "\{m}/\{part}".stringView
     )
