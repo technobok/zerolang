@@ -631,7 +631,8 @@ checkSingletonCreate: function {
 }
 
 # checkCastFromType -- a typedef is constructed from exactly its base type, or
-# from a value of itself, which it takes unchanged. A literal lands in the base
+# from a value of itself, which it takes unchanged. A numeric generic
+# parameter's value is one of its bound. A literal lands in the base
 # type and must fit it, as it must fit any slot of that type. Any other typed
 # value is refused, another width of the same number included: the
 # construction never converts, so a narrowing it performed was silent.
@@ -649,6 +650,9 @@ checkCastFromType: function {
     if vt.isZero then return
     if vt == base then return
     if vt == tdId then return
+    if (st.typing.isSingletonType tid: vt) when (st.typing.typedefBaseTidOf tid: vt) == base then {
+        return
+    }
     if (isLiteralTypeId reg: st.reg tid: vt) then {
         numerics.checkArgTypeMismatch :st :ast ptid: base :vt pnId: zast.wellKnown.slot.wkFrom :arg
         return
@@ -3405,6 +3409,9 @@ checkTypeConstruction: function {
     if pjtt.isInterface then {
         return (checkProjectionCreate :st :unitDecl :ast :call pjId: tid)
     }
+    if (takesStrContent :st :ast :call :tid) then {
+        return (checkStrContent :st :unitDecl :ast :call strTid: tid)
+    }
     if (refuseNullArguments :st :ast :call :tid) then return tid
     if (
         refuseNameConstruction
@@ -3438,6 +3445,9 @@ checkTypeConstruction: function {
                 parentTypeId: funcId
                 nameId: zast.wellKnown.slot.wkCreate
             ).not then {
+                if (st.reg.isGenericOf tid: wct) then {
+                    return (checkGenericCreate :st :unitDecl :ast :call createTid: wct)
+                }
                 walkFn = wct
                 walkAsCtor = false
             }
@@ -3491,11 +3501,109 @@ checkTypeConstruction: function {
     return result
 }
 
+# takesStrContent -- the construction `call` of `tid`, a str, is given its content:
+# one argument, `from:` or unlabelled
+takesStrContent: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view call: callref tid: ztypes.tid
+} out bool is {
+    if call.nargs != 1 then return false
+    if (
+        numerics.valIsMonoOf
+        reg: st.reg
+        typing: st.typing
+        :tid
+        wk: zast.wellKnown.slot.tyStr
+    ).not then return false
+    arg: argRefAt :ast nid: (zast.callArgAt :ast nid: call.nid i: 0)
+    return arg.nid.notZero and (arg.name.isZero or (arg.name == zast.wellKnown.slot.wkFrom))
+}
+
+# checkStrContent -- a str constructed from its content (`(str to: 8) from: x`) is
+# the conversion `x.str to: 8`, which cuts the content at the capacity: the
+# call becomes that one, and is checked as it.
+checkStrContent: function {
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    ast: Ast
+    call: callref
+    strTid: ztypes.tid
+} out ztypes.tid is {
+    arg: argRefAt :ast nid: (zast.callArgAt :ast nid: call.nid i: 0)
+    line: arg.lineno
+    col: arg.colno
+    capText: "\{st.reg.sizedLength specId: strTid}"
+    capName: zast.poolSet pool: ast.names text: capText.stringView
+    capId: valuechecks.madeAtom :ast from: arg.nid name: capName :line :col
+    toId: zast.tableReserve :ast from: arg.nid
+    (
+        zast.tableAdd
+        :ast
+        n: astnode.namedoperation (
+            zast.namedoperationrow
+            nodeid: toId
+            lineno: line
+            colno: col
+            name: zast.wellKnown.slot.wkTo
+            operation: capId
+        )
+    )
+    convId: valuechecks.madeAtom :ast from: arg.nid name: zast.wellKnown.slot.tyStr :line :col
+    path: (
+        valuechecks.freshPath
+        :ast
+        from: call.callable
+        parent: arg.operation
+        child: convId
+        :line
+        :col
+    )
+    args: ListVal zast.nodeid
+    args.append from: toId
+    (
+        valuechecks.setCall
+        :ast
+        id: call.nid
+        callable: path
+        arguments: (zast.kidsAdd kids: ast.kids xs: args)
+        line: call.lineno
+        col: call.colno
+    )
+    return (
+        memberaccess.checkCall
+        :st
+        :unitDecl
+        :ast
+        call: (statics.callRefAt :ast nid: call.nid)
+    )
+}
+
+# checkGenericCreate -- a construction whose type writes a `create` with type
+# parameters of its own (`create: function {from: t} out this ... as { t:
+# anyval.generic }`): a call of that generic function, whose arguments infer
+# them, as a call of any other is.
+checkGenericCreate: function {
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    ast: Ast
+    call: callref
+    createTid: ztypes.tid
+} out ztypes.tid is {
+    cm: st.pushCall node: call.nid
+    pins: List ztyping.PinPath
+    result: conform.checkGenericCall :st :unitDecl :ast :call funcId: createTid :pins
+    mid: moves.genericCallInstance :st :ast :call
+    checkGenericCallMissingArgs :ast :st :call tplId: createTid :mid recvImplicit: false
+    st.popTo marker: cm
+    moves.pinGenericCallResult :st pool: ast.names :mid :pins
+    st.typing.callKind.set key: call.nid value: zast.callkind.regular
+    if result.notZero then stampGate :st nid: call.nid tid: result
+    return result
+}
+
 # refuseNameConstruction -- a construction of `tid` by its name that the type
 # does not offer, reported by the rule it breaks; true when it refused. Every
 # spelling asks it -- the bare name (checkBareTypeValueAt), the name given
-# arguments (checkTypeConstruction, checkWrappedCtorArgs, a template before
-# inference) and its `create` (checkExplicitConstruction, and the member lookup
+# arguments (checkTypeConstruction, a template before inference) and its `create` (checkExplicitConstruction, and the member lookup
 # when the type has no `create` to find) -- so a rule cannot hold for one and
 # not another. The rules, and where the spellings differ:
 #   rule                    bare   args   .create args  .create
@@ -3732,48 +3840,6 @@ checkContainerCreateArgs: function {
     st.popTo marker: cm
 }
 
-# checkWrappedCtorArgs -- the standard ctor walk over a wrapped
-# construction's arguments, in a call scope, and the type is recorded as
-# constructed.
-checkWrappedCtorArgs: function {
-    st: zenv.ZSymbolTable
-    unitDecl: ztypes.declid
-    ast: Ast
-    call: callref
-    wcv: ztypes.tid
-} is {
-    if (
-        refuseNameConstruction
-        :ast
-        :st
-        nodeid: call.nid
-        lineno: call.lineno
-        colno: call.colno
-        width: 1
-        tid: wcv
-        spelling: ctorspelling.withArgs
-    ) then {
-        checkWrappedValueArgs :st :unitDecl :ast :call
-        return
-    }
-    wcm: st.pushCall node: call.nid
-    wPins: (
-        walkCallArgsHoist
-        :st
-        :unitDecl
-        :ast
-        :call
-        funcId: wcv
-        isCtor: true
-        reportUnknown: false
-        recvImplicit: false
-    )
-    checkMissingCallArgs :ast :st :call funcId: wcv isCtor: true recvImplicit: false
-    st.popTo marker: wcm
-    moves.pinConstructionSources :st :ast tid: wcv pins: wPins
-    st.walk.consts.constructedTypes.set key: wcv value: true
-}
-
 # checkWrappedValueArgs -- each argument of a wrapped call checked as a value.
 checkWrappedValueArgs: function {
     st: zenv.ZSymbolTable unitDecl: ztypes.declid ast: Ast call: callref
@@ -3811,7 +3877,9 @@ checkWrappedCall: function {
     } else if (wrappedCalleeIsContainer :ast :st :wcv) then {
         checkContainerCreateArgs :st :unitDecl :ast :call :wcv
     } else if (wrappedCalleeIsCtorType :ast :st :wcv) then {
-        checkWrappedCtorArgs :st :unitDecl :ast :call :wcv
+        # refused, the call still has the type it names
+        made: checkTypeConstruction :st :unitDecl :ast :call tid: wcv
+        if made.notZero then return made
     } else {
         checkWrappedValueArgs :st :unitDecl :ast :call
     }

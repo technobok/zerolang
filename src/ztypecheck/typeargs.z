@@ -128,6 +128,24 @@ refuseSingletonTypeArg: function {
     return true
 }
 
+# refuseRepeatedLeadingArg -- a type application's unlabelled argument is for the
+# first parameter of the template `tdecl`, so one labelled with that parameter
+# too (`(Cell i64 t: u8)`) gives it twice: reported at the label.
+refuseRepeatedLeadingArg: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    arguments: (ListVal zast.nodeid).view
+    tdecl: ztypes.declid
+} is {
+    first: st.reg.genericParamNameAt :tdecl i: 0
+    given: false
+    for each argId: arguments loop {
+        arg: argRefAt :ast nid: argId
+        if arg.nid.isZero or arg.name.isZero then given = true
+        if given when arg.name == first then reportDuplicateTypeArg :st :ast :arg param: first
+    }
+}
+
 # validateMonoRefLabels -- reject a label that names no generic parameter of the
 # template, at a TYPE REFERENCE rather than a construction. The construction
 # path has validateGenericTypeArgs; a field type, a return type, a parameter
@@ -166,6 +184,7 @@ validateMonoRefLabels: function {
             }
         }
     }
+    refuseRepeatedLeadingArg :st :ast :arguments tdecl: tk
     for each argVId: arguments loop {
         arg: argRefAt :ast nid: argVId
         if arg.nid.notZero then {
@@ -3091,6 +3110,26 @@ reportBadGenericArgLabel: function {
     return ok
 }
 
+# reportDuplicateTypeArg -- the argument `arg` is for a generic parameter the
+# application has an argument for already
+reportDuplicateTypeArg: function {
+    st: zenv.ZSymbolTable ast: Ast.view arg: argref param: zast.nameid
+} is {
+    pkT: zast.nameTextAt :ast ref: param
+    (
+        addErrorWithHint
+        :st
+        nodeid: arg.nid
+        lineno: arg.lineno
+        colno: arg.colno
+        e: zast.err.genericError
+        msg: "duplicate type argument '\{pkT}'"
+        note: String
+        hint: String
+        width: pkT.length
+    )
+}
+
 # validateOneGenericArg -- one labelled generic argument: the label must name a
 # parameter of this template, must not repeat, and its value must satisfy the
 # parameter's declared constraint.
@@ -3110,22 +3149,7 @@ validateOneGenericArg: function {
     isP: st.reg.isGenericParamOf tdecl: tk name: pk
     if isP then {
         if (seen.has item: pk) when allowFrom.not then {
-            pkT: zast.nameTextAt :ast ref: pk
-            m1: "duplicate type argument '\{pkT}'"
-            en1: String
-            eh1: String
-            (
-                addErrorWithHint
-                :st
-                nodeid: arg.nid
-                lineno: arg.lineno
-                colno: arg.colno
-                e: zast.err.genericError
-                msg: m1
-                note: en1
-                hint: eh1
-                width: pkT.length
-            )
+            reportDuplicateTypeArg :st :ast :arg param: pk
             ok = false
         } else {
             seen.add item: pk
@@ -3328,10 +3352,20 @@ typedefInstanceSubs: function {
     subs: (IdMapV zast.nameid v: ztypes.tid)
     valSubs: (IdMapV zast.nameid v: u64)
 } out bool is {
+    from: st.typing.reportCount
     st.pushDryRun
     vt: checkValueAt :st :unitDecl :ast nid: fArg.operation
     st.popDiscard
-    if vt.isZero then return false
+    if vt.isZero then {
+        if st.typing.reportCount == from then (
+            valuechecks.reportUnresolvedValue
+            :st
+            :unitDecl
+            :ast
+            nid: fArg.operation
+        )
+        return false
+    }
     tk: st.typing.declIdOfType typeId: tplId
     gparams: st.reg.genericParamNamesOf tdecl: tk
     if (bindTypedefFromSubs :st :ast :tplId :gparams :vt :subs).not then {
