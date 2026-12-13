@@ -2476,7 +2476,6 @@ emitFnptrFieldCall: function {
         a: prog.ast.nodes.getView i: aId
         if a.namedoperation then {
             slot: slots.get i: ai
-            if slot >= argIds.length then slot = ai
             ai = ai + 1
             (
                 orderFnptrArg
@@ -2492,18 +2491,16 @@ emitFnptrFieldCall: function {
         }
     }
     oprefix: orderFinish order: ctx.order st: ord
-    args: String
-    va: u64
-    nslots: argIds.length
-    if ai > nslots then nslots = ai
-    for va < nslots loop {
-        vo: orderSlotText t: ctx st: ord slot: va
-        if vo.length > 0 then {
-            if args.length > 0 then args.append ", "
-            args.append vo
-        }
-        va = va + 1
-    }
+    args: (
+        joinCallArgs
+        :prog
+        :ctx
+        st: ord
+        fid: fnTid
+        pids: argIds
+        pnames: argNmIds
+        atNid: call.callable
+    )
     orderEnd order: ctx.order st: ord
     callArgs: args.copy
     if direct.length > 0 then {
@@ -2683,7 +2680,6 @@ fnptrCallText: function {
         a: prog.ast.nodes.getView i: aId
         if a.namedoperation then {
             slot: slots.get i: ai
-            if slot >= pIds.length then slot = ai
             ai = ai + 1
             (
                 orderFnptrArg
@@ -2699,18 +2695,16 @@ fnptrCallText: function {
         }
     }
     oprefix: orderFinish order: ctx.order st: ord
-    args: String
-    va: u64
-    nslots: pIds.length
-    if ai > nslots then nslots = ai
-    for va < nslots loop {
-        vo: orderSlotText t: ctx st: ord slot: va
-        if vo.length > 0 then {
-            if args.length > 0 then args.append ", "
-            args.append vo
-        }
-        va = va + 1
-    }
+    args: (
+        joinCallArgs
+        :prog
+        :ctx
+        st: ord
+        fid: cTid
+        pids: pIds
+        pnames: pNmIds
+        atNid: call.callable
+    )
     orderEnd order: ctx.order st: ord
     return (
         stating
@@ -2718,6 +2712,59 @@ fnptrCallText: function {
         from: callFacts
         text: (orderClose prefix: oprefix :callee args: args.stringView)
     )
+}
+
+# joinCallArgs -- the arguments of a call of `fid`, a function or the type of a
+# reference to one, in the order of its parameters `pids` and `pnames`, comma
+# separated: what the call `st` opened wrote for each, and its default for one
+# the call leaves out, a `z.callerPlace` one being the place of `atNid`.
+joinCallArgs: function {
+    prog: Program.view
+    ctx: Ctx
+    # the call's open argument slots, one per parameter
+    st: orderstate
+    # the function, or the reference's type, whose parameters own the defaults
+    fid: ztypes.tid
+    # the parameters' types, a receiver the call already wrote left out
+    pids: (ListVal ztypes.tid).view
+    # and their names, slot for slot
+    pnames: (ListVal zast.nameid).view
+    atNid: zast.nodeid
+} out String is {
+    args: String
+    i: u64
+    for i < pnames.length loop {
+        filled: false
+        {
+            vo: orderSlotText t: ctx :st slot: i
+            if vo.length > 0 then {
+                if args.length > 0 then args.append ", "
+                args.append vo
+                filled = true
+            }
+        }
+        if filled.not when (
+            prog.typing.declHasDefaultId
+            parentTypeId: fid
+            nameId: (pnames.get :i)
+        ) then {
+            dF: exprfacts
+            dv: (
+                paramDefaultText
+                :prog
+                :ctx
+                cco: fid
+                nameId: (pnames.get :i)
+                pid: (pids.get :i)
+                :atNid
+                facts: dF
+            )
+            if args.length > 0 then args.append ", "
+            args.append dv
+        }
+        i = i + 1
+    }
+    return args
 }
 
 # emitUserFnCall -- a call of a user-declared function `fid` (a free function
@@ -2759,43 +2806,16 @@ emitUserFnCall: function {
         }
     }
     oprefix: orderFinish order: ctx.order st: ord
-    args: String
-    emitted: u64
-    pp: u64
-    ppn: fpIdsNm.length
-    for pp < ppn loop {
-        filled: false
-        {
-            vo: orderSlotText t: ctx st: ord slot: pp
-            if vo.length > 0 then {
-                if emitted > 0 then args.append ", "
-                args.append vo
-                emitted = emitted + 1
-                filled = true
-            }
-        }
-        if filled.not then {
-            paramNameId: fpIdsNm.get i: pp
-            if (prog.typing.declHasDefaultId parentTypeId: fid nameId: paramNameId) then {
-                pddt: prog.typing.declDefaultOfId parentTypeId: fid nameId: paramNameId
-                pdpid: fpIds.get i: pp
-                argFacts: exprfacts
-                pdrv: (
-                    consts.renderDefault
-                    :prog
-                    :ctx
-                    dv: pddt
-                    targetTid: pdpid
-                    atNid: call.callable
-                    facts: argFacts
-                )
-                if emitted > 0 then args.append ", "
-                args.append pdrv
-                emitted = emitted + 1
-            }
-        }
-        pp = pp + 1
-    }
+    args: (
+        joinCallArgs
+        :prog
+        :ctx
+        st: ord
+        :fid
+        pids: fpIds
+        pnames: fpIdsNm
+        atNid: call.callable
+    )
     orderEnd order: ctx.order st: ord
     emitplan.noteFnUse :ctx tid: fid
     return (
