@@ -264,9 +264,14 @@ emitStringArgMethod: function {
     rtid: chaseAggregateTypedef :prog :ctx tid: recvTid
     rtid = chaseStrTypedef :prog known: ctx.known tid: rtid
     if rtid != ctx.known.strTid then return "".string
-    rptr: argforms.receiverNodeIsPtr :prog :ctx n: recvNode
-    recvAddr: "&\{recvExpr}"
-    if rptr then recvAddr = "\{recvExpr}"
+    recvAddr: (
+        stringReceiverAddr
+        :prog
+        :ctx
+        nid: rn
+        text: recvExpr.stringView
+        textF: recvF
+    )
     argval: String
     argvalF: exprfacts
     argTid: ztypes.tid
@@ -350,6 +355,34 @@ emitStringArgMethod: function {
     preludeNeed :ctx memb: pm.stringView
     r: "\{ctx.known.strC}_\{nativeM}(\{recvAddr}, \{argval})"
     return (stating :facts from: callFacts text: r)
+}
+
+# stringReceiverAddr -- the address a String's mutating method changes its
+# receiver `nid` through, whose C is `text`: the pointer that holds it, or the
+# variable's own address. A value has none, so the checker's temporary for it
+# holds it.
+stringReceiverAddr: function {
+    prog: Program.view
+    ctx: Ctx
+    nid: zast.nodeid
+    text: StringView
+    textF: exprfacts
+} out String is {
+    if (argforms.receiverNodeIsPtr :prog :ctx n: (prog.ast.nodes.getView i: nid)) then {
+        return text.string
+    }
+    held: (
+        argforms.hoistBorrowValArgWith
+        :prog
+        :ctx
+        av: text
+        avF: textF
+        pid: ctx.known.strTid
+        paramTake: false
+        argNid: nid
+    )
+    if held.length > 0 then return "&\{held}"
+    return "&\{text}"
 }
 
 # derefFacts -- a pointer read through, `(*p)`: a place, read twice at no cost,
