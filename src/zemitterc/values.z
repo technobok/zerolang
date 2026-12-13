@@ -2302,6 +2302,31 @@ memberDeclIsField: function {prog: Program.view nid: zast.nodeid} out bool is {
     return (prog.typing.decls.get i: mdo).kind.fieldDecl
 }
 
+# typeMethodRef -- `row.twice`, `shape.==`: a method read through its TYPE (the
+# checker says the base names one) and not called is the function itself, with
+# no receiver to write, whatever family the type is of. "" for any other read.
+typeMethodRef: function {
+    prog: Program.view
+    ctx: Ctx
+    n: zast.dottedpathrow.view
+    facts: exprfacts.borrow
+} out String is {
+    if (prog.typing.dpTypeBase.has item: n.parent).not then return "".string
+    stamped: stampIdOf :prog nid: n.nodeid
+    if (prog.reg.typetypeOf typeId: stamped) != ztypes.ztypetype.functionType then return "".string
+    nameId: aliasOrChildId :prog aliasId: n.nodeid childId: n.child
+    owner: (
+        ztypecheck.valOpOwner
+        typing: prog.typing
+        tid: (stampIdOf :prog nid: n.parent)
+        :nameId
+    )
+    if (prog.typing.declIsMethodId parentTypeId: owner :nameId).not then return "".string
+    fid: (prog.typing.declChildOfId parentTypeId: owner :nameId).or d: ztypes.tid.zero
+    if fid.isZero or (prog.reg.isNativeOf tid: fid) then return "".string
+    return (stating :facts from: pathFacts text: (spelledCname :ctx tid: fid))
+}
+
 # emitDottedMemberRead -- a dotted read of a MEMBER of its base's value: the
 # base is emitted (or its alias, or a view's temporary), then the markers and
 # native no-argument reads, and the families' member legs by whether the base
@@ -2312,6 +2337,8 @@ emitDottedMemberRead: function {
     n: zast.dottedpathrow.view
     facts: exprfacts.borrow
 } out String is {
+    tmr: typeMethodRef :prog :ctx :n :facts
+    if tmr.length > 0 then return tmr
     bn2r: (
         zast.nameTextAt
         ast: prog.ast
@@ -4845,6 +4872,8 @@ fnptrRetTypeC: function {
     ctx: Ctx
     tid: ztypes.tid
 } out String is {
+    # a generated comparison answers a bool, which its type does not record
+    if (prog.typing.synthCmpTids.has item: tid) then return "bool".string
     rtid: prog.reg.returnTypeOf :tid
     if rtid.isZero then return "void".string
     baseC: String

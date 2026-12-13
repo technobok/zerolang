@@ -1503,6 +1503,89 @@ emitHashPrototypes: function {
     }
 }
 
+# namedComparisons -- the generated halves of comparison pairs (`row.==`, or the
+# `!=` a type has from its `==`) that written C names as a value, which needs a
+# function for each to point at: every other use compares where it stands.
+namedComparisons: function {prog: Program.view ctx: Ctx.view fids: ListVal ztypes.tid} is {
+    for each f: prog.typing.synthCmpTids loop {
+        if (ctx.fnSpelled.has item: f) then fids.append f
+    }
+}
+
+# writtenPartner -- the half the author wrote that the generated comparison
+# `fid` of `owner` negates; zero when neither half is written.
+writtenPartner: function {prog: Program.view owner: ztypes.tid fid: ztypes.tid} out ztypes.tid is {
+    nameId: zast.wellKnown.slot.wkOpEq
+    if (isInequality :prog :owner :fid).not then nameId = zast.wellKnown.slot.wkOpNe
+    partner: (prog.typing.declChildOfId parentTypeId: owner :nameId).or d: ztypes.tid.zero
+    if (prog.typing.synthCmpTids.has item: partner) then return ztypes.tid.zero
+    return partner
+}
+
+# isInequality -- the comparison `fid` is the `!=` of `owner`.
+isInequality: function {prog: Program.view owner: ztypes.tid fid: ztypes.tid} out bool is {
+    ne: prog.typing.declChildOfId parentTypeId: owner nameId: zast.wellKnown.slot.wkOpNe
+    return (ne.or d: ztypes.tid.zero) == fid
+}
+
+# comparisonSigC -- the C head of the function written for the generated
+# comparison `fid` of `owner`: its written partner's parameters, which is the
+# type a reference to it has, or the pair's own.
+comparisonSigC: function {
+    prog: Program.view ctx: Ctx owner: ztypes.tid fid: ztypes.tid
+} out String is {
+    ct: nativerows.cTypeForNameTid :prog :ctx tid: owner
+    thisC: "const \{ct}*"
+    otherC: ct.copy
+    partner: writtenPartner :prog :owner :fid
+    if partner.notZero then {
+        sp: callorder.fieldsOf :prog tid: partner
+        a: callorder.fieldAt :prog :sp i: 0
+        b: callorder.fieldAt :prog :sp i: 1
+        thisC = argforms.paramCType :prog :ctx fid: partner pnameId: a.name pid: a.tid
+        otherC = argforms.paramCType :prog :ctx fid: partner pnameId: b.name pid: b.tid
+    }
+    sig: "static bool ".string
+    sig.append (spelledCname :ctx tid: fid)
+    sig.append "("
+    sig.append thisC
+    sig.append " _t, "
+    sig.append otherC
+    sig.append " _o)"
+    return sig
+}
+
+# emitComparisonDefs -- the function of each generated comparison named as a
+# value (namedComparisons): its written partner negated, or the type's `==`.
+emitComparisonDefs: function {prog: Program.view ctx: Ctx buf: String.borrow} is {
+    fids: ListVal ztypes.tid
+    namedComparisons :prog :ctx :fids
+    for each fid: fids loop {
+        owner: prog.reg.ownerTidOf tid: fid
+        partner: writtenPartner :prog :owner :fid
+        body: String
+        if partner.notZero then {
+            dflt: (
+                callorder.impliedDefaultsC
+                :prog
+                :ctx
+                fid: partner
+                given: 2
+                atNid: zast.nodeid
+                at: ""
+            )
+            body = "!\{spelledCname :ctx tid: partner}(_t, _o\{dflt})"
+        } else {
+            same: String
+            partEqC :prog :ctx tid: owner lhs: "(*_t)" rhs: "_o" sel: "" dest: same
+            body = same.copy
+            if (isInequality :prog :owner :fid) then body = "!(\{same})"
+        }
+        buf.append (comparisonSigC :prog :ctx :owner :fid)
+        buf.append " {\n    return \{body};\n}\n\n"
+    }
+}
+
 # emitHashDefs -- the definitions emitHashPrototypes declared: each generated
 # `_hash`, and each read `hash` member as a call of its type's.
 emitHashDefs: function {

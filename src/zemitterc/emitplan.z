@@ -1741,9 +1741,33 @@ demandHelperCalls: function {
     for each r: (reachPreview :prog :ctx seen: preview) loop {
         types.demandContainerCalls :prog :ctx tid: r :seen :seenHash
     }
+    # a generated comparison named as a value is written as a function, which
+    # calls the half it negates or the type's generated `_eq`
+    named: ListVal ztypes.tid
+    parttexts.namedComparisons :prog :ctx fids: named
+    for each f: named loop {
+        owner: prog.reg.ownerTidOf tid: f
+        partner: parttexts.writtenPartner :prog :owner fid: f
+        noteSpelled :ctx tid: owner
+        if partner.notZero then {
+            noteImpliedCall :prog :ctx fid: partner given: 2
+        } else if (consts.partEqCallsGenerated :prog tid: owner) then {
+            noteEqUse :prog :ctx tid: owner
+        }
+    }
     es: ListVal ztypes.tid
     for each e: ctx.reach.eqUsed loop es.append e
     for each e: es loop demandEqCalls :prog :ctx tid: e :seen
+    # a generated `hash` a program reads is written as a call of its type's
+    # generated `_hash` (emitHashDefs), which is then needed too
+    for each u: prog.typing.hashUsed loop {
+        r: u
+        if (parttexts.hashMemberRead :prog :ctx tid: r).notZero then {
+            base: ztypecheck.typedefChaseTid typing: prog.typing tid: r
+            noteSpelled :ctx tid: base
+            parttexts.hashFnDemand :prog :ctx tid: base
+        }
+    }
     hs: ListVal ztypes.tid
     for each h: ctx.reach.hashAsked loop hs.append h
     for each h: hs loop demandHashCalls :prog :ctx tid: h seen: seenHash
@@ -3447,31 +3471,24 @@ stdFnRefEmittable: function {
 # fnptrTypedefEligible -- a FUNCTION type worth a `_ft` typedef: a real spec /
 # free function / method whose C this emitter writes. Synthetic create/==/!=
 # carry no declaration; generic templates are skipped, and an instance's
-# function unless the instance holds it in a field.
+# function unless it is a member of one.
 fnptrTypedefEligible: function {
     prog: Program.view
     tid: ztypes.tid
 } out bool is {
     if (prog.reg.isGenericOf :tid) then return false
     mo: originTidOf :prog :tid
-    if mo.notZero then return (instanceFnField :prog :tid)
+    if mo.notZero then return (instanceMember :prog :tid)
     if (signatureNamesTemplate :prog :tid) then return false
     return (stdFnRefEmittable :prog fid: tid)
 }
 
-# instanceFnField -- `tid` is the function a generic type's instance holds in
-# a field: the instance's own copy of a function its template writes in the
-# `is` section. Its struct names the function's type, so it needs the typedef.
-instanceFnField: function {prog: Program.view tid: ztypes.tid} out bool is {
+# instanceMember -- `tid` is a function of a generic type's instance: one it
+# holds in a field, whose type its struct names, or a method, whose type a
+# reference to it does.
+instanceMember: function {prog: Program.view tid: ztypes.tid} out bool is {
     owner: prog.reg.ownerTidOf :tid
-    if owner.isZero or (prog.reg.isPartialOf tid: owner) then return false
-    fd: prog.typing.declIdOfType typeId: tid
-    if fd.isZero then return false
-    return (
-        prog.typing.declIsFnptrFieldId
-        parentTypeId: owner
-        nameId: (prog.typing.decls.get i: fd).name
-    )
+    return owner.notZero and (prog.reg.isPartialOf tid: owner).not
 }
 
 # signatureNamesTemplate -- a function whose return or a parameter is a generic
@@ -3669,6 +3686,18 @@ emitRecordDefs: function {
     # the generated hashes every method body may call are declared once
     # every struct they take is
     parttexts.emitHashPrototypes :prog :ctx :buf
+    fids: ListVal ztypes.tid
+    parttexts.namedComparisons :prog :ctx :fids
+    for each fid: fids loop {
+        buf.append (
+            parttexts.comparisonSigC
+            :prog
+            :ctx
+            owner: (prog.reg.ownerTidOf tid: fid)
+            :fid
+        )
+        buf.append ";\n"
+    }
 }
 
 # emitInstanceImplementationImpls -- the implementation helpers of each generic
