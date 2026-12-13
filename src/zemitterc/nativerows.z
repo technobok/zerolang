@@ -2652,8 +2652,15 @@ monoMethodReturn: function {
 # total: the typechecker refuses a reftype member at the declaration.
 keyHashKind: function {prog: Program.view known: KnownNames.view tid: ztypes.tid} out keykind is {
     ktid: ztypecheck.typedefChaseTid typing: prog.typing :tid
-    if ktid == known.strTid then return keykind.nativeString
-    if (parttexts.isViewLaid :known tid: ktid) then return keykind.stringView
+    isStr: ktid == known.strTid
+    if isStr or (parttexts.isViewLaid :known tid: ktid) then {
+        # a typedef of text that writes its own `hash` is keyed by its own pair,
+        # as a class is
+        ho: ztypecheck.valOpOwner typing: prog.typing :tid nameId: zast.wellKnown.slot.wkHash
+        if ho != ktid then return keykind.scalarOrPointer
+        if isStr then return keykind.nativeString
+        return keykind.stringView
+    }
     tt: prog.reg.typetypeOf typeId: ktid
     isRv: tt == ztypes.ztypetype.recordType
     if isRv.not then isRv = tt == ztypes.ztypetype.variantType
@@ -2817,51 +2824,10 @@ setKeyBodies: function {
             :buf
         )
     }
-    {
-        dh: String
-        de: String
-        if ekind.scalarOrPointer when valElem.not when needHash or needEq then {
-            dh = (
-                emitplan.declaredKeyFnC
-                :prog
-                :ctx
-                tid: elemTid
-                memberId: zast.wellKnown.slot.wkHash
-            )
-            de = (
-                emitplan.declaredKeyFnC
-                :prog
-                :ctx
-                tid: elemTid
-                memberId: zast.wellKnown.slot.wkOpEq
-            )
-        }
-        if dh.length > 0 when de.length > 0 then {
-            hb: "\{dh}(&_key)"
-            hashBody.append hb
-            rhsPs: elemBorrowsByPtr :prog :ctx tid: elemTid
-            rhsAs: "_b".string
-            rhsTs: itemT.string
-            if rhsPs then {
-                rhsAs = "&_b".string
-                rhsTsp: "\{itemT}*"
-                rhsTs = rhsTsp.take
-            }
-            eb: "\{emitplan.keyEqSignC :prog tid: elemTid}\{de}(&_a, \{rhsAs})"
-            eqBody.append eb
-            fd: (
-                emitplan.keyFnProtosC
-                :prog
-                :ctx
-                tid: elemTid
-                dh: dh.stringView
-                de: de.stringView
-                keyT: itemT
-                rhsT: rhsTs.stringView
-                rhsByPtr: rhsPs
-            )
-            buf.append fd
-        }
+    if ekind.scalarOrPointer when valElem.not then {
+        ref: refKeyBodies :prog :ctx key: elemTid keyT: itemT :needHash :needEq :buf
+        hashBody.append ref.hash
+        eqBody.append ref.eq
     }
     if needHash when hashBody.length == 0 then hashBody.append (
         parttexts.setHashBody
@@ -2869,6 +2835,71 @@ setKeyBodies: function {
         kind: ekind
     )
     if needEq when eqBody.length == 0 then eqBody.append (setEqBody kind: ekind)
+}
+
+# KeyBodies -- the C expressions a Set or Map hashes a key by and compares two
+# by, each empty when its section is not written
+KeyBodies: class {
+    hash: String
+    eq: String
+}
+
+# refKeyBodies -- the bodies of a Set or Map whose `key` is a reference, `_key`,
+# `_a` and `_b` being keys held by value: calls of the methods the key's type
+# writes, declared in `buf` ahead of the instance, which is written before every
+# method. A typedef of text that writes its `hash` alone keeps the text's `==`.
+# Both empty for a key that declares no `hash`.
+refKeyBodies: function {
+    prog: Program.view
+    ctx: Ctx
+    key: ztypes.tid
+    keyT: StringView
+    needHash: bool
+    needEq: bool
+    buf: String.borrow
+} out KeyBodies is {
+    bodies: KeyBodies hash: String eq: String
+    hid: emitplan.keyHashFid :prog tid: key
+    if hid.isZero then return bodies
+    if needHash then {
+        hashC: spelledCname :ctx tid: hid
+        recvQ: emitplan.keyFnParamConstC :prog fid: hid index: 0
+        appendKeyFnProto result: "uint64_t" name: hashC.stringView params: "\{recvQ}\{keyT}*" :buf
+        bodies.hash.append "\{hashC}(&_key)"
+    }
+    if needEq.not then return bodies
+    if (emitplan.keyEqIsText :prog :ctx tid: key) then {
+        bodies.eq.append (setEqBody kind: keykind.stringView)
+        return bodies
+    }
+    callee: ztypecheck.refEqCallee typing: prog.typing tid: key
+    eqC: spelledCname :ctx tid: callee.fid
+    recvQ: emitplan.keyFnParamConstC :prog fid: callee.fid index: 0
+    other: keyT.string
+    otherC: "_b"
+    if (argforms.otherSideByPtr :prog :ctx tid: key fid: callee.fid) then {
+        otherQ: emitplan.keyFnParamConstC :prog fid: callee.fid index: 1
+        other = "\{otherQ}\{keyT}*"
+        otherC = "&_b"
+    }
+    appendKeyFnProto result: "bool" name: eqC.stringView params: "\{recvQ}\{keyT}*, \{other}" :buf
+    if callee.negated then bodies.eq.append "!"
+    bodies.eq.append "\{eqC}(&_a, \{otherC})"
+    return bodies
+}
+
+# appendKeyFnProto -- the prototype of a key's own method, written ahead of the
+# Set or Map that calls it.
+appendKeyFnProto: function {
+    result: StringView name: StringView params: String buf: String.borrow
+} is {
+    buf.append "static "
+    buf.append result
+    buf.append " "
+    buf.append name
+    buf.append "("
+    buf.append params
+    buf.append ");\n"
 }
 
 # setItemArgKeys -- a Set template's ITEM_ARG_T and ITEM_REF: a String item
@@ -3131,58 +3162,21 @@ emitMapMono: function {
             :buf
         )
     }
-    {
-        # Only the FALLTHROUGH kind. String (1), StringView (2) and the
-        # by-value structs (3) already have their own bodies, and String's
-        # `hash`/`==` are NATIVES whose C is fixed by their .inc -- calling
-        # them by emitted name links to nothing.
-        dhm: String
-        dem: String
-        if kkind.scalarOrPointer when valKey.not when needHash or needEq then {
-            dhm = (
-                emitplan.declaredKeyFnC
-                :prog
-                :ctx
-                tid: keyTid
-                memberId: zast.wellKnown.slot.wkHash
-            )
-            dem = (
-                emitplan.declaredKeyFnC
-                :prog
-                :ctx
-                tid: keyTid
-                memberId: zast.wellKnown.slot.wkOpEq
-            )
-        }
-        if dhm.length > 0 when dem.length > 0 then {
-            hbm: "\{dhm}(&_key)"
-            hashKeyBody = hbm.take
-            # the receiver is a pointer either way; the `rhs` PARAMETER follows
-            # the key's own calling convention, which is a pointer for a class
-            # and a value for a record
-            rhsP: elemBorrowsByPtr :prog :ctx tid: keyTid
-            rhsA: "_b".string
-            rhsT: keyT.copy
-            if rhsP then {
-                rhsA = "&_b".string
-                rhsTp: "\{keyT}*"
-                rhsT = rhsTp.take
-            }
-            ebm: "\{emitplan.keyEqSignC :prog tid: keyTid}\{dem}(&_a, \{rhsA})"
-            keysEqBody = ebm.take
-            fdm: (
-                emitplan.keyFnProtosC
-                :prog
-                :ctx
-                tid: keyTid
-                dh: dhm.stringView
-                de: dem.stringView
-                keyT: keyT.stringView
-                rhsT: rhsT.stringView
-                rhsByPtr: rhsP
-            )
-            buf.append fdm
-        }
+    # Only the FALLTHROUGH kind: String, StringView and the by-value structs have
+    # bodies of their own
+    if kkind.scalarOrPointer when valKey.not then {
+        ref: (
+            refKeyBodies
+            :prog
+            :ctx
+            key: keyTid
+            keyT: keyT.stringView
+            :needHash
+            :needEq
+            :buf
+        )
+        hashKeyBody.append ref.hash
+        keysEqBody.append ref.eq
     }
     if needHash when hashKeyBody.length == 0 then hashKeyBody = (
         parttexts.setHashBody

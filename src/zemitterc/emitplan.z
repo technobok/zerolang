@@ -1777,12 +1777,14 @@ demandKeyCalls: function {
         return
     }
     if kind.scalarOrPointer.not then return
-    dh: declaredKeyFnId :prog :ctx keyTid: k nid: zast.wellKnown.slot.wkHash
-    de: declaredKeyFnId :prog :ctx keyTid: k nid: zast.wellKnown.slot.wkOpEq
-    if dh.notZero when de.notZero then {
-        if hashK then noteFnUse :ctx tid: dh
-        if eqK then noteFnUse :ctx tid: de
-    }
+    dh: keyHashFid :prog tid: k
+    if dh.isZero then return
+    if hashK then noteFnUse :ctx tid: dh
+    if eqK when (keyEqIsText :prog :ctx tid: k).not then (
+        noteFnUse
+        :ctx
+        tid: (ztypecheck.refEqCallee typing: prog.typing tid: k).fid
+    )
 }
 
 # queuedFnCount -- the function jobs written C has spelled so far.
@@ -3169,61 +3171,24 @@ ctxBindMain: function {known: KnownNames unitDecl: ztypes.declid} is {
 # fragments of a Set mono: the keyed byte hash (SipHash by default,
 # z_fasthash_* under --fast-hash) + memcmp + per-item free for String keys,
 # the integer hash + `==` + no item cleanup otherwise.
-# declaredKeyFnId -- the fn id of a `hash` or `==` the KEY TYPE declared, or
-# zero when it declares none. A reftype key has no byte representation to hash --
-# its contents live behind a pointer -- so RefHashable makes it declare both,
-# and the container must then CALL them instead of casting the aggregate. A
-# typedef over an aggregate keys by the first link of its chain that declares
-# each, as the checker admitted it; a scalar typedef hashes as its scalar.
-declaredKeyFnId: function {
-    prog: Program.view
-    ctx: Ctx.view
-    keyTid: ztypes.tid
-    # the member, `hash` or `==`
-    nid: zast.nameid
-} out ztypes.tid is {
-    if nid.isZero then return ztypes.tid
-    if nid == zast.wellKnown.slot.wkOpEq then {
-        return (ztypecheck.refEqCallee typing: prog.typing tid: keyTid).fid
-    }
-    tid: keyTid
-    if (chaseAggregateTypedef :prog :ctx tid: keyTid) != keyTid then {
-        tid = ztypecheck.valOpOwner typing: prog.typing tid: keyTid nameId: nid
-    }
-    if (prog.typing.declIsMethodId parentTypeId: tid nameId: nid).not then return ztypes.tid
-    if (prog.typing.declMemberIsSynth parentTypeId: tid nameId: nid) then return ztypes.tid
-    mo: prog.typing.declChildOfId parentTypeId: tid nameId: nid
-    match (
-        mo
-    ) case some then {
-        return mo
-    } case none then {
-        return ztypes.tid
-    }
+# keyHashFid -- the `hash` the key type `tid` declares, its own or that of the
+# first link of its typedef chain that has one; zero when it declares none. A
+# reference has no bytes to hash -- its contents live behind a pointer -- so a
+# Set or a Map over one calls it, as it calls the type's `==`
+# (ztypecheck.refEqCallee).
+keyHashFid: function {prog: Program.view tid: ztypes.tid} out ztypes.tid is {
+    nameId: zast.wellKnown.slot.wkHash
+    owner: ztypecheck.valOpOwner typing: prog.typing :tid :nameId
+    if (prog.typing.declIsMethodId parentTypeId: owner :nameId).not then return ztypes.tid.zero
+    return ((prog.typing.declChildOfId parentTypeId: owner :nameId).or d: ztypes.tid.zero)
 }
 
-# declaredKeyFnC -- the C name of a declared key `hash` or `==`, "" when the
-# key declares none.
-#
-# The member's receiver is a pointer like any other method's, and the template
-# holds the key BY VALUE, so the caller addresses it.
-declaredKeyFnC: function {
-    prog: Program.view
-    ctx: Ctx
-    tid: ztypes.tid
-    memberId: zast.nameid
-} out String is {
-    fid: declaredKeyFnId :prog :ctx keyTid: tid nid: memberId
-    if fid.isZero then return "".string
-    noteFnUse :ctx tid: fid
-    return (ctxCname :ctx tid: fid)
-}
-
-# keyEqSignC -- what stands before the call a reference key is compared by: "!"
-# when its type writes the `!=` alone, whose negation is the key's `==`.
-keyEqSignC: function {prog: Program.view tid: ztypes.tid} out StringView is {
-    if (ztypecheck.refEqCallee typing: prog.typing :tid).negated then return "!"
-    return ""
+# keyEqIsText -- the reference key `tid` compares by the `==` of a String or a
+# StringView, which the runtime's C is: a typedef of one that writes no half of
+# the pair.
+keyEqIsText: function {prog: Program.view ctx: Ctx.view tid: ztypes.tid} out bool is {
+    owner: ztypecheck.valOpOwner typing: prog.typing :tid nameId: zast.wellKnown.slot.wkOpEq
+    return (owner == ctx.known.strTid) or (parttexts.isViewLaid known: ctx.known tid: owner)
 }
 
 # keyFnParamConstC -- "const " when the declared key method's parameter at
@@ -3244,30 +3209,6 @@ keyFnParamConstC: function {
         own: ztypes.zparamownership.viewMode
     ) then return "const ".string
     return "".string
-}
-
-# keyFnProtosC -- the prototypes of a key's declared `hash` and `==`: the mono
-# is emitted before user method bodies, so it declares the two it calls, and
-# each must agree with its definition, which says `const` on a view pointer.
-# The receiver is the first parameter; `==`'s `rhs` is the second, a pointer
-# when the key's calling convention is.
-keyFnProtosC: function {
-    prog: Program.view
-    ctx: Ctx.view
-    tid: ztypes.tid
-    dh: StringView
-    de: StringView
-    keyT: StringView
-    rhsT: StringView
-    rhsByPtr: bool
-} out String is {
-    hfid: declaredKeyFnId :prog :ctx keyTid: tid nid: zast.wellKnown.slot.wkHash
-    efid: declaredKeyFnId :prog :ctx keyTid: tid nid: zast.wellKnown.slot.wkOpEq
-    hq: keyFnParamConstC :prog fid: hfid index: 0
-    eq: keyFnParamConstC :prog fid: efid index: 0
-    rq: String
-    if rhsByPtr then rq = keyFnParamConstC :prog fid: efid index: 1
-    return "static uint64_t \{dh}(\{hq}\{keyT}*);\nstatic bool \{de}(\{eq}\{keyT}*, \{rq}\{rhsT});\n"
 }
 
 # stemInstanceTid -- the type id behind a fragment's canonical stem, for the
