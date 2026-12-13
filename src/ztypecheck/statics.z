@@ -7280,6 +7280,42 @@ reportMissingHeadMember: function {
     return true
 }
 
+# refusePlainUnitApplication -- the head `callable` of a unit-level application
+# names a unit that is not generic and lies in none that is: there is nothing
+# for an argument to be, as with a type that is not generic
+# (typeargs.refuseNonGenericApplication). True when it reported.
+refusePlainUnitApplication: function {
+    st: zenv.ZSymbolTable scope: ztypes.declid ast: Ast.view callable: zast.nodeid
+} out bool is {
+    at: ast.nodes.getView i: callable
+    segs: ListVal zast.nameid
+    instantiate.instCallablePath :ast op: at :segs
+    from: resolve.unitScopeOf typing: st.typing declId: scope
+    ud: instantiate.instTemplateDecl :st scopeDeclId: from :segs
+    if ud.isZero or (st.typing.decls.get i: ud).kind.unitDecl.not then return false
+    if (instantiate.scopeInUnitTemplate :st :ast scope: ud) then return false
+    (
+        addError
+        :st
+        nodeid: callable
+        lineno: (nodeLine n: at)
+        colno: (nodeCol n: at)
+        e: zast.err.genericError
+        msg: "'\{typeExprText :ast nid: callable}' is not generic: it takes no type arguments"
+    )
+    return true
+}
+
+# refuseCalledHead -- the head `callable` of a unit-level call is nothing to
+# call: a member its unit does not declare (reportMissingHeadMember), or a unit
+# that is not generic (refusePlainUnitApplication). True when it reported.
+refuseCalledHead: function {
+    st: zenv.ZSymbolTable scope: ztypes.declid ast: Ast callable: zast.nodeid
+} out bool is {
+    if (reportMissingHeadMember :st :scope :ast :callable) then return true
+    return (refusePlainUnitApplication :st :scope :ast :callable)
+}
+
 # resolveCalledConstantDef -- a unit-level constant whose value is a CALL. A
 # construction is not a literal, but the parenthesised form is the generic-unit
 # instantiation (`intmath: (genmath t: i64)`) and stays legal -- its callee names
@@ -7305,8 +7341,9 @@ resolveCalledConstantDef: function {
         # answers both -- without it every `intmath: (mathops t: i64)`
         # reads as a construction.
         # a head reached through a unit (`c.impl`) names a member that unit
-        # declares, or the construction has nothing to build
-        if (reportMissingHeadMember :st :scope :ast callable: defn.callable) then return
+        # declares, or the construction has nothing to build; a unit takes
+        # arguments only where it is generic
+        if (refuseCalledHead :st :scope :ast callable: defn.callable) then return
         cbu: headNamesUnit :st :scope :ast callable: defn.callable
         if cbu.not then {
             # the same scope walk the instantiation collector uses --

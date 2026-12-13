@@ -472,7 +472,7 @@ recordTyperef: function {
         return
     }
     if kind.dottedpath then {
-        if (refuseMissingUnitMemberType :st :ast :scope uk: nid) then return
+        if (refuseTyperefPath :st :ast :unitDecl :scope :thisName uk: nid) then return
         recordDottedTyperef :st :ast :unitDecl :scope :thisName :nid
         return
     }
@@ -730,6 +730,11 @@ dottedTyperefShell: function {
     # refused where it is written, the slot is declared with no type
     # (memberDefinitionFailed), as a type-ref naming a value is
     if (refuseMisplacedImplement :st :ast :nid) then return ztypes.tid.zero
+    # refused, the slot is typed as the path's parent, as one with an unknown
+    # leaf is: what uses the member is not reported for it
+    if (refusePathThroughParam :st :ast :unitDecl :scope :thisName uk: nid) then {
+        return (resolveTyperefShell :st :scope :ast :unitDecl nid: parentId :thisName)
+    }
     # a unit INSTANCE's member type (`ic.Cell` with `ic: (cells t: i64)`) names
     # that instance's own copy
     uim: instantiate.instanceTyperefMember :st :scope :ast :unitDecl :nid :pId :cId
@@ -1130,6 +1135,80 @@ resolveTyperefShell: function {
     return ztypes.tid.zero
 }
 
+# refuseTyperefPath -- the declared type-ref `uk` is a path that reaches no type:
+# one through a generic parameter (refusePathThroughParam), or a member its unit
+# does not declare (refuseMissingUnitMemberType). True when it is refused.
+refuseTyperefPath: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    thisName: zast.nameid
+    uk: zast.nodeid
+} out bool is {
+    if (refusePathThroughParam :st :ast :unitDecl :scope :thisName :uk) then return true
+    return (refuseMissingUnitMemberType :st :ast :scope :uk)
+}
+
+# namesTypeParam -- `nameId` names a generic parameter that stands for a type,
+# of the declaration `from` or the nearest one enclosing it that has a
+# parameter of the name. A numeric one is a value.
+namesTypeParam: function {
+    st: zenv.ZSymbolTable.view from: ztypes.declid nameId: zast.nameid
+} out bool is {
+    cur: from
+    for cur.notZero loop {
+        if (st.reg.isGenericParamOf tdecl: cur name: nameId) then {
+            return (typeargs.genericParamIsType :st tdecl: cur name: nameId)
+        }
+        cur = st.typing.declParentOf declId: cur
+    }
+    return false
+}
+
+# refusePathThroughParam -- the declared type-ref `uk` is a path through a
+# generic parameter (`t.nope`): the signature's own, the enclosing type's
+# (`thisName`) or an enclosing unit's. A parameter is a type each instance gives and declares none to
+# reach; it is the nearer definition of its name, so it hides a unit of that
+# name. Asked where the type is first resolved and where it is recorded, and
+# reported once. True when it is refused.
+refusePathThroughParam: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    thisName: zast.nameid
+    uk: zast.nodeid
+} out bool is {
+    if (resolve.nodeRefused :st nid: uk) then return true
+    tdp: statics.dpRefAt :ast nid: uk
+    if (leafNamesNoMember leafId: (atomNameId :ast n: (ast.nodes.getView i: tdp.child))) then {
+        return false
+    }
+    rootId: rootNameIdOf :ast n: (ast.nodes.getView i: tdp.parent)
+    # a generic function's parameters, then its type's, then its units'
+    from: st.walk.bounds.sigGenericDecl
+    if from.isZero then from = declOfUnitDef :st :scope :unitDecl nameId: thisName
+    if from.isZero then from = scope
+    if (namesTypeParam :st :from nameId: rootId).not then return false
+    root: zast.nameTextAt :ast ref: rootId
+    path: statics.typeExprText :ast nid: uk
+    (
+        addErrorWithHint
+        :st
+        nodeid: uk
+        lineno: tdp.lineno
+        colno: tdp.colno
+        e: zast.err.typeError
+        msg: "'\{path}' names no type: '\{root}' is a generic parameter, which declares none"
+        note: String
+        hint: "give the type a generic parameter of its own".string
+        width: path.length
+    )
+    st.typing.refusedValues.add item: uk
+    return true
+}
+
 # refuseMissingUnitMemberType -- the declared type-ref `uk` is a path whose
 # qualifier names a unit that declares no member of its leaf name (`k.nope`),
 # in its body or its `public:` block. It is the body's report for the same
@@ -1154,9 +1233,6 @@ refuseMissingUnitMemberType: function {
     pb: st.typing.declPublicNsOf owner: ud
     inPublic: pb.notZero and (st.typing.declFindChild parentDeclId: pb nameId: leafId).notZero
     if inPublic then return false
-    # a generic parameter in scope hides a unit of its name
-    rootId: rootNameIdOf :ast n: (ast.nodes.getView i: tdp.parent)
-    if (resolve.isParamOfEnclosing :st :scope nameId: rootId) then return false
     # a unit nothing has read yet has no type of its own: resolving it names it
     if (st.typing.declTypeOf declId: ud).isZero then resolve.resolveDemandedDecl :st :ast declId: ud
     (

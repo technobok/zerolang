@@ -2652,6 +2652,24 @@ mintRepointCompanion: function {
     return cv
 }
 
+# repointedValueTid -- the type of the value `nid` a borrow is re-pointed at; zero
+# for one that was reported, or that is no value, which is reported as at any
+# other reassignment: a name that resolves to nothing, an expression that
+# produces none, `null`.
+repointedValueTid: function {
+    st: zenv.ZSymbolTable unitDecl: ztypes.declid ast: Ast nid: zast.nodeid
+} out ztypes.tid is {
+    errR: st.typing.reportCount
+    vt: checkValueAt :st :unitDecl :ast :nid
+    if vt.isZero when st.typing.reportCount == errR then {
+        reportUnresolvedValue :st :unitDecl :ast :nid
+        if st.typing.reportCount == errR then refuseUntypedValue :st :ast :nid
+    }
+    if st.typing.reportCount != errR then return ztypes.tid.zero
+    if (refuseNullValue :st :ast :vt :nid) then return ztypes.tid.zero
+    return vt
+}
+
 # checkRepoint -- `x = v` into the BORROWED local or parameter `x`: the name is
 # re-pointed at what `v` borrows (repoints), the way a binding of `v` would
 # borrow it, and nothing is written through it. `v` must be a borrow -- a
@@ -2700,18 +2718,8 @@ checkRepoint: function {
         )
         return
     }
-    errR: st.typing.reportCount
-    rvt: checkValueAt :st :unitDecl :ast nid: rasgn.value
-    # a value that resolved to nothing and raised nothing: an unresolvable root
-    # name is an unknown reference, as at any other reassignment
-    if rvt.isZero when st.typing.reportCount == errR then (
-        reportUnresolvedValue
-        :st
-        :unitDecl
-        :ast
-        nid: rasgn.value
-    )
-    if rvt.isZero or (st.typing.reportCount != errR) then return
+    rvt: repointedValueTid :st :unitDecl :ast nid: rasgn.value
+    if rvt.isZero then return
     numerics.checkReassignedType :st :ast :rasgn :lvt :rvt
     bpins: List ztyping.PinPath
     rread: (
