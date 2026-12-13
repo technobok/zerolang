@@ -1178,11 +1178,15 @@ classHasInstance: function {prog: Program.view tpl: ztypes.tid} out bool is {
 
 # demandListElemCalls -- the element methods the author wrote that a List
 # mono's written members call: a reference element's `==` in `contains`
-# (emitListContains), and the `compare` its `sort` orders by (sortLessC).
+# (emitListContains), and the `compare` its `sort` orders by (sortLessC). An
+# element that is itself a list is compared by that list's `_eq`, whose own
+# calls are then demanded too.
 demandListElemCalls: function {
     prog: Program.view
     ctx: Ctx
     monoId: ztypes.tid
+    seen: IdSet ztypes.tid
+    seenHash: IdSet ztypes.tid
 } is {
     elem: listElemType :prog :monoId
     if elem.isZero then return
@@ -1191,13 +1195,16 @@ demandListElemCalls: function {
         reach: ctx.reach
         mono: monoId
         member: memberWord.slot.contains
-    ) then (
-        emitplan.noteImpliedCall
-        :prog
-        :ctx
-        fid: (ztypecheck.refEqCallee typing: prog.typing tid: elem).fid
-        given: 2
-    )
+    ) then {
+        inner: listEqOwner :prog :ctx :elem
+        if inner.notZero then {
+            noteMemberUse :ctx mono: inner member: memberWord.slot.eq
+            types.demandContainerCalls :prog :ctx tid: inner :seen :seenHash
+        } else {
+            callee: ztypecheck.refEqCallee typing: prog.typing tid: elem
+            emitplan.noteImpliedCall :prog :ctx fid: callee.fid given: 2
+        }
+    }
     if (memberUsed reach: ctx.reach mono: monoId member: memberWord.slot.sort) when (
         sortCallsWritten
         :prog
@@ -1824,6 +1831,14 @@ emitListMembersOnDemand: function {
     )
 }
 
+# listEqOwner -- the list whose own `==` compares two elements of type `elem`, a
+# list or a typedef of one that writes neither half: zero for any other.
+listEqOwner: function {prog: Program.view ctx: Ctx.view elem: ztypes.tid} out ztypes.tid is {
+    owner: ztypecheck.valOpOwner typing: prog.typing tid: elem nameId: zast.wellKnown.slot.wkOpEq
+    if (types.isListOriginOf :prog :ctx tid: owner) then return owner
+    return ztypes.tid.zero
+}
+
 # emitListContains -- a list's linear `contains`, comparing each element with
 # the needle by the element's own `==`: a String's or StringView's bytes, a
 # scalar's C `==`, the author's method, a generated `_eq`. A definition that
@@ -1847,24 +1862,9 @@ emitListContains: function {
         # a reference element compares with the half of the pair its type
         # writes, by address, as a Set's element does
         late = true
-        callee: ztypecheck.refEqCallee typing: prog.typing tid: elem
-        fid: callee.fid
         body.append "        { \{ect} _e = _this->data[i]; if ("
-        if callee.negated then body.append "!"
-        body.append (spelledCname :ctx tid: fid)
-        body.append "(&_e, "
-        if (argforms.otherSideByPtr :prog :ctx tid: elem :fid) then body.append "&"
-        body.append "_needle"
-        body.append (
-            callorder.impliedDefaultsC
-            :prog
-            :ctx
-            :fid
-            given: 2
-            atNid: zast.nodeid
-            at: ""
-        )
-        body.append ")) return true; }\n"
+        body.append (refElemEqC :prog :ctx :elem)
+        body.append ") return true; }\n"
     } else if (parttexts.partIsCScalar :prog tid: elem) when (
         partCallsWritten
         :prog
@@ -1895,6 +1895,22 @@ emitListContains: function {
     } else {
         buf.append body
     }
+}
+
+# refElemEqC -- the C that compares `_e` with `_needle`, two values of the
+# reference type `elem`: the list's `_eq` when that is what the type has, and
+# otherwise the half of the pair its author wrote.
+refElemEqC: function {prog: Program.view ctx: Ctx elem: ztypes.tid} out String is {
+    inner: listEqOwner :prog :ctx :elem
+    if inner.notZero then return "\{spelledCname :ctx tid: inner}_eq(&_e, &_needle)"
+    callee: ztypecheck.refEqCallee typing: prog.typing tid: elem
+    fid: callee.fid
+    other: "_needle"
+    if (argforms.otherSideByPtr :prog :ctx :fid) then other = "&_needle"
+    dflt: callorder.impliedDefaultsC :prog :ctx :fid given: 2 atNid: zast.nodeid at: ""
+    call: "\{spelledCname :ctx tid: fid}(&_e, \{other}\{dflt})"
+    if callee.negated then return "!\{call}"
+    return call
 }
 
 # sortCallsWritten -- ordering `elem` calls a `compare` the author wrote.
@@ -1934,7 +1950,7 @@ sortLessC: function {
     }
     rhs: "_b"
     fid: sortCompareFid :prog :elem
-    if (argforms.otherSideByPtr :prog :ctx tid: elem :fid) then rhs = "&_b"
+    if (argforms.otherSideByPtr :prog :ctx :fid) then rhs = "&_b"
     dflt: callorder.impliedDefaultsC :prog :ctx :fid given: 2 atNid: zast.nodeid at: sortPlace
     return "\{spelledCname :ctx tid: fid}(&_a, \{rhs}\{dflt}) < 0"
 }
@@ -2848,7 +2864,6 @@ KeyBodies: class {
 # `_a` and `_b` being keys held by value: calls of the methods the key's type
 # writes, declared in `buf` ahead of the instance, which is written before every
 # method. A typedef of text that writes its `hash` alone keeps the text's `==`.
-# Both empty for a key that declares no `hash`.
 refKeyBodies: function {
     prog: Program.view
     ctx: Ctx
@@ -2860,7 +2875,6 @@ refKeyBodies: function {
 } out KeyBodies is {
     bodies: KeyBodies hash: String eq: String
     hid: emitplan.keyHashFid :prog tid: key
-    if hid.isZero then return bodies
     if needHash then {
         hashC: spelledCname :ctx tid: hid
         recvQ: emitplan.keyFnParamConstC :prog fid: hid index: 0
@@ -2877,7 +2891,7 @@ refKeyBodies: function {
     recvQ: emitplan.keyFnParamConstC :prog fid: callee.fid index: 0
     other: keyT.string
     otherC: "_b"
-    if (argforms.otherSideByPtr :prog :ctx tid: key fid: callee.fid) then {
+    if (argforms.otherSideByPtr :prog :ctx fid: callee.fid) then {
         otherQ: emitplan.keyFnParamConstC :prog fid: callee.fid index: 1
         other = "\{otherQ}\{keyT}*"
         otherC = "&_b"
