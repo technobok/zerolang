@@ -3917,35 +3917,44 @@ checkArrayIndexMember: function {
     return (callleg handled: false tid: ztypes.tid.zero)
 }
 
-# derivedInequalityMember -- `!=` resolved to the declared `==` it negates, or
-# none for every other member and for a `!=` the author wrote.
+# derivedComparisonMember -- `==` or `!=` resolved to the declared partner it
+# negates, or none for every other member and for a half the author wrote.
 #
-# A type whose `!=` is only the STRUCTURAL SYNTH -- or absent entirely, as on a
-# facet -- but which DECLARES `==` takes its inequality from that `==`. The
+# A type whose own half is only the GENERATED one -- or absent entirely, as a
+# facet's `!=` is -- but which DECLARES the other takes it from that other. The
 # argument then binds the parameter the author wrote, and the emitter negates
-# at the dispatch site as it already does. Without this a declared `==` taking
-# anything but the owner's own type (`==: function {p: this rhs: u64}`) had its
-# partner demand the owner's type, so `a != 3` asked for a `pt` and got a
-# literal.
-derivedInequalityMember: function {
+# at the dispatch site. Without this a declared `==` taking anything but the
+# owner's own type (`==: function {p: this rhs: u64}`) had its partner demand
+# the owner's type, so `a != 3` asked for a `pt` and got a literal.
+derivedComparisonMember: function {
     st: zenv.ZSymbolTable
     ast: Ast
     bt: ztypes.tid
     cnId: zast.nameid
     mo: optionval ztypes.tid
 } out optionval ztypes.tid is {
-    if cnId != zast.wellKnown.slot.wkOpNe then return (optionval.none ztypes.tid)
-    neSynthetic: true
+    partner: conform.comparisonPartner nameId: cnId
+    if partner.isZero then return (optionval.none ztypes.tid)
+    # a class or union has a `!=` from its `==`, and no `==` from its `!=`
+    isEq: cnId == zast.wellKnown.slot.wkOpEq
+    if isEq when (st.reg.isReftypeOf tid: bt) then return (optionval.none ztypes.tid)
+    generated: true
     if mo.some then {
-        neSynthetic = st.typing.synthCmpTids.has item: mo
+        generated = st.typing.synthCmpTids.has item: mo
     }
-    if neSynthetic.not then return (optionval.none ztypes.tid)
-    forceMemberOf :st :ast parentTypeId: bt nameId: zast.wellKnown.slot.wkOpEq
-    eqMember: st.typing.declChildOfId parentTypeId: bt nameId: zast.wellKnown.slot.wkOpEq
-    if eqMember.some when (
+    if generated.not then return (optionval.none ztypes.tid)
+    # one struck off has no answer, whatever the other is
+    struck: (
+        (st.typing.declMemberIdOf parentTypeId: bt nameId: cnId).notZero and
+        (st.typing.declIsMethodId parentTypeId: bt nameId: cnId).not
+    )
+    if struck then return (optionval.none ztypes.tid)
+    forceMemberOf :st :ast parentTypeId: bt nameId: partner
+    written: st.typing.declChildOfId parentTypeId: bt nameId: partner
+    if written.some when (
         st.typing.synthCmpTids.has
-        item: eqMember
-    ).not then return (optionval.some eqMember)
+        item: written
+    ).not then return (optionval.some written)
     return (optionval.none ztypes.tid)
 }
 
@@ -4844,7 +4853,7 @@ checkDottedOn: function {
             if mo.none when (isNumericLiteralNameAt :ast ref: cnId) then return ztypes.tid
         }
     }
-    dn9: derivedInequalityMember :st :ast :bt :cnId :mo
+    dn9: derivedComparisonMember :st :ast :bt :cnId :mo
     if dn9.some then {
         mo = optionval.some dn9
     }
@@ -4964,7 +4973,7 @@ partialSubstituted: function {
 }
 
 # declaresOwnInequality -- the member read is a `!=` this type answers itself,
-# through the `==` its author wrote (derivedInequalityMember). Asked BEFORE the
+# through the `==` its author wrote (derivedComparisonMember). Asked BEFORE the
 # base a typedef delegates to, whose raw comparison takes the BASE's type: `a
 # != 7.u64` was accepted where `a == 7.u64` is refused.
 declaresOwnInequality: function {
@@ -4976,7 +4985,7 @@ declaresOwnInequality: function {
     if cnId != zast.wellKnown.slot.wkOpNe then return false
     forceMemberOf :st :ast parentTypeId: bt nameId: cnId
     mo: st.typing.declChildOfId parentTypeId: bt nameId: cnId
-    return (derivedInequalityMember :st :ast :bt :cnId :mo).some
+    return (derivedComparisonMember :st :ast :bt :cnId :mo).some
 }
 
 # refuseTypedefArmConstructor -- `ShapeAlias.sq 4`: an arm constructor named
@@ -5033,7 +5042,7 @@ refuseTypedefArmConstructor: function {
 # resolved there: the link of the receiver's typedef chain that declares it
 # (conform.typedefLinkDeclaring) -- the receiver itself, or the base a typedef
 # hands a member it does not carry on to (Bytes.append is List_u8.append). A
-# typedef that hides the member declares it, and typedefHidesMember tells the
+# typedef that hides the member declares it, and typedefStruckName tells the
 # caller so.
 typedefMemberOwner: function {
     st: zenv.ZSymbolTable
@@ -5054,9 +5063,12 @@ refuseHiddenTypedefMember: function {
     bt: ztypes.tid
     cnId: zast.nameid
 } out bool is {
-    if (typedefHidesMember :st :ast tid: bt :cnId).not then return false
+    struck: typedefStruckName :st :ast tid: bt :cnId
+    if struck.isZero then return false
     hn: specWrittenName :st :ast tid: bt
     mn: zast.nameTextAt :ast ref: cnId
+    what: "the member its base declares".string
+    if struck != cnId then what = "'==' and '!=', which its base declares".string
     (
         addErrorWithHint
         :st
@@ -5065,35 +5077,41 @@ refuseHiddenTypedefMember: function {
         colno: dp.colno
         e: zast.err.typeError
         msg: "'\{hn}' hides '\{mn}'"
-        note: "a typedef's `\{mn}: null` hides the member its base declares"
+        note: "a typedef's `\{zast.nameTextAt :ast ref: struck}: null` hides \{what}"
         hint: String
         width: 1
     )
     return true
 }
 
-# typedefHidesMember -- a typedef's as-block sets the member to `null`, which
-# hides the member its base declares.
-typedefHidesMember: function {
+# typedefStruckName -- the member a typedef's as-block sets to `null` that hides
+# `cnId`, which its base declares: `cnId` itself, or the other comparison, which
+# takes `cnId` with it where the typedef does not write that one. Zero when
+# nothing hides it.
+typedefStruckName: function {
     st: zenv.ZSymbolTable.view
     ast: Ast.view
     tid: ztypes.tid
     cnId: zast.nameid
-} out bool is {
-    if (st.typing.typedefBaseTidOf :tid).isZero then return false
+} out zast.nameid is {
+    if (st.typing.typedefBaseTidOf :tid).isZero then return zast.nameid.zero
     td: templateDeclOf reg: st.reg typing: st.typing :tid
-    if td.isZero then return false
+    if td.isZero then return zast.nameid.zero
     dnode: zast.nodeid
     dro: st.typing.decls.get i: td
     dnode = dro.node
-    if dnode.isZero then return false
+    if dnode.isZero then return zast.nameid.zero
     nop: ast.nodes.getView i: dnode
-    if nop.namedoperation.not then return false
+    if nop.namedoperation.not then return zast.nameid.zero
     op: ast.nodes.getView i: nop.operation
-    if op.objectdef then {
-        return (declare.asBindingOf :st :ast ownerDecl: td asItems: op.asItems nameId: cnId).struck
-    }
-    return false
+    if op.objectdef.not then return zast.nameid.zero
+    own: declare.asBindingOf :st :ast ownerDecl: td asItems: op.asItems nameId: cnId
+    if own.struck then return cnId
+    partner: conform.comparisonPartner nameId: cnId
+    if partner.isZero or own.declared then return zast.nameid.zero
+    other: declare.asBindingOf :st :ast ownerDecl: td asItems: op.asItems nameId: partner
+    if other.struck then return partner
+    return zast.nameid.zero
 }
 
 # noteWideLiteral -- an integer literal no constant can hold, refused where it

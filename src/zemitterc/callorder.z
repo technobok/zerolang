@@ -953,16 +953,6 @@ nextWrittenParam: function {
     return best
 }
 
-# opPairPartnerId -- the OTHER half of the comparison pair, 0 for any other
-# operator. `==` and `!=` are ONE pair: a type that writes only one of them
-# answers for both, through the derived-comparison leg that negates the one it
-# has. Asked by NAME ID, never by spelling.
-opPairPartnerId: function {nameId: zast.nameid} out zast.nameid is {
-    if nameId == zast.wellKnown.slot.wkOpEq then return zast.wellKnown.slot.wkOpNe
-    if nameId == zast.wellKnown.slot.wkOpNe then return zast.wellKnown.slot.wkOpEq
-    return zast.nameid
-}
-
 # derivedComparisonHere -- `mnId` is one half of the comparison pair and `owner`
 # DECLARES the other half, so this operator is that one negated. No lookup past
 # `owner` may answer for it: a typedef base's raw comparison would silently
@@ -972,32 +962,36 @@ derivedComparisonHere: function {
     owner: ztypes.tid
     mnId: zast.nameid
 } out bool is {
-    partnerId: opPairPartnerId nameId: mnId
+    partnerId: ztypecheck.comparisonPartner nameId: mnId
     if partnerId.isZero then return false
     oo9: prog.typing.declChildOfId parentTypeId: owner nameId: partnerId
     return oo9.some
 }
 
-# operatorReceiverTid -- the type an operator call DISPATCHES on. Three rules,
-# each one the checker also makes, so the emitter reaches the type the operator
-# was resolved against: the receiver's own stamp; the MONO's where the call
-# sits inside a template instance, because the flat stamp still names the type
-# parameter and a parameter declares no operator; and the boxed ELEMENT where
-# the receiver is a Box, which is a heap pointer around one valtype and
-# declares no operators of its own.
+# operatorReceiverTid -- the type a call of the operator `opId` DISPATCHES on.
+# Four rules, each one the checker also makes, so the emitter reaches the type
+# the operator was resolved against: the receiver's own stamp; the MONO's where
+# the call sits inside a template instance, because the flat stamp still names
+# the type parameter and a parameter declares no operator; the boxed ELEMENT
+# where the receiver is a Box, which is a heap pointer around one valtype and
+# declares no operators of its own; and for a typedef the link of its chain
+# that declares the operator, before the aggregate it is emitted as.
 operatorReceiverTid: function {
     prog: Program.view
     ctx: Ctx
     call: zast.callrow.view
+    opId: zast.nameid
 } out ztypes.tid is {
-    rt0: memberreads.dottedReceiverStampId :prog callable: (prog.ast.nodes.getView i: call.callable)
-    rtc: chaseAggregateTypedef :prog :ctx tid: rt0
-    boxTid: rtc
+    rt: memberreads.dottedReceiverStampId :prog callable: (prog.ast.nodes.getView i: call.callable)
+    boxTid: chaseAggregateTypedef :prog :ctx tid: rt
     if (prog.reg.isBoxOf tid: boxTid) when (prog.reg.genericArgCount specId: boxTid) == 1 then {
         boxElem: prog.reg.genericTypeArgAt specId: boxTid ordinal: 0
-        if boxElem.notZero then rtc = boxElem
+        if boxElem.notZero then rt = boxElem
     }
-    return rtc
+    if (ztypecheck.typedefDeclaredMember typing: prog.typing tid: rt name: opId).notZero then {
+        return (ztypecheck.valOpOwner typing: prog.typing tid: rt nameId: opId)
+    }
+    return (chaseAggregateTypedef :prog :ctx tid: rt)
 }
 
 # emitOperatorCallForm -- `a.+ rhs: b` through the same emitter the infix form
@@ -1031,10 +1025,10 @@ emitOperatorCallForm: function {
             # the type that declares it, as any operator does, except that `==`
             # on a native container is declared by the TEMPLATE and the instance
             # is what has the C -- the generic test below sends that one on to
-            # the derivation. A DERIVED `!=` is taken too: the checker resolved
-            # it to the `==` it negates, whose owner is the type that declares it.
+            # the derivation. A DERIVED half is taken too: the checker resolved
+            # it to the one it negates, whose owner is the type that declares it.
             sameName: rd9.name == opNameId
-            isPartner: (opPairPartnerId nameId: opNameId) == rd9.name
+            isPartner: (ztypecheck.comparisonPartner nameId: opNameId) == rd9.name
             if rd9.parent.notZero when sameName then {
                 # a TEMPLATE's operator has no C: the instance the receiver
                 # names does, and the derivation below reaches it. Nor has a
@@ -1051,7 +1045,7 @@ emitOperatorCallForm: function {
                 }
             } else if rd9.parent.notZero when isPartner then {
                 # the checker resolved this half of the pair to the other half,
-                # which it does only for a WRITTEN `==`: the owner is the type
+                # which it does only for a WRITTEN one: the owner is the type
                 # that declares it and emitOperatorAt's derived leg negates. A
                 # native's or a template's half is reached through its instance,
                 # which the derivation below resolves.
@@ -1066,7 +1060,7 @@ emitOperatorCallForm: function {
         }
     }
     if owner.isZero then {
-        owner = operatorReceiverTid :prog :ctx :call
+        owner = operatorReceiverTid :prog :ctx :call opId: opNameId
         if owner.isZero then return "".string
         mo9: prog.typing.declChildOfId parentTypeId: owner nameId: opNameId
         if mo9.some then {
@@ -1097,7 +1091,8 @@ emitOperatorCallForm: function {
     # only `==` resolves no member here, and emitOperatorAt's derived leg is
     # what answers it -- that leg reads `call.isZero` explicitly. Every other
     # operator still needs a method before there is anything to emit.
-    if method.isZero when (opPairPartnerId nameId: opNameId).isZero then return "".string
+    isPair: (ztypecheck.comparisonPartner nameId: opNameId).notZero
+    if method.isZero when isPair.not then return "".string
     if (ztypecheck.isOperatorName name: mnO).not when (
         nativerows.wordOperatorRowBinds
         :prog

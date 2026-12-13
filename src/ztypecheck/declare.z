@@ -3350,11 +3350,12 @@ attachRecordField: function {
 # carries without declaring them, on its as-block's terms: `==: null` strikes
 # the pair, and a declared `==` or `!=` keeps its own (synthComparisonMember
 # decides per name); `hash: null` strikes the hash, and a declared `hash` is the
-# type's own. `pairOk` is false for a type that takes no comparison pair (a
-# typedef); `hashOk` is false where the type already holds a `hash` (an
-# instance, its template's copy). Whether a program may USE the hash is decided
-# where it is used (valHashMissingPart): it hashes the parts, so it agrees with
-# `==` only when `==` is generated too, and every part has a hash of its own.
+# type's own. A typedef takes both comparisons from its base until it writes
+# or strikes one: the other is then its own too, so the two never disagree.
+# `hashOk` is false where the type already holds a `hash` (an instance, its
+# template's copy). Whether a program may USE the hash is decided where it is
+# used (valHashMissingPart): it hashes the parts, so it agrees with `==` only
+# when `==` is generated too, and every part has a hash of its own.
 synthValueMembers: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
@@ -3362,18 +3363,16 @@ synthValueMembers: function {
     # the declaration whose as-block states the terms
     ownerDecl: ztypes.declid
     asItems: zast.kidspan
-    pairOk: bool
     eqDecl: bool
     neDecl: bool
     hashOk: bool
 } is {
-    if pairOk when (eqNullOptOut :st :ast :ownerDecl :asItems).not then (
-        stdtypes.synthComparisonPair
-        :st
-        :ownerTid
-        :eqDecl
-        :neDecl
-    )
+    overBase: st.typing.isTypedef tid: ownerTid
+    if (eqNullOptOut :st :ast :ownerDecl :asItems) then {
+        if overBase then stdtypes.strikeComparisonPair :st :ownerTid
+    } else if overBase.not or eqDecl or neDecl then {
+        stdtypes.synthComparisonPair :st :ownerTid :eqDecl :neDecl
+    }
     if hashOk.not then return
     h: asBindingOf :st :ast :ownerDecl :asItems nameId: zast.wellKnown.slot.wkHash
     if h.struck.not when h.declared.not then stdtypes.synthHashMember :st rid: ownerTid
@@ -3675,7 +3674,6 @@ resolveRecord: function {
         ownerTid: rid
         ownerDecl: ridDecl
         :asItems
-        pairOk: istd.not
         eqDecl: eqAsR or isDecls.eq
         neDecl: neAsR or isDecls.ne
         hashOk: true
@@ -4057,7 +4055,6 @@ resolveVariant: function {
         ownerTid: variantTid
         ownerDecl: vDecl
         asItems: vAsItems
-        pairOk: true
         eqDecl: eqAsV
         neDecl: neAsV
         hashOk: true
@@ -6146,6 +6143,8 @@ synthInstanceValueMembers: function {
     forceMemberOf :st :ast parentTypeId: mt nameId: zast.wellKnown.slot.wkOpEq
     forceMemberOf :st :ast parentTypeId: mt nameId: zast.wellKnown.slot.wkOpNe
     forceMemberOf :st :ast parentTypeId: mt nameId: zast.wellKnown.slot.wkHash
+    hasEq: (st.typing.declChildOfId parentTypeId: mt nameId: zast.wellKnown.slot.wkOpEq).some
+    hasNe: (st.typing.declChildOfId parentTypeId: mt nameId: zast.wellKnown.slot.wkOpNe).some
     hasHash: (st.typing.declChildOfId parentTypeId: mt nameId: zast.wellKnown.slot.wkHash).some
     (
         synthValueMembers
@@ -6154,9 +6153,8 @@ synthInstanceValueMembers: function {
         ownerTid: mid
         ownerDecl: (st.typing.declIdOfType typeId: templateId)
         asItems: (templateAsItems :st :ast :templateId)
-        pairOk: true
-        eqDecl: false
-        neDecl: false
+        eqDecl: hasEq
+        neDecl: hasNe
         hashOk: hasHash.not
     )
 }

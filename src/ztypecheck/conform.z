@@ -2979,9 +2979,9 @@ markValOpUsedSeen: function {
     if (isLiteralTypeId reg: st.reg :tid) then return
     # a `==` or `!=` a type does not write is the negation of the partner it
     # writes, which it calls -- the type's own partner before its typedef
-    # base's (memberaccess.derivedInequalityMember)
+    # base's (memberaccess.derivedComparisonMember)
     partner: comparisonPartner :nameId
-    if (negatesWrittenPartner :ast typing: st.typing owner: tid :nameId) then {
+    if (negatesWrittenPartner typing: st.typing owner: tid :nameId) then {
         markValOpUsedSeen :ast :st :tid nameId: partner :how :seen
         return
     }
@@ -2993,7 +2993,7 @@ markValOpUsedSeen: function {
         noteWrittenOpUse :st :md :how
         return
     }
-    if partner.notZero when (valOpWritten :ast typing: st.typing :owner nameId: partner) then {
+    if (negatesWrittenPartner typing: st.typing :owner :nameId) then {
         markValOpUsedSeen :ast :st tid: owner nameId: partner :how :seen
         return
     }
@@ -3089,15 +3089,14 @@ undefaultedParam: function {
 # negatesWrittenPartner -- `owner` writes the partner of comparison `nameId`
 # and not `nameId` itself, which is then that partner negated
 negatesWrittenPartner: function {
-    ast: Ast.view
     typing: ztyping.ZTyping.view
     owner: ztypes.tid
     nameId: zast.nameid
 } out bool is {
     partner: comparisonPartner :nameId
     if partner.isZero then return false
-    if (valOpWritten :ast :typing :owner :nameId) then return false
-    return (valOpWritten :ast :typing :owner nameId: partner)
+    if (memberIsWritten :typing :owner :nameId) then return false
+    return (memberIsWritten :typing :owner nameId: partner)
 }
 
 # comparisonPartner -- `!=` for `==` and `==` for `!=`: the member one of them
@@ -3140,11 +3139,13 @@ valOpSource: function {
     if (typing.declMemberIsSynth parentTypeId: t :nameId).not then {
         return (valDeclaredSource :ast :typing owner: t :nameId memberDecl: md)
     }
-    if nameId == zast.wellKnown.slot.wkOpEq then {
-        neWritten: valOpWritten :ast :typing owner: t nameId: zast.wellKnown.slot.wkOpNe
-        if neWritten then return valopsrc.negated
+    partner: comparisonPartner :nameId
+    if partner.isZero or (memberIsWritten :typing owner: t nameId: partner).not then {
+        return valopsrc.generated
     }
-    return valopsrc.generated
+    if (valOpWritten :ast :typing owner: t nameId: partner) then return valopsrc.negated
+    # it compares the type with something else, and so does its negation
+    return valopsrc.none
 }
 
 # valDeclaredSource -- where a member the declarations carry for `owner` itself
@@ -3178,6 +3179,16 @@ valMemberFnNode: function {
     return fnode
 }
 
+# memberIsWritten -- the author wrote member `nameId` of `owner`, as a method.
+memberIsWritten: function {
+    typing: ztyping.ZTyping.view
+    owner: ztypes.tid
+    nameId: zast.nameid
+} out bool is {
+    if (typing.declIsMethodId parentTypeId: owner :nameId).not then return false
+    return (typing.declMemberIsSynth parentTypeId: owner :nameId).not
+}
+
 # valOpWritten -- the author wrote member `nameId` of `owner`, as a method that
 # compares the type with itself.
 valOpWritten: function {
@@ -3186,10 +3197,8 @@ valOpWritten: function {
     owner: ztypes.tid
     nameId: zast.nameid
 } out bool is {
+    if (memberIsWritten :typing :owner :nameId).not then return false
     md: typing.declMemberIdOf parentTypeId: owner :nameId
-    if md.isZero then return false
-    if (typing.declIsMethodId parentTypeId: owner :nameId).not then return false
-    if (typing.declMemberIsSynth parentTypeId: owner :nameId) then return false
     return (valRhsIsOwner :ast :typing :owner fnode: (valMemberFnNode :ast :typing memberDecl: md))
 }
 

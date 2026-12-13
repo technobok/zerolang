@@ -1,0 +1,154 @@
+# A typedef that writes one of `==` and `!=` has the other too: the negation of
+# the one it writes, as any type has. It used to take the other from its base,
+# so `a == b` and `a != b` could both be true, or both false, and nothing said
+# so: in the program's own comparisons, in a record that holds the typedef, in
+# a list's `contains` and `==`, and in a key. A generic typedef lost even the
+# one it wrote. Each comparison here disagrees with its base's on purpose: a
+# `never*` type has no two values unequal, a `parity` one compares the low bit.
+
+# the base writes `==`, writes `!=`, or writes neither
+eqBase: record { v: i64 } as {
+    ==: function {:this rhs: eqBase} out bool is { return this.v == rhs.v }
+}
+neBase: record { v: i64 } as {
+    !=: function {:this rhs: neBase} out bool is { return this.v != rhs.v }
+}
+plain: record { v: i64 }
+pair: record { a: t b: t } as { t: anyval.generic }
+shape: variant { side: i64 none: null }
+mode: variant { fast: null slow: null }
+
+neverOverEq: typedef eqBase as {
+    !=: function {:this rhs: neverOverEq} out bool is { return false }
+}
+neverOverNe: typedef neBase as {
+    !=: function {:this rhs: neverOverNe} out bool is { return false }
+}
+never: typedef plain as {
+    !=: function {:this rhs: never} out bool is { return false }
+}
+alwaysOverEq: typedef eqBase as {
+    ==: function {:this rhs: alwaysOverEq} out bool is { return true }
+}
+alwaysOverNe: typedef neBase as {
+    ==: function {:this rhs: alwaysOverNe} out bool is { return true }
+}
+always: typedef plain as {
+    ==: function {:this rhs: always} out bool is { return true }
+}
+
+# the chain: the first link that writes either half answers both
+link: typedef never
+last: typedef link as {
+    ==: function {:this rhs: last} out bool is { return false }
+}
+
+# other bases: a number, a generic instance, a variant, an ordinal, an array
+parity: typedef i64 as {
+    !=: function {:this rhs: parity} out bool is { return (this.i64 % 2) != (rhs.i64 % 2) }
+    hash: function {t: this.view} out u64 is { return (t.i64 % 2).u64.orPanic }
+}
+neverPair: typedef (pair t: i64) as {
+    !=: function {:this rhs: neverPair} out bool is { return false }
+}
+neverShape: typedef shape as {
+    !=: function {:this rhs: neverShape} out bool is { return false }
+}
+neverMode: typedef mode as {
+    !=: function {:this rhs: neverMode} out bool is { return false }
+}
+neverArray: typedef (array i64 to: 2) as {
+    !=: function {:this rhs: neverArray} out bool is { return false }
+}
+
+# a generic typedef: neither half it writes was called
+neverOf: typedef (pair t: t) as {
+    t: anyval.generic
+    !=: function {:this rhs: type} out bool is { return false }
+}
+alwaysOf: typedef (pair t: t) as {
+    t: anyval.generic
+    ==: function {:this rhs: type} out bool is { return true }
+}
+
+holder: record { n: never p: parity }
+
+same: function {a: t b: t} out bool is { return a == b } as { t: anyval.generic }
+differ: function {a: t b: t} out bool is { return a != b } as { t: anyval.generic }
+
+# show -- the two answers, which are never the same
+show: function {what: StringView eq: bool ne: bool} is {
+    agree: "ok"
+    if eq == ne then agree = "BOTH THE SAME"
+    print "\{what}: \{eq} \{ne} \{agree}"
+}
+
+main: function is {
+    a1: neverOverEq (eqBase v: 1)
+    b1: neverOverEq (eqBase v: 2)
+    show what: "!= over ==" eq: a1 == b1 ne: a1 != b1
+    a2: neverOverNe (neBase v: 1)
+    b2: neverOverNe (neBase v: 2)
+    show what: "!= over !=" eq: a2 == b2 ne: a2 != b2
+    a3: never (plain v: 1)
+    b3: never (plain v: 2)
+    show what: "!= over neither" eq: a3 == b3 ne: a3 != b3
+    a4: alwaysOverEq (eqBase v: 1)
+    b4: alwaysOverEq (eqBase v: 2)
+    show what: "== over ==" eq: a4 == b4 ne: a4 != b4
+    a5: alwaysOverNe (neBase v: 1)
+    b5: alwaysOverNe (neBase v: 2)
+    show what: "== over !=" eq: a5 == b5 ne: a5 != b5
+    a6: always (plain v: 1)
+    b6: always (plain v: 2)
+    show what: "== over neither" eq: a6 == b6 ne: a6 != b6
+    show what: "the call form" eq: (a3.== rhs: b3) ne: (a3.!= rhs: b3)
+
+    a7: link a3
+    b7: link b3
+    show what: "a link that writes none" eq: a7 == b7 ne: a7 != b7
+    a8: last a7
+    show what: "the last link" eq: a8 == a8 ne: a8 != a8
+
+    one: parity 1
+    three: parity 3
+    show what: "a number" eq: one == three ne: one != three
+    a9: neverPair (pair a: 1 b: 2)
+    b9: neverPair (pair a: 3 b: 4)
+    show what: "a generic instance" eq: a9 == b9 ne: a9 != b9
+    a10: neverShape (shape.side 1)
+    b10: neverShape shape.none
+    show what: "a variant" eq: a10 == b10 ne: a10 != b10
+    a11: neverMode mode.fast
+    b11: neverMode mode.slow
+    show what: "an ordinal" eq: a11 == b11 ne: a11 != b11
+    r1: (array i64 to: 2)
+    r2: (array i64 to: 2)
+    r2.set i: 0 item: 5
+    a12: neverArray r1
+    b12: neverArray r2
+    show what: "an array" eq: a12 == b12 ne: a12 != b12
+
+    a13: (neverOf t: i64).create from: (pair a: 1 b: 2)
+    b13: (neverOf t: i64).create from: (pair a: 3 b: 4)
+    show what: "a generic typedef's !=" eq: a13 == b13 ne: a13 != b13
+    a14: (alwaysOf t: i64).create from: (pair a: 1 b: 2)
+    b14: (alwaysOf t: i64).create from: (pair a: 3 b: 4)
+    show what: "a generic typedef's ==" eq: a14 == b14 ne: a14 != b14
+
+    show what: "in a generic function" eq: (same a: a3 b: b3) ne: (differ a: a3 b: b3)
+    h1: holder n: a3 p: one
+    h2: holder n: b3 p: three
+    show what: "held in a record" eq: h1 == h2 ne: h1 != h2
+    l1: ListVal never
+    l1.append a3
+    l2: ListVal never
+    l2.append b3
+    show what: "a list's ==" eq: l1 == l2 ne: l1 != l2
+    print "contains: \{l1.contains item: b3}"
+    keys: (SetVal parity)
+    keys.add item: one
+    keys.add item: three
+    keys.add item: (parity 4)
+    print "keys: \{keys.length}"
+}
