@@ -688,7 +688,6 @@ checkInstanceImplementations: function {
                 :labelNameId
                 :isFacet
             )
-            markSpecMembersUsed :st :ast impl: mono spec: instSpec
         }
     }
 }
@@ -3024,11 +3023,11 @@ markValOpUsedSeen: function {
     if (st.typing.declMemberIsSynth parentTypeId: owner :nameId).not then {
         noteWrittenOpUse :st :md :how
         # a list's is the runtime's, and compares two elements by their own
-        if (isListInstance :st :ast tid: owner) then (
+        (
             markValOpUsedSeen
             :ast
             :st
-            tid: (arrayElemTid reg: st.reg tid: owner)
+            tid: (listElemTid :st :ast tid: owner)
             nameId: zast.wellKnown.slot.wkOpEq
             how: (useOfParts :how)
             :seen
@@ -3450,12 +3449,15 @@ valHashMissingPartSeen: function {
     return ztypes.tid
 }
 
-# isListInstance -- `tid` is an instance of one of the two list templates
-isListInstance: function {st: zenv.ZSymbolTable ast: Ast.view tid: ztypes.tid} out bool is {
+# listElemTid -- the element type of `tid`, an instance of one of the two list
+# templates; zero for any other type
+listElemTid: function {st: zenv.ZSymbolTable ast: Ast.view tid: ztypes.tid} out ztypes.tid is {
     org: st.reg.genericOriginOf :tid
-    if org.isZero then return false
-    if org == (stdtypes.stdTidRo :ast :st wk: zast.wellKnown.slot.tyListVal) then return true
-    return org == (stdtypes.stdTidRo :ast :st wk: zast.wellKnown.slot.tyListRef)
+    if (
+        (org == (stdtypes.stdTidRo :ast :st wk: zast.wellKnown.slot.tyListVal)) or
+        (org == (stdtypes.stdTidRo :ast :st wk: zast.wellKnown.slot.tyListRef))
+    ) then return (arrayElemTid reg: st.reg :tid)
+    return ztypes.tid
 }
 
 # refuseListMemberWithoutElemOp -- `contains`, `==` or `!=` read on a list
@@ -3479,8 +3481,7 @@ refuseListMemberWithoutElemOp: function {
     isSort: cnId == zast.wellKnown.slot.wkSort
     if isCmp.not when isSort.not then return false
     if (st.reg.isPartialOf tid: bt) then return false
-    if (isListInstance :st :ast tid: bt).not then return false
-    elem: arrayElemTid reg: st.reg tid: bt
+    elem: listElemTid :st :ast tid: bt
     if elem.isZero then return false
     if (st.reg.typetypeOf typeId: elem) == ztypes.ztypetype.genericParam then return false
     if isCmp when (listElemHasEq :st :ast :elem) then {
@@ -4031,7 +4032,7 @@ checkSpecStandIns: function {ast: Ast st: zenv.ZSymbolTable} is {
     i: u64
     for i < n loop {
         su: st.walk.specStandIns.get :i
-        readInheritedHash :st :ast value: su.value spec: su.spec
+        readInheritedHash :st :ast value: su.value
         if (specStandInHolds :st value: su.value spec: su.spec).not then {
             bad.append from: i
         } else if su.owning when (standInNeedsBox :st value: su.value spec: su.spec) then {
@@ -4070,14 +4071,11 @@ checkSpecStandIns: function {ast: Ast st: zenv.ZSymbolTable} is {
     }
 }
 
-# readInheritedHash -- a typedef that stands in for a spec with a `hash` reads its
-# own: one generated for the typedef has no result until something does
-# (noteHashRead), and would not match the spec's.
-readInheritedHash: function {st: zenv.ZSymbolTable ast: Ast value: ztypes.tid spec: ztypes.tid} is {
-    nameId: zast.wellKnown.slot.wkHash
-    if (st.typing.typedefBaseTidOf tid: value).isZero then return
-    if (st.typing.declHasMemberId parentTypeId: spec :nameId).not then return
-    mid: implementationImplMethod :st implTid: value mnameId: nameId
+# readInheritedHash -- a typedef that stands in for a spec reads its own `hash`,
+# which the spec may ask for: one generated for the typedef has no result until
+# something does (noteHashRead), and would not match the spec's.
+readInheritedHash: function {st: zenv.ZSymbolTable ast: Ast value: ztypes.tid} is {
+    mid: implementationImplMethod :st implTid: value mnameId: zast.wellKnown.slot.wkHash
     if mid.notZero then generatedHashMissing :st :ast tid: value :mid
 }
 
@@ -4120,7 +4118,6 @@ recordInheritedImplementation: function {
         labelNameId: lblId
         isFacet: isF
     )
-    markSpecMembersUsed :st :ast impl: value :spec
     forceAllMembers :st :ast tid: value
 }
 
@@ -4971,43 +4968,16 @@ genericCallHolders: function {
     pNames: ListVal zast.nameid
     pHolderIds: ListVal ztypes.tid
     pHolders: ListVal zast.nameid
-    # the call gives the receiver through the dot
-    recvImplicit: bool
 } out ListVal zast.nameid is {
     gparams: st.reg.genericParamNamesOf tdecl: (st.typing.declIdOfType typeId: funcId)
-    {
-        {
-            gci: u64
-            gcn: st.typing.declRowSlots ownerTid: funcId
-            for gci < gcn loop {
-                row: st.typing.declRowAt ownerTid: funcId membersOnly: true slot: gci
-                gci = gci + 1
-                if row.keep then {
-                    gcNid: row.name
-                    cto: row.tid
-                    {
-                        # the receiver is implicit at method call sites: keep it
-                        # out of the positional holder list so a label-free arg
-                        # maps to the first USER param (T holders included). The
-                        # receiver is the shorthand `this` or the type's recorded
-                        # long-form receiver name.
-                        isRecv: false
-                        if recvImplicit then isRecv = (
-                            (gcNid == zast.wellKnown.slot.wkThis) or
-                            (
-                                st.reg.thisParamNameIs
-                                tid: funcId
-                                nameId: gcNid
-                            )
-                        )
-                        if isRecv.not then {
-                            pNames.append gcNid
-                            ctorTid: cto
-                            pHolderIds.append ctorTid
-                        }
-                    }
-                }
-            }
+    i: u64
+    n: st.typing.declRowSlots ownerTid: funcId
+    for i < n loop {
+        row: st.typing.declRowAt ownerTid: funcId membersOnly: true slot: i
+        i = i + 1
+        if row.keep then {
+            pNames.append row.name
+            pHolderIds.append row.tid
         }
     }
     # an instance holds no parameter, whatever its label spells
@@ -5200,7 +5170,7 @@ checkGenericCall: function {
     # variable holding the method passes it as an argument
     dotted: (ast.nodes.getView i: call.callable).dottedpath
     recvImplicit: dotted and (moves.methodHasThisReceiver :st mid: funcId)
-    gparams: genericCallHolders :st :ast :funcId :pNames :pHolderIds :pHolders :recvImplicit
+    gparams: genericCallHolders :st :ast :funcId :pNames :pHolderIds :pHolders
     subs: IdMapV zast.nameid v: ztypes.tid
     errI: st.typing.reportCount
     argTypes: ListVal ztypes.tid
