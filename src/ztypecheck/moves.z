@@ -1091,7 +1091,7 @@ reportBareMemberRef: function {
 # would do nothing while saying it does something. A function's reference is
 # `.copy`; a variable or a field holding one is storage, and `.take` moves it.
 # A native and a bound method have no reference form, and are refused in those
-# words (refuseNativeReference, refuseBoundMethodReference). A spec's name does
+# words (refuseFnWithoutReference, refuseBoundMethodReference). A spec's name does
 # not reach here: the base walk refuses it as a value (refuseSpecValue). A TYPE
 # names no storage either: a projection is written with the marker on its source
 # (`Speaker d.borrow`).
@@ -1110,7 +1110,7 @@ refuseMarkerWithoutStorage: function {
     btt: st.reg.typetypeOf typeId: bt
     isFn: btt == ztypes.ztypetype.functionType
     # a function with no reference form at all is refused in those words
-    if isFn when (refuseNativeReference :st :ast :dp :bt) then return true
+    if isFn when (refuseFnWithoutReference :st :ast :dp :bt) then return true
     if isFn when (refuseBoundMethodReference :st :ast :dp :bt :cnId) then return true
     if (valuechecks.isAddressableTarget :ast :st nid: dp.parent) then return false
     tp: ListVal zast.nameid
@@ -1144,22 +1144,36 @@ refuseMarkerWithoutStorage: function {
     return true
 }
 
-# refuseNativeReference -- a native function has no reference form, under
+# refuseFnWithoutReference -- a native function has no reference form, under
 # `.take` or `.copy`: the compiler supplies its body, and an inlined one has no
-# C function whose address there is to take. false when `bt` is not a native.
+# C function whose address there is to take. Nor has a function with type
+# parameters of its own, which is a function for each set of types it is called
+# with and none by itself. false when `bt` is neither.
 # The refused reference has no type, so nothing is refused again for what it
 # would have held.
-refuseNativeReference: function {
+refuseFnWithoutReference: function {
     st: zenv.ZSymbolTable
     ast: Ast
     dp: dpref
     bt: ztypes.tid
 } out bool is {
-    if (valuechecks.isNativeFnTid :st tid: bt).not then return false
+    what: "native".string
+    if (valuechecks.isNativeFnTid :st tid: bt).not then {
+        if (st.reg.genericParamCountOf tdecl: (st.typing.declIdOfType typeId: bt)) == 0 then {
+            return false
+        }
+        what = "generic".string
+    }
     ntp: ListVal zast.nameid
     appendWrittenTuple :ast n: (ast.nodes.getView i: dp.parent) dst: ntp
     pth: zenv.formatPath pool: ast.names path: ntp.listView
-    mnr: "'\{pth}' is native and has no reference form"
+    # a base that is no name, `(ListVal i64).append`, is named by its type
+    if ntp.length == 0 then {
+        pth = specWrittenName :st :ast tid: (st.reg.ownerTidOf tid: bt)
+        pth.append "."
+        pth.append (callchecks.dottedChildName :ast n: (ast.nodes.getView i: dp.parent))
+    }
+    mnr: "'\{pth}' is \{what} and has no reference form"
     addError :st nodeid: dp.nid lineno: dp.lineno colno: dp.colno e: zast.err.callError msg: mnr
     return true
 }
@@ -1177,7 +1191,7 @@ refuseNativeReference: function {
 # form this error points at. A method that needs no argument never reaches
 # here: read through an instance it is called (readsMethodThroughInstance).
 # false when nothing was refused; a refused reference has no type, as a
-# native's (refuseNativeReference).
+# native's (refuseFnWithoutReference).
 refuseBoundMethodReference: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -1241,7 +1255,7 @@ checkFunctionCopy: function {
         handled: false
         tid: ztypes.tid.zero
     )
-    refused: refuseNativeReference :st :ast :dp :bt
+    refused: refuseFnWithoutReference :st :ast :dp :bt
     if refused.not then refused = refuseBoundMethodReference :st :ast :dp :bt :cnId
     if refused then return (callleg handled: true tid: ztypes.tid.zero)
     stampGate :st nid: dp.nid tid: bt

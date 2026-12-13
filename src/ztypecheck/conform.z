@@ -4898,6 +4898,8 @@ genericCallHolders: function {
     pNames: ListVal zast.nameid
     pHolderIds: ListVal ztypes.tid
     pHolders: ListVal zast.nameid
+    # the call gives the receiver through the dot
+    recvImplicit: bool
 } out ListVal zast.nameid is {
     gparams: st.reg.genericParamNamesOf tdecl: (st.typing.declIdOfType typeId: funcId)
     {
@@ -4916,10 +4918,15 @@ genericCallHolders: function {
                         # maps to the first USER param (T holders included). The
                         # receiver is the shorthand `this` or the type's recorded
                         # long-form receiver name.
-                        isRecv: gcNid == zast.wellKnown.slot.wkThis
-                        if isRecv.not then {
-                            isRecv = st.reg.thisParamNameIs tid: funcId nameId: gcNid
-                        }
+                        isRecv: false
+                        if recvImplicit then isRecv = (
+                            (gcNid == zast.wellKnown.slot.wkThis) or
+                            (
+                                st.reg.thisParamNameIs
+                                tid: funcId
+                                nameId: gcNid
+                            )
+                        )
                         if isRecv.not then {
                             pNames.append gcNid
                             ctorTid: cto
@@ -5116,9 +5123,11 @@ checkGenericCall: function {
     pHolderIds: ListVal ztypes.tid
     pHolders: ListVal zast.nameid
     # a method's receiver arrives through the dot (a call through its type
-    # is the call on its receiver, callchecks.rewriteTypedCall)
-    recvImplicit: moves.methodHasThisReceiver :st mid: funcId
-    gparams: genericCallHolders :st :ast :funcId :pNames :pHolderIds :pHolders
+    # is the call on its receiver, callchecks.rewriteTypedCall); a call of a
+    # variable holding the method passes it as an argument
+    dotted: (ast.nodes.getView i: call.callable).dottedpath
+    recvImplicit: dotted and (moves.methodHasThisReceiver :st mid: funcId)
+    gparams: genericCallHolders :st :ast :funcId :pNames :pHolderIds :pHolders :recvImplicit
     subs: IdMapV zast.nameid v: ztypes.tid
     errI: st.typing.reportCount
     argTypes: ListVal ztypes.tid
