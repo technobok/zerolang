@@ -541,7 +541,7 @@ recordImplementation: function {
         st.typing.addImplementation :implTypeId :specTypeId :label :labelNameId isFacet: isFacetC
         # a marker names no member: implementing to one demands nothing of the type
         if (specIsMarker :st spec: specTypeId) then return
-        markSpecMembersUsed :st impl: implTypeId spec: specTypeId
+        markSpecMembersUsed :st :ast impl: implTypeId spec: specTypeId
         # the spec's members, which checkImplementations compares the impl's with
         forceAllMembers :st :ast tid: specTypeId
         # the vtable wrapper names every member the spec names, and it is
@@ -688,7 +688,7 @@ checkInstanceImplementations: function {
                 :labelNameId
                 :isFacet
             )
-            markSpecMembersUsed :st impl: mono spec: instSpec
+            markSpecMembersUsed :st :ast impl: mono spec: instSpec
         }
     }
 }
@@ -868,6 +868,27 @@ implementationImplMethod: function {
     return r
 }
 
+# implementationSlotMethod -- the method whose signature answers for the spec's
+# `mnameId`: the implementer's own (implementationImplMethod), or, for a `==` or
+# `!=` generated from the half its author wrote, that half, whose parameters it
+# takes.
+implementationSlotMethod: function {
+    st: zenv.ZSymbolTable.view
+    implTid: ztypes.tid
+    mnameId: zast.nameid
+} out ztypes.tid is {
+    owner: valOpOwner typing: st.typing tid: implTid nameId: mnameId
+    partner: comparisonPartner nameId: mnameId
+    if partner.notZero when (
+        st.typing.declMemberIsSynth
+        parentTypeId: owner
+        nameId: mnameId
+    ) when (st.typing.declMemberIsSynth parentTypeId: owner nameId: partner).not then {
+        return (implementationImplMethod :st implTid: owner mnameId: partner)
+    }
+    return (implementationImplMethod :st :implTid :mnameId)
+}
+
 # checkImplementationMethod -- one spec method against the implementer's method of
 # the same name: present, not generic, the same arity, then the receiver, the
 # parameters and the return.
@@ -881,9 +902,16 @@ checkImplementationMethod: function {
     markerOp: zast.nodeid
     implName: StringView
 } is {
+    imid: implementationSlotMethod :st :implTid :mnameId
+    if imid.notZero when mnameId == zast.wellKnown.slot.wkHash when (
+        generatedHashMissing
+        :st
+        :ast
+        tid: implTid
+        mid: imid
+    ) then imid = ztypes.tid.zero
     specName: specWrittenName :st :ast tid: specTid
     mname: zast.poolTextAt pool: ast.names ref: mnameId
-    imid: implementationImplMethod :st :implTid :mnameId
     if imid.isZero then {
         (
             implementationReport
@@ -2342,7 +2370,7 @@ typedefInheritsImplementation: function {
         if row.keep.not or (row.name == zast.wellKnown.slot.wkCreate) then continue
         if (st.reg.typetypeOf typeId: smid) != ztypes.ztypetype.functionType then continue
         if (implementationSpecIsSelfTyped :st specTid: spec :smid) then continue
-        imid: implementationImplMethod :st implTid: impl mnameId: row.name
+        imid: implementationSlotMethod :st implTid: impl mnameId: row.name
         if (implementationMethodMatches :st :smid :imid).not then return false
     }
     return true
@@ -2914,7 +2942,9 @@ specIsMarker: function {st: zenv.ZSymbolTable.view spec: ztypes.tid} out bool is
 # every member the spec names, from the implementation row rather than a use
 # site, so each is used on every link of `impl`'s typedef chain -- a slot is
 # filled by the first link that declares the member.
-markSpecMembersUsed: function {st: zenv.ZSymbolTable impl: ztypes.tid spec: ztypes.tid} is {
+markSpecMembersUsed: function {
+    st: zenv.ZSymbolTable ast: Ast.view impl: ztypes.tid spec: ztypes.tid
+} is {
     sd: st.typing.declIdOfType typeId: spec
     if sd.isZero then return
     n: st.typing.declChildSlots declId: sd
@@ -2929,6 +2959,15 @@ markSpecMembersUsed: function {st: zenv.ZSymbolTable impl: ztypes.tid spec: ztyp
                 stdtypes.markMemberUsed :st ownerTid: t nameId: mn
                 t = st.typing.typedefBaseTidOf tid: t
             }
+            # a generated one calls what it is made from
+            if (isValOpName cnId: mn) then (
+                markValOpUsed
+                :ast
+                :st
+                tid: impl
+                nameId: mn
+                how: opuse.spelled
+            )
         }
     }
 }
@@ -3503,12 +3542,35 @@ listElemHasEq: function {st: zenv.ZSymbolTable ast: Ast elem: ztypes.tid} out bo
     return (refEqComparesItself :ast reg: st.reg typing: st.typing tid: elem)
 }
 
+# noteHashRead -- the generated `hash` `mid` of `tid` is read: the emitter writes
+# it out, and its `u64` result is given here, as minting `u64` where the member
+# is minted would pull it ahead of the demand order.
+noteHashRead: function {st: zenv.ZSymbolTable ast: Ast tid: ztypes.tid mid: ztypes.tid} is {
+    st.typing.hashUsed.add item: tid
+    st.reg.setReturnType typeId: mid value: (stdTid :ast :st wk: zast.wellKnown.slot.tyU64)
+}
+
+# generatedHashMissing -- the `hash` `mid` an interface calls on `tid` is
+# generated, and the type has none to give, as a part has none. One it has is
+# read by the interface (noteHashRead).
+generatedHashMissing: function {
+    st: zenv.ZSymbolTable ast: Ast tid: ztypes.tid mid: ztypes.tid
+} out bool is {
+    owner: valOpOwner typing: st.typing :tid nameId: zast.wellKnown.slot.wkHash
+    if (
+        st.typing.declMemberIsSynth
+        parentTypeId: owner
+        nameId: zast.wellKnown.slot.wkHash
+    ).not then return false
+    if (valHashMissingPart :ast :st tid: owner).notZero then return true
+    noteHashRead :st :ast tid: owner :mid
+    return false
+}
+
 # refuseHashWithoutPartHash -- a generated `hash` read on a type whose `==` is
 # not generated, or one of whose parts has no hash: the type has no `hash`, and
 # the read is the ordinary unknown-member error. Otherwise the read is
-# recorded, so the emitter writes the hash, and the member is given its `u64`
-# result here: minting `u64` where the member itself is minted would pull it
-# ahead of the demand order. True when it reported.
+# recorded (noteHashRead). True when it reported.
 refuseHashWithoutPartHash: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -3519,8 +3581,7 @@ refuseHashWithoutPartHash: function {
     if (st.reg.isPartialOf tid: bt) then return false
     miss: valHashMissingPart :ast :st tid: bt
     if miss.isZero then {
-        st.typing.hashUsed.add item: bt
-        st.reg.setReturnType typeId: mo value: (stdTid :ast :st wk: zast.wellKnown.slot.tyU64)
+        noteHashRead :st :ast tid: bt mid: mo
         return false
     }
     btn: specWrittenName :st :ast tid: bt
@@ -3970,6 +4031,7 @@ checkSpecStandIns: function {ast: Ast st: zenv.ZSymbolTable} is {
     i: u64
     for i < n loop {
         su: st.walk.specStandIns.get :i
+        readInheritedHash :st :ast value: su.value spec: su.spec
         if (specStandInHolds :st value: su.value spec: su.spec).not then {
             bad.append from: i
         } else if su.owning when (standInNeedsBox :st value: su.value spec: su.spec) then {
@@ -4006,6 +4068,17 @@ checkSpecStandIns: function {ast: Ast st: zenv.ZSymbolTable} is {
             width: 1
         )
     }
+}
+
+# readInheritedHash -- a typedef that stands in for a spec with a `hash` reads its
+# own: one generated for the typedef has no result until something does
+# (noteHashRead), and would not match the spec's.
+readInheritedHash: function {st: zenv.ZSymbolTable ast: Ast value: ztypes.tid spec: ztypes.tid} is {
+    nameId: zast.wellKnown.slot.wkHash
+    if (st.typing.typedefBaseTidOf tid: value).isZero then return
+    if (st.typing.declHasMemberId parentTypeId: spec :nameId).not then return
+    mid: implementationImplMethod :st implTid: value mnameId: nameId
+    if mid.notZero then generatedHashMissing :st :ast tid: value :mid
 }
 
 # recordInheritedImplementation -- a typedef that stands in for `spec` through its
@@ -4047,7 +4120,7 @@ recordInheritedImplementation: function {
         labelNameId: lblId
         isFacet: isF
     )
-    markSpecMembersUsed :st impl: value :spec
+    markSpecMembersUsed :st :ast impl: value :spec
     forceAllMembers :st :ast tid: value
 }
 
@@ -4354,7 +4427,7 @@ refuseCrossingArg: function {
     # implementation, which no member reference spells: they are used here. An
     # instance of a generic type gets its implementation row only at the end
     # of the check, after the bodies the program uses have been walked.
-    markSpecMembersUsed :st impl: at spec: pro
+    markSpecMembersUsed :st :ast impl: at spec: pro
     via: crossingCallName :st :funcId
     quoted: "`\{via}`"
     if (refuseThreadBoundArg :st :ast :arg :at :pro quotedCall: quoted.stringView) then return

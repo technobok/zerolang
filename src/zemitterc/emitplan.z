@@ -1741,19 +1741,19 @@ demandHelperCalls: function {
     for each r: (reachPreview :prog :ctx seen: preview) loop {
         types.demandContainerCalls :prog :ctx tid: r :seen :seenHash
     }
+    # ahead of the comparisons and hashes, which a wrapper may call
+    ri: ztypes.confid
+    for ri.next < prog.typing.nextConf loop {
+        ri = ri.next
+        if (ctx.boxedImplementation.has item: ri).not then continue
+        row: prog.typing.implementation.get i: ri
+        demandImplCalls :prog :ctx implTid: row.implTypeId specTid: row.specTypeId
+    }
     # a generated comparison named as a value is written as a function, which
     # calls the half it negates or the type's generated `_eq`
     named: ListVal ztypes.tid
     parttexts.namedComparisons :prog :ctx fids: named
-    for each f: named loop {
-        owner: prog.reg.ownerTidOf tid: f
-        partner: parttexts.writtenPartner :prog :owner fid: f
-        if partner.notZero then {
-            noteImpliedCall :prog :ctx fid: partner given: 2
-        } else if (consts.partEqCallsGenerated :prog tid: owner) then {
-            noteEqUse :prog :ctx tid: owner
-        }
-    }
+    for each f: named loop demandNamedComparison :prog :ctx fid: f
     es: ListVal ztypes.tid
     for each e: ctx.reach.eqUsed loop es.append e
     for each e: es loop demandEqCalls :prog :ctx tid: e :seen
@@ -1769,14 +1769,20 @@ demandHelperCalls: function {
     hs: ListVal ztypes.tid
     for each h: ctx.reach.hashAsked loop hs.append h
     for each h: hs loop demandHashCalls :prog :ctx tid: h seen: seenHash
-    ri: ztypes.confid
-    for ri.next < prog.typing.nextConf loop {
-        ri = ri.next
-        if (ctx.boxedImplementation.has item: ri).not then continue
-        row: prog.typing.implementation.get i: ri
-        demandImplCalls :prog :ctx implTid: row.implTypeId specTid: row.specTypeId
-    }
     return (queuedFnCount plan: ctx.plan) != before
+}
+
+# demandNamedComparison -- what the function written for the generated
+# comparison `fid` calls (emitComparisonDefs): the half it negates, or its
+# type's generated `_eq`.
+demandNamedComparison: function {prog: Program.view ctx: Ctx fid: ztypes.tid} is {
+    owner: prog.reg.ownerTidOf tid: fid
+    partner: parttexts.writtenPartner :prog :owner :fid
+    if partner.notZero then {
+        noteImpliedCall :prog :ctx fid: partner given: 2
+    } else if (consts.partEqCallsGenerated :prog tid: owner) then {
+        noteEqUse :prog :ctx tid: owner
+    }
 }
 
 # demandKeyCalls -- the `==` and `hash` of the key `key` a Set or Map instance
@@ -1931,8 +1937,10 @@ demandImplCalls: function {
         i = i + 1
         if (types.specMemberIsSelfTyped :prog ifaceTid: specTid :smid) then continue
         owner: ztypecheck.valOpOwner typing: prog.typing tid: implTid nameId: mnameId
-        imo: prog.typing.declChildOfId parentTypeId: owner nameId: mnameId
-        noteFnUse :ctx tid: (imo.or d: ztypes.tid.zero)
+        fid: (prog.typing.declChildOfId parentTypeId: owner nameId: mnameId).or d: ztypes.tid.zero
+        noteFnUse :ctx tid: fid
+        # a wrapper calls a generated comparison by its name, as a reference does
+        if (prog.typing.synthCmpTids.has item: fid) then demandNamedComparison :prog :ctx :fid
     }
 }
 
@@ -3644,15 +3652,17 @@ emitStaticListReader: function {
     buf.append "}\n\n"
 }
 
-# emitRecordDefs -- the implementation helpers and the hash prototypes, which are
-# written after the types they serve and so are generated after them: every
-# file unit's, then each generic instance's. The units' methods are function
-# jobs (planRecordMethods).
+# emitRecordDefs -- the prototypes of the generated hashes and comparisons, and
+# the implementation helpers, which call them too. They are written after the
+# types they serve and so are generated after them: every file unit's, then each
+# generic instance's. The units' methods are function jobs (planRecordMethods).
 emitRecordDefs: function {
     prog: Program.view
     ctx: Ctx
     buf: String.borrow
 } is {
+    # written first, as a helper names the comparisons to declare
+    helpers: String
     for each uId: prog.ast.units loop {
         opId: zast.nodeid
         {
@@ -3666,11 +3676,11 @@ emitRecordDefs: function {
                 known: ctx.known
                 unitDecl: (ztypecheck.unitDeclOfNode typing: prog.typing ast: prog.ast :opId)
             )
-            emitRecordDefsIn :prog :ctx mainOpId: opId :buf
+            emitRecordDefsIn :prog :ctx mainOpId: opId buf: helpers
             ctxBindMain known: ctx.known unitDecl: smD
         }
     }
-    emitInstanceImplementationImpls :prog :ctx :buf
+    emitInstanceImplementationImpls :prog :ctx buf: helpers
     # the generated hashes every method body may call are declared once
     # every struct they take is
     parttexts.emitHashPrototypes :prog :ctx :buf
@@ -3686,6 +3696,7 @@ emitRecordDefs: function {
         )
         buf.append ";\n"
     }
+    buf.append helpers
 }
 
 # emitInstanceImplementationImpls -- the implementation helpers of each generic

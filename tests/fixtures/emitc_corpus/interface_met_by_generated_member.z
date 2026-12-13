@@ -1,0 +1,102 @@
+# interface_met_by_generated_member.z -- an interface's `==`, `!=` or `hash` is met
+# by the one a type is given as by one its author wrote. The half of a
+# comparison made from the other takes what that one does, another type
+# included: it was compared as if it took the type itself, and refused. The
+# wrapper the interface calls through named a function written after it, or not
+# written at all, and a generated `hash` nothing else read had no result type.
+Against: protocol {
+    ==: function {t: this.view rhs: i64} out bool
+}
+
+Unlike: facet {
+    !=: function {t: this.view rhs: i64} out bool
+}
+
+Same: protocol {
+    ==: function {t: this.view rhs: row} out bool
+    !=: function {t: this.view rhs: row} out bool
+}
+
+Keyed: protocol {
+    hash: function {t: this.view} out u64
+}
+
+# writes `!=` alone
+Count: class {
+    v: i64
+} as {
+    against: Against.implement
+    !=: function {t: this.view rhs: i64} out bool is {
+        return t.v != rhs
+    }
+}
+
+# the base's half, and a half of its own
+Same3: typedef Count
+Parity: typedef Count as {
+    !=: function {t: this.view rhs: i64} out bool is {
+        return (t.v % 2) != rhs
+    }
+}
+
+# writes `==` alone
+step: record {
+    v: i64
+} as {
+    unlike: Unlike.implement
+    ==: function {t: this.view rhs: i64} out bool is {
+        return t.v == rhs
+    }
+}
+
+num: record {
+    v: i64
+} as {
+    ==: function {t: this.view rhs: type} out bool is {
+        return (t.v % 2) == (rhs.v % 2)
+    }
+    hash: function {t: this.view} out u64 is {
+        return (t.v % 2).u64.orPanic
+    }
+}
+
+# writes neither: both are made from its parts, one of which writes its own
+row: record {
+    a: num
+    b: i64
+} as {
+    same: Same.implement
+    keyed: Keyed.implement
+}
+
+tag: typedef row
+
+shape: variant {
+    dot: i64
+    none: null
+} as {
+    keyed: Keyed.implement
+}
+
+main: function is {
+    c: Count v: 3
+    a: Against c.borrow
+    print "class \{a == 3} \{a == 4}"
+    d: Same3 (Count v: 3)
+    e: Against d.borrow
+    print "typedef \{e == 3} \{e == 4}"
+    p: Parity (Count v: 3)
+    q: Against p.borrow
+    print "override \{q == 3} \{q == 1}"
+    u: Unlike (step v: 3)
+    print "facet \{u != 3} \{u != 4}"
+    r: row a: (num v: 1) b: 2
+    s: row a: (num v: 3) b: 2
+    t: row a: (num v: 2) b: 2
+    w: Same r
+    print "parts \{w == s} \{w == t} \{w != t}"
+    h: Keyed r
+    k: Keyed (tag s)
+    m: Keyed (shape.dot 4)
+    print "hash \{h.hash == k.hash} \{h.hash == m.hash} \{m.hash == (shape.dot 4).hash}"
+}
