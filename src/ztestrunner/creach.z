@@ -521,10 +521,10 @@ taggedTypeNames: function {toks: (ListVal ctok).view brace: u64} out ListVal u32
     if (isTagWord :w).false or tag.kind.name.false then return names
     after: toks.get i: k + 2
     forward: isPunct t: after byte: ascii.semicolon
+    # the body's own `}` and the `;` end the item: no object follows it
     bodied: (
         (isPunct t: after byte: ascii.braceOpen) and
-        (endsInBraceSemicolon :toks) and
-        (hasObjectAfterBody :toks).false
+        (((bodyEnd :toks brace: k + 2) + 2) == toks.length)
     )
     if forward or bodied then names.append tag.id
     if w == cword.slot.cEnum when bodied then {
@@ -539,36 +539,20 @@ isStorageWord: function {w: u64} out bool is {
     return a or (w == cword.slot.cExtern) or (w == cword.slot.cInline)
 }
 
-# endsInBraceSemicolon -- the tokens end in `} ;`
-endsInBraceSemicolon: function {toks: (ListVal ctok).view} out bool is {
-    if toks.length < 2 then return false
-    a: isPunct t: (toks.get i: toks.length - 2) byte: ascii.braceClose
-    return a and (isPunct t: (toks.get i: toks.length - 1) byte: ascii.semicolon)
-}
-
-# hasObjectAfterBody -- some `}` is followed by a name, an optional `[...]`,
-# and `=` or `;`: an object of the type is declared with it
-hasObjectAfterBody: function {toks: (ListVal ctok).view} out bool is {
-    i: u64
-    for (i + 2) < toks.length loop {
-        if (isPunct t: (toks.get :i) byte: ascii.braceClose) when (
-            toks.get
-            i: i + 1
-        ).kind.name then {
-            k: i + 2
-            if (isPunct t: (toks.get i: k) byte: ascii.bracketOpen) then k = (
-                (firstPunct :toks byte: ascii.bracketClose from: k) + 1
-            )
-            if k < toks.length when (endsDeclarator t: (toks.get i: k)) then return true
+# bodyEnd -- the position of the `}` that closes the `{` at `brace`, past the
+# bodies inside it; the tokens' end when nothing closes it
+bodyEnd: function {toks: (ListVal ctok).view brace: u64} out u64 is {
+    depth: u64
+    i: brace
+    for i < toks.length loop {
+        if (isPunctAt :toks :i byte: ascii.braceOpen) then depth = depth + 1
+        if (isPunctAt :toks :i byte: ascii.braceClose) then {
+            depth = depth - 1
+            if depth == 0 then return i
         }
         i = i + 1
     }
-    return false
-}
-
-# endsDeclarator -- token `t` is `=` or `;`
-endsDeclarator: function {t: ctok} out bool is {
-    return (isPunct :t byte: 0c=) or (isPunct :t byte: ascii.semicolon)
+    return i
 }
 
 # enumerators -- the constants of the enum body opening at `brace`: each item

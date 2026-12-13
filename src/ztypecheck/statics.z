@@ -1776,7 +1776,6 @@ pathThroughInstance: function {
     st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid nid: zast.nodeid
 } out bool is {
     dp: dpRefAt :ast :nid
-    if dp.nid.isZero then return false
     return (instantiate.unitTemplateNamed :st :ast :scope nid: dp.parent).notZero
 }
 
@@ -2230,9 +2229,11 @@ unitMonoTypeOf: function {
         r = instantiate.completeUnitMonoPartial :st :ast :rf partialTid: tid :idSubs
     }
     k: unitTemplateKeyOf :st :tdecl :tid
-    if k.notZero then return ((subs.get key: k).or d: r)
+    own: subs.get key: k
+    if own.some then return own
     # a type an enclosing generic unit declares is that unit's instance's copy
-    return (instanceCopyOf :st mono: (st.reg.ownerTidOf tid: monoId) tid: r)
+    copy: instanceCopyOf :st mono: (st.reg.ownerTidOf tid: monoId) tid: r
+    return (instantiate.writtenUnderArgs :st :ast mono: monoId tid: copy)
 }
 
 # instanceCopyOf -- `tid`, a member of a generic unit template, as the instance
@@ -2783,13 +2784,14 @@ callBuildsInstance: function {
     st: zenv.ZSymbolTable
     ast: Ast
     unitDecl: ztypes.declid
+    scope: ztypes.declid
     nid: zast.nodeid
 } out bool is {
     call: callRefAt :ast :nid
     tpl: (
         typeargs.typeApplicationTemplate
         :st
-        scope: st.curScope
+        :scope
         :ast
         :unitDecl
         callableNid: call.callable
@@ -4237,7 +4239,13 @@ constValueOfMemberTidId: function {
     }
     k: st.typing.memberConstKey parentTypeId: readTid nameId: nid
     sg: st.walk.consts.evalState.get key: k
-    if sg.some when sg.done then return (st.typing.memberConstOf parentTypeId: readTid nameId: nid)
+    if sg.some when sg.done then return (
+        instantiate.constOfMono
+        :st
+        :ast
+        mono: readTid
+        v: (st.typing.memberConstOf parentTypeId: readTid nameId: nid)
+    )
     # not folded yet -- READING a constant is what folds it, so descend into
     # the owner's declaration and fold there, then read back. Without this a
     # constant that names another unit's constant sees a memo that nothing
@@ -4248,7 +4256,8 @@ constValueOfMemberTidId: function {
     cd: st.typing.declFindChild parentDeclId: od nameId: nid
     if cd.isZero then return ztypes.noConst
     constFoldDecl :st :ast declId: cd
-    return (st.typing.memberConstOf parentTypeId: readTid nameId: nid)
+    v: st.typing.memberConstOf parentTypeId: readTid nameId: nid
+    return (instantiate.constOfMono :st :ast mono: readTid :v)
 }
 
 # constValueOfMember -- the compile-time value of `unitDecl.defName`, evaluated
@@ -4692,9 +4701,8 @@ isStaticStringTid: function {ast: Ast st: zenv.ZSymbolTable tid: ztypes.tid} out
 }
 
 # constArmRead -- `<typeName>.<armName>` looked up from `lookupUnit`, as a
-# value. The parent's FAMILY decides, the same test resolveConstantDef uses to
-# tell an arm read from a construction: variant or union means the child is an
-# arm, and anything else is a member read a constant cannot hold.
+# value (constArmOfType), which the instance being evaluated or walked has as
+# its own.
 constArmRead: function {
     ast: Ast
     st: zenv.ZSymbolTable
@@ -4706,8 +4714,22 @@ constArmRead: function {
     armNameId: zast.nameid
 } out ztypes.cval is {
     ptid: typeNamedFrom :st :scope :ast :lookupUnit :typeNameId
+    mono: st.walk.consts.mono
+    if mono.isZero then mono = walkOwnerMono :st
+    return (instantiate.constOfMono :st :ast :mono v: (constArmOfType :st :ast :ptid :armNameId))
+}
+
+# constArmOfType -- the member `armNameId` of the type `ptid` as a value. The
+# type's FAMILY decides, the same test resolveConstantDef uses to tell an arm
+# read from a construction: variant or union means the child is an arm, and
+# anything else is a member read a constant cannot hold. A partial has its
+# template's arms, and an instance's evaluation completes it.
+constArmOfType: function {
+    st: zenv.ZSymbolTable ast: Ast ptid: ztypes.tid armNameId: zast.nameid
+} out ztypes.cval is {
     if ptid.isZero then return ztypes.noConst
-    ptt: st.reg.typetypeOf typeId: ptid
+    family: ptid
+    if (st.reg.isPartialOf tid: ptid) then family = st.reg.genericOriginOf tid: ptid
     # another type's `as` constant (`cfg.LIMIT`), folded where it is declared
     ptd: templateDeclOf reg: st.reg typing: st.typing tid: ptid
     pmd: st.typing.declFindChild parentDeclId: ptd nameId: armNameId
@@ -4717,13 +4739,18 @@ constArmRead: function {
         :ast
         typeDecl: ptd
         defNode: (st.typing.decls.get i: pmd).node
-    ) then return (constValueOfMemberTidId :ast :st unitTid: ptid nameId: armNameId)
-    isSum: ptt.isSum
-    if isSum.not then return ztypes.noConst
+    ) then return (
+        instantiate.constOfMono
+        :st
+        :ast
+        mono: ptid
+        v: (constValueOfMemberTidId :ast :st unitTid: family nameId: armNameId)
+    )
+    if (st.reg.typetypeOf typeId: family).isSum.not then return ztypes.noConst
     anm: armNameId
     # an arm the type does not declare is no value of it
-    if (st.typing.declChildOfId parentTypeId: ptid nameId: anm).none then return ztypes.noConst
-    if (memberaccess.armCarriesPayload :st armTid: ptid armName: anm) then return ztypes.noConst
+    if (st.typing.declChildOfId parentTypeId: family nameId: anm).none then return ztypes.noConst
+    if (memberaccess.armCarriesPayload :st armTid: family armName: anm) then return ztypes.noConst
     return (ztypes.makeArmConst armTid: ptid armName: anm)
 }
 
@@ -6827,8 +6854,9 @@ constOfInstance: function {
 
 # evalConstViaDottedParent -- `a.b.c` whose parent `a.b` is itself a path: a
 # block's label position (`codes.slot.lf`, `zast.wellKnown.slot.wkThis`), an arm
-# of a type reached through its unit (`io.filekind.dir`), or a constant of a unit
-# reached through a path of units (`z.build.os`).
+# of a type reached through its unit (`io.filekind.dir`) or a generic unit's
+# instance, or a constant of a unit reached through a path of units
+# (`z.build.os`).
 evalConstViaDottedParent: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
@@ -6843,6 +6871,21 @@ evalConstViaDottedParent: function {
     if sl.isConst then return sl
     qa: evalConstArmViaUnit :st :scope :ast :gpId :gcId nameCountId: ncId
     if qa.isConst then return qa
+    # an arm of a type of a generic unit's instance (`ic.kind.red`)
+    ia: (
+        constArmOfType
+        :st
+        :ast
+        ptid: (
+            instantiate.memberOfInstance
+            :st
+            :ast
+            inst: (instantiate.activeUnitInstance :st :scope :ast :unitDecl nid: gpId)
+            memberId: (atomNameId :ast n: (ast.nodes.getView i: gcId))
+        )
+        armNameId: ncId
+    )
+    if ia.isConst then return ia
     return (constOfUnitPathMember :st :scope :ast :parentId :ncId)
 }
 
@@ -7775,6 +7818,13 @@ constRegisterValueTypeAt: function {
     eo: st.typing.declChildOfId parentTypeId: utid nameId: nid
     if eo.some then return
     vt: constValueTid :st :scope :ast :v
+    # evaluated for an instance, a value of a type a generic unit declares has
+    # the instance's type: the definition has the template's, which each
+    # instance completes
+    if (st.reg.genericOriginOf tid: vt).notZero when (activeConstMono :st :ownerDecl).notZero then {
+        tt: constValueTid :st :scope :ast v: (templateConstant :st :ast :ownerDecl :nameId)
+        if tt.notZero then vt = tt
+    }
     # an untyped string a field or a parameter is declared by is that member's
     # type, so it takes a default as a number does: text in a static position
     # (a data field), a StringView elsewhere. A constant keeps the textliteral
@@ -7783,6 +7833,33 @@ constRegisterValueTypeAt: function {
         if (st.reg.isStaticOf tid: utid) then vt = stdTid :ast :st wk: zast.wellKnown.slot.tyText
     }
     if vt.notZero then st.typing.setMemberType parentTypeId: utid nameId: nid childTypeId: vt
+}
+
+# templateConstant -- the constant `nameId` of the generic unit or type
+# `ownerDecl` evaluated for no instance; noConst when only an instance has its
+# value
+templateConstant: function {
+    st: zenv.ZSymbolTable ast: Ast ownerDecl: ztypes.declid nameId: zast.nameid
+} out ztypes.cval is {
+    cd: st.typing.declFindChild parentDeclId: ownerDecl :nameId
+    mono: st.walk.consts.mono
+    stamp: st.typing.curMonoStamp
+    fail: st.walk.consts.fail
+    st.walk.consts.mono = ztypes.tid
+    st.typing.curMonoStamp = ztypes.tid
+    v: (
+        bodies.constValueOfMemberAt
+        :st
+        :ast
+        unitDecl: (unitRootOfDecl typing: st.typing declId: cd)
+        :ownerDecl
+        :nameId
+        defNodeId: (st.typing.decls.get i: cd).node
+    )
+    st.walk.consts.mono = mono
+    st.typing.curMonoStamp = stamp
+    st.walk.consts.fail = fail
+    return v
 }
 
 # memberDeclaredByDefault -- the member `nameId` of the declaration `ownerDecl`

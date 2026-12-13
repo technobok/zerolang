@@ -168,9 +168,7 @@ unitTypeOverParams: function {
     nid: zast.nodeid
 } out ztypes.tid is {
     if (st.reg.isGenericOf :tid).not or (ownsTypeParams :st :tid) then return tid
-    r: overOwnParams :st :ast :unitDecl :scope templateId: tid :nid
-    if r.isZero then return tid
-    return r
+    return (overOwnParams :st :ast :unitDecl :scope templateId: tid :nid)
 }
 
 # overOwnParams -- the type `templateId` applied to each of its own parameters
@@ -339,6 +337,7 @@ bindInheritedParams: function {
     ud: st.typing.declParentOf declId: (st.typing.declIdOfType typeId: tplId)
     if ud.isZero or (declIsUnitTemplate :st :ast declId: ud).not then return true
     via: applicationQualifier :st :ast :unitDecl :scope :at
+    if walked then via = instanceTypeOf :st :ast :unitDecl tid: via
     if via.notZero when (st.reg.genericOriginOf tid: via).isZero then {
         if (st.reg.isGenericOf tid: via) then {
             refuseTemplateReachedThroughTemplate :st :ast :tplId unitTid: via :at
@@ -391,9 +390,9 @@ applicationQualifier: function {
     return (qualifierUnitTid :st :ast :unitDecl :scope nid: par)
 }
 
-# qualifierUnitTid -- the unit a type application's qualifier names: a name
-# bound to one (`wi`), a unit an instance declares (`wi.inner`), or an
-# instance written in place (`(wrap t: i64)`). 0 for anything else.
+# qualifierUnitTid -- the unit a type application's qualifier names: a unit by its
+# name, a generic one the template, or a generic unit's instance
+# (unitInstanceNamed). 0 for anything else.
 qualifierUnitTid: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -401,85 +400,9 @@ qualifierUnitTid: function {
     scope: ztypes.declid
     nid: zast.nodeid
 } out ztypes.tid is {
-    q: ztypes.tid
-    n: ast.nodes.getView i: nid
-    match (
-        n
-    ) case atomid then {
-        nm: n.name
-        n.drop
-        # only a name that may stand for a unit is resolved: an infix call's
-        # receiver (`B + 1`) is a value, and resolving a constant here would
-        # evaluate it out of turn
-        h: envLookup typing: st.typing :scope nameId: nm
-        if h.declId.notZero then {
-            hk: (st.typing.decls.get i: h.declId).kind
-            if hk.unitDecl.not and hk.typeDecl.not when (
-                declBindsUnitInstance
-                :st
-                :ast
-                declId: h.declId
-            ).not then return ztypes.tid.zero
-        }
-        q = resolve.resolveAtomType :st :ast :unitDecl :scope nameId: nm thisName: zast.nameid
-    } case dottedpath then {
-        par: n.parent
-        chn: atomNameId :ast n: (ast.nodes.getView i: n.child)
-        n.drop
-        pq: qualifierUnitTid :st :ast :unitDecl :scope nid: par
-        if pq.isZero then return ztypes.tid.zero
-        q = (st.typing.declChildOfId parentTypeId: pq nameId: chn).or d: ztypes.tid.zero
-    } case call then {
-        ccal: n.callable
-        n.drop
-        # only a call that applies a unit template names an instance
-        segs: ListVal zast.nameid
-        instCallablePath :ast op: (ast.nodes.getView i: ccal) :segs
-        ctd: (
-            instTemplateDecl
-            :st
-            scopeDeclId: (resolve.unitScopeOf typing: st.typing declId: scope)
-            :segs
-        )
-        if ctd.isZero or (st.typing.decls.get i: ctd).kind.unitDecl.not then return ztypes.tid.zero
-        q = (
-            resolve.resolveMonoRefInline
-            :st
-            :ast
-            :unitDecl
-            :scope
-            thisName: zast.nameid
-            enclDecl: ztypes.declid
-            opNid: nid
-            :nid
-        )
-    } else return ztypes.tid.zero
-    if (st.reg.typetypeOf typeId: q) != ztypes.ztypetype.unitType then return ztypes.tid.zero
-    return q
-}
-
-# declBindsUnitInstance -- a definition whose value instantiates a unit template
-# (`wi: (wrap t: i64)`), told by its shape as the instantiation collector tells
-# it, without resolving anything.
-declBindsUnitInstance: function {
-    st: zenv.ZSymbolTable.view ast: Ast.view declId: ztypes.declid
-} out bool is {
-    callable: zast.nodeid
-    {
-        dn: ast.nodes.getView i: (st.typing.decls.get i: declId).node
-        if dn.namedoperation.not then return false
-        op: ast.nodes.getView i: dn.operation
-        match (
-            op
-        ) case call then {
-            callable = op.callable
-        } else return false
-    }
-    segs: ListVal zast.nameid
-    instCallablePath :ast op: (ast.nodes.getView i: callable) :segs
-    td: instTemplateDecl :st scopeDeclId: (st.typing.declParentOf :declId) :segs
-    if td.isZero then return false
-    return (st.typing.decls.get i: td).kind.unitDecl
+    d: declAtPath :st :ast scope: (resolve.unitScopeOf typing: st.typing declId: scope) :nid
+    if (st.typing.decls.get i: d).kind.unitDecl then return (st.typing.declTypeOf declId: d)
+    return (unitInstanceNamed :st :scope :ast :unitDecl :nid)
 }
 
 # refuseInheritedLabel -- a construction of a template written in a generic unit
@@ -626,12 +549,6 @@ qualifierValueIsCall: function {
     return isCall
 }
 
-# isUnitInstance -- `tid` is a generic unit's instance, its arguments all given
-isUnitInstance: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} out bool is {
-    if (st.reg.typetypeOf typeId: tid) != ztypes.ztypetype.unitType then return false
-    return (st.reg.genericOriginOf :tid).notZero
-}
-
 # isPartialUnit -- `tid` is a generic unit applied to a generic parameter of the
 # unit it is written in (`(part :t)`): no instance, and it has no members
 isPartialUnit: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} out bool is {
@@ -647,35 +564,72 @@ isPartialUnit: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} out bool is
 partialUnitMember: function {
     st: zenv.ZSymbolTable ast: Ast partial: ztypes.tid memberId: zast.nameid
 } out ztypes.tid is {
-    tplId: st.reg.genericOriginOf tid: partial
-    rf: st.typing.declIdOfType typeId: tplId
-    unitDecl: unitRootOfDecl typing: st.typing declId: rf
+    rf: st.typing.declIdOfType typeId: (st.reg.genericOriginOf tid: partial)
     md: st.typing.declFindChild parentDeclId: rf nameId: memberId
-    # the unit resolves its types, with the fields an instance copies; its
-    # nested units and aliases each resolve when asked for
-    resolve.resolveDemandedDecl :st :ast declId: rf
+    # its nested units and aliases each resolve when asked for
     if (st.typing.declTypeOf declId: md).isZero then resolve.resolveDemandedDecl :st :ast declId: md
-    subs: instanceTypeArgs :st monoId: partial
-    mt: (
+    return (overUnitArgs :st :ast mono: partial tid: (st.typing.declTypeOf declId: md))
+}
+
+# overUnitArgs -- the type `tid`, as the generic unit of `mono` names it, over the
+# arguments of `mono`, an instance or a partial of that unit: a type or a unit
+# written in the unit is the one those arguments make
+overUnitArgs: function {
+    st: zenv.ZSymbolTable ast: Ast mono: ztypes.tid tid: ztypes.tid
+} out ztypes.tid is {
+    tplId: st.reg.genericOriginOf tid: mono
+    return (
         statics.unitMonoTypeOf
         :st
         :ast
-        :rf
+        rf: (st.typing.declIdOfType typeId: tplId)
         :tplId
-        monoId: partial
-        :subs
-        tid: (st.typing.declTypeOf declId: md)
+        monoId: mono
+        subs: (instanceTypeArgs :st monoId: mono)
+        :tid
     )
-    if (st.reg.isGenericOf tid: mt).not or (ownsTypeParams :st tid: mt) then return mt
+}
+
+# constOfMono -- the constant `v` of `mono`, an instance or a partial of a generic
+# unit or of a type one declares: an arm or a number of a type the unit
+# declares is of that type over the arguments of `mono`. `v` itself for any
+# other `mono`.
+constOfMono: function {
+    st: zenv.ZSymbolTable ast: Ast mono: ztypes.tid v: ztypes.cval
+} out ztypes.cval is {
+    if (st.reg.genericOriginOf tid: mono).isZero then return v
+    r: v
+    r.armTid = overUnitArgs :st :ast :mono tid: v.armTid
+    r.numTid = overUnitArgs :st :ast :mono tid: v.numTid
+    return r
+}
+
+# writtenUnderArgs -- the type or unit `tid`, written at any depth in the generic
+# unit `mono` is of or is in, over the arguments of `mono`, which has those of
+# every unit it is in; `tid` itself for a type written anywhere else, and for
+# one with parameters of its own
+writtenUnderArgs: function {
+    st: zenv.ZSymbolTable ast: Ast mono: ztypes.tid tid: ztypes.tid
+} out ztypes.tid is {
+    if (st.reg.isGenericOf :tid).not or (ownsTypeParams :st :tid) then return tid
+    tplId: st.reg.genericOriginOf tid: mono
+    rf: st.typing.declIdOfType typeId: tplId
+    outer: rf
+    for (declIsUnitTemplate :st :ast declId: (st.typing.declParentOf declId: outer)) loop {
+        outer = st.typing.declParentOf declId: outer
+    }
+    up: st.typing.declParentOf declId: (st.typing.declIdOfType typeId: tid)
+    for up.notZero and (up != outer) loop up = st.typing.declParentOf declId: up
+    if up.isZero then return tid
     return (
         getOrMintSpec
         :st
         scope: rf
         :ast
-        :unitDecl
-        templateId: mt
-        :subs
-        valSubs: (unitInstanceValueArgs :st monoId: partial :tplId)
+        unitDecl: (unitRootOfDecl typing: st.typing declId: rf)
+        templateId: tid
+        subs: (instanceTypeArgs :st monoId: mono)
+        valSubs: (unitInstanceValueArgs :st monoId: mono :tplId)
         fallbackArg: ztypes.tid
     )
 }
@@ -761,9 +715,10 @@ boundUnitInstance: function {
     return r
 }
 
-# activeUnitInstance -- the instance `nid` names (unitInstanceNamed) where a
-# constant is evaluated: one over a parameter of the generic unit it is
-# written in (`(part n: m)`) is the one the instance being evaluated has.
+# activeUnitInstance -- the unit `nid` names (qualifierUnitTid) where a constant
+# is evaluated: one over a parameter of the generic unit it is written in
+# (`(part n: m)`), and one that unit declares, is the one the instance being
+# evaluated has.
 activeUnitInstance: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
@@ -771,19 +726,10 @@ activeUnitInstance: function {
     unitDecl: ztypes.declid
     nid: zast.nodeid
 } out ztypes.tid is {
-    named: unitInstanceNamed :st :scope :ast :unitDecl :nid
+    named: qualifierUnitTid :st :ast :unitDecl :scope :nid
     within: statics.activeConstMono :st ownerDecl: scope
-    if within.isZero or (isPartialUnit :st tid: named).not then return named
-    return (
-        statics.unitMonoTypeOf
-        :st
-        :ast
-        rf: scope
-        tplId: (st.reg.genericOriginOf tid: within)
-        monoId: within
-        subs: (instanceTypeArgs :st monoId: within)
-        tid: named
-    )
+    if within.isZero then return named
+    return (overUnitArgs :st :ast mono: within tid: named)
 }
 
 # instanceTypeArgs -- the type arguments the instance `monoId` was made with, by
@@ -807,9 +753,9 @@ instanceTypeArgs: function {st: zenv.ZSymbolTable.view monoId: ztypes.tid} out (
 
 # memberThroughInstance -- what the path `nid` names in the instance of a
 # generic unit its parent names (unitInstanceNamed); 0 when its parent names
-# none, which the declarations say (statics.pathThroughInstance), or the
-# instance has no such member. A reference can come before the pass that types
-# the binding and builds the instance: both are done here.
+# none, or the instance has no such member. A reference can come before the
+# pass that types the binding and builds the instance: naming the instance does
+# both.
 memberThroughInstance: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
@@ -817,15 +763,14 @@ memberThroughInstance: function {
     unitDecl: ztypes.declid
     nid: zast.nodeid
 } out ztypes.tid is {
-    if (statics.pathThroughInstance :st :ast :scope :nid).not then return ztypes.tid
     dp: statics.dpRefAt :ast :nid
     memberId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
     inst: unitInstanceNamed :st :scope :ast :unitDecl nid: dp.parent
     return (memberOfInstance :st :ast :inst :memberId)
 }
 
-# memberOfInstance -- what `memberId` names in the generic unit's instance `inst`,
-# which is built if nothing has built it; 0 when it has no such member
+# memberOfInstance -- what `memberId` names in the generic unit's instance
+# `inst`; 0 when it has no such member
 memberOfInstance: function {
     st: zenv.ZSymbolTable ast: Ast inst: ztypes.tid memberId: zast.nameid
 } out ztypes.tid is {
@@ -836,7 +781,6 @@ memberOfInstance: function {
         partial: inst
         :memberId
     )
-    ensureUnitMonoBuilt :st scope: ztypes.declid :ast monoId: inst
     # a numeric generic parameter is the instance's singleton type
     sg: st.typing.singletonOf instance: inst param: memberId
     if sg.notZero then return sg
@@ -1011,6 +955,27 @@ enclosingInstanceOf: function {
     return (ensureUnitInstanceMono :st :scope :ast tplId: utpl tdecl: ud :subs :valSubs)
 }
 
+# owningUnitInstance -- the instance of a generic unit that `monoId`, an instance
+# of a template the unit declares, belongs to (enclosingInstanceOf); 0 for an
+# instance of a template written anywhere else
+owningUnitInstance: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    monoId: ztypes.tid
+} out ztypes.tid is {
+    tplId: st.reg.genericOriginOf tid: monoId
+    return (
+        enclosingInstanceOf
+        :st
+        :scope
+        :ast
+        tdecl: (st.typing.declIdOfType typeId: tplId)
+        subs: (instanceTypeArgs :st :monoId)
+        valSubs: (unitInstanceValueArgs :st :monoId :tplId)
+    )
+}
+
 # ensureUnitMonoBuilt -- a unit instance's members, built now when its completion
 # pass has not reached it yet. What the build takes is read off the mono and its
 # template: the template's declaration and unit, the arguments by parameter.
@@ -1097,34 +1062,30 @@ unitTemplateNamed: function {
     nid: zast.nodeid
     hops: 16.u64
 } out ztypes.declid is {
-    if hops == 0 then return ztypes.declid
+    if nid.isZero or (hops == 0) then return ztypes.declid
     from: resolve.unitScopeOf typing: st.typing declId: scope
     call: statics.callRefAt :ast :nid
     if call.nid.notZero then {
         segs: ListVal zast.nameid
         instCallablePath :ast op: (ast.nodes.getView i: call.callable) :segs
         td: instTemplateDecl :st scopeDeclId: from :segs
-        if (st.typing.decls.get i: td).kind.unitDecl then return td
-        return ztypes.declid
+        if (st.typing.decls.get i: td).kind.unitDecl.not then return ztypes.declid
+        return td
     }
     d: declAtPath :st :ast scope: from :nid
     if d.isZero then {
         dp: statics.dpRefAt :ast :nid
-        if dp.nid.isZero then return d
         tpl: unitTemplateNamed :st :ast :scope nid: dp.parent hops: hops - 1
-        if tpl.isZero then return tpl
         memberId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
         d = st.typing.declFindChild parentDeclId: tpl nameId: memberId
         if (st.typing.decls.get i: d).kind.unitDecl then return d
     }
-    value: statics.declOperationOf :st :ast declId: d
-    if value.isZero then return ztypes.declid
     return (
         unitTemplateNamed
         :st
         :ast
         scope: (st.typing.declParentOf declId: d)
-        nid: value
+        nid: (statics.declOperationOf :st :ast declId: d)
         hops: hops - 1
     )
 }
@@ -2211,26 +2172,21 @@ respecialize: function {
     for mi < an loop {
         mp: pn.get i: mi
         mv: mapped.get i: mi
-        # the parameter's declaration decides how its argument is read
-        bits: u64
-        mt: ztypes.tid
         match (
             mv
         ) case valueArg then {
-            bits = mv
-            mt = ztypes.tid.create from: mv
+            rvSubs.set key: mp value: mv
         } case typeArg then {
-            bits = mv.u64
-            mt = mv
-        }
-        cdm: st.reg.genericParamConstraintOf tdecl: tk paramName: mp
-        if cdm.numKind.has then {
-            # an instance's singleton type passes its one value
-            sv: st.typing.singletonValueOf tid: mt
-            if sv.isConst then bits = constBits64 :st v: sv
-            rvSubs.set key: mp value: bits
-        } else {
-            typeSubs.set key: mp value: mt
+            # a numeric parameter takes the one value of an instance's
+            # singleton type; a type parameter takes the type
+            sv: st.typing.singletonValueOf tid: mv
+            if sv.isConst when (
+                st.reg.genericParamConstraintOf
+                tdecl: tk
+                paramName: mp
+            ).numKind.has then {
+                rvSubs.set key: mp value: (constBits64 :st v: sv)
+            } else typeSubs.set key: mp value: mv
         }
         mi = mi + 1
     }
@@ -3888,14 +3844,18 @@ inferGenericConstruction: function {
     paramsM: st.reg.genericParamNamesOf tdecl: tk
     pmn: paramsM.length
     if (subs.length + valueSubs.length) == 0 then return ztypes.tid.zero
-    # a numeric parameter bound with no value was refused, and is reported
+    # a numeric parameter with no value is the unit's own, read in the walk with
+    # no instance, or was refused, and is reported
     {
         pvi: u64
         for pvi < pmn loop {
             pvName: paramsM.get i: pvi
             pvi = pvi + 1
             pvNumeric: (st.reg.genericParamConstraintOf tdecl: tk paramName: pvName).numKind.has
-            if pvNumeric when (valueSubs.has key: pvName).not then return ztypes.tid
+            if pvNumeric when (valueSubs.has key: pvName).not then {
+                if (subs.has key: pvName).not then return ztypes.tid
+                return (valuePartialConstruction :st :ast :call :tplId)
+            }
         }
     }
     mid: (
@@ -4148,7 +4108,7 @@ dottedBaseIsValue: function {
     # a TYPE is the type's own, never a receiver's
     if callableId.notZero then {
         if (valuechecks.nodeNamesType :st :ast :unitDecl nid: callableId).not then return true
-        cbi: statics.callBuildsInstance :st :ast :unitDecl nid: baseId
+        cbi: statics.callBuildsInstance :st :ast :unitDecl scope: st.curScope nid: baseId
         if cbi.not then st.typing.dpTypeBase.add item: baseId
         return cbi
     }
@@ -4176,6 +4136,10 @@ templateArmBase: function {
     if st.walk.value.calleeDottedNid == dp.nid then return bt
     if (st.reg.isGenericOf tid: bt).not then return bt
     if (ast.nodes.get i: dp.parent).call then return bt
+    # a path through another generic unit's instance (`own.hue.red`) names the
+    # type over the arguments that instance has
+    named: walkTypeOf :st nid: dp.parent
+    if (st.reg.genericOriginOf tid: named) == bt then return named
     tdecl: st.typing.declIdOfType typeId: bt
     subs: IdMapV zast.nameid v: ztypes.tid
     valSubs: IdMapV zast.nameid v: u64

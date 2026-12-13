@@ -2153,7 +2153,7 @@ collectOwedIn: function {
 } is {
     bodied: bodiedMembersIn :ast :span
     for each b: bodied loop {
-        if (instanceMemberOwed :st :ast :monoId nameId: b.name) then {
+        if (instanceMemberOwed :st :ast :monoId nameId: b.name opId: b.op) then {
             markInstanceMemberWalked :st :monoId nameId: b.name
             if (st.walk.bodies.refusedBodies.has item: b.op).not then {
                 names.append b.name
@@ -2187,21 +2187,41 @@ bodiedMembersIn: function {ast: Ast.view span: zast.kidspan} out ListVal bodiedm
     return r
 }
 
-# instanceMemberOwed -- an instance's bodied member its walk still owes: one
-# not yet walked that the program uses (bodiedMemberDeferred).
+# instanceMemberOwed -- an instance's bodied member (`opId` its function) its
+# walk still owes: one not yet walked that the program uses
+# (bodiedMemberDeferred), or one with type parameters of its own that a use
+# has made a new instance of since.
 instanceMemberOwed: function {
     st: zenv.ZSymbolTable
     ast: Ast
     monoId: ztypes.tid
     nameId: zast.nameid
+    opId: zast.nodeid
 } out bool is {
     md: st.typing.declMemberIdOf parentTypeId: monoId :nameId
     if md.isZero then return true
-    if (st.typing.declIsWalked declId: md) then return false
+    if (st.typing.declIsWalked declId: md) then return (
+        memberFnMonoOwed
+        :st
+        methodTid: (st.typing.declTypeOf declId: md)
+        :opId
+    )
     # a method whose bound the instance does not meet is no member of it: never
     # walked, under --eager either
     if (conform.methodBoundUnmet :ast :st :monoId :nameId).tdecl.notZero then return false
     return (bodiedMemberDeferred :st ownerTid: monoId memberDecl: md).not
+}
+
+# memberFnMonoOwed -- the member function `methodTid` has type parameters of its
+# own and an instance not yet walked (stampMemberFnMonos)
+memberFnMonoOwed: function {
+    st: zenv.ZSymbolTable.view methodTid: ztypes.tid opId: zast.nodeid
+} out bool is {
+    if (st.reg.isGenericOf tid: methodTid).not then return false
+    for each t: (st.reg.instancesOf origin: methodTid) loop {
+        if (instanceWalkOwed :st monoId: t :opId) then return true
+    }
+    return false
 }
 
 # markInstanceMemberWalked -- the instance walk is about to take this member.
@@ -2237,7 +2257,7 @@ spanOwesWalk: function {
     monoId: ztypes.tid
 } out bool is {
     for each b: (bodiedMembersIn :ast :span) loop {
-        if (instanceMemberOwed :st :ast :monoId nameId: b.name) then return true
+        if (instanceMemberOwed :st :ast :monoId nameId: b.name opId: b.op) then return true
     }
     return false
 }
@@ -2272,6 +2292,10 @@ stampOneClassMono: function {
     st.pushScope parent: scope node: zast.nodeid
     st.walk.fn.monoParamSubst = IdMapV ztypes.tid v: ztypes.tid
     {
+        # a type a generic unit declares reads that unit's other members, and
+        # itself, as the unit's instance does
+        own: instantiate.owningUnitInstance :st :scope :ast :monoId
+        if own.notZero then bindUnitNestedTypes :st monoId: own
         bindMonoParams :st :monoId
     }
     st.typing.curMonoStamp = monoId
@@ -2634,11 +2658,7 @@ firstInstanceWalk: function {
     monoId: ztypes.tid
     opId: zast.nodeid
 } out bool is {
-    if (st.walk.bodies.monosWalked.has item: monoId) then return false
-    # a walk of a body its own check refused, or of an instance a call made
-    # from arguments it refused, would only report that error again
-    if (st.walk.bodies.refusedBodies.has item: opId) then return false
-    if ((st.walk.refusedInstances.get key: monoId).or d: false) then return false
+    if (instanceWalkOwed :st :monoId :opId).not then return false
     st.walk.bodies.monosWalked.add item: monoId
     if (templateRepeatsInMints :st :monoId) < instanceRepeatLimit then return true
     org: st.reg.genericOriginOf tid: monoId
@@ -2658,6 +2678,18 @@ firstInstanceWalk: function {
         msg: m
     )
     return false
+}
+
+# instanceWalkOwed -- the instance `monoId` of the template whose body is `opId`
+# has not been walked and is to be: a walk of a body its own check refused, or
+# of an instance a call made from arguments it refused, would only report that
+# error again
+instanceWalkOwed: function {
+    st: zenv.ZSymbolTable.view monoId: ztypes.tid opId: zast.nodeid
+} out bool is {
+    if (st.walk.bodies.monosWalked.has item: monoId) then return false
+    if (st.walk.bodies.refusedBodies.has item: opId) then return false
+    return ((st.walk.refusedInstances.get key: monoId).or d: false).not
 }
 
 # instanceBodyAt -- the function node instance `mono` walks for template
@@ -2993,6 +3025,7 @@ collectOwedUnitFns: function {
             :ast
             :monoId
             nameId: bm.name
+            opId: bm.operation
         ) then {
             # an instance's walk marks the member it takes; one the instance
             # does not declare would be owed again by every visit
@@ -3329,6 +3362,7 @@ constValueOfMemberAt: function {
     st.walk.consts.mono = prevMono
     st.walk.consts.evalState.set key: k value: ztyping.constevalstate.done
     if valFound.isConst then {
+        valFound = instantiate.constOfMono :st :ast mono: evalMono v: valFound
         st.typing.setMemberConst parentTypeId: utid nameId: nid value: valFound
     }
     return valFound

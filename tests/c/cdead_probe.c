@@ -22,6 +22,23 @@ typedef struct cdead_dead_t {
     int n;
 } cdead_dead_t;
 
+/* a body inside a body, its field named after it: that field is no object the
+   item declares, so the item is the type */
+typedef struct cdead_live_sum_t cdead_live_sum_t;
+struct cdead_live_sum_t {
+    unsigned char tag;
+    union {
+        int a0;
+    } data;
+};
+typedef struct cdead_dead_sum_t cdead_dead_sum_t;
+struct cdead_dead_sum_t {
+    unsigned char tag;
+    union {
+        int a0;
+    } data;
+};
+
 /* a function-pointer FIELD names no top-level item */
 typedef struct {
     void* data;
@@ -116,6 +133,7 @@ int main(void) {
     cdead_live_t v = {1};
     cdead_live_count = cdead_live_add(v);
 #endif
-    printf("%d\n", cdead_live_count + CDEAD_LIVE_ANON_0 + cdead_live_unreachable(0));
+    cdead_live_sum_t sum = {0};
+    printf("%d\n", cdead_live_count + CDEAD_LIVE_ANON_0 + cdead_live_unreachable(0) + sum.data.a0);
     return 0;
 }

@@ -317,13 +317,15 @@ declNamesType: function {st: zenv.ZSymbolTable.view ast: Ast.view d: ztypes.decl
 
 # pathTypeDecl -- the type declaration a name or a path written in the unit
 # scope `scope` names, read off the declarations: a name the scope reaches, or
-# a member of a unit a path names (`zast.Node`, `u.sub.T`). 0 when it names no
-# type that way.
+# a member of a unit a path names (`zast.Node`, `u.sub.T`), an alias of either
+# read as what it names. 0 when it names no type that way. `hops` bounds a
+# chain of aliases, which may name itself.
 pathTypeDecl: function {
     st: zenv.ZSymbolTable
     ast: Ast
     scope: ztypes.declid
     nid: zast.nodeid
+    hops: 16.u64
 } out ztypes.declid is {
     none: ztypes.declid
     isAtom: false
@@ -341,21 +343,28 @@ pathTypeDecl: function {
             chd = n.child
         }
     }
-    if isAtom then {
-        d: nearestDeclOf :st :scope baseId: nm
-        if (declNamesType :st :ast :d) then return d
-        return none
+    d: none
+    if isAtom then d = nearestDeclOf :st :scope baseId: nm
+    if par.notZero then {
+        ud: statics.qualifierUnitDecl :st :scope :ast nid: par
+        if ud.isZero then return none
+        d = st.typing.declFindChild parentDeclId: ud nameId: (
+            atomNameId
+            :ast
+            n: (ast.nodes.getView i: chd)
+        )
     }
-    if par.isZero then return none
-    ud: statics.qualifierUnitDecl :st :scope :ast nid: par
-    if ud.isZero then return none
-    m: (
-        st.typing.declFindChild
-        parentDeclId: ud
-        nameId: (atomNameId :ast n: (ast.nodes.getView i: chd))
+    if (declNamesType :st :ast :d).not then return none
+    if (st.typing.decls.get i: d).kind.reexportDecl.not then return d
+    if hops == 0 then return none
+    return (
+        pathTypeDecl
+        :st
+        :ast
+        scope: (st.typing.declParentOf declId: d)
+        nid: (statics.declOperationOf :st :ast declId: d)
+        hops: hops - 1
     )
-    if (declNamesType :st :ast d: m) then return m
-    return none
 }
 
 # asValueNamesType -- the value `op` of the `as` item named `item` of the type
@@ -422,12 +431,22 @@ asNameNamesType: function {
     depth: u64
 } out bool is {
     if (nm == item) or (isNumericLiteralNameAt :ast ref: nm) then return false
-    # a numeric parameter too: its type is its singleton type
-    if (st.reg.isGenericParamOf :tdecl name: nm) then return true
     own: st.typing.declFindChild parentDeclId: tdecl nameId: nm
+    d: own
+    if d.isZero then d = (
+        nearestDeclOf
+        :st
+        scope: (resolve.unitScopeOf typing: st.typing declId: tdecl)
+        baseId: nm
+    )
+    # a generic parameter, the type's or that of a unit it is in, read as it is
+    # declared: the question can come before the type resolves. A numeric one
+    # too: its type is its singleton type
+    if (zast.isGenericParamOp :ast opId: (statics.declOperationOf :st :ast declId: d)) then {
+        return true
+    }
     if own.notZero then return (asMemberIsAliasAt :st :ast :tdecl md: own depth: depth + 1)
-    uscope: resolve.unitScopeOf typing: st.typing declId: tdecl
-    return (declNamesType :st :ast d: (nearestDeclOf :st scope: uscope baseId: nm))
+    return (declNamesType :st :ast :d)
 }
 
 # asPathNamesType -- asValueNamesType for a path `op` (`par`.`chd`): a member of
@@ -680,10 +699,11 @@ applicationDeclaresAlias: function {
 
 # pathInstanceTid -- the instance of a generic type a path's parent names, when
 # its template declares the alias `leafId`: a type application (`(Box t: i64)`),
-# or a name whose definition is one (`B: (Box t: i64)`). Most parents a path
-# goes through are values (`(f x: 1).not`, `(v.has k).not`), so the head is read
-# off the declarations first, and only an application whose template has the
-# alias is resolved. 0 for any other parent.
+# a type of a generic unit's instance (`ic.Cell`), or a name whose definition
+# is either (`B: (Box t: i64)`). Most parents a path goes through are values
+# (`(f x: 1).not`, `(v.has k).not`), so the head is read off the declarations
+# first, and only an application whose template has the alias is resolved. 0
+# for any other parent.
 pathInstanceTid: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -692,26 +712,36 @@ pathInstanceTid: function {
     leafId: zast.nameid
 } out ztypes.tid is {
     # the application: the parent itself, or the value of the definition the
-    # parent names, read in the scope that definition is written in
-    app: zast.nodeid
+    # parent names, through any aliases, read in the scope that definition is
+    # written in
+    app: parentNid
     appScope: scope
-    nm: zast.nameid
-    {
-        n: ast.nodes.getView i: parentNid
-        if n.call then app = parentNid
-        if n.atomid then nm = n.name
+    hops: u64
+    for app.notZero and (ast.nodes.get i: app).call.not and (hops < 16) loop {
+        d: (
+            instantiate.declAtPath
+            :st
+            :ast
+            scope: (resolve.unitScopeOf typing: st.typing declId: appScope)
+            nid: app
+        )
+        # no declaration's own path: a type of a unit's instance, or a value
+        if d.isZero then return (
+            instantiate.memberThroughInstance
+            :st
+            scope: appScope
+            :ast
+            unitDecl: (owningUnitDecl :st declId: appScope)
+            nid: app
+        )
+        # a unit or a type is no name for another type
+        k: (st.typing.decls.get i: d).kind
+        if k.reexportDecl.not and k.constDecl.not then return ztypes.tid
+        app = statics.declOperationOf :st :ast declId: d
+        appScope = st.typing.declParentOf declId: d
+        hops = hops + 1
     }
-    if nm.notZero then {
-        h: envLookup typing: st.typing :scope nameId: nm
-        if h.declId.isZero then return ztypes.tid.zero
-        dn: (st.typing.decls.get i: h.declId).node
-        if dn.isZero then return ztypes.tid.zero
-        dv: ast.nodes.getView i: dn
-        if dv.namedoperation when (ast.nodes.get i: dv.operation).call then {
-            app = dv.operation
-            appScope = st.typing.declParentOf declId: h.declId
-        }
-    }
+    if hops == 16 then return ztypes.tid
     if app.isZero then return ztypes.tid.zero
     if (
         applicationDeclaresAlias
@@ -4915,8 +4945,9 @@ checkSingletonCreateRead: function {
 
 # memberTypeViaPartial -- a member's type as the dotted path at `dp` reads it:
 # read through a partial to its template, a value type takes the partial's own
-# arguments back (partialSubstituted) and the path is restamped with it; a
-# method, or a member read on no partial, is as checkResolvedMember answered
+# arguments back (overUnitArgs through a generic unit's, else
+# partialSubstituted) and the path is restamped with it; a method, or a member
+# read on no partial, is as checkResolvedMember answered
 memberTypeViaPartial: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -4929,8 +4960,7 @@ memberTypeViaPartial: function {
     if (st.reg.typetypeOf typeId: tid) == ztypes.ztypetype.functionType then return tid
     rs: tid
     if (instantiate.isPartialUnit :st tid: partial) then {
-        memberId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
-        rs = instantiate.partialUnitMember :st :ast :partial :memberId
+        rs = instantiate.overUnitArgs :st :ast mono: partial :tid
     } else {
         rs = partialSubstituted :st :ast :unitDecl :partial :tid
     }
