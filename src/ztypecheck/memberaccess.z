@@ -4024,8 +4024,36 @@ checkUnitUndeclaredMember: function {
         refuseTemplateOnlyConstant :st :ast :dp :bt :cnId
         return (callleg handled: true tid: ztypes.tid)
     }
-    reportUnknownUnitMember :st :ast :dp :bt :cnId
+    if (unitMemberRefused :st :ast :bt nameId: memberId).not then {
+        reportUnknownUnitMember :st :ast :dp :bt :cnId
+    }
     return (callleg handled: true tid: ztypes.tid)
+}
+
+# unitMemberRefused -- the unit `bt`, or the generic one it is an instance of,
+# defines `nameId` as a value that is refused where it is written: the read finds
+# no such member, and the refusal, said here if nothing has asked for the
+# definition yet, is the one report.
+unitMemberRefused: function {
+    st: zenv.ZSymbolTable ast: Ast bt: ztypes.tid nameId: zast.nameid
+} out bool is {
+    owner: st.typing.declIdOfType typeId: bt
+    org: st.reg.genericOriginOf tid: bt
+    if org.notZero then owner = st.typing.declIdOfType typeId: org
+    cd: st.typing.declFindChild parentDeclId: owner :nameId
+    if cd.isZero then return false
+    before: st.typing.reportCount
+    (
+        statics.resolveConstantMember
+        :st
+        scope: owner
+        :ast
+        unitDecl: (unitRootOfDecl typing: st.typing declId: cd)
+        defNameId: nameId
+        defnId: (statics.declOperationOf :st :ast declId: cd)
+    )
+    if st.typing.reportCount != before then return true
+    return (memberDefinitionFailed :st :ast root: owner :nameId)
 }
 
 # checkInstanceConstant -- a template's constant read through an instantiation
@@ -4046,26 +4074,11 @@ checkInstanceConstant: function {
     tdecl: st.typing.declIdOfType typeId: origin
     cd: st.typing.declFindChild parentDeclId: tdecl nameId: cnId
     if cd.isZero then return miss
-    dnode: zast.nodeid
-    cdo: st.typing.decls.get i: cd
-    dnode = cdo.node
-    cdo.drop
-    prevMono: st.walk.consts.mono
-    st.walk.consts.mono = bt
     held: st.walk.consts.fail
     statics.constFailClear :st
-    v: (
-        bodies.constValueOfMemberAt
-        :st
-        :ast
-        unitDecl: (unitRootOfDecl typing: st.typing declId: cd)
-        ownerDecl: tdecl
-        nameId: cnId
-        defNodeId: dnode
-    )
+    v: statics.constOfInstance :st :ast inst: bt nameId: cnId
     f: st.walk.consts.fail
     st.walk.consts.fail = held
-    st.walk.consts.mono = prevMono
     # the instance's constant has no value for a reason its fold recorded: that
     # reason is the report, and the member exists
     if v.kind.none when f.failed then {

@@ -1818,7 +1818,8 @@ valueHeadDecl: function {
 # member of a unit applied in place, which has no unit name for the target pair
 # to carry. It resolves as the same type-ref would -- the application's instance,
 # that instance's copy of the type -- and is recorded on the Decl and the unit's
-# member index as the other alias forms are. 0 when the value is not that shape.
+# member index as the other alias forms are. 0 when the value is not that shape,
+# or the member is a constant.
 resolveAppliedMemberAlias: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -1842,13 +1843,14 @@ resolveAppliedMemberAlias: function {
         }
     }
     if vid.isZero then return ztypes.tid
+    utd: instantiate.valueUnitTemplate :st :ast :scope valueNid: vid
+    if utd.isZero then return ztypes.tid
+    # a constant of the unit is a value, which the fold reads for the instance
+    cId: atomNameId :ast n: (ast.nodes.getView i: (statics.dpRefAt :ast nid: vid).child)
     if (
-        instantiate.valueAppliesUnitTemplate
-        :st
-        :ast
-        :scope
-        valueNid: vid
-    ).not then return ztypes.tid
+        st.typing.decls.get
+        i: (st.typing.declFindChild parentDeclId: utd nameId: cId)
+    ).kind.constDecl then return ztypes.tid
     rt: (
         typeref.dottedTyperefShell
         :st
@@ -2433,6 +2435,22 @@ fileUnitAliasTid: function {st: zenv.ZSymbolTable ast: Ast adecl: ztypes.declid}
     return fuTid
 }
 
+# aliasTargetUnit -- the unit the target of the alias `declId` is looked up in: the
+# one its path names (`unitName`), and for a bare alias, which names what its
+# scope does, the file it is written in. Looked up as a member of the nested unit
+# the alias stands in, a type declared outside that unit was declared again
+# inside it.
+aliasTargetUnit: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    scope: ztypes.declid
+    declId: ztypes.declid
+    unitName: zast.nameid
+} out ztypes.declid is {
+    if (aliasIsBareForm :st :ast :declId) then return (unitRootOfDecl typing: st.typing :declId)
+    return (unitDeclOfNameOrOwn :st :scope nameId: unitName)
+}
+
 # chase an alias to the declaration it finally names, so callers compare one
 # key rather than a chain
 resolveAliasKeyIn: function {
@@ -2478,7 +2496,7 @@ resolveAliasKeyIn: function {
         nestedNameId: altK.unitName
         defName: altK.defName
     )
-    hUnitDecl: unitDeclOfNameOrOwn :st :scope nameId: altK.unitName
+    hUnitDecl: aliasTargetUnit :st :ast :scope declId: adecl unitName: altK.unitName
     if atid.isZero then atid = (
         descendNamedId
         :st

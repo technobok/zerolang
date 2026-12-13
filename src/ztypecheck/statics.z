@@ -1740,12 +1740,12 @@ aliasNamesType: function {
             # a member of a unit applied in place (`(cells t: i64).Cell`): what
             # it resolved to says whether it is a type
             if (
-                instantiate.valueAppliesUnitTemplate
+                instantiate.valueUnitTemplate
                 :st
                 :ast
                 scope: st.curScope
                 valueNid: nnp.operation
-            ) then {
+            ).notZero then {
                 return (isNamedTypeFamily :st tid: (st.typing.declTypeOf :declId))
             }
         }
@@ -5300,7 +5300,8 @@ calleeFieldFnTid: function {
 }
 
 # calleeFnTid -- the function type a call's callee names, by its name
-# (`twice`) or through a unit; resolved, never evaluated. A path through a
+# (`twice`) or through a unit, an instance of a generic one
+# (`(gen t: i64).twice`) included; resolved, never evaluated. A path through a
 # value is a member of that value (`K.u8`), no function. 0 for any other
 # callee.
 calleeFnTid: function {
@@ -5312,6 +5313,10 @@ calleeFnTid: function {
 } out ztypes.tid is {
     cn: ast.nodes.get i: callableId
     if cn.call then return ztypes.tid.zero
+    if cn.dottedpath then {
+        mt: instantiate.memberThroughInstance :st :scope :ast :unitDecl nid: callableId
+        if (st.reg.typetypeOf typeId: mt) == ztypes.ztypetype.functionType then return mt
+    }
     if cn.dottedpath when (
         unitDeclOfPath
         :st
@@ -6398,11 +6403,14 @@ constOfNamedBase: function {
             ) then return uv
         }
         # `c.CONST` through an alias of a unit (`c: inner`): the unit is read off
-        # the alias's value, so the read holds before anything resolves the alias
+        # the alias's value, so the read holds before anything resolves the
+        # alias. An alias of a generic unit's instance names no unit of its own:
+        # the constant is the instance's, read below
         {
             ah: envLookup typing: st.typing :scope nameId: ptId
             au: resolve.unitNamedBy :st :scope :ast nameId: ptId
-            if au.notZero when au != ah.declId when ah.declId.notZero then {
+            isInst: (st.reg.genericParamCountOf tdecl: au) > 0
+            if isInst.not when au.notZero when au != ah.declId when ah.declId.notZero then {
                 aowner: qualifiedMemberScope :st unitRoot: au memberId: ncId
                 av: constValueOfMemberId :st scope: aowner :ast unitDecl: au nameId: ncId
                 if av.isConst then return av
@@ -6692,7 +6700,7 @@ evalConstDotted: function {
     # from that unit rather than from the one being evaluated.
     # `z.build.os` -- a constant of a unit reached through a path of units: a
     # subunit is no file unit, so no bare base names it
-    iv: constOfInstanceMember :st :ast :parentId :ncId
+    iv: constOfInstanceMember :st :scope :ast :unitDecl :parentId :ncId
     if iv.isConst then return iv
     if parentIsDotted then {
         return (evalConstViaDottedParent :st :scope :ast :unitDecl :parentId :gpId :gcId :ncId)
@@ -6745,14 +6753,48 @@ selfTypeNameIn: function {
 }
 
 # constOfInstanceMember -- `wi.inner.sq`: a constant of the unit instance the
-# walk typed the parent as; noConst for any other parent.
+# parent `parentId` is -- what the walk typed it as or, at unit level, which no
+# walk types, what it names (instantiate.unitInstanceNamed), as it is for one
+# typed over a parameter of the generic unit it is in; noConst for any other
+# parent.
 constOfInstanceMember: function {
-    st: zenv.ZSymbolTable ast: Ast parentId: zast.nodeid ncId: zast.nameid
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    parentId: zast.nodeid
+    ncId: zast.nameid
 } out ztypes.cval is {
     put: walkTypeOf :st nid: parentId
+    if put.isZero or (st.reg.isPartialOf tid: put) then {
+        put = instantiate.unitInstanceNamed :st :scope :ast :unitDecl nid: parentId
+    }
     if (st.reg.typetypeOf typeId: put) != ztypes.ztypetype.unitType then return ztypes.noConst
     if (st.reg.genericOriginOf tid: put).isZero then return ztypes.noConst
-    return (constValueOfMemberTidId :st :ast unitTid: put nameId: ncId)
+    return (constOfInstance :st :ast inst: put nameId: ncId)
+}
+
+# constOfInstance -- the constant `nameId` of the template `inst` is an instance
+# of, evaluated for `inst`, whose numeric generic parameters it may read
+constOfInstance: function {
+    st: zenv.ZSymbolTable ast: Ast inst: ztypes.tid nameId: zast.nameid
+} out ztypes.cval is {
+    tdecl: st.typing.declIdOfType typeId: (st.reg.genericOriginOf tid: inst)
+    cd: st.typing.declFindChild parentDeclId: tdecl :nameId
+    if cd.isZero then return ztypes.noConst
+    held: st.walk.consts.mono
+    st.walk.consts.mono = inst
+    v: (
+        bodies.constValueOfMemberAt
+        :st
+        :ast
+        unitDecl: (unitRootOfDecl typing: st.typing declId: cd)
+        ownerDecl: tdecl
+        :nameId
+        defNodeId: (st.typing.decls.get i: cd).node
+    )
+    st.walk.consts.mono = held
+    return v
 }
 
 # evalConstViaDottedParent -- `a.b.c` whose parent `a.b` is itself a path: a
@@ -7041,6 +7083,7 @@ refuseConstantConstruction: function {
         msg: dm
         hint: dh
     )
+    st.typing.refusedValues.add item: defn.nid
 }
 
 # resolveDottedConstantDef -- a unit-level constant whose value is a dotted path.
@@ -7357,6 +7400,7 @@ refuseAppliedConstruction: function {
         hint: (constructionHint :ast :defNameId)
     )
     st.walk.consts.shapesReported.add item: nid
+    st.typing.refusedValues.add item: nid
     return true
 }
 
@@ -8212,8 +8256,10 @@ constDefNeedsValue: function {
     ).notZero then return true
     cn: ast.nodes.get i: call.callable
     # a callee that is itself a call (`(f n: 1) 2`) calls what that call
-    # answers, which only a body computes
+    # answers, which only a body computes; and one read off a call or an
+    # application (`(gen t: i64).twice 2`) runs there too
     if cn.call then return true
+    if cn.dottedpath when (ast.nodes.getView i: cn.parent).call then return true
     # a constant written with arguments (`C 1`, `1 1`) is a call of a value,
     # which has none
     base: call.callable

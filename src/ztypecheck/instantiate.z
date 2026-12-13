@@ -744,6 +744,161 @@ unitInstanceOfTyperef: function {
     return ptid
 }
 
+# unitInstanceNamed -- the instance of a generic unit the value `nid` names at
+# unit level: the unit applied there (`(gen t: i64)`), a binding or an alias of
+# one, by its name or a path to it, or a unit inside one of those (`wi.inner`);
+# 0 for any other value.
+unitInstanceNamed: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    nid: zast.nodeid
+} out ztypes.tid is {
+    if (ast.nodes.getView i: nid).call then {
+        return (appliedUnitInstance :st :scope :ast :unitDecl :nid)
+    }
+    d: declAtPath :st :ast scope: (resolve.unitScopeOf typing: st.typing declId: scope) :nid
+    if d.notZero then return (boundUnitInstance :st :ast declId: d)
+    if (ast.nodes.getView i: nid).dottedpath.not then return ztypes.tid
+    return (memberThroughInstance :st :scope :ast :unitDecl :nid)
+}
+
+# declAtPath -- the declaration a name or a path names, read in `scope`: what
+# instTemplateDecl answers for the path's segments. 0 for any other node.
+declAtPath: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid nid: zast.nodeid
+} out ztypes.declid is {
+    n: ast.nodes.getView i: nid
+    match (
+        n
+    ) case atomid then {
+        return (memberaccess.declInScope :st scopeDeclId: scope nameId: n.name)
+    } case dottedpath then {
+        base: declAtPath :st :ast :scope nid: n.parent
+        if base.isZero then return base
+        return (
+            st.typing.declFindChild
+            parentDeclId: base
+            nameId: (atomNameId :ast n: (ast.nodes.getView i: n.child))
+        )
+    } else return ztypes.declid
+}
+
+# boundUnitInstance -- the instance of a generic unit `declId` binds or names by
+# an alias. A later pass types a binding, so it is read as its value, where that
+# is written; in a generic unit an instance is being evaluated for, it is that
+# instance's own. 0 for any other definition, and for one read while it is
+# being read: an instance whose argument asks for the instance is a cycle,
+# which the fold reports.
+boundUnitInstance: function {
+    st: zenv.ZSymbolTable ast: Ast declId: ztypes.declid
+} out ztypes.tid is {
+    owner: st.typing.declParentOf :declId
+    inst: statics.activeConstMono :st ownerDecl: owner
+    if inst.notZero then {
+        ensureUnitMonoBuilt :st scope: owner :ast monoId: inst
+        nameId: (st.typing.decls.get i: declId).name
+        return ((st.typing.declChildOfId parentTypeId: inst :nameId).or d: ztypes.tid.zero)
+    }
+    if (st.walk.consts.instancesOpen.contains item: declId) then return ztypes.tid
+    st.walk.consts.instancesOpen.append from: declId
+    r: (
+        unitInstanceNamed
+        :st
+        scope: owner
+        :ast
+        unitDecl: (unitRootOfDecl typing: st.typing :declId)
+        nid: (statics.declOperationOf :st :ast :declId)
+    )
+    st.walk.consts.instancesOpen.pop
+    return r
+}
+
+# appliedUnitInstance -- the instance the application `nid` of a generic unit
+# makes, an argument that is a parameter of the generic unit it is written in
+# (`(part n: m)`) read as the instance being evaluated for has it; 0 when `nid`
+# applies none, or no instance says what the parameter is
+appliedUnitInstance: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    nid: zast.nodeid
+} out ztypes.tid is {
+    call: statics.callRefAt :ast :nid
+    if call.nid.isZero or call.infix then return ztypes.tid
+    if (statics.headAppliesUnit :st :scope :ast callable: call.callable).not then return ztypes.tid
+    within: statics.activeConstMono :st ownerDecl: scope
+    if within.isZero then return (
+        unitInstanceOfTyperef
+        :st
+        :scope
+        :ast
+        :unitDecl
+        :nid
+        thisName: zast.nameid
+    )
+    inst: (
+        resolve.resolveMonoRefInline
+        :st
+        :scope
+        :ast
+        :unitDecl
+        thisName: zast.nameid
+        enclDecl: scope
+        opNid: nid
+        :nid
+    )
+    return (
+        statics.unitMonoTypeOf
+        :st
+        :ast
+        rf: scope
+        tplId: (st.reg.genericOriginOf tid: within)
+        monoId: within
+        subs: (instanceTypeArgs :st monoId: within)
+        tid: inst
+    )
+}
+
+# instanceTypeArgs -- the type arguments the instance `monoId` was made with, by
+# parameter name
+instanceTypeArgs: function {st: zenv.ZSymbolTable.view monoId: ztypes.tid} out (
+    IdMapV
+    zast.nameid
+    v: ztypes.tid
+) is {
+    subs: IdMapV zast.nameid v: ztypes.tid
+    tdecl: st.typing.declIdOfType typeId: (st.reg.genericOriginOf tid: monoId)
+    pn: st.reg.genericParamNamesOf :tdecl
+    pj: u64
+    for pj < pn.length loop {
+        av: st.reg.genericTypeArgAt specId: monoId ordinal: pj
+        if av.notZero then subs.set key: (pn.get i: pj) value: av
+        pj = pj + 1
+    }
+    return subs
+}
+
+# memberThroughInstance -- what the path `nid` names in the instance of a
+# generic unit its parent names (unitInstanceNamed); 0 when its parent names
+# none, or the instance has no such member.
+memberThroughInstance: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    nid: zast.nodeid
+} out ztypes.tid is {
+    dp: statics.dpRefAt :ast :nid
+    inst: unitInstanceNamed :st :scope :ast :unitDecl nid: dp.parent
+    if inst.isZero then return ztypes.tid
+    ensureUnitMonoBuilt :st :scope :ast monoId: inst
+    cId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
+    return ((st.typing.declChildOfId parentTypeId: inst nameId: cId).or d: ztypes.tid.zero)
+}
+
 # stampInstanceTyperef -- stamp a dotted type-ref whose qualifier binds a unit
 # instance with that instance's member; false when it binds none, or the
 # instance has no such type.
@@ -954,14 +1109,7 @@ ensureUnitMonoBuilt: function {
     nn: ast.nodes.get i: tnode
     if nn.namedoperation then opId = nn.operation
     if opId.isZero then return
-    subs: IdMapV zast.nameid v: ztypes.tid
-    pn: st.reg.genericParamNamesOf :tdecl
-    pj: u64
-    for pj < pn.length loop {
-        av: st.reg.genericTypeArgAt specId: monoId ordinal: pj
-        if av.notZero then subs.set key: (pn.get i: pj) value: av
-        pj = pj + 1
-    }
+    subs: instanceTypeArgs :st :monoId
     (
         buildUnitMono
         :st
@@ -1010,39 +1158,28 @@ valueMayNameType: function {
     return (walkLookupTyperefById :st scope: sc :ast unitDecl: ud baseId: headId).some
 }
 
-# valueAppliesUnitTemplate -- the definition value `valueNid` is a member of a
-# generic UNIT applied in place (`(cells t: i64).Cell`): a dotted path whose
+# valueUnitTemplate -- the generic UNIT the definition value `valueNid` is a
+# member of, applied in place (`(cells t: i64).Cell`): a dotted path whose
 # qualifier is a call naming a unit template, looked up as the instantiation
-# collector looks one up.
-valueAppliesUnitTemplate: function {
+# collector looks one up. 0 for any other value.
+valueUnitTemplate: function {
     st: zenv.ZSymbolTable.view
     ast: Ast.view
     scope: ztypes.declid
     valueNid: zast.nodeid
-} out bool is {
-    callableNid: zast.nodeid
-    {
-        vn: ast.nodes.getView i: valueNid
-        if vn.dottedpath then {
-            pn: ast.nodes.getView i: vn.parent
-            match (
-                pn
-            ) case call then {
-                callableNid = pn.callable
-            } else null
-        }
-    }
-    if callableNid.isZero then return false
+} out ztypes.declid is {
+    call: statics.callRefAt :ast nid: (statics.dpRefAt :ast nid: valueNid).parent
+    if call.nid.isZero then return ztypes.declid
     segs: ListVal zast.nameid
-    instCallablePath :ast op: (ast.nodes.getView i: callableNid) :segs
+    instCallablePath :ast op: (ast.nodes.getView i: call.callable) :segs
     td: (
         instTemplateDecl
         :st
         scopeDeclId: (resolve.unitScopeOf typing: st.typing declId: scope)
         :segs
     )
-    if td.isZero then return false
-    return (st.typing.decls.get i: td).kind.unitDecl
+    if td.isZero or (st.typing.decls.get i: td).kind.unitDecl.not then return ztypes.declid
+    return td
 }
 
 # instCallablePath -- an instantiation callable's name path as pool ids,
