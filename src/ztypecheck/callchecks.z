@@ -3674,16 +3674,6 @@ wrappedCalleeIsCallResult: function {st: zenv.ZSymbolTable.view call: callref} o
     return false
 }
 
-# wrappedCalleeIsSpec -- the parenthesised callee is a type application naming a
-# protocol or facet instance, not a call yielding a value of one.
-wrappedCalleeIsSpec: function {
-    st: zenv.ZSymbolTable.view call: callref wcv: ztypes.tid
-} out bool is {
-    if (wrappedCalleeIsCallResult :st :call) then return false
-    tt: st.reg.typetypeOf typeId: wcv
-    return tt.isInterface
-}
-
 # wrappedCalleeIsCtorType -- a non-FUNCTION wrapped callee is the paren-mono
 # construction form, whose value args ride the standard ctor walk (call
 # scope, hoists, consumption); a container family is not.
@@ -3808,14 +3798,9 @@ checkWrappedCall: function {
         valuechecks.reportUnresolvedValue :st :unitDecl :ast nid: call.callable
     }
     if wcv.u64 == 0 then return ztypes.tid.zero
-    # an instance of a generic protocol or facet, `(Getter v: i64) c`, is
-    # projected onto as the spec's own name is
-    if call.nargs > 0 when (wrappedCalleeIsSpec :st :call :wcv) then {
-        return (checkTypeConstruction :st :unitDecl :ast :call tid: wcv)
-    }
-    # an instance of Box, `(Box point) from: p`, is made as `Box from: p` is
-    if call.nargs > 0 when (st.reg.isBoxOf tid: wcv) then {
-        return (checkTypeConstruction :st :unitDecl :ast :call tid: wcv)
+    if call.nargs > 0 then {
+        built: checkWrappedInstanceCall :st :unitDecl :ast :call :wcv
+        if built.handled then return built.tid
     }
     if call.nargs > 0 when (wrappedCalleeIsCallResult :st :call) then {
         refuseValueCallArgs :st :ast :call vt: wcv nameId: zast.nameid
@@ -3830,6 +3815,32 @@ checkWrappedCall: function {
     stampGate :st nid: call.nid tid: wcv
     stampConstructionKind :st nid: call.nid tid: wcv
     return wcv
+}
+
+# checkWrappedInstanceCall -- a wrapped callee that is an instance of a generic
+# type written out, where the type's own name is called with a value: each is
+# built as that name builds it. Not handled for any other callee, a call
+# yielding a value of such a type among them.
+checkWrappedInstanceCall: function {
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    ast: Ast
+    call: callref
+    wcv: ztypes.tid
+} out callleg is {
+    if (wrappedCalleeIsCallResult :st :call) then return (callleg handled: false tid: ztypes.tid)
+    # a typedef, `(Pairs t: i64) p`, takes a value of its base
+    if (st.typing.typedefBaseTidOf tid: wcv).notZero then {
+        td: checkTypedefCreate :st :unitDecl :ast :call tdId: wcv
+        return (callleg handled: true tid: td)
+    }
+    # a protocol or facet, `(Getter v: i64) c`, is projected onto, and a Box,
+    # `(Box point) from: p`, boxes
+    if (st.reg.typetypeOf typeId: wcv).isInterface or (st.reg.isBoxOf tid: wcv) then {
+        made: checkTypeConstruction :st :unitDecl :ast :call tid: wcv
+        return (callleg handled: true tid: made)
+    }
+    return (callleg handled: false tid: ztypes.tid)
 }
 
 # checkMetaCreateCall -- `meta.create` constructs the ENCLOSING type: the raw
