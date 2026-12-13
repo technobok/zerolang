@@ -1221,7 +1221,9 @@ sees as it is once every argument has been evaluated.
 
 Function parameters that have default values may be omitted in the call and
 will use those defaults in the body of the call. If the caller does specify
-that argument, it must be of the same type as the default value.
+that argument, it must be of the same type as the default value. A call through
+a variable, a parameter or a field holding a function takes the defaults of that
+variable's own type, whichever function it holds.
 
 Generic arguments must be specified in a call [_* or] must be able to be
 derived from another argument declared to be of that generic type. They must be
@@ -1263,23 +1265,44 @@ be written in any order. The grammar enforces the first half: a call is a term,
 an optional folded binop argument, then labelled arguments only — see
 [~ grammar.pdoc].
 
-Which parameter the unlabelled argument binds to is settled by two questions,
-both answered from the [_* environment] rather than from the shape of the call:
+The unlabelled argument is the callee's [_* first parameter that the dot has not
+supplied]. A method's receiver, the parameter typed [~ this], is always declared
+first (see [> this]), so:
 
 [ul]:
-  [* does the callee declare a [_* receiver] — a parameter whose type
-    expression is [~ this]?]
-  [* does the dotted base resolve to a [_* value], or to a [_* type]?]
+  [* in [_* function call syntax] no dot supplies anything: the unlabelled
+    argument is the first parameter, the receiver of a method or the first
+    parameter of any other function ([~ "Item.plus x n: 3"], [~ add 3])]
+  [* in [_* method call syntax] the dot supplies the receiver: the unlabelled
+    argument is the parameter after it ([~ x.plus 3])]
 
-[table cols: "2 2 3"]:
-  Callee has a receiver|Base resolves to   |The unlabelled argument is
-  no                   |anything, or absent|the first declared parameter
-  yes                  |a value            |the first declared parameter after the receiver
-  yes                  |a type             |the receiver
+A variable holding a function is called in function call syntax, as no receiver
+comes with it. With [~ "f: Item.plus.copy"], [~ "f x n: 3"] is
+[~ "Item.plus x n: 3"], and [~ "f 3 i: x"] is refused: [~ 3] is given for the
+receiver. A field typed by a spec is called the same way ([~ "h.op x n: 3"]): the
+dot reads the field and supplies nothing.
 
-When the table names a parameter the callee does not have -- a method whose
-only parameter is its receiver, called through a value -- the unlabelled
-argument binds nothing, and the call is an error rather than a dropped value:
+[code language: zerolang """
+  Item: class {
+      v: i64
+  } as {
+      plus: function {i: this.view n: i64} out i64 is {
+          return i.v + n
+      }
+  }
+
+  main: function is {
+      x: Item v: 5
+      f: Item.plus.copy
+      print "\{Item.plus x n: 3} \{f x n: 3} \{x.plus 3}"
+      # every argument may be labelled, in any order
+      print "\{Item.plus n: 3 i: x} \{f n: 3 i: x} \{x.plus n: 3}"
+  }
+  """]
+
+When no such parameter is left -- a method whose only parameter is its receiver,
+called through a value -- the unlabelled argument binds nothing, and the call is
+an error rather than a dropped value:
 
 [code language: zerolang error: E0300 """
   xs: List String
@@ -1288,10 +1311,10 @@ argument binds nothing, and the call is an error rather than a dropped value:
   """]
 
 Nothing here reads the spelling of a name or counts the segments of a path.
-[~ io.open "f" mode: _.read] needs no special case: [~ open] declares no
-receiver, so the first question settles it and the base — a unit — never has to
-be classified at all. A local binding that shadows a type name is settled by the
-second: the name resolves to a value, so the call is a method call on it.
+[~ io.open "f" mode: _.read] needs no special case: the base is a unit, which
+supplies no receiver, so the unlabelled argument is the first parameter of
+[~ open]. Where a local binding shadows a type's name, the name is a value, and
+the call is a method call on it.
 
 In a type specifier the same rule applies with no receiver in play: the
 unlabelled argument is the first generic parameter, as in [~ (List u8)]. A
@@ -2286,7 +2309,7 @@ usable.
 
 Any unbound function copies: a unit function ([~ double.copy]), a static method
 or a method with a receiver read through its type ([~ T.helper.copy],
-[~ T.get.copy] -- called with the receiver as an argument), and a function
+[~ T.get.copy] -- called with the receiver as its first argument), and a function
 reference held in a local, a parameter or a field ([~ f.copy], [~ h.op.copy]).
 A method read through an [_* instance] has no reference form -- a reference has
 nowhere to carry the receiver -- so [~ t.get.copy] calls [~ get] and copies what
@@ -2335,7 +2358,7 @@ the list [~ mk] returns, where [~ mk.copy] is another reference to [~ mk].
       t: counter n: 5
       n: t.get.copy            # through an instance: get is called, 5 copied
       xs: (mk).copy            # mk is called, and the list it returns copied
-      print "\{d n: 2} \{g this: t} \{n} \{xs.length}"   # 4 5 5 1
+      print "\{d 2} \{g t} \{n} \{xs.length}"   # 4 5 5 1
   }
   """]
 
@@ -4983,9 +5006,9 @@ method. [~ type] can be used to refer to any instance of the current definition
 [~ this] must be the return type for a user defined constructor.
 
 [~ this] is the type of the receiver, the one parameter of an object instance
-method a call supplies through its dot. It is written first by custom, and may
-stand anywhere; a second parameter typed [~ this] is refused (E0100), as
-another value of the type is typed [~ type]. The receiver is declared with the
+method a call supplies through its dot. It is the method's first parameter: one
+declared after another is refused (E0100). So is a second parameter typed
+[~ this], as another value of the type is typed [~ type]. The receiver is declared with the
 [~ :this] shorthand, which names it [~ this], or with a name of its own
 ([~ "t: this.view"]). A receiver may not be [_* named] [~ this] any other way: in
 [~ "this: this.view"] the [~ this] of the type would be the parameter itself (see
@@ -5574,8 +5597,8 @@ The function keyword defines a:
 
 - standard function: a signature with a body defined at unit level or within an
   object
-- a method: defined within an object and has a [~ this] receiver as the first
-  argument
+- a method: defined within an object and has a [~ this] receiver as its first
+  parameter
 - 'spec': a signature only; no body (only at unit level)
 
 It may also be generic by having generic parameters.

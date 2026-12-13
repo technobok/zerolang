@@ -1457,7 +1457,9 @@ not change it. An argument passed by reference -- an instance of a class, a
 sees as it is once every argument has been evaluated.</p>
 <p>Function parameters that have default values may be omitted in the call and
 will use those defaults in the body of the call. If the caller does specify
-that argument, it must be of the same type as the default value.</p>
+that argument, it must be of the same type as the default value. A call through
+a variable, a parameter or a field holding a function takes the defaults of that
+variable's own type, whichever function it holds.</p>
 <p>Generic arguments must be specified in a call <em><strong>or</strong></em> must be able to be
 derived from another argument declared to be of that generic type. They must be
 a member of the union or implement the protocol specified as the 'type' in the
@@ -1493,55 +1495,47 @@ Every other argument names the parameter it binds to, and named arguments may
 be written in any order. The grammar enforces the first half: a call is a term,
 an optional folded binop argument, then labelled arguments only — see
 <code>grammar.pdoc</code>.</p>
-<p>Which parameter the unlabelled argument binds to is settled by two questions,
-both answered from the <em><strong>environment</strong></em> rather than from the shape of the call:</p>
+<p>The unlabelled argument is the callee's <em><strong>first parameter that the dot has not
+supplied</strong></em>. A method's receiver, the parameter typed <code>this</code>, is always declared
+first (see <a href="#this">this</a>), so:</p>
 <ul>
-<li>does the callee declare a <em><strong>receiver</strong></em> — a parameter whose type
-    expression is <code>this</code>?</li>
-<li>does the dotted base resolve to a <em><strong>value</strong></em>, or to a <em><strong>type</strong></em>?</li>
+<li>in <em><strong>function call syntax</strong></em> no dot supplies anything: the unlabelled
+    argument is the first parameter, the receiver of a method or the first
+    parameter of any other function (<code>Item.plus x n: 3</code>, <code>add 3</code>)</li>
+<li>in <em><strong>method call syntax</strong></em> the dot supplies the receiver: the unlabelled
+    argument is the parameter after it (<code>x.plus 3</code>)</li>
 </ul>
-<table>
-<colgroup>
-<col style="width: 28%">
-<col style="width: 28%">
-<col style="width: 42%">
-</colgroup>
-<thead>
-<tr>
-<th style="text-align: left">Callee has a receiver</th>
-<th style="text-align: left">Base resolves to</th>
-<th style="text-align: left">The unlabelled argument is</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>no</td>
-<td>anything, or absent</td>
-<td>the first declared parameter</td>
-</tr>
-<tr>
-<td>yes</td>
-<td>a value</td>
-<td>the first declared parameter after the receiver</td>
-</tr>
-<tr>
-<td>yes</td>
-<td>a type</td>
-<td>the receiver</td>
-</tr>
-</tbody>
-</table>
-<p>When the table names a parameter the callee does not have -- a method whose
-only parameter is its receiver, called through a value -- the unlabelled
-argument binds nothing, and the call is an error rather than a dropped value:</p>
+<p>A variable holding a function is called in function call syntax, as no receiver
+comes with it. With <code>f: Item.plus.copy</code>, <code>f x n: 3</code> is
+<code>Item.plus x n: 3</code>, and <code>f 3 i: x</code> is refused: <code>3</code> is given for the
+receiver. A field typed by a spec is called the same way (<code>h.op x n: 3</code>): the
+dot reads the field and supplies nothing.</p>
+<pre><code class="language-zerolang">Item: class {
+    v: i64
+} as {
+    plus: function {i: this.view n: i64} out i64 is {
+        return i.v + n
+    }
+}
+
+main: function is {
+    x: Item v: 5
+    f: Item.plus.copy
+    print "\{Item.plus x n: 3} \{f x n: 3} \{x.plus 3}"
+    # every argument may be labelled, in any order
+    print "\{Item.plus n: 3 i: x} \{f n: 3 i: x} \{x.plus n: 3}"
+}</code></pre>
+<p>When no such parameter is left -- a method whose only parameter is its receiver,
+called through a value -- the unlabelled argument binds nothing, and the call is
+an error rather than a dropped value:</p>
 <pre><code class="language-zerolang">xs: List String
 n: xs.length 3
 # error[E0300]: too many arguments: 'length' takes no parameter besides its receiver</code></pre>
 <p>Nothing here reads the spelling of a name or counts the segments of a path.
-<code>io.open "f" mode: _.read</code> needs no special case: <code>open</code> declares no
-receiver, so the first question settles it and the base — a unit — never has to
-be classified at all. A local binding that shadows a type name is settled by the
-second: the name resolves to a value, so the call is a method call on it.</p>
+<code>io.open "f" mode: _.read</code> needs no special case: the base is a unit, which
+supplies no receiver, so the unlabelled argument is the first parameter of
+<code>open</code>. Where a local binding shadows a type's name, the name is a value, and
+the call is a method call on it.</p>
 <p>In a type specifier the same rule applies with no receiver in play: the
 unlabelled argument is the first generic parameter, as in <code>(List u8)</code>. A
 construction reads its fields the same way, as in <code>point 5 y: 2</code>. A generic
@@ -2456,7 +2450,7 @@ usable.</p>
 ref: myfunc.copy</code></pre>
 <p>Any unbound function copies: a unit function (<code>double.copy</code>), a static method
 or a method with a receiver read through its type (<code>T.helper.copy</code>,
-<code>T.get.copy</code> -- called with the receiver as an argument), and a function
+<code>T.get.copy</code> -- called with the receiver as its first argument), and a function
 reference held in a local, a parameter or a field (<code>f.copy</code>, <code>h.op.copy</code>).
 A method read through an <em><strong>instance</strong></em> has no reference form -- a reference has
 nowhere to carry the receiver -- so <code>t.get.copy</code> calls <code>get</code> and copies what
@@ -2500,7 +2494,7 @@ main: function is {
     t: counter n: 5
     n: t.get.copy            # through an instance: get is called, 5 copied
     xs: (mk).copy            # mk is called, and the list it returns copied
-    print "\{d n: 2} \{g this: t} \{n} \{xs.length}"   # 4 5 5 1
+    print "\{d 2} \{g t} \{n} \{xs.length}"   # 4 5 5 1
 }</code></pre>
 <h3 id="nesting-limit"><a href="#nesting-limit">4.7. Nesting limit</a></h3>
 <p>Code may be nested or chained 500 levels deep. Each of these is one level:</p>
@@ -4741,9 +4735,9 @@ method. <code>type</code> can be used to refer to any instance of the current de
 (ie. other objects of the same type).</p>
 <p><code>this</code> must be the return type for a user defined constructor.</p>
 <p><code>this</code> is the type of the receiver, the one parameter of an object instance
-method a call supplies through its dot. It is written first by custom, and may
-stand anywhere; a second parameter typed <code>this</code> is refused (E0100), as
-another value of the type is typed <code>type</code>. The receiver is declared with the
+method a call supplies through its dot. It is the method's first parameter: one
+declared after another is refused (E0100). So is a second parameter typed
+<code>this</code>, as another value of the type is typed <code>type</code>. The receiver is declared with the
 <code>:this</code> shorthand, which names it <code>this</code>, or with a name of its own
 (<code>t: this.view</code>). A receiver may not be <em><strong>named</strong></em> <code>this</code> any other way: in
 <code>this: this.view</code> the <code>this</code> of the type would be the parameter itself (see
@@ -5218,8 +5212,8 @@ non-owning view over one. Their members are documented in
 <p>The function keyword defines a:</p>
 <p>- standard function: a signature with a body defined at unit level or within an
   object
-- a method: defined within an object and has a <code>this</code> receiver as the first
-  argument
+- a method: defined within an object and has a <code>this</code> receiver as its first
+  parameter
 - 'spec': a signature only; no body (only at unit level)</p>
 <p>It may also be generic by having generic parameters.</p>
 <p>Functions are structurally equivalent. Two function types are considered

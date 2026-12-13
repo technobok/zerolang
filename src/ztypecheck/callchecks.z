@@ -804,20 +804,23 @@ ctorSelfRecursionAt: function {
 }
 
 # unlabelledParamOf -- THE PARAMETER A CALL'S UNLABELLED ARGUMENT BINDS, zero for
-# none (docs/spec.pdoc, call arguments): the callee's first declared parameter;
-# where it declares a receiver, the first one after it, as the receiver comes
-# through the dot (a method called through its type is the call on its
-# receiver, rewriteTypedCall). A construction (`isCtor`) reads its first field
-# the same way. The parameters are the callee's data rows (conform.dataFieldKeeps,
-# the list its C is laid out from); a field that takes no argument
-# (asksNoArgument) holds no position. A call carries at most one unlabelled
-# argument, and the grammar puts it first, so there is no position to count.
+# none (docs/spec.pdoc, call arguments): the callee's first parameter that the
+# dot has not filled. A receiver is declared first, so it is the receiver where
+# the call has no dot to supply it (`recvImplicit` false: a call of a variable
+# holding a method), and the one after it where it has. A construction
+# (`isCtor`) reads its first field the same way. The parameters are the callee's
+# data rows (conform.dataFieldKeeps, the list its C is laid out from); a field
+# that takes no argument (asksNoArgument) holds no position. A call carries at
+# most one unlabelled argument, and the grammar puts it first, so there is no
+# position to count.
 unlabelledParamOf: function {
     st: zenv.ZSymbolTable.view
     ast: Ast.view
     # the callee, or a construction's effective type
     effId: ztypes.tid
     isCtor: bool
+    # the dot supplied the receiver
+    recvImplicit: bool
 } out zast.nameid is {
     if effId.isZero then return zast.nameid
     isFn: (st.reg.typetypeOf typeId: effId) == ztypes.ztypetype.functionType
@@ -830,7 +833,7 @@ unlabelledParamOf: function {
         ids: mkIds
     )
     thisPnId: zast.nameid
-    if isCtor.not then thisPnId = receiverParamNameOf :st tid: effId
+    if recvImplicit then thisPnId = receiverParamNameOf :st tid: effId
     n: st.typing.declRowSlots ownerTid: effId
     i: u64
     for i < n loop {
@@ -845,7 +848,7 @@ unlabelledParamOf: function {
             :isFn
             :mkIds
         ).not then continue
-        if isCtor.not when (isReceiverParamName pnameId: row.name :thisPnId) then continue
+        if recvImplicit when (isReceiverParamName pnameId: row.name :thisPnId) then continue
         if (asksNoArgument :st :ast :isCtor :effId pcid: row.tid nameId: row.name).not then {
             return row.name
         }
@@ -1295,7 +1298,14 @@ decideArgBind: function {
     } else if (receiverGivenTwice :st :ast :call :ca :arg) then {
         oc = ztyping.argoutcome.receiverTwice
     } else if positional then {
-        pn = unlabelledParamOf :st :ast effId: ca.effId isCtor: ca.isCtor
+        pn = (
+            unlabelledParamOf
+            :st
+            :ast
+            effId: ca.effId
+            isCtor: ca.isCtor
+            recvImplicit: ca.recvImplicit
+        )
         if pn.isZero when ca.isCtor.not then oc = ztyping.argoutcome.surplus
     } else oc = byLabel
     if oc.bound when pn.notZero when ca.effId.notZero then {

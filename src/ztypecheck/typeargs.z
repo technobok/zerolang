@@ -2149,21 +2149,33 @@ refuseThisNamedReceiver: function {st: zenv.ZSymbolTable ast: Ast.view pm: argre
 }
 
 
-# refuseSecondReceiver -- each parameter typed `this` after the first: `this`
-# declares the receiver, which a call supplies once, and another value of the
-# type is typed `type`.
-refuseSecondReceiver: function {st: zenv.ZSymbolTable ast: Ast.view fnode: fnref} is {
+# refuseMisplacedReceiver -- the receiver, the parameter typed `this`, is a
+# function's first parameter and its only one: a call supplies it once, through
+# the dot or as the first argument. A later one is refused, as the second when
+# the function has one and as misplaced when it has none yet; another value of
+# the type is typed `type`.
+refuseMisplacedReceiver: function {st: zenv.ZSymbolTable ast: Ast.view fnode: fnref} is {
     first: zast.nameid
     k: u64
     for k < fnode.nparams loop {
         pm: argRefAt :ast nid: (zast.fnParamAt :ast nid: fnode.nid i: k)
         k = k + 1
         if (memberaccess.paramNamesReceiver :ast pId: pm.nid).not then continue
-        if first.isZero then {
+        second: first.notZero
+        if second.not then {
             first = pm.name
-            continue
+            if k == 1 then continue
         }
         pn: zast.nameTextAt :ast ref: pm.name
+        fn: zast.nameTextAt :ast ref: first
+        m: "the receiver '\{pn}' is declared after another parameter: it comes first"
+        note: "a call supplies the receiver through the dot, or as its first argument".string
+        h: "move `\{pn}` to the front of the parameters"
+        if second then {
+            m = "'\{pn}' is a second receiver: '\{fn}' is the one this function has"
+            note = "a parameter typed `this` is the receiver, which a call supplies once".string
+            h = "write `\{pn}: type` for another value of the type"
+        }
         (
             addErrorWithHint
             :st
@@ -2171,13 +2183,9 @@ refuseSecondReceiver: function {st: zenv.ZSymbolTable ast: Ast.view fnode: fnref
             lineno: pm.lineno
             colno: pm.colno
             e: zast.err.typeError
-            msg: "'\{pn}' is a second receiver: '\{(
-                zast.nameTextAt
-                :ast
-                ref: first
-            )}' is the one this function has"
-            note: "a parameter typed `this` is the receiver, which a call supplies once".string
-            hint: "write `\{pn}: type` for another value of the type"
+            msg: m
+            :note
+            hint: h
             width: pn.length
         )
     }
