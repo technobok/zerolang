@@ -1,0 +1,96 @@
+# list_compares_by_own_members.z -- a list's `contains` and `sort` compare with
+# the element type's own members: those of the first link of its typedef chain
+# that writes one, negated where it writes `!=` alone, with the other side taken
+# by value or as a `.view`. For a typedef of a class they called the base's, or a
+# function the C did not have; a record's that takes a `.view` was given the
+# value; a generic's that writes its own type out, `(G t: t)`, did not count; and
+# zc stopped on a list of a typedef of String.
+NeOnly: class { v: i64 } as {
+    !=: function {t: this.view rhs: NeOnly.view} out bool is { return t.v != rhs.v }
+}
+Base: class { v: i64 } as {
+    ==: function {t: this.view rhs: Base.view} out bool is { return t.v == rhs.v }
+    compare: function {c: this.view rhs: Base.view} out i32 is { return (order a: c.v b: rhs.v) }
+}
+# alike by parity, and sorted from the greatest down
+NeOver: typedef Base as {
+    !=: function {t: this.view rhs: NeOver.view} out bool is { return (t.v % 2) != (rhs.v % 2) }
+    compare: function {c: this.view rhs: NeOver.view} out i32 is { return (order a: rhs.v b: c.v) }
+}
+Chain: typedef NeOver
+Cell: class { v: t } as {
+    t: anyval.generic
+    !=: function {c: this.view rhs: (Cell t: t).view} out bool is { return c.v != rhs.v }
+}
+pt: record { v: i64 } as {
+    ==: function {c: this.view rhs: pt.view} out bool is { return c.v == rhs.v }
+    compare: function {c: this.view rhs: pt.view} out i32 is { return (order a: rhs.v b: c.v) }
+}
+holder: record { p: pt n: i64 }
+tile: record { v: t } as {
+    t: anyval.generic
+    ==: function {c: this.view rhs: (tile t)} out bool is { return c.v == rhs.v }
+}
+Word: typedef String
+# text compared by its length, the longest first
+Len: typedef String as {
+    ==: function {a: this.view rhs: Len.view} out bool is { return a.length == rhs.length }
+    compare: function {a: this.view rhs: Len.view} out i32 is {
+        return (order a: rhs.length.i64.orPanic b: a.length.i64.orPanic)
+    }
+}
+
+order: function {a: i64 b: i64} out i32 is {
+    if a < b then return -1
+    if a > b then return 1
+    return 0
+}
+
+main: function is {
+    a: List NeOnly
+    a.append (NeOnly v: 1)
+    print "NeOnly \{a.contains (NeOnly v: 1)} \{a.contains (NeOnly v: 2)}"
+    b: List NeOver
+    b.append (NeOver (Base v: 1))
+    b.append (NeOver (Base v: 5))
+    print "NeOver \{b.contains (NeOver (Base v: 3))} \{b.contains (NeOver (Base v: 2))}"
+    b.sort
+    print "NeOver first \{(b.get 0).v}"
+    c: List Chain
+    c.append (Chain (NeOver (Base v: 1)))
+    c.append (Chain (NeOver (Base v: 5)))
+    print "Chain \{c.contains (Chain (NeOver (Base v: 3)))}"
+    c.sort
+    print "Chain first \{(c.get 0).v}"
+    d: List (Cell t: f64)
+    d.append (Cell v: 1.5)
+    print "Cell \{d.contains (Cell v: 1.5)} \{d.contains (Cell v: 2.5)}"
+    e: ListVal pt
+    e.append (pt v: 1)
+    e.append (pt v: 2)
+    print "pt \{e.contains (pt v: 2)} \{e.contains (pt v: 3)}"
+    e.sort
+    print "pt first \{(e.get 0).v}"
+    h: holder p: (pt v: 1) n: 1
+    i: holder p: (pt v: 1) n: 1
+    print "holder \{h == i} \{h != i}"
+    f: ListVal (tile t: f64)
+    f.append (tile v: 1.5)
+    print "tile \{f.contains (tile v: 1.5)} \{f.contains (tile v: 2.5)}"
+    w: List Word
+    w.append (Word "b".string)
+    w.append (Word "a".string)
+    inW: Word "b".string
+    outW: Word "c".string
+    print "Word \{w.contains inW} \{w.contains outW}"
+    w.sort
+    print "Word first \{(w.get 0).stringView}"
+    l: List Len
+    l.append (Len "b".string)
+    l.append (Len "aaa".string)
+    inL: Len "zzz".string
+    outL: Len "zz".string
+    print "Len \{l.contains inL} \{l.contains outL}"
+    l.sort
+    print "Len first \{(l.get 0).stringView}"
+}

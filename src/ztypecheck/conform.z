@@ -2658,12 +2658,15 @@ checkHashKey: function {
             owner: (valOpOwner typing: st.typing :tid nameId: zast.wellKnown.slot.wkHash)
             nameId: zast.wellKnown.slot.wkHash
         )
+        # the half the type writes is the one its key is compared by
+        eqId: zast.wellKnown.slot.wkOpEq
+        if (refEqCallee typing: st.typing :tid).negated then eqId = zast.wellKnown.slot.wkOpNe
         (
             checkKeyMember
             :ast
             :st
-            owner: (valOpOwner typing: st.typing :tid nameId: zast.wellKnown.slot.wkOpEq)
-            nameId: zast.wellKnown.slot.wkOpEq
+            owner: (valOpOwner typing: st.typing :tid nameId: eqId)
+            nameId: eqId
         )
         return
     }
@@ -2754,6 +2757,7 @@ keyMemberMismatch: function {
         :mid
         pT: (ids.get i: 0)
         pnId: (nms.get i: 0)
+        mname: mname.stringView
     )
     if why.length == 0 then why = keyReturnMismatch :ast :st :mid mname: mname.stringView :isHash
     return why
@@ -2777,7 +2781,7 @@ keyReceiverMismatch: function {
     return "its '\{mname}' has a receiver that is \{rp}, where a key's is `.view`"
 }
 
-# keyEqParamMismatch -- `==`'s parameter is the key's own type, unmarked, or a
+# keyEqParamMismatch -- the parameter of `==`, or of the `!=` it negates, is the key's own type, unmarked, or a
 # generic parameter whose bound admits the key.
 keyEqParamMismatch: function {
     ast: Ast
@@ -2786,21 +2790,22 @@ keyEqParamMismatch: function {
     mid: ztypes.tid
     pT: ztypes.tid
     pnId: zast.nameid
+    mname: StringView
 } out String is {
     if (st.reg.typetypeOf typeId: pT) == ztypes.ztypetype.genericParam then {
         if (keyParamAdmits :ast :st :mid :pT key: owner) then return "".string
         kn: specWrittenName :st :ast tid: owner
-        return "its '==' is generic, and its bound does not admit a '\{kn}'"
+        return "its '\{mname}' is generic, and its bound does not admit a '\{kn}'"
     }
     if pT != owner then {
         ptn: specWrittenName :st :ast tid: pT
-        return "its '==' compares with a '\{ptn}', where a key's compares with its own type"
+        return "its '\{mname}' compares with a '\{ptn}', where a key's compares with its own type"
     }
     pO: implementationParamOwn :st :mid nameId: pnId tid: pT
     if pO == ztypes.zparamownership.noneMode then return "".string
     pm: markerText o: pO
     pp: implementationMarkerPhrase m: pm.stringView
-    return "its '==' takes its parameter \{pp}, where a key's is unmarked"
+    return "its '\{mname}' takes its parameter \{pp}, where a key's is unmarked"
 }
 
 # keyReturnMismatch -- a key's `hash` returns u64 and its `==` bool, both
@@ -2974,14 +2979,6 @@ markValOpUsedSeen: function {
     seen: IdSet ztypes.tid
 } is {
     if tid.isZero then return
-    # a `==` or `!=` a type does not write is the negation of the partner it
-    # writes, which it calls -- the type's own partner before its typedef
-    # base's (memberaccess.derivedComparisonMember)
-    partner: comparisonPartner :nameId
-    if (negatesWrittenPartner typing: st.typing owner: tid :nameId) then {
-        markValOpUsedSeen :ast :st :tid nameId: partner :how :seen
-        return
-    }
     owner: valOpOwner typing: st.typing :tid :nameId
     md: st.typing.declMemberIdOf parentTypeId: owner :nameId
     if md.isZero then return
@@ -2989,7 +2986,14 @@ markValOpUsedSeen: function {
         noteWrittenOpUse :st :md :how
         return
     }
-    if (negatesWrittenPartner typing: st.typing :owner :nameId) then {
+    # a half the type does not write is the negation of the one it does, which
+    # it calls (memberaccess.derivedComparisonMember)
+    partner: comparisonPartner :nameId
+    if partner.notZero when (
+        st.typing.declMemberIsSynth
+        parentTypeId: owner
+        nameId: partner
+    ).not then {
         markValOpUsedSeen :ast :st tid: owner nameId: partner :how :seen
         return
     }
@@ -3082,19 +3086,6 @@ undefaultedParam: function {
     return zast.nameid.zero
 }
 
-# negatesWrittenPartner -- `owner` writes the partner of comparison `nameId`
-# and not `nameId` itself, which is then that partner negated
-negatesWrittenPartner: function {
-    typing: ztyping.ZTyping.view
-    owner: ztypes.tid
-    nameId: zast.nameid
-} out bool is {
-    partner: comparisonPartner :nameId
-    if partner.isZero then return false
-    if (memberIsWritten :typing :owner :nameId) then return false
-    return (memberIsWritten :typing :owner nameId: partner)
-}
-
 # comparisonPartner -- `!=` for `==` and `==` for `!=`: the member one of them
 # negates when the other is the one written. Zero for any other name.
 comparisonPartner: function {nameId: zast.nameid} out zast.nameid is {
@@ -3133,15 +3124,66 @@ valOpSource: function {
     # a `null` shell is a member that is not a method
     if (typing.declIsMethodId parentTypeId: t :nameId).not then return valopsrc.none
     if (typing.declMemberIsSynth parentTypeId: t :nameId).not then {
-        return (valDeclaredSource :ast :typing owner: t :nameId memberDecl: md)
+        return (valDeclaredSource :ast :reg :typing owner: t :nameId memberDecl: md)
     }
     partner: comparisonPartner :nameId
-    if partner.isZero or (memberIsWritten :typing owner: t nameId: partner).not then {
+    if partner.isZero or (typing.declMemberIsSynth parentTypeId: t nameId: partner) then {
         return valopsrc.generated
     }
-    if (valOpWritten :ast :typing owner: t nameId: partner) then return valopsrc.negated
+    pd: typing.declMemberIdOf parentTypeId: t nameId: partner
+    if (
+        valRhsIsOwner
+        :ast
+        :reg
+        :typing
+        owner: t
+        fnode: (valMemberFnNode :ast :typing memberDecl: pd)
+    ) then return valopsrc.negated
     # it compares the type with something else, and so does its negation
     return valopsrc.none
+}
+
+# eqcallee -- the method a comparison by `==` calls, and whether it is the `!=`,
+# whose answer is negated; a zero `fid` when there is none.
+eqcallee: record {
+    fid: ztypes.tid
+    negated: bool
+}
+
+# refEqCallee -- the method two values of the reference type `tid` compare with
+# by `==`: the half the first link of its typedef chain that has the pair
+# writes. A list's `contains`, and a Map or Set over the type, call it.
+refEqCallee: function {typing: ztyping.ZTyping.view tid: ztypes.tid} out eqcallee is {
+    nameId: zast.wellKnown.slot.wkOpEq
+    owner: valOpOwner :typing :tid :nameId
+    if (typing.declIsMethodId parentTypeId: owner :nameId).not then {
+        return (eqcallee fid: ztypes.tid.zero negated: false)
+    }
+    negated: typing.declMemberIsSynth parentTypeId: owner :nameId
+    if negated then nameId = zast.wellKnown.slot.wkOpNe
+    fid: (typing.declChildOfId parentTypeId: owner :nameId).or d: ztypes.tid.zero
+    return (eqcallee :fid :negated)
+}
+
+# refEqComparesItself -- the reference type `tid` has an `==`, and what it calls
+# (refEqCallee) is the runtime's or compares the type with itself: one that
+# takes something else answers no question about two of them.
+refEqComparesItself: function {
+    ast: Ast.view
+    reg: ztypes.ZTypeRegistry.view
+    typing: ztyping.ZTyping.view
+    tid: ztypes.tid
+} out bool is {
+    nameId: zast.wellKnown.slot.wkOpEq
+    owner: valOpOwner :typing :tid :nameId
+    if (typing.declIsMethodId parentTypeId: owner :nameId).not then return false
+    if (typing.declMemberIsSynth parentTypeId: owner :nameId) then {
+        nameId = zast.wellKnown.slot.wkOpNe
+    }
+    md: typing.declMemberIdOf parentTypeId: owner :nameId
+    fnode: valMemberFnNode :ast :typing memberDecl: md
+    if (declare.functiondefIsNative op: (ast.nodes.getView i: fnode)) then return true
+    return (valRhsIsOwner :ast :reg :typing :owner :fnode)
 }
 
 # valDeclaredSource -- where a member the declarations carry for `owner` itself
@@ -3150,6 +3192,7 @@ valOpSource: function {
 # question.
 valDeclaredSource: function {
     ast: Ast.view
+    reg: ztypes.ZTypeRegistry.view
     typing: ztyping.ZTyping.view
     owner: ztypes.tid
     nameId: zast.nameid
@@ -3158,7 +3201,7 @@ valDeclaredSource: function {
     fnode: valMemberFnNode :ast :typing :memberDecl
     if (declare.functiondefIsNative op: (ast.nodes.getView i: fnode)) then return valopsrc.builtin
     if nameId == zast.wellKnown.slot.wkHash then return valopsrc.written
-    if (valRhsIsOwner :ast :typing :owner :fnode) then return valopsrc.written
+    if (valRhsIsOwner :ast :reg :typing :owner :fnode) then return valopsrc.written
     return valopsrc.none
 }
 
@@ -3175,34 +3218,13 @@ valMemberFnNode: function {
     return fnode
 }
 
-# memberIsWritten -- the author wrote member `nameId` of `owner`, as a method.
-memberIsWritten: function {
-    typing: ztyping.ZTyping.view
-    owner: ztypes.tid
-    nameId: zast.nameid
-} out bool is {
-    if (typing.declIsMethodId parentTypeId: owner :nameId).not then return false
-    return (typing.declMemberIsSynth parentTypeId: owner :nameId).not
-}
-
-# valOpWritten -- the author wrote member `nameId` of `owner`, as a method that
-# compares the type with itself.
-valOpWritten: function {
-    ast: Ast.view
-    typing: ztyping.ZTyping.view
-    owner: ztypes.tid
-    nameId: zast.nameid
-} out bool is {
-    if (memberIsWritten :typing :owner :nameId).not then return false
-    md: typing.declMemberIdOf parentTypeId: owner :nameId
-    return (valRhsIsOwner :ast :typing :owner fnode: (valMemberFnNode :ast :typing memberDecl: md))
-}
-
 # valRhsIsOwner -- the second parameter of function `fnode` names the type that
-# declares it: its own name, `type` or `this`. A mono's member is its
-# template's, and so is the name the mono's declaration carries.
+# declares it: its own name, `type` or `this`, or a generic type's name applied
+# to its own parameters. A mono's member is its template's, and so is the name
+# the mono's declaration carries.
 valRhsIsOwner: function {
     ast: Ast.view
+    reg: ztypes.ZTypeRegistry.view
     typing: ztyping.ZTyping.view
     owner: ztypes.tid
     fnode: zast.nodeid
@@ -3212,13 +3234,51 @@ valRhsIsOwner: function {
     if pm.isZero then return false
     rn: zast.nameid
     pn: ast.nodes.getView i: pm
-    if pn.namedoperation then rn = rootNameIdOf :ast n: (ast.nodes.getView i: pn.operation)
+    if pn.namedoperation then {
+        if (appliesOwnTemplate :ast :reg :typing :owner nid: pn.operation) then return true
+        rn = rootNameIdOf :ast n: (ast.nodes.getView i: pn.operation)
+    }
     if rn.isZero then return false
     if rn == zast.wellKnown.slot.wkThis then return true
     if rn == zast.wellKnown.slot.wkType then return true
     od: typing.declIdOfType typeId: owner
     if od.isZero then return false
     return rn == (typing.decls.get i: od).name
+}
+
+# appliesOwnTemplate -- the type written at `nid`, under its marker, is the
+# template of instance `owner` applied to its own parameters, each in its place
+# or under its label: `(Pair t)` or `(Pair t: t)` in Pair's own body, which is
+# the instance itself. Any other argument names another instance.
+appliesOwnTemplate: function {
+    ast: Ast.view
+    reg: ztypes.ZTypeRegistry.view
+    typing: ztyping.ZTyping.view
+    owner: ztypes.tid
+    nid: zast.nodeid
+} out bool is {
+    tpl: reg.genericOriginOf tid: owner
+    if tpl.isZero then return false
+    n: ast.nodes.getView i: nid
+    if n.dottedpath then {
+        return (appliesOwnTemplate :ast :reg :typing :owner nid: n.parent)
+    }
+    if n.call.not then return false
+    td: typing.declIdOfType typeId: tpl
+    head: atomNameId :ast n: (ast.nodes.getView i: n.callable)
+    if head.isZero or (head != (typing.decls.get i: td).name) then return false
+    params: reg.genericParamNamesOf tdecl: td
+    if n.arguments.count.u64 != params.length then return false
+    i: u64
+    for i < params.length loop {
+        arg: argRefAt :ast nid: (zast.callArgAt :ast :nid :i)
+        given: atomNameId :ast n: (ast.nodes.getView i: arg.operation)
+        want: params.get :i
+        if arg.name.notZero then want = arg.name
+        if given != want then return false
+        i = i + 1
+    }
+    return true
 }
 
 # valPartTids -- the parts a generated member of `tid` is built from: a
@@ -3419,18 +3479,18 @@ listElemHasCompare: function {st: zenv.ZSymbolTable ast: Ast elem: ztypes.tid} o
         )
         return src.builtin or src.written
     }
-    et: typedefChaseTid typing: st.typing tid: elem
+    et: valOpOwner typing: st.typing tid: elem nameId: zast.wellKnown.slot.wkCompare
     return (st.typing.declIsMethodId parentTypeId: et nameId: zast.wellKnown.slot.wkCompare)
 }
 
 # listElemHasEq -- a list element type that has an `==` of its own: a value
-# type by the generated-`==` rule, a reference type by declaring one.
+# type by the generated-`==` rule, a reference type by writing one, or the `!=`
+# it negates.
 listElemHasEq: function {st: zenv.ZSymbolTable ast: Ast elem: ztypes.tid} out bool is {
     if (st.reg.isValtypeOf tid: elem) then {
         return (valEqMissingPart :ast :st tid: elem).isZero
     }
-    et: typedefChaseTid typing: st.typing tid: elem
-    return (st.typing.declIsMethodId parentTypeId: et nameId: zast.wellKnown.slot.wkOpEq)
+    return (refEqComparesItself :ast reg: st.reg typing: st.typing tid: elem)
 }
 
 # refuseHashWithoutPartHash -- a generated `hash` read on a type whose `==` is

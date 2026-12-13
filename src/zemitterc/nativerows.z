@@ -1191,7 +1191,13 @@ demandListElemCalls: function {
         reach: ctx.reach
         mono: monoId
         member: memberWord.slot.contains
-    ) then emitplan.noteImpliedCall :prog :ctx fid: (refElemEqFid :prog :elem) given: 2
+    ) then (
+        emitplan.noteImpliedCall
+        :prog
+        :ctx
+        fid: (ztypecheck.refEqCallee typing: prog.typing tid: elem).fid
+        given: 2
+    )
     if (memberUsed reach: ctx.reach mono: monoId member: memberWord.slot.sort) when (
         sortCallsWritten
         :prog
@@ -1661,9 +1667,15 @@ emitListMono: function {
 } is {
     nm: cbaseNoPrefix :ctx tid: monoId
     eid: listElemType :prog :monoId
-    isStrEl: false
-    if eid == ctx.known.strTid then isStrEl = true
-    isSvEl: parttexts.isViewLaid known: ctx.known tid: eid
+    # the types whose `==` and whose `compare` an element answers with: a
+    # typedef of String that writes neither compares as text does
+    eqTid: ztypecheck.valOpOwner typing: prog.typing tid: eid nameId: zast.wellKnown.slot.wkOpEq
+    cmpTid: (
+        ztypecheck.valOpOwner
+        typing: prog.typing
+        tid: eid
+        nameId: zast.wellKnown.slot.wkCompare
+    )
     elemC: slotCType :prog :ctx tid: eid
     ect: ctypeOrI64 s: elemC.stringView
     p: tmplKey pieces: ctx.pieces name: "List"
@@ -1710,7 +1722,9 @@ emitListMono: function {
             nm: nm.stringView
             ect: ect.stringView
             elem: elemT
-            strLike: isStrEl or isSvEl
+            strLike: (
+                (eqTid == ctx.known.strTid) or (parttexts.isViewLaid known: ctx.known tid: eqTid)
+            )
             :buf
         )
     }
@@ -1736,8 +1750,8 @@ emitListMono: function {
             nm: nm.stringView
             ect: ect.stringView
             elem: elemT
-            isStr: isStrEl
-            isSv: isSvEl
+            isStr: cmpTid == ctx.known.strTid
+            isSv: (parttexts.isViewLaid known: ctx.known tid: cmpTid)
             :buf
         )
     }
@@ -1830,14 +1844,16 @@ emitListContains: function {
     if strLike then {
         body.append "        if (_this->data[i].size == _needle.size && memcmp(_this->data[i].data, _needle.data, _needle.size) == 0) return true;\n"
     } else if (prog.reg.isValtypeOf tid: elem).not then {
-        # a reference element compares with the `==` its type declares, by
-        # address, as a Set's element does
+        # a reference element compares with the half of the pair its type
+        # writes, by address, as a Set's element does
         late = true
-        fid: refElemEqFid :prog :elem
+        callee: ztypecheck.refEqCallee typing: prog.typing tid: elem
+        fid: callee.fid
         body.append "        { \{ect} _e = _this->data[i]; if ("
+        if callee.negated then body.append "!"
         body.append (spelledCname :ctx tid: fid)
         body.append "(&_e, "
-        if (elemBorrowsByPtr :prog :ctx tid: elem) then body.append "&"
+        if (argforms.otherSideByPtr :prog :ctx tid: elem :fid) then body.append "&"
         body.append "_needle"
         body.append (
             callorder.impliedDefaultsC
@@ -1881,17 +1897,6 @@ emitListContains: function {
     }
 }
 
-# refElemEqFid -- the `==` a reference element's type declares, which a list's
-# `contains` compares it with.
-refElemEqFid: function {prog: Program.view elem: ztypes.tid} out ztypes.tid is {
-    fo: (
-        prog.typing.declChildOfId
-        parentTypeId: (ztypecheck.typedefChaseTid typing: prog.typing tid: elem)
-        nameId: zast.wellKnown.slot.wkOpEq
-    )
-    return (fo.or d: ztypes.tid.zero)
-}
-
 # sortCallsWritten -- ordering `elem` calls a `compare` the author wrote.
 sortCallsWritten: function {prog: Program.view elem: ztypes.tid} out bool is {
     if (prog.reg.isValtypeOf tid: elem).not then return true
@@ -1928,10 +1933,8 @@ sortLessC: function {
         return "_a < _b".string
     }
     rhs: "_b"
-    if (prog.reg.isValtypeOf tid: elem).not when (elemBorrowsByPtr :prog :ctx tid: elem) then {
-        rhs = "&_b"
-    }
     fid: sortCompareFid :prog :elem
+    if (argforms.otherSideByPtr :prog :ctx tid: elem :fid) then rhs = "&_b"
     dflt: callorder.impliedDefaultsC :prog :ctx :fid given: 2 atNid: zast.nodeid at: sortPlace
     return "\{spelledCname :ctx tid: fid}(&_a, \{rhs}\{dflt}) < 0"
 }
@@ -1969,18 +1972,15 @@ sortCallC: function {
 }
 
 # sortCompareFid -- the `compare` the author wrote that orders `elem`
-# (sortCallsWritten): a value type's own or its typedef chain's, a reference's
-# declared one.
+# (sortCallsWritten): the one the first link of its typedef chain that has one
+# writes.
 sortCompareFid: function {prog: Program.view elem: ztypes.tid} out ztypes.tid is {
-    owner: ztypecheck.typedefChaseTid typing: prog.typing tid: elem
-    if (prog.reg.isValtypeOf tid: elem) then {
-        owner = (
-            ztypecheck.valOpOwner
-            typing: prog.typing
-            tid: elem
-            nameId: zast.wellKnown.slot.wkCompare
-        )
-    }
+    owner: (
+        ztypecheck.valOpOwner
+        typing: prog.typing
+        tid: elem
+        nameId: zast.wellKnown.slot.wkCompare
+    )
     fo: prog.typing.declChildOfId parentTypeId: owner nameId: zast.wellKnown.slot.wkCompare
     return (fo.or d: ztypes.tid.zero)
 }
@@ -2847,7 +2847,7 @@ setKeyBodies: function {
                 rhsTsp: "\{itemT}*"
                 rhsTs = rhsTsp.take
             }
-            eb: "\{de}(&_a, \{rhsAs})"
+            eb: "\{emitplan.keyEqSignC :prog tid: elemTid}\{de}(&_a, \{rhsAs})"
             eqBody.append eb
             fd: (
                 emitplan.keyFnProtosC
@@ -3168,7 +3168,7 @@ emitMapMono: function {
                 rhsTp: "\{keyT}*"
                 rhsT = rhsTp.take
             }
-            ebm: "\{dem}(&_a, \{rhsA})"
+            ebm: "\{emitplan.keyEqSignC :prog tid: keyTid}\{dem}(&_a, \{rhsA})"
             keysEqBody = ebm.take
             fdm: (
                 emitplan.keyFnProtosC
