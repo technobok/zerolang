@@ -1834,6 +1834,7 @@ resolveFunction: function {
     st.walk.sigFnNode = fnId
     sfPrev: st.walk.sigFnName
     st.walk.sigFnName = defNameId
+    typeargs.refuseSecondReceiver :st :ast :fnode
     kP: u64
     for kP < fnode.nparams loop {
         pmId: zast.fnParamAt :ast nid: fnId i: kP
@@ -3379,6 +3380,31 @@ synthValueMembers: function {
     if h.struck.not when h.declared.not then stdtypes.synthHashMember :st rid: ownerTid
 }
 
+# refuseTypedefOfParam -- a typedef whose base `bn` is the generic parameter
+# `param` itself (`id: typedef t`): a typedef has its base's family and members,
+# which a parameter settles only in an instance. A type over the parameter
+# (`typedef (ListVal t)`) is a base. True when it refused.
+refuseTypedefOfParam: function {
+    st: zenv.ZSymbolTable ast: Ast.view bn: zast.nodeid param: zast.nameid
+} out bool is {
+    n: ast.nodes.getView i: bn
+    if (atomNameId :ast :n) != param then return false
+    pn: zast.nameTextAt :ast ref: param
+    (
+        addErrorWithHint
+        :st
+        nodeid: bn
+        lineno: (nodeLine :n)
+        colno: (nodeCol :n)
+        e: zast.err.typeError
+        msg: "'\{pn}' is a generic parameter: a typedef wraps a type known where it is declared"
+        note: "a typedef has the family and the members of its base".string
+        hint: "wrap a type over the parameter, as `typedef (ListVal \{pn})`, or declare a record or a class that holds it"
+        width: pn.length
+    )
+    return true
+}
+
 # checkTypedefShape -- what a typedef's as-block may not declare. It has no
 # constructor of its own: it is built from its base, and a user `create` was
 # never called. Every generic parameter is a part of the base, so each must
@@ -3412,6 +3438,7 @@ checkTypedefShape: function {st: zenv.ZSymbolTable ast: Ast.view onode: objref} 
                 width: 6
             )
         }
+        if (isGenericParam :ast op: amOp) then refuseTypedefOfParam :st :ast :bn param: am.name
         if (isGenericParam :ast op: amOp) when (baseNames.has item: am.name).not then {
             (
                 addErrorWithHint

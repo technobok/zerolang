@@ -7306,14 +7306,89 @@ refusePlainUnitApplication: function {
     return true
 }
 
-# refuseCalledHead -- the head `callable` of a unit-level call is nothing to
-# call: a member its unit does not declare (reportMissingHeadMember), or a unit
-# that is not generic (refusePlainUnitApplication). True when it reported.
+# refuseCalledHead -- the head `callable` of the unit-level call `nid` is nothing
+# to call: a member its unit does not declare (reportMissingHeadMember), a unit
+# that is not generic (refusePlainUnitApplication), or an applied type, which
+# constructs (refuseAppliedConstruction). True when it reported.
 refuseCalledHead: function {
-    st: zenv.ZSymbolTable scope: ztypes.declid ast: Ast callable: zast.nodeid
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    defNameId: zast.nameid
+    nid: zast.nodeid
+    callable: zast.nodeid
 } out bool is {
     if (reportMissingHeadMember :st :scope :ast :callable) then return true
-    return (refusePlainUnitApplication :st :scope :ast :callable)
+    if (refusePlainUnitApplication :st :scope :ast :callable) then return true
+    return (refuseAppliedConstruction :st :ast :unitDecl :scope :defNameId :nid)
+}
+
+# refuseAppliedConstruction -- a unit-level value `nid` that constructs through an
+# application of a type, `(Two t: i64) from: p` or `(Two t: i64).create`, where a
+# constant takes no construction (resolveCalledConstantDef). True when it
+# reported.
+refuseAppliedConstruction: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    defNameId: zast.nameid
+    nid: zast.nodeid
+} out bool is {
+    head: callRefAt :ast :nid
+    headId: head.callable
+    if head.nid.isZero then headId = nid
+    dp: dpRefAt :ast nid: headId
+    if dp.nid.notZero when (
+        (atomNameId :ast n: (ast.nodes.getView i: dp.child)) == zast.wellKnown.slot.wkCreate
+    ) then headId = dp.parent
+    applied: callRefAt :ast nid: headId
+    if applied.nid.isZero then return false
+    callableNid: applied.callable
+    tpl: typeargs.typeApplicationTemplate :st :scope :ast :unitDecl :callableNid
+    if (st.reg.typetypeOf typeId: tpl).isUserFamily.not then return false
+    n: ast.nodes.getView i: nid
+    (
+        reportUnitConstantShape
+        :st
+        nodeid: nid
+        lineno: (nodeLine :n)
+        colno: (nodeCol :n)
+        width: 1
+        msg: "a unit-level constant takes a literal value, not a construction".string
+        hint: (constructionHint :ast :defNameId)
+    )
+    st.walk.consts.shapesReported.add item: nid
+    return true
+}
+
+# headAppliesUnit -- the head `callable` of a unit-level call names a unit: one
+# in scope (headNamesUnit), or the declaration the instantiation collector finds
+# by the same scope walk -- this namespace, each enclosing one, the unit root,
+# then a file unit of that name. declOfUnitDef reached only a TOP-LEVEL binding
+# of this unit, so a template nested in a namespace, or named through another
+# unit, read as a construction and was reported as a malformed constant. A unit
+# template written in a generic unit is applied as a type is
+# (collectMainInstantiations).
+headAppliesUnit: function {
+    st: zenv.ZSymbolTable.view scope: ztypes.declid ast: Ast.view callable: zast.nodeid
+} out bool is {
+    if (headNamesUnit :st :scope :ast :callable) then return true
+    segs: ListVal zast.nameid
+    instantiate.instCallablePath :ast op: (ast.nodes.getView i: callable) :segs
+    from: resolve.unitScopeOf typing: st.typing declId: scope
+    d: instantiate.instTemplateDecl :st scopeDeclId: from :segs
+    if (
+        d.isZero or
+        (
+            instantiate.declIsUnitTemplate
+            :st
+            :ast
+            declId: (st.typing.declParentOf declId: d)
+        )
+    ) then return false
+    return (st.typing.decls.get i: d).kind.unitDecl
 }
 
 # resolveCalledConstantDef -- a unit-level constant whose value is a CALL. A
@@ -7335,39 +7410,25 @@ resolveCalledConstantDef: function {
     ccn: ast.nodes.get i: defn.callable
     cbn = typeargs.atomName :ast n: ccn
     if cbn.length == 0 then cbn = typeargs.dottedRootName :ast n: ccn
+    # a head reached through a unit (`c.impl`) names a member that unit declares,
+    # or the construction has nothing to build; a unit takes arguments only where
+    # it is generic
+    if (
+        refuseCalledHead
+        :st
+        :ast
+        :unitDecl
+        :scope
+        :defNameId
+        nid: defn.nid
+        callable: defn.callable
+    ) then return
     if cbn.length > 0 then {
         # a unit declared in THIS file has no registry entry yet, and
         # a generic-unit binding is no file unit at all: the Decl tree
         # answers both -- without it every `intmath: (mathops t: i64)`
         # reads as a construction.
-        # a head reached through a unit (`c.impl`) names a member that unit
-        # declares, or the construction has nothing to build; a unit takes
-        # arguments only where it is generic
-        if (refuseCalledHead :st :scope :ast callable: defn.callable) then return
-        cbu: headNamesUnit :st :scope :ast callable: defn.callable
-        if cbu.not then {
-            # the same scope walk the instantiation collector uses --
-            # this namespace, each enclosing one, the unit root, then a
-            # file unit of that name. declOfUnitDef reached only a
-            # TOP-LEVEL binding of this unit, so a template nested in a
-            # namespace, or named through another unit, read as a
-            # construction and was reported as a malformed constant.
-            cscp: resolve.unitScopeOf typing: st.typing declId: scope
-            csg: ListVal zast.nameid
-            instantiate.instCallablePath :ast op: (ast.nodes.getView i: defn.callable) segs: csg
-            cdc: instantiate.instTemplateDecl :st scopeDeclId: cscp segs: csg
-            # a unit template written in a generic unit is applied as a type
-            # is, below (collectMainInstantiations)
-            if cdc.notZero when (
-                instantiate.declIsUnitTemplate
-                :st
-                :ast
-                declId: (st.typing.declParentOf declId: cdc)
-            ).not then {
-                cdo: st.typing.decls.get i: cdc
-                if cdo.kind.unitDecl then cbu = true
-            }
-        }
+        cbu: headAppliesUnit :st :scope :ast callable: defn.callable
         # ASK THE CONSTANT FIRST, the same ordering the dotted-path
         # value read uses: `CT: (LIB.contains needle: "x")` is a call
         # whose receiver is a string CONSTANT, so it is a value and not
@@ -7485,6 +7546,7 @@ resolveDottedConstantRead: function {
     defnId: zast.nodeid
 } is {
     if (typeref.refuseMisplacedImplement :st :ast nid: defnId) then return
+    if (refuseAppliedConstruction :st :ast :unitDecl :scope :defNameId nid: defnId) then return
     dr: dpRefAt :ast nid: defnId
     sfLit: String
     sfTy: String

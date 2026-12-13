@@ -477,16 +477,25 @@ refuseTypedefTypePositionFrom: function {
 # template names nothing: an instance of a type with no parameters is not a
 # type. True, with the error laid at the head, when `tplId` is not generic;
 # the application then answers the head itself, so nothing downstream reads
-# a phantom instance of it.
+# a phantom instance of it. A head that names a constant found the constant's
+# type, and is reported as the value it is.
 refuseNonGenericApplication: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
+    scope: ztypes.declid
     tplId: ztypes.tid
     at: zast.nodeid
 } out bool is {
     if (st.reg.isGenericOf tid: tplId) then return false
     name: specWrittenName :st :ast tid: tplId
     n: ast.nodes.getView i: at
+    msg: "'\{name}' is not generic: it takes no type arguments"
+    segs: ListVal zast.nameid
+    instantiate.instCallablePath :ast op: n :segs
+    head: instantiate.instTemplateDecl :st scopeDeclId: scope :segs
+    if (statics.constValueOfDecl :st declId: head).isConst then {
+        msg = "'\{statics.typeExprText :ast nid: at}' is a value of type '\{name}', not a type"
+    }
     (
         addError
         :st
@@ -494,7 +503,7 @@ refuseNonGenericApplication: function {
         lineno: (nodeLine :n)
         colno: (nodeCol :n)
         e: zast.err.genericError
-        msg: "'\{name}' is not generic: it takes no type arguments"
+        :msg
     )
     return true
 }
@@ -571,7 +580,7 @@ completeApplication: function {
     firstA: ztypes.tid
     at: zast.nodeid
 } out bool is {
-    if (refuseNonGenericApplication :st :ast :tplId :at) then return false
+    if (refuseNonGenericApplication :st :ast :scope :tplId :at) then return false
     validateMonoRefLabels :ast :st :arguments :tplId
     if (
         instantiate.bindInheritedParams
@@ -719,7 +728,7 @@ refuseConcreteHead: function {
     callableNid: zast.nodeid
 } out ztypes.tid is {
     tpl: typeApplicationTemplate :st :scope :ast :unitDecl :callableNid
-    if tpl.notZero then refuseNonGenericApplication :st :ast tplId: tpl at: callableNid
+    if tpl.notZero then refuseNonGenericApplication :st :ast :scope tplId: tpl at: callableNid
     return ztypes.tid.zero
 }
 
@@ -818,7 +827,7 @@ refusePathHead: function {
         d: ztypes.tid.zero
     )
     if head.notZero then {
-        refuseNonGenericApplication :st :ast tplId: head at: callableNid
+        refuseNonGenericApplication :st :ast :scope tplId: head at: callableNid
         return ztypes.tid.zero
     }
     typeref.reportUnknownTypeHead :st :ast callableId: callableNid
@@ -855,6 +864,46 @@ refuseLiteralTypeArgs: function {
     }
 }
 
+# pathThroughType -- the head `callableNid` is a path through a type, by its name
+# (`pt.nope`) or applied (`(ListVal i64).nope`), to a leaf that is no marker. A
+# path through a constant is a value's method call, which a default may be.
+pathThroughType: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    callableNid: zast.nodeid
+} out bool is {
+    dp: statics.dpRefAt :ast nid: callableNid
+    if dp.nid.isZero then return false
+    leafId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
+    if (typeref.leafNamesNoMember :leafId) then return false
+    if (ast.nodes.get i: dp.parent).call then return true
+    baseId: atomNameId :ast n: (ast.nodes.getView i: dp.parent)
+    d: (envLookup typing: st.typing :scope nameId: baseId).declId
+    if (statics.constValueOfDecl :st declId: d).isConst then return false
+    base: (walkLookupTyperefById :ast :st :unitDecl :scope :baseId).or d: ztypes.tid.zero
+    # a unit's missing member has a report of its own (refuseUnknownPathHead)
+    return base.notZero and ((st.reg.typetypeOf typeId: base) != ztypes.ztypetype.unitType)
+}
+
+# refuseTypePathHead -- refusePathHead for an application to values, whose head is
+# refused only where it is a path through a type (pathThroughType): an operator,
+# or another head, may be a default's value, which the fold answers for.
+refuseTypePathHead: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    callableNid: zast.nodeid
+    infix: bool
+} out ztypes.tid is {
+    if infix or (pathThroughType :st :scope :ast :unitDecl :callableNid).not then {
+        return ztypes.tid.zero
+    }
+    return (refusePathHead :st :scope :ast :unitDecl :callableNid :infix)
+}
+
 # mintMonoRefParts -- resolveMonoRefParts once the site is set.
 mintMonoRefParts: function {
     st: zenv.ZSymbolTable
@@ -885,7 +934,9 @@ mintMonoRefParts: function {
             (leadingArgIsValue :st :ast :unitDecl :scope :arguments)
         ) then {
             tplId = typeApplicationTemplate :st :scope :ast :unitDecl :callableNid
-            if tplId.isZero then return ztypes.tid.zero
+            if tplId.isZero then {
+                return (refuseTypePathHead :st :scope :ast :unitDecl :callableNid :infix)
+            }
         }
         typeSubs: IdMapV zast.nameid v: ztypes.tid
         valSubsR: IdMapV zast.nameid v: u64
@@ -1575,7 +1626,7 @@ plainHeadOrShell: function {
         refuseApplication :st :nid
         return ztypes.tid.zero
     }
-    refuseNonGenericApplication :st :ast tplId: plain at: callableId
+    refuseNonGenericApplication :st :ast :scope tplId: plain at: callableId
     return plain
 }
 
@@ -2100,6 +2151,40 @@ refuseThisNamedReceiver: function {st: zenv.ZSymbolTable ast: Ast.view pm: argre
     )
 }
 
+
+# refuseSecondReceiver -- each parameter typed `this` after the first: `this`
+# declares the receiver, which a call supplies once, and another value of the
+# type is typed `type`.
+refuseSecondReceiver: function {st: zenv.ZSymbolTable ast: Ast.view fnode: fnref} is {
+    first: zast.nameid
+    k: u64
+    for k < fnode.nparams loop {
+        pm: argRefAt :ast nid: (zast.fnParamAt :ast nid: fnode.nid i: k)
+        k = k + 1
+        if (memberaccess.paramNamesReceiver :ast pId: pm.nid).not then continue
+        if first.isZero then {
+            first = pm.name
+            continue
+        }
+        pn: zast.nameTextAt :ast ref: pm.name
+        (
+            addErrorWithHint
+            :st
+            nodeid: pm.nid
+            lineno: pm.lineno
+            colno: pm.colno
+            e: zast.err.typeError
+            msg: "'\{pn}' is a second receiver: '\{(
+                zast.nameTextAt
+                :ast
+                ref: first
+            )}' is the one this function has"
+            note: "a parameter typed `this` is the receiver, which a call supplies once".string
+            hint: "write `\{pn}: type` for another value of the type"
+            width: pn.length
+        )
+    }
+}
 
 # stampQualifiedTyperef -- a deferred type-ref spelled with its unit
 # (`zproject.BuildFacts`): the pending entry carries the LEAF name, which a
@@ -3040,6 +3125,22 @@ validateOneGenericArg: function {
     return ok
 }
 
+# writtenTemplateName -- the template `tplId` as the call constructing it writes
+# it -- `Map`, not the `MapRR` it names -- without the `create` or the arm the
+# call reaches through it.
+writtenTemplateName: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view call: callref tplId: ztypes.tid
+} out String is {
+    headId: call.callable
+    hp: statics.dpRefAt :ast nid: headId
+    if hp.nid.notZero when (
+        st.typing.declHasMemberId
+        parentTypeId: tplId
+        nameId: (atomNameId :ast n: (ast.nodes.getView i: hp.child))
+    ) then headId = hp.parent
+    return (statics.typeExprText :ast nid: headId)
+}
+
 # validateGenericTypeArgs -- reject unknown / duplicate generic TYPE arguments
 # at a settled construction site. A named arg matching neither a declared
 # generic param nor a declared field (child) is an unknown type argument; a
@@ -3053,8 +3154,7 @@ validateGenericTypeArgs: function {
     tplId: ztypes.tid
     allowFrom: bool
 } out bool is {
-    tname: st.reg.nameOf tid: tplId
-    if tname.length == 0 then return true
+    tname: writtenTemplateName :st :ast :call :tplId
     tk: st.typing.declIdOfType typeId: tplId
     childNames: ListVal zast.nameid
     {
@@ -3225,6 +3325,8 @@ typedefInstanceSubs: function {
     gparams: st.reg.genericParamNamesOf tdecl: tk
     if (bindTypedefFromSubs :st :ast :tplId :gparams :vt :subs).not then {
         bo: st.reg.genericOriginOf tid: (st.typing.typedefBaseTidOf tid: tplId)
+        # a typedef of its own parameter was refused where it is declared
+        if bo.isZero then return false
         rtI: numerics.reportTypeNames :st :ast expected: bo got: vt
         en: rtI.expected.copy
         an: rtI.got.copy
