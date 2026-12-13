@@ -1,0 +1,88 @@
+# types_through_instance_in_generic_unit.z -- a generic unit names the types of
+# another through an instance over its own parameters (`own: (part :t n: m)`,
+# `own.Cell`): in a signature, a field, a type argument, an alias and a body, and
+# of a unit inside it, however deep. Each instance reads its own. A signature
+# that did so named the unit itself, and the compiler stopped on it.
+part: unit {
+    t: anyval.generic
+    n: u64.generic
+    Cell: record { v: t }
+    Row: record { cells: (array t to: n) }
+    elem: t
+    up: function {x: t} out Cell is {
+        return (Cell v: x)
+    }
+    inner: unit {
+        sq: n * n
+        Deep: record { w: t }
+        deepen: function {x: t} out Deep is {
+            return (Deep w: x)
+        }
+        most: unit {
+            Last: record { z: t }
+            lastOf: function {x: Last} out t is {
+                return x.z
+            }
+        }
+    }
+}
+
+whole: unit {
+    # named before the instance is
+    early: function {x: own.Cell} out t is {
+        return x.v
+    }
+    t: anyval.generic
+    m: u64.generic
+    own: (part :t n: m)
+    deep: own.inner
+    low: own.inner.most
+    Last: low.Last
+    Elem: own.elem
+    Held: record { c: own.Cell d: deep.Deep }
+    late: function {x: (part :t n: m).Cell} out own.Cell is {
+        return (own.up x: x.v)
+    }
+    first: function {x: ListVal own.Cell} out Elem is {
+        return (x.get i: 0).v
+    }
+    rowed: function {x: t} out own.Row is {
+        cells: array t to: m
+        cells.0 = x
+        return (own.Row :cells)
+    }
+    sum: function {x: Last y: low.Last z: own.inner.most.Last} out t is {
+        return x.z + y.z + z.z
+    }
+    walk: function {x: t} out t is {
+        d: own.inner.deepen :x
+        e: deep.deepen x: d.w
+        l: low.Last z: e.w
+        j: own.inner.most.Last z: l.z
+        ds: ListVal own.inner.Deep
+        ds.append d
+        h: Held c: (own.up :x) :d
+        print "\{own.inner.sq} \{deep.sq} \{ds.length} \{h.c.v + h.d.w}"
+        return (low.lastOf x: j)
+    }
+    nest: unit {
+        seen: function {x: own.Cell} out t is {
+            return x.v
+        }
+    }
+}
+
+a: (whole t: i32 m: 3)
+b: (whole t: u8 m: 4)
+
+main: function is {
+    c: a.own.Cell v: 7
+    print "\{a.early x: c} \{(a.late x: c).v} \{a.nest.seen x: c}"
+    cs: ListVal a.own.Cell
+    cs.append c
+    print "\{a.first x: cs} \{(a.rowed x: 5).cells.0} \{(b.rowed x: 6).cells.0}"
+    l: a.Last z: 2
+    k: b.own.inner.most.Last z: 3
+    print "\{a.sum x: l y: l z: l} \{b.sum x: k y: k z: k}"
+    print "\{a.walk x: 8} \{b.walk x: 9}"
+}

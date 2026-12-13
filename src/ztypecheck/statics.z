@@ -1723,6 +1723,9 @@ aliasNamesType: function {
         nnp: ast.nodes.getView i: ndo.node
         if nnp.namedoperation then {
             nvn: ast.nodes.getView i: nnp.operation
+            if (pathThroughInstance :st :ast scope: ndo.parent nid: nnp.operation) then {
+                return (instanceMemberIsType :st :ast :declId)
+            }
             ntk: resolve.dottedDefTargetIds :ast n: nvn
             # a unit of any kind qualifies it, a nested one as a file one does,
             # seen from where the alias is written, not from where it is read
@@ -1737,20 +1740,44 @@ aliasNamesType: function {
             if (qualifierIsUnitPath :st :ast scope: ndo.parent valueNid: nnp.operation) then {
                 return true
             }
-            # a member of a unit applied in place (`(cells t: i64).Cell`): what
-            # it resolved to says whether it is a type
-            if (
-                instantiate.valueUnitTemplate
-                :st
-                :ast
-                scope: st.curScope
-                valueNid: nnp.operation
-            ).notZero then {
-                return (isNamedTypeFamily :st tid: (st.typing.declTypeOf :declId))
-            }
         }
     }
     return false
+}
+
+# instanceMemberIsType -- the alias `declId` of a member of a generic unit's
+# instance (pathThroughInstance) names a type or a unit: what the generic unit
+# declares the member as, through any aliases it does so by. A ring of them
+# names none.
+instanceMemberIsType: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view declId: ztypes.declid
+} out bool is {
+    cur: declId
+    hops: u64
+    for hops < 16 loop {
+        hops = hops + 1
+        from: st.typing.declParentOf declId: cur
+        dp: dpRefAt :ast nid: (declOperationOf :st :ast declId: cur)
+        tpl: instantiate.unitTemplateNamed :st :ast scope: from nid: dp.parent
+        if tpl.isZero then return (aliasNamesType :st :ast declId: cur)
+        memberId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
+        cur = st.typing.declFindChild parentDeclId: tpl nameId: memberId
+        kind: (st.typing.decls.get i: cur).kind
+        if kind.typeDecl or kind.unitDecl then return true
+        if kind.constDecl then return (resolve.declNamesInstantiation :st :ast declId: cur)
+        if kind.reexportDecl.not then return false
+    }
+    return false
+}
+
+# pathThroughInstance -- the value `nid`, written in `scope`, is a path to a member
+# of a generic unit's instance (`ic.Cell`, `(cells t: i64).Cell`)
+pathThroughInstance: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid nid: zast.nodeid
+} out bool is {
+    dp: dpRefAt :ast :nid
+    if dp.nid.isZero then return false
+    return (instantiate.unitTemplateNamed :st :ast :scope nid: dp.parent).notZero
 }
 
 # bareAliasEnd -- the definition the chain of bare aliases from `declId` ends
@@ -5314,7 +5341,9 @@ calleeFnTid: function {
     cn: ast.nodes.get i: callableId
     if cn.call then return ztypes.tid.zero
     if cn.dottedpath then {
-        mt: instantiate.memberThroughInstance :st :scope :ast :unitDecl nid: callableId
+        memberId: atomNameId :ast n: (ast.nodes.getView i: cn.child)
+        inst: instantiate.activeUnitInstance :st :scope :ast :unitDecl nid: cn.parent
+        mt: instantiate.memberOfInstance :st :ast :inst :memberId
         if (st.reg.typetypeOf typeId: mt) == ztypes.ztypetype.functionType then return mt
     }
     if cn.dottedpath when (
@@ -6754,7 +6783,7 @@ selfTypeNameIn: function {
 
 # constOfInstanceMember -- `wi.inner.sq`: a constant of the unit instance the
 # parent `parentId` is -- what the walk typed it as or, at unit level, which no
-# walk types, what it names (instantiate.unitInstanceNamed), as it is for one
+# walk types, what it names (instantiate.activeUnitInstance), as it is for one
 # typed over a parameter of the generic unit it is in; noConst for any other
 # parent.
 constOfInstanceMember: function {
@@ -6767,7 +6796,7 @@ constOfInstanceMember: function {
 } out ztypes.cval is {
     put: walkTypeOf :st nid: parentId
     if put.isZero or (st.reg.isPartialOf tid: put) then {
-        put = instantiate.unitInstanceNamed :st :scope :ast :unitDecl nid: parentId
+        put = instantiate.activeUnitInstance :st :scope :ast :unitDecl nid: parentId
     }
     if (st.reg.typetypeOf typeId: put) != ztypes.ztypetype.unitType then return ztypes.noConst
     if (st.reg.genericOriginOf tid: put).isZero then return ztypes.noConst
@@ -6781,7 +6810,6 @@ constOfInstance: function {
 } out ztypes.cval is {
     tdecl: st.typing.declIdOfType typeId: (st.reg.genericOriginOf tid: inst)
     cd: st.typing.declFindChild parentDeclId: tdecl :nameId
-    if cd.isZero then return ztypes.noConst
     held: st.walk.consts.mono
     st.walk.consts.mono = inst
     v: (
@@ -7130,7 +7158,8 @@ resolveDottedConstantDef: function {
         # construction
         namesUnit: (
             (nameDenotesUnit :st :scope nameId: (nameIdOf :ast name: sfLit)) or
-            (qualifierUnitDecl :st :scope :ast nid: defn.parent).notZero
+            (qualifierUnitDecl :st :scope :ast nid: defn.parent).notZero or
+            (pathThroughInstance :st :ast :scope nid: defn.nid)
         )
         if ldr == 0 when namesUnit.not then {
             ptt: ztypes.ztypetype.nullType

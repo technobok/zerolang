@@ -469,6 +469,16 @@ resolveDottedArgTid: function {
     # an alias of a type, reached through it
     tpa: memberaccess.typePathAliasTid :st :ast :scope parentNid: dr.parent leafId: cqId :nid
     if tpa.notZero then return tpa
+    # a type of a unit's instance (`ic.Cell`)
+    uim: (
+        instantiate.memberThroughInstance
+        :st
+        :scope
+        :ast
+        unitDecl: (unitRootOfDecl typing: st.typing declId: scope)
+        :nid
+    )
+    if uim.notZero then return uim
     # owned copies: the walks below lend ast
     pq: zast.nameTextCopy :ast ref: (atomNameId :ast n: (ast.nodes.getView i: dr.parent))
     cq: zast.nameTextCopy :ast ref: (atomNameId :ast n: (ast.nodes.getView i: dr.child))
@@ -743,30 +753,6 @@ pathMemberTypeTid: function {
     qm: qualifiedMemberTid :st :scope :ast qualNid: parentId memberId: leafId
     if qm.notZero then return qm
     return (memberaccess.typePathAliasTid :st :ast :scope parentNid: parentId :leafId :nid)
-}
-
-# unitInstanceMemberNamed -- the type `memberId` of the unit instance the name
-# `qualId` binds, built on demand; 0 when `qualId` binds no instance or the
-# instance has no such type.
-unitInstanceMemberNamed: function {
-    st: zenv.ZSymbolTable
-    scope: ztypes.declid
-    ast: Ast
-    unitDecl: ztypes.declid
-    qualId: zast.nameid
-    memberId: zast.nameid
-} out ztypes.tid is {
-    # a file unit's member is the ordinary alias, found before this is asked
-    if (instantiate.isUnitNameDecl :st :scope nameId: qualId) then return ztypes.tid
-    qt: (
-        ztypes.tid.create
-        from: (resolveAtomType :st :ast :unitDecl :scope nameId: qualId thisName: zast.nameid)
-    )
-    if (st.reg.typetypeOf typeId: qt) != ztypes.ztypetype.unitType then return ztypes.tid
-    if (st.reg.genericOriginOf tid: qt).isZero then return ztypes.tid
-    instantiate.ensureUnitMonoBuilt :st :scope :ast monoId: qt
-    mo: (st.typing.declChildOfId parentTypeId: qt nameId: memberId).or d: ztypes.tid.zero
-    return mo
 }
 
 # resolve a type reference to its shell type id, deferring member resolution.
@@ -1110,11 +1096,18 @@ checkImplementations: function {ast: Ast st: zenv.ZSymbolTable} is {
 
 # dottedTyperefId -- the type id of a dotted type argument written in a body
 # (`zvfs.ProviderBox` in a `(List of: zvfs.ProviderBox)`), as resolveDottedArgTid
-# reads it. 0 when not a dotted ref or unresolved.
+# reads it and the instance being walked has it. 0 when not a dotted ref or
+# unresolved.
 dottedTyperefId: function {ast: Ast st: zenv.ZSymbolTable op: astnode.view} out ztypes.tid is {
     if op.dottedpath.not then return ztypes.tid.zero
     memberaccess.refusePrivateUnitPath :st scope: st.curScope :ast nid: op.nodeid
-    return (resolveDottedArgTid :st scope: st.curScope :ast nid: op.nodeid)
+    return (
+        instantiate.instanceTypeOf
+        :st
+        :ast
+        unitDecl: (unitRootOfDecl typing: st.typing declId: st.curScope)
+        tid: (resolveDottedArgTid :st scope: st.curScope :ast nid: op.nodeid)
+    )
 }
 
 # qualifiedMemberTid -- `q.Member` where the qualifier path `qualNid` names a
@@ -1727,9 +1720,11 @@ resolveAliasKey: function {
             return npa
         }
     }
+    if (resolveInstanceAlias :st :ast scope: ascope :declId) then {
+        return (st.typing.declTypeOf :declId)
+    }
     r: fileUnitAliasTid :st :ast adecl: declId
     if r.isZero then r = resolveAliasKeyIn :st scope: ascope :ast :declId
-    if r.isZero then r = resolveAppliedMemberAlias :st :ast scope: ascope :declId
     if r.isZero then r = statics.resolveDeepAlias :st :ast scope: ascope :declId
     refuseArmAliasPayload :st :ast :declId tid: r
     return r
@@ -1814,60 +1809,57 @@ valueHeadDecl: function {
     return (envLookup typing: st.typing :scope nameId: head).declId
 }
 
-# resolveAppliedMemberAlias -- `C5: (cells t: i64).Cell`: a unit-level alias of a
-# member of a unit applied in place, which has no unit name for the target pair
-# to carry. It resolves as the same type-ref would -- the application's instance,
-# that instance's copy of the type -- and is recorded on the Decl and the unit's
-# member index as the other alias forms are. 0 when the value is not that shape,
-# or the member is a constant.
-resolveAppliedMemberAlias: function {
+# resolveInstanceAlias -- a unit-level alias of a type a generic unit's instance
+# has (`C: ic.Cell`, `C: (cells t: i64).Cell`, `D: ic.inner.Deep`): the type the
+# same type-ref names. A member the unit does not declare is refused here,
+# where the alias is written. False for any other value: a path through no
+# instance, or one to a constant, which the fold reads for the instance.
+resolveInstanceAlias: function {
     st: zenv.ZSymbolTable
     ast: Ast
     scope: ztypes.declid
     declId: ztypes.declid
-} out ztypes.tid is {
-    vid: zast.nodeid
-    nm: zast.nameid
-    {
-        decl: st.typing.decls.get i: declId
-        nm = decl.name
-        if decl.kind.reexportDecl then {
-            nop: ast.nodes.getView i: decl.node
-            if nop.namedoperation then {
-                vn: ast.nodes.getView i: nop.operation
-                if vn.dottedpath then {
-                    pn: ast.nodes.getView i: vn.parent
-                    if pn.call then vid = nop.operation
-                }
-            }
-        }
+} out bool is {
+    value: statics.declOperationOf :st :ast :declId
+    # the step of the path that leaves the instance, and its unit
+    step: value
+    tpl: ztypes.declid
+    for tpl.isZero loop {
+        dp: statics.dpRefAt :ast nid: step
+        if dp.nid.isZero then return false
+        tpl = instantiate.unitTemplateNamed :st :ast :scope nid: dp.parent
+        if tpl.isZero then step = dp.parent
     }
-    if vid.isZero then return ztypes.tid
-    utd: instantiate.valueUnitTemplate :st :ast :scope valueNid: vid
-    if utd.isZero then return ztypes.tid
-    # a constant of the unit is a value, which the fold reads for the instance
-    cId: atomNameId :ast n: (ast.nodes.getView i: (statics.dpRefAt :ast nid: vid).child)
-    if (
-        st.typing.decls.get
-        i: (st.typing.declFindChild parentDeclId: utd nameId: cId)
-    ).kind.constDecl then return ztypes.tid
-    rt: (
-        typeref.dottedTyperefShell
+    memberId: atomNameId :ast n: (ast.nodes.getView i: (statics.dpRefAt :ast nid: step).child)
+    md: st.typing.declFindChild parentDeclId: tpl nameId: memberId
+    if md.isZero then {
+        (
+            statics.reportDeepAliasMissing
+            :st
+            :ast
+            :declId
+            what: "unit"
+            ownerId: (st.typing.declNameOf declId: tpl)
+            :memberId
+            ownerUnit: tpl
+        )
+        return true
+    }
+    if step != value then return false
+    kind: (st.typing.decls.get i: md).kind
+    isValue: kind.constDecl or kind.staticListDecl
+    if isValue when (declNamesInstantiation :st :ast declId: md).not then return false
+    tid: (
+        instantiate.memberThroughInstance
         :st
+        :scope
         :ast
         unitDecl: (unitRootOfDecl typing: st.typing :declId)
-        :scope
-        nid: vid
-        thisName: zast.nameid
+        nid: value
     )
-    if rt.isZero then return ztypes.tid
-    rtid: rt
-    st.typing.declSetType :declId typeId: rtid
-    ownTid: st.typing.declTypeOf declId: scope
-    if ownTid.notZero then {
-        st.typing.setMemberType parentTypeId: ownTid nameId: nm childTypeId: rtid
-    }
-    return rtid
+    if tid.isZero then return false
+    registerAliasTarget :st :declId :scope :tid
+    return true
 }
 
 # refuseArmAliasPayload -- a definition whose value NAMES AN ARM resolves to the
@@ -2504,16 +2496,6 @@ resolveAliasKeyIn: function {
         :ast
         unitDecl: hUnitDecl
         nameId: altK.defName
-    )
-    # a unit INSTANCE's member (`ICell: ic.Cell`): the instance's own copy
-    if atid.isZero then atid = (
-        unitInstanceMemberNamed
-        :st
-        :scope
-        :ast
-        unitDecl: (unitRootOfDecl typing: st.typing declId: adecl)
-        qualId: altK.unitName
-        memberId: altK.defName
     )
     # a member of a unit an alias names (`lk: c.link` with `c: inner`)
     if atid.isZero then {
