@@ -1816,6 +1816,23 @@ bareAliasEnd: function {
     return cur
 }
 
+# declaresConstant -- the definition `declId` (0 for none) is a constant: one written as
+# a value, or a path to one that only each instance of the generic unit around
+# it has a value for (`X: Cell.K`, `X: inner.K`), which reads as a re-export.
+declaresConstant: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view declId: ztypes.declid
+} out bool is {
+    if declId.isZero then return false
+    if (st.typing.decls.get i: declId).kind.constDecl then return true
+    return (
+        constReadsNumericParam
+        :st
+        :ast
+        owner: (st.typing.declParentOf :declId)
+        opId: (declOperationOf :st :ast :declId)
+    )
+}
+
 # qualifierIsUnitPath -- the definition value `valueNid` is `<path>.<name>` with
 # a qualifier that is itself a path and names a unit (`u.sub` in `u.sub.duo`)
 qualifierIsUnitPath: function {
@@ -3074,6 +3091,11 @@ pathReadsNumericParam: function {
     followed: ListVal ztypes.declid
 } out bool is {
     md: constantAtPath :st :ast scope: owner :nid
+    if md.isZero then {
+        ud: instantiate.declAtPath :st :ast scope: owner :nid
+        inUnit: (st.typing.decls.get i: (st.typing.declParentOf declId: ud)).kind.unitDecl
+        if inUnit when (declIsConstant :st :ast declId: ud) then md = ud
+    }
     if md.isZero or (followed.contains item: md) then return false
     followed.append from: md
     # the path gives the type's own parameters their values
@@ -3163,18 +3185,13 @@ nameReadsNumericParam: function {
     for cur.notZero loop {
         cd: st.typing.declFindChild parentDeclId: cur :nameId
         if cd.notZero then {
-            if (
-                (followed.contains item: cd) or (declIsConstant :st :ast declId: cd).not
-            ) then return false
+            cdo: declOperationOf :st :ast declId: cd
+            # a type's alias of an application (`In: (T m: n)`) reads what it is given
+            isAs: memberaccess.typeHoldsConstant :st :ast typeDecl: cur :nameId
+            named: isAs or (declIsConstant :st :ast declId: cd)
+            if (followed.contains item: cd) or named.not then return false
             followed.append from: cd
-            return (
-                constReadsNumericParamVia
-                :st
-                :ast
-                owner: cur
-                opId: (declOperationOf :st :ast declId: cd)
-                :followed
-            )
+            return (constReadsNumericParamVia :st :ast owner: cur opId: cdo :followed)
         }
         cur = st.typing.declParentOf declId: cur
     }

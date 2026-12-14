@@ -639,14 +639,7 @@ typePathAliasTid: function {
         isg: st.typing.singletonOf instance: inst param: srow.param
         if isg.notZero then return isg
     }
-    return (
-        partialSubstituted
-        :st
-        :ast
-        unitDecl: (owningUnitDecl :st declId: scope)
-        partial: inst
-        tid: target
-    )
+    return (instantiate.overUnitArgs :st :ast mono: inst tid: target)
 }
 
 # appliedTypeDecl -- the declaration of the type the call `app`, written in
@@ -757,8 +750,9 @@ pathtype: record {
 
 # pathTypeReached -- the instance of a generic type `nid`, written in `scope`, names:
 # a type application (`(Box t: i64)`), a type of a generic unit's instance
-# (`ic.Cell`), or a name whose definition is either, through any number of them.
-# No declaration for any other path. `hops` bounds a chain of definitions, which
+# (`ic.Cell`), or a name whose definition is either, through any number of them,
+# an alias of the type `scope` is in (`In: (Box t: i64)`) among them. No
+# declaration for any other path. `hops` bounds a chain of definitions, which
 # may name itself.
 pathTypeReached: function {
     st: zenv.ZSymbolTable.view
@@ -775,8 +769,9 @@ pathTypeReached: function {
         :scope
         decl: (appliedTypeDecl :st :ast :scope app: nid)
     )
-    uscope: resolve.unitScopeOf typing: st.typing declId: scope
-    d: instantiate.declAtPath :st :ast scope: uscope :nid
+    from: callchecks.enclosingTypeDecl :st :scope
+    if from.isZero then from = resolve.unitScopeOf typing: st.typing declId: scope
+    d: instantiate.declAtPath :st :ast scope: from :nid
     if d.isZero then {
         # no declaration's own path: a type of a unit's instance, or a value
         dp: statics.dpRefAt :ast :nid
@@ -795,14 +790,23 @@ pathTypeReached: function {
         owns: instantiate.ownsTypeParams :st tid: (st.typing.declTypeOf declId: named)
         return (pathtype app: nid :scope decl: named open: owns)
     }
-    # a unit or a type is no name for another type
+    # a unit or a type is no name for another type, nor is a type's field
     k: (st.typing.decls.get i: d).kind
-    if k.reexportDecl.not and k.constDecl.not then return none
+    at: st.typing.declParentOf declId: d
+    names: k.reexportDecl or k.constDecl
+    if names.not then names = (
+        typeHoldsConstant
+        :st
+        :ast
+        typeDecl: at
+        nameId: (st.typing.declNameOf declId: d)
+    )
+    if names.not then return none
     return (
         pathTypeReached
         :st
         :ast
-        scope: (st.typing.declParentOf declId: d)
+        scope: at
         nid: (statics.declOperationOf :st :ast declId: d)
         hops: hops - 1
     )
@@ -843,6 +847,7 @@ pathInstanceTid: function {
         unitDecl: (owningUnitDecl :st declId: pt.scope)
         nid: pt.app
     )
+    owner: callchecks.enclosingTypeDecl :st :scope
     t: (
         typeref.resolveTyperefShell
         :st
@@ -850,11 +855,13 @@ pathInstanceTid: function {
         unitDecl: (owningUnitDecl :st declId: scope)
         :scope
         nid: parentNid
-        thisName: (st.typing.declNameOf declId: (callchecks.enclosingTypeDecl :st :scope))
+        thisName: (st.typing.declNameOf declId: owner)
     )
     if (st.reg.genericOriginOf tid: t).isZero then return ztypes.tid.zero
-    # over a parameter of the generic unit it is written in: the one the
+    # over a parameter of the generic type or unit it is written in: the one the
     # instance being walked or evaluated has
+    ofType: statics.activeConstMono :st ownerDecl: owner
+    t = instantiate.overUnitArgs :st :ast mono: ofType tid: t
     uscope: resolve.unitScopeOf typing: st.typing declId: scope
     within: statics.activeConstMono :st ownerDecl: uscope
     return (instantiate.overUnitArgs :st :ast mono: within tid: t)
@@ -4385,11 +4392,8 @@ refuseTemplateOnlyConstant: function {
 refuseTemplateOnlyAlias: function {
     st: zenv.ZSymbolTable ast: Ast dp: dpref tid: ztypes.tid
 } out bool is {
-    row: st.typing.singletons.get key: tid
-    if row.none then return false
-    if row.instance.notZero then return false
+    if (st.typing.singletons.get key: tid).none then return false
     md: statics.constantAtPath :st :ast scope: st.curScope nid: dp.nid
-    if md.isZero then return false
     return (
         resolve.refuseTemplateOnlyMember
         :st
@@ -7075,7 +7079,7 @@ memberPrivateUnder: function {
     # pseudo-member itself
     if md == pn then return false
     if md.isZero when (
-        typedefHandsOn
+        typeHasMember
         :st
         :ast
         tid: (st.typing.declTypeOf declId: owner)
@@ -7088,16 +7092,53 @@ memberPrivateUnder: function {
 }
 
 # typedefHandsOn -- the typedef `tid` has the member `nameId` from a type it wraps: one
-# declared there, or a number's conversion (`m.i64`). False for any other type.
+# declared there, or a number's conversion (`m.i64`). A generic type's
+# members are its template's, also where a generic typedef wraps it over its
+# own parameter (`typedef (Bag t: t)`). False for any other type.
 typedefHandsOn: function {
     st: zenv.ZSymbolTable.view ast: Ast.view tid: ztypes.tid nameId: zast.nameid
 } out bool is {
-    base: st.typing.typedefBaseTidOf :tid
-    if base.isZero then return false
-    link: conform.typedefLinkDeclaring typing: st.typing tid: base name: nameId
-    if (st.typing.declMemberIdOf parentTypeId: link :nameId).notZero then return true
-    if (numerics.isNumericTid :st tid: link).not then return false
-    return (consteval.isNumericTypeName name: (zast.nameTextAt :ast ref: nameId).stringView)
+    link: st.typing.typedefBaseTidOf :tid
+    for link.notZero loop {
+        td: templateDeclOf reg: st.reg typing: st.typing tid: link
+        if (declaresMember :st typeDecl: td :nameId) then return true
+        if (numerics.isNumericTid :st tid: link) then {
+            return (consteval.isNumericTypeName name: (zast.nameTextAt :ast ref: nameId).stringView)
+        }
+        link = st.typing.typedefBaseTidOf tid: (st.typing.declTypeOf declId: td)
+    }
+    return false
+}
+
+# typeHasMember -- the type `tid` has the member `nameId`: one it declares, one the
+# compiler generates for a value type, or one a typedef's base hands on.
+typeHasMember: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view tid: ztypes.tid nameId: zast.nameid
+} out bool is {
+    own: st.typing.declIdOfType typeId: tid
+    if (declaresMember :st typeDecl: own :nameId) then return true
+    if (isGeneratedValueMember :nameId) when (st.reg.typetypeOf typeId: tid).isValueData then {
+        return true
+    }
+    return (typedefHandsOn :st :ast :tid :nameId)
+}
+
+# isGeneratedValueMember -- a member a value type has without writing it: `==`, `!=`
+# and `hash`. A generic type's template declares none: each instance has its own.
+isGeneratedValueMember: function {nameId: zast.nameid} out bool is {
+    if (conform.comparisonPartner :nameId).notZero then return true
+    return nameId == zast.wellKnown.slot.wkHash
+}
+
+# declaresMember -- the type declared by `typeDecl` declares the member `nameId`, or
+# the other half of the comparison it is, which gives it.
+declaresMember: function {
+    st: zenv.ZSymbolTable.view typeDecl: ztypes.declid nameId: zast.nameid
+} out bool is {
+    if (st.typing.declFindChild parentDeclId: typeDecl :nameId).notZero then return true
+    partner: conform.comparisonPartner :nameId
+    if partner.isZero then return false
+    return (st.typing.declFindChild parentDeclId: typeDecl nameId: partner).notZero
 }
 
 # memberHiddenBy -- the type whose `public:` block keeps the member `nameId` of `tid`

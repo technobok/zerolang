@@ -526,7 +526,6 @@ indexDeclPublicEntries: function {
     pubDeclId: ztypes.declid
     pubOpId: zast.nodeid
 } is {
-    if (rowArmAt :ast nid: pubOpId).unitdef.not then return
     bodyIds: zast.unitBodyIdsAt :ast unitId: pubOpId
     i: u64
     for i < bodyIds.count loop {
@@ -2678,6 +2677,13 @@ recordMarkerTyperef: function {
     st.walk.bounds.sigGenericDecl = sgkPrev
 }
 
+# asItemMayMark -- an `as` item with the value `opId` may be an implementation: a method
+# and the `public:` block are none, and are asked nothing more.
+asItemMayMark: function {ast: Ast.view opId: zast.nodeid} out bool is {
+    op: ast.nodes.getView i: opId
+    return (op.functiondef or op.unitdef).not
+}
+
 # attachMarkers -- resolve an as-block's implementations (`m:
 # measurable.implement`, `r: io.Reader.implement`) as children of `parentId`,
 # run AFTER the methods so markers take later positions; an item naming a type
@@ -2707,8 +2713,7 @@ attachMarkers: function {
         cnm: String
         {
             mm: ast.nodes.getView i: mmId
-            # a method is no marker, and is asked nothing more
-            if mm.namedoperation when (ast.nodes.get i: mm.operation).functiondef.not then {
+            if mm.namedoperation when (asItemMayMark :ast opId: mm.operation) then {
                 isMarker = true
                 mmOp = mm.operation
                 mmName = mm.name
@@ -3048,17 +3053,10 @@ checkListedMember: function {
 } is {
     if (memberIds.has item: al.pub) then return
     if al.pub == zast.wellKnown.slot.wkCreate then return
-    if valtype when (isGeneratedValueMember nameId: al.pub) then return
+    if valtype when (memberaccess.isGeneratedValueMember nameId: al.pub) then return
     partner: conform.comparisonPartner nameId: al.pub
     if partner.notZero when (memberIds.has item: partner) then return
     reportListedNothing :st :ast :al what: "a member of this type"
-}
-
-# isGeneratedValueMember -- a member a value type has without writing it: `==`, `!=`
-# and `hash`.
-isGeneratedValueMember: function {nameId: zast.nameid} out bool is {
-    if (conform.comparisonPartner :nameId).notZero then return true
-    return nameId == zast.wellKnown.slot.wkHash
 }
 
 # checkTypedefListing -- checkListedMember for the `public:` block of the typedef
@@ -3068,19 +3066,14 @@ checkTypedefListing: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
     tid: ztypes.tid
-    valtype: bool
 } is {
     pn: st.typing.declPublicNsOf owner: (st.typing.declIdOfType typeId: tid)
     if pn.isZero then return
     for each eId: (zast.kidsOf :ast span: (memberaccess.publicEntriesOf :st :ast :pn)) loop {
         entry: argRefAt :ast nid: eId
         if (ast.nodes.getView i: entry.operation).labelvalue.not then continue
-        if valtype when (isGeneratedValueMember nameId: entry.name) then continue
         if entry.name == zast.wellKnown.slot.wkCreate then continue
-        if (typedefHasMember :st :ast :tid nameId: entry.name) then continue
-        # the negation of a comparison written there is generated with it
-        partner: conform.comparisonPartner nameId: entry.name
-        if partner.notZero when (typedefHasMember :st :ast :tid nameId: partner) then continue
+        if (memberaccess.typeHasMember :st :ast :tid nameId: entry.name) then continue
         (
             reportListedNothing
             :st
@@ -3096,15 +3089,6 @@ checkTypedefListing: function {
             what: "a member of this type"
         )
     }
-}
-
-# typedefHasMember -- the typedef `tid` declares the member `nameId`, or has it from a
-# type it wraps.
-typedefHasMember: function {
-    st: zenv.ZSymbolTable.view ast: Ast.view tid: ztypes.tid nameId: zast.nameid
-} out bool is {
-    if (st.typing.declMemberIdOf parentTypeId: tid :nameId).notZero then return true
-    return (memberaccess.typedefHandsOn :st :ast :tid :nameId)
 }
 
 # reportListedNothing -- the entry `al` of a `public:` block names nothing its type or
@@ -3227,34 +3211,6 @@ applyGrantsPrivate: function {
     }
 }
 
-# scanUnitVisibility -- restrict a file unit's public interface. A `public:`
-# block lists the exposed top-level definitions; unlisted defs become private
-# (E0101 when referenced from another unit) and `alias: internal` entries
-# expose a def under a different public name. A unit exposes its members
-# through its publicNs declaration subtree, exactly as a type does; here the
-# program learns that a unit hides something at all.
-scanUnitVisibility: function {
-    st: zenv.ZSymbolTable
-    ast: Ast.view
-    unitdefId: zast.nodeid
-} is {
-    pubOp: unitMemberOfKind :ast :unitdefId k: zast.unitkind.publicNs
-    if pubOp.isZero then return
-    pop: ast.nodes.getView i: pubOp
-    if pop.unitdef.not then return
-    refusePublicTestsBlock :st :ast :unitdefId
-    listed: IdSet zast.nameid
-    for each bId: (zast.kidsOf :ast span: pop.body) loop {
-        listed.add item: (argRefAt :ast nid: bId).name
-    }
-    for each umId: (zast.kidsOf :ast span: (zast.unitBodyIdsAt :ast unitId: unitdefId)) loop {
-        um: argRefAt :ast nid: umId
-        if um.nid.notZero when um.operation != pubOp when (listed.has item: um.name).not then {
-            st.walk.privacySeen = true
-        }
-    }
-}
-
 # refusePublicTestsBlock -- a `public:` entry of unit `unitdefId` that names
 # the unit's `tests:` block (`:tests`, `t: tests`) is refused: only the block's
 # own tests read it.
@@ -3315,7 +3271,7 @@ refusePublicTestsEntry: function {st: zenv.ZSymbolTable ast: Ast.view nid: zast.
     )
 }
 
-# applyUnitVisibility -- run scanUnitVisibility for every file unit that
+# applyUnitVisibility -- run refusePublicTestsBlock for every file unit that
 # declares a `public:` block, after all unit members are registered.
 applyUnitVisibility: function {
     st: zenv.ZSymbolTable
@@ -3344,7 +3300,7 @@ applyUnitVisibility: function {
                     if uidoV.notZero then utidV = uidoV
                 }
                 if utidV.notZero then {
-                    scanUnitVisibility :st ast: program unitdefId: opIdV
+                    refusePublicTestsBlock :st ast: program unitdefId: opIdV
                     # the entry `main` of the primary unit must stay public:
                     # a `public:` block that omits it hides the entry point
                     if nmV == st.reg.regMainUnitId when (
@@ -3644,7 +3600,7 @@ recordTypedefBase: function {
     if (refuseTypedefOfItself :st own: rid base: tdt onode: rnode) then return
     if tdt.notZero then {
         st.typing.setTypedefBase tid: rid base: (ztyping.typedefbase name: tdb tid: tdt)
-        checkTypedefListing :st :ast tid: rid valtype: true
+        checkTypedefListing :st :ast tid: rid
     }
 }
 
@@ -5163,7 +5119,7 @@ resolveClassTypedefBase: function {
     if (memberaccess.fieldTypeNeedsCleanup :st tid: baseTid isBorrowed: false) then needsDtor = true
     if tdbase.notZero or baseTid.notZero then {
         st.typing.setTypedefBase tid: cid base: (ztyping.typedefbase name: tdbase tid: baseTid)
-        checkTypedefListing :st :ast tid: cid valtype: false
+        checkTypedefListing :st :ast tid: cid
     }
     return needsDtor
 }
