@@ -306,7 +306,8 @@ asMemberIsAsItem: function {
 declNamesType: function {st: zenv.ZSymbolTable.view ast: Ast.view d: ztypes.declid} out bool is {
     if d.isZero then return false
     k: (st.typing.decls.get i: d).kind
-    if k.unitDecl or k.funcDecl or k.constDecl then return false
+    if k.constDecl then return (statics.namesTypesAlias :st :ast declId: d)
+    if k.unitDecl or k.funcDecl then return false
     tto: resolve.declDefTypetype :st :ast declId: d
     if tto.some then {
         return (tto != ztypes.ztypetype.functionType) and (tto != ztypes.ztypetype.unitType)
@@ -321,8 +322,8 @@ declNamesType: function {st: zenv.ZSymbolTable.view ast: Ast.view d: ztypes.decl
 # read as what it names. 0 when it names no type that way. `hops` bounds a
 # chain of aliases, which may name itself.
 pathTypeDecl: function {
-    st: zenv.ZSymbolTable
-    ast: Ast
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
     scope: ztypes.declid
     nid: zast.nodeid
     hops: 16.u64
@@ -402,7 +403,7 @@ asValueNamesType: function {
             cal = n.callable
         }
     }
-    if kind.atomid then return (asNameNamesType :st :ast :tdecl :item :nm :depth)
+    if kind.atomid then return (asNameNamesType :st :ast :tdecl :item :op :nm :depth)
     if kind.dottedpath then return (asPathNamesType :st :ast :tdecl :op :par :chd :depth)
     if kind.call then {
         tpl: (
@@ -413,12 +414,12 @@ asValueNamesType: function {
             unitDecl: (unitRootOfDecl typing: st.typing declId: tdecl)
             callableNid: cal
         )
-        return (instantiate.namesInstanceApplied :st tid: tpl)
+        return (appliesTemplate :st :ast tid: tpl call: (statics.callRefAt :ast nid: op))
     }
     return false
 }
 
-# asNameNamesType -- asValueNamesType for a bare name `nm`: the type's own
+# asNameNamesType -- asValueNamesType for `op`, a bare name `nm`: the type's own
 # generic parameter (a numeric one is a value) or alias, or a type the type's
 # scope reaches by name. The item's own name names itself, no type.
 asNameNamesType: function {
@@ -426,18 +427,15 @@ asNameNamesType: function {
     ast: Ast
     tdecl: ztypes.declid
     item: zast.nameid
+    op: zast.nodeid
     nm: zast.nameid
     depth: u64
 } out bool is {
     if (nm == item) or (isNumericLiteralNameAt :ast ref: nm) then return false
+    uscope: resolve.unitScopeOf typing: st.typing declId: tdecl
     own: st.typing.declFindChild parentDeclId: tdecl nameId: nm
     d: own
-    if d.isZero then d = (
-        nearestDeclOf
-        :st
-        scope: (resolve.unitScopeOf typing: st.typing declId: tdecl)
-        baseId: nm
-    )
+    if d.isZero then d = nearestDeclOf :st scope: uscope baseId: nm
     # a generic parameter, the type's or that of a unit it is in, read as it is
     # declared: the question can come before the type resolves. A numeric one
     # too: its type is its singleton type
@@ -445,7 +443,16 @@ asNameNamesType: function {
         return true
     }
     if own.notZero then return (asMemberIsAliasAt :st :ast :tdecl md: own depth: depth + 1)
-    return (declNamesType :st :ast :d)
+    return (namesTypeAt :st :ast scope: uscope nid: op)
+}
+
+# namesTypeAt -- the name or the path `nid`, written in `scope`, names a type by its
+# declaration (pathTypeDecl) or an instance of one (pathTypeReached)
+namesTypeAt: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid nid: zast.nodeid
+} out bool is {
+    if (pathTypeDecl :st :ast :scope :nid).notZero then return true
+    return (pathTypeReached :st :ast :scope :nid).decl.notZero
 }
 
 # asPathNamesType -- asValueNamesType for a path `op` (`par`.`chd`): a member of
@@ -463,7 +470,7 @@ asPathNamesType: function {
     leaf: atomNameId :ast n: (ast.nodes.getView i: chd)
     if (typeref.leafNamesNoMember leafId: leaf) then return false
     uscope: resolve.unitScopeOf typing: st.typing declId: tdecl
-    if (pathTypeDecl :st :ast scope: uscope nid: op).notZero then return true
+    if (namesTypeAt :st :ast scope: uscope nid: op) then return true
     pt: pathTypeDecl :st :ast scope: uscope nid: par
     if pt.isZero then return false
     pm: st.typing.declFindChild parentDeclId: pt nameId: leaf
@@ -663,16 +670,16 @@ typePathAliasTid: function {
     )
 }
 
-# applicationDeclaresAlias -- the call `app`, written in `scope`, applies a type
-# whose declaration has the alias `leafId`: read off the declarations, so a value
-# call (an operator, a function, a method on a local) is told apart unresolved.
-applicationDeclaresAlias: function {
-    st: zenv.ZSymbolTable
-    ast: Ast
+# appliedTypeDecl -- the declaration of the type the call `app`, written in
+# `scope`, applies: read off the declarations, so a value call (an operator, a
+# function, a method on a local) is told apart unresolved, and answers 0.
+appliedTypeDecl: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
     scope: ztypes.declid
     app: zast.nodeid
-    leafId: zast.nameid
-} out bool is {
+} out ztypes.declid is {
+    none: ztypes.declid
     callable: zast.nodeid
     infix: false
     {
@@ -682,27 +689,158 @@ applicationDeclaresAlias: function {
             infix = an.infix
         }
     }
-    if infix or callable.isZero then return false
+    if infix or callable.isZero then return none
     rn: rootNameIdOf :ast n: (ast.nodes.getView i: callable)
-    if rn.notZero when (st.lookup nameId: rn).some then return false
-    td: (
-        pathTypeDecl
-        :st
-        :ast
-        scope: (resolve.unitScopeOf typing: st.typing declId: scope)
-        nid: callable
-    )
-    md: st.typing.declFindChild parentDeclId: td nameId: leafId
-    return (asMemberIsAlias :st :ast tdecl: td :md)
+    if rn.notZero when (st.lookup nameId: rn).some then return none
+    uscope: resolve.unitScopeOf typing: st.typing declId: scope
+    td: pathTypeDecl :st :ast scope: uscope nid: callable
+    # a type of a generic unit's instance, with parameters of its own
+    if td.isZero then td = (pathTypeReached :st :ast :scope nid: callable).decl
+    if (givesTypeArgs :st :ast typeDecl: td call: (statics.callRefAt :ast nid: app)) then return td
+    return none
 }
 
-# pathInstanceTid -- the instance of a generic type a path's parent names, when
-# its template declares the alias `leafId`: a type application (`(Box t: i64)`),
-# a type of a generic unit's instance (`ic.Cell`), or a name whose definition
-# is either (`B: (Box t: i64)`). Most parents a path goes through are values
-# (`(f x: 1).not`, `(v.has k).not`), so the head is read off the declarations
-# first, and only an application whose template has the alias is resolved. 0
-# for any other parent.
+# appliesTemplate -- the call `call` of the template `tid` names an instance of it: a
+# generic unit applied, or a generic type given no value (givesTypeArgs).
+appliesTemplate: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view tid: ztypes.tid call: callref
+} out bool is {
+    if (instantiate.namesInstanceApplied :st :tid).not then return false
+    if (st.reg.typetypeOf typeId: tid) == ztypes.ztypetype.unitType then return true
+    return (givesTypeArgs :st :ast typeDecl: (st.typing.declIdOfType typeId: tid) :call)
+}
+
+# givesTypeArgs -- the type `typeDecl` declares has generic parameters of its own,
+# and the call `call` of it gives no value: a type application, where one that
+# gives a field's or a `create`'s (`(Cell v: 3)`, `meters 5`) is a construction. A
+# label that names nothing is an application's, which refuses it.
+givesTypeArgs: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view typeDecl: ztypes.declid call: callref
+} out bool is {
+    op: ast.nodes.getView i: (statics.declOperationOf :st :ast declId: typeDecl)
+    if op.objectdef.not then return false
+    if (zast.itemsHaveGenericParam :ast items: op.asItems).not then return false
+    k: u64
+    for k < call.nargs loop {
+        arg: argRefAt :ast nid: (zast.callArgAt :ast nid: call.nid i: k)
+        k = k + 1
+        if arg.name.isZero then continue
+        if (typeTakesValueNamed :st :ast :typeDecl nameId: arg.name) then return false
+    }
+    return true
+}
+
+# typeTakesValueNamed -- a construction of the type `typeDecl` declares gives a value
+# under the label `nameId`: one of its members that is no generic parameter, or a
+# parameter of the `create` it writes.
+typeTakesValueNamed: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view typeDecl: ztypes.declid nameId: zast.nameid
+} out bool is {
+    md: st.typing.declFindChild parentDeclId: typeDecl :nameId
+    if md.notZero then return (
+        zast.isGenericParamOp
+        :ast
+        opId: (statics.declOperationOf :st :ast declId: md)
+    ).not
+    cd: st.typing.declFindChild parentDeclId: typeDecl nameId: zast.wellKnown.slot.wkCreate
+    fnId: statics.declOperationOf :st :ast declId: cd
+    k: u64
+    for k < (bodies.fnRefAt :ast nid: fnId).nparams loop {
+        pm: argRefAt :ast nid: (zast.fnParamAt :ast nid: fnId i: k)
+        k = k + 1
+        if pm.name == nameId then return true
+    }
+    return false
+}
+
+# typeHoldsConstant -- the type `typeDecl` declares the constant `nameId`.
+typeHoldsConstant: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    typeDecl: ztypes.declid
+    nameId: zast.nameid
+} out bool is {
+    md: st.typing.declFindChild parentDeclId: typeDecl :nameId
+    if md.isZero then return false
+    return (
+        statics.typeMemberHoldsConstant
+        :st
+        :ast
+        :typeDecl
+        defNode: (st.typing.decls.get i: md).node
+    )
+}
+
+# pathtype -- what a path to a type reaches, read off the declarations
+# (pathTypeReached): the type application, or the type of a generic unit's
+# instance, and the scope it is written in
+pathtype: record {
+    app: zast.nodeid.zero
+    scope: ztypes.declid.zero
+    # the type's declaration
+    decl: ztypes.declid.zero
+}
+
+# pathTypeReached -- the instance of a generic type `nid`, written in `scope`, names:
+# a type application (`(Box t: i64)`), a type of a generic unit's instance
+# (`ic.Cell`), or a name whose definition is either, through any number of them.
+# No declaration for any other path. `hops` bounds a chain of definitions, which
+# may name itself.
+pathTypeReached: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    scope: ztypes.declid
+    nid: zast.nodeid
+    hops: 16.u64
+} out pathtype is {
+    none: pathtype
+    if nid.isZero or (hops == 0) then return none
+    if (ast.nodes.get i: nid).call then return (
+        pathtype
+        app: nid
+        :scope
+        decl: (appliedTypeDecl :st :ast :scope app: nid)
+    )
+    uscope: resolve.unitScopeOf typing: st.typing declId: scope
+    d: instantiate.declAtPath :st :ast scope: uscope :nid
+    if d.isZero then {
+        # no declaration's own path: a type of a unit's instance, or a value
+        dp: statics.dpRefAt :ast :nid
+        tpl: instantiate.unitTemplateNamed :st :ast :scope nid: dp.parent
+        memberId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
+        md: st.typing.declFindChild parentDeclId: tpl nameId: memberId
+        if md.isZero then return none
+        if (st.typing.decls.get i: md).kind.typeDecl then return (pathtype app: nid :scope decl: md)
+        mop: statics.declOperationOf :st :ast declId: md
+        named: pathTypeDecl :st :ast scope: tpl nid: mop
+        if named.isZero then named = (
+            pathTypeReached
+            :st
+            :ast
+            scope: tpl
+            nid: mop
+            hops: hops - 1
+        ).decl
+        return (pathtype app: nid :scope decl: named)
+    }
+    # a unit or a type is no name for another type
+    k: (st.typing.decls.get i: d).kind
+    if k.reexportDecl.not and k.constDecl.not then return none
+    return (
+        pathTypeReached
+        :st
+        :ast
+        scope: (st.typing.declParentOf declId: d)
+        nid: (statics.declOperationOf :st :ast declId: d)
+        hops: hops - 1
+    )
+}
+
+# pathInstanceTid -- the instance of a generic type a path's parent names
+# (pathTypeReached), when its template declares the alias, the constant or the arm
+# `leafId`, one that carries nothing: an arm with a payload is built. Most parents a path goes through are values (`(f x: 1).not`,
+# `(v.has k).not`), so what the parent names is read off the declarations first,
+# and resolved only then. 0 for any other parent.
 pathInstanceTid: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -710,46 +848,29 @@ pathInstanceTid: function {
     parentNid: zast.nodeid
     leafId: zast.nameid
 } out ztypes.tid is {
-    # the application: the parent itself, or the value of the definition the
-    # parent names, through any aliases, read in the scope that definition is
-    # written in
-    app: parentNid
-    appScope: scope
-    hops: u64
-    for app.notZero and (ast.nodes.get i: app).call.not and (hops < 16) loop {
-        d: (
-            instantiate.declAtPath
-            :st
-            :ast
-            scope: (resolve.unitScopeOf typing: st.typing declId: appScope)
-            nid: app
-        )
-        # no declaration's own path: a type of a unit's instance, or a value
-        if d.isZero then return (
-            instantiate.memberThroughInstance
-            :st
-            scope: appScope
-            :ast
-            unitDecl: (owningUnitDecl :st declId: appScope)
-            nid: app
-        )
-        # a unit or a type is no name for another type
-        k: (st.typing.decls.get i: d).kind
-        if k.reexportDecl.not and k.constDecl.not then return ztypes.tid
-        app = statics.declOperationOf :st :ast declId: d
-        appScope = st.typing.declParentOf declId: d
-        hops = hops + 1
-    }
-    if hops == 16 then return ztypes.tid
-    if app.isZero then return ztypes.tid.zero
-    if (
-        applicationDeclaresAlias
+    pt: pathTypeReached :st :ast :scope nid: parentNid
+    md: st.typing.declFindChild parentDeclId: pt.decl nameId: leafId
+    if md.isZero then return ztypes.tid
+    tag: (st.typing.decls.get i: md).kind.armDecl
+    if tag when (
+        armCarriesPayload
         :st
+        armTid: (st.typing.declTypeOf declId: pt.decl)
+        armName: leafId
+    ) then return ztypes.tid
+    if (
+        tag or
+        (typeHoldsConstant :st :ast typeDecl: pt.decl nameId: leafId) or
+        (asMemberIsAlias :st :ast tdecl: pt.decl :md)
+    ).not then return ztypes.tid
+    if (ast.nodes.get i: pt.app).call.not then return (
+        instantiate.memberThroughInstance
+        :st
+        scope: pt.scope
         :ast
-        scope: appScope
-        :app
-        :leafId
-    ).not then return ztypes.tid.zero
+        unitDecl: (owningUnitDecl :st declId: pt.scope)
+        nid: pt.app
+    )
     t: (
         typeref.resolveTyperefShell
         :st
@@ -757,10 +878,14 @@ pathInstanceTid: function {
         unitDecl: (owningUnitDecl :st declId: scope)
         :scope
         nid: parentNid
-        thisName: zast.nameid
+        thisName: (st.typing.declNameOf declId: (callchecks.enclosingTypeDecl :st :scope))
     )
     if (st.reg.genericOriginOf tid: t).isZero then return ztypes.tid.zero
-    return t
+    # over a parameter of the generic unit it is written in: the one the
+    # instance being walked or evaluated has
+    uscope: resolve.unitScopeOf typing: st.typing declId: scope
+    within: statics.activeConstMono :st ownerDecl: uscope
+    return (instantiate.overUnitArgs :st :ast mono: within tid: t)
 }
 
 # scopeIsInside -- the scope `scope` is the declaration `outer` or lies within
@@ -3993,11 +4118,15 @@ refuseTemplateOnlyConstant: function {
     cnId: zast.nameid
 } out bool is {
     if (st.reg.genericOriginOf tid: bt).notZero then return false
+    # read off an instance over a parameter of the template being walked, whose
+    # members are its template's
+    if (st.reg.isPartialOf tid: (walkTypeOf :st nid: dp.parent)) then return false
     tdecl: st.typing.declIdOfType typeId: bt
     if (st.reg.genericParamCountOf :tdecl) == 0 then return false
     if (statics.activeConstMono :st ownerDecl: tdecl).notZero then return false
     # inside the template each instance's walk values it
-    if (scopeIsWithin typing: st.typing scope: st.curScope root: tdecl) then return false
+    root: instantiate.parametersFrom :st :ast :tdecl
+    if (scopeIsWithin typing: st.typing scope: st.curScope :root) then return false
     cd: st.typing.declFindChild parentDeclId: tdecl nameId: cnId
     if cd.isZero then return false
     opId: zast.nodeid
@@ -5021,6 +5150,7 @@ partialSubstituted: function {
         :unitDecl
         rf: tdecl
         templateId: (st.reg.genericOriginOf tid: partial)
+        mid: partial
         chId: tid
         :subs
         :idSubs

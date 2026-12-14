@@ -1497,7 +1497,9 @@ defaultReadsNumericParam: function {
         scope: ownerDecl
         nameId: root
     ).notZero then return true
-    if (valueDeclares :ast :node).not then return false
+    if (
+        (valueDeclares :ast :node) or (constantAtPath :st :ast scope: ownerDecl nid: node).notZero
+    ).not then return false
     return (constReadsNumericParam :st :ast owner: ownerDecl opId: node)
 }
 
@@ -1605,11 +1607,15 @@ pathNamesTypeConstant: function {
     }
     # an element of a list, or its length
     if td.notZero when (st.typing.decls.get i: td).kind.staticListDecl then return true
-    if (declIsType :st declId: td).not then return false
-    md: st.typing.declFindChild parentDeclId: td nameId: leafId
-    if md.isZero then return false
-    mdNode: (st.typing.decls.get i: md).node
-    return (typeMemberHoldsConstant :st :ast typeDecl: td defNode: mdNode)
+    # an instance of a generic type has its template's constants
+    if (declIsType :st declId: td).not then td = (
+        memberaccess.pathTypeReached
+        :st
+        :ast
+        scope: (st.typing.declIdOfType typeId: ownerTid)
+        nid: qualNid
+    ).decl
+    return (memberaccess.typeHoldsConstant :st :ast typeDecl: td nameId: leafId)
 }
 
 # valueDeclares -- a field or parameter declaration whose value, when it folds,
@@ -1714,10 +1720,13 @@ aliasNamesType: function {
     declId: ztypes.declid
 } out bool is {
     if declId.isZero then return false
-    if (resolve.aliasIsBareForm :st :ast :declId) then return true
     # a path to an instance's numeric generic parameter (`X: B5.cap`) names its
     # singleton type (singletonPathAlias)
-    if (st.typing.isSingletonType tid: (st.typing.declTypeOf :declId)) then return true
+    if (
+        (resolve.aliasIsBareForm :st :ast :declId) or
+        (namesTypesAlias :st :ast :declId) or
+        (st.typing.isSingletonType tid: (st.typing.declTypeOf :declId))
+    ) then return true
     ndo: st.typing.decls.get i: declId
     if ndo.kind.reexportDecl then {
         nnp: ast.nodes.getView i: ndo.node
@@ -1743,6 +1752,15 @@ aliasNamesType: function {
         }
     }
     return false
+}
+
+# namesTypesAlias -- the definition `declId` is a path to a type's own alias (`X:
+# Cell.Num`), which resolveTypeMemberDef made an alias of its target.
+namesTypesAlias: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view declId: ztypes.declid
+} out bool is {
+    if (st.walk.resolve.instantiatedAliases.has item: declId).not then return false
+    return (ast.nodes.get i: (declOperationOf :st :ast :declId)).dottedpath
 }
 
 # instanceMemberIsType -- the alias `declId` of a member of a generic unit's
@@ -1892,6 +1910,9 @@ bareNameDenotesType: function {
     # a constant names a value, whatever its type is called: `foundation:
     # (c.foundation n: 3)` is a value of the type `foundation`. A constant
     # whose value instantiates a template names that instance, a type.
+    # One that names a type's alias (resolveTypeMemberDef) is an alias of its
+    # target.
+    if (st.walk.resolve.instantiatedAliases.has item: aad) then return true
     if aad.notZero when (st.typing.decls.get i: aad).kind.constDecl when (
         instantiatedAliasFold
         :ast
@@ -2231,8 +2252,9 @@ unitMonoTypeOf: function {
     k: unitTemplateKeyOf :st :tdecl :tid
     own: subs.get key: k
     if own.some then return own
-    # a type an enclosing generic unit declares is that unit's instance's copy
-    copy: instanceCopyOf :st mono: (st.reg.ownerTidOf tid: monoId) tid: r
+    # a function type the unit declares, and any type an enclosing one does, is
+    # that unit's instance's copy
+    copy: instanceCopyOf :st mono: monoId tid: r
     return (instantiate.writtenUnderArgs :st :ast mono: monoId tid: copy)
 }
 
@@ -2971,7 +2993,8 @@ constReadsNumericParam: function {
 }
 
 # constReadsNumericParamVia -- constReadsNumericParam, given the constants the
-# walk has followed so far, so a ring of constants ends it.
+# walk has followed so far, so a ring of constants ends it, and the parameters
+# a path on the way gives a value.
 constReadsNumericParamVia: function {
     st: zenv.ZSymbolTable.view
     ast: Ast.view
@@ -2991,7 +3014,10 @@ constReadsNumericParamVia: function {
             kids.append from: ip.lhs
             kids.append from: ip.rhs
         }
-        if ip.found.not when n.dottedpath then kids.append from: n.parent
+        if ip.found.not when n.dottedpath then {
+            if (pathReadsNumericParam :st :ast :owner nid: opId :followed) then return true
+            kids.append from: n.parent
+        }
         # `type.K`, the path a method body reads its type's bare `K` as, reads K
         if nameId.isZero then nameId = dottedTypeMemberName :ast :n
         appendHeldValues :ast :n :kids
@@ -3013,6 +3039,57 @@ constReadsNumericParamVia: function {
         if (constReadsNumericParamVia :st :ast :owner opId: k :followed) then return true
     }
     return (constBranchReadsNumericParam :st :ast :owner :opId :followed)
+}
+
+# pathReadsNumericParam -- constReadsNumericParam for a path `nid` written in
+# `owner`: one through an instance over a parameter of the template being
+# walked, which each of its instances makes concrete, or to a constant of a type
+# or a unit (`Cell.K`, `inner.dd`) that reads one its type is not given.
+pathReadsNumericParam: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    owner: ztypes.declid
+    nid: zast.nodeid
+    followed: ListVal ztypes.declid
+} out bool is {
+    if (st.reg.isPartialOf tid: (walkTypeOf :st nid: (dpRefAt :ast :nid).parent)) then return true
+    md: constantAtPath :st :ast scope: owner :nid
+    if md.isZero or (followed.contains item: md) then return false
+    followed.append from: md
+    # the path gives the type's own parameters their values
+    td: st.typing.declParentOf declId: md
+    for each pn: (st.reg.genericParamNamesOf tdecl: td) loop (
+        followed.append
+        from: (st.typing.declFindChild parentDeclId: td nameId: pn)
+    )
+    return (
+        constReadsNumericParamVia
+        :st
+        :ast
+        owner: td
+        opId: (declOperationOf :st :ast declId: md)
+        :followed
+    )
+}
+
+# constantAtPath -- the constant the path `nid`, written in `scope`, names in a type,
+# an instance of one or a unit (`Cell.K`, `(Cell m: 4).K`, `inner.dd`), read off the
+# declarations; 0 for any other.
+constantAtPath: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid nid: zast.nodeid
+} out ztypes.declid is {
+    dp: dpRefAt :ast :nid
+    uscope: resolve.unitScopeOf typing: st.typing declId: scope
+    td: memberaccess.pathTypeDecl :st :ast scope: uscope nid: dp.parent
+    if td.isZero then td = qualifierUnitDecl :st scope: uscope :ast nid: dp.parent
+    if td.isZero then td = (memberaccess.pathTypeReached :st :ast :scope nid: dp.parent).decl
+    md: (
+        st.typing.declFindChild
+        parentDeclId: td
+        nameId: (atomNameId :ast n: (ast.nodes.getView i: dp.child))
+    )
+    if md.isZero or (declIsConstant :st :ast declId: md).not then return ztypes.declid
+    return md
 }
 
 # dottedTypeMemberName -- the member `type.K` names, the path through the
@@ -3040,7 +3117,12 @@ nameReadsNumericParam: function {
     nameId: zast.nameid
     followed: ListVal ztypes.declid
 } out bool is {
-    if (numericParamOwnerFrom :st scope: owner :nameId).notZero then return true
+    po: numericParamOwnerFrom :st scope: owner :nameId
+    if po.notZero then {
+        pd: st.typing.declFindChild parentDeclId: po :nameId
+        # one a type has from the unit it is in is no declaration of the type's
+        return pd.isZero or (followed.contains item: pd).not
+    }
     cur: owner
     for cur.notZero loop {
         cd: st.typing.declFindChild parentDeclId: cur :nameId
@@ -3053,7 +3135,7 @@ nameReadsNumericParam: function {
                 constReadsNumericParamVia
                 :st
                 :ast
-                :owner
+                owner: cur
                 opId: (declOperationOf :st :ast declId: cd)
                 :followed
             )
@@ -3366,14 +3448,13 @@ literalTidOfLexeme: function {st: zenv.ZSymbolTable.view lex: StringView} out zt
 }
 
 # walkOwnerMono -- the instance whose members the current instance walk reads
-# its bare names from: the walked instance, or -- for an instance of a unit
-# function with type parameters of its own -- the unit instance that owns the
-# function. 0 outside an instance walk.
+# its bare names from: the walked instance, or -- for an instance of a function
+# or a method with type parameters of its own -- the instance of a generic unit
+# or type that owns it. 0 outside an instance walk.
 walkOwnerMono: function {st: zenv.ZSymbolTable.view} out ztypes.tid is {
     m: st.typing.curMonoStamp
     if (st.reg.typetypeOf typeId: m) != ztypes.ztypetype.functionType then return m
     own: st.reg.ownerTidOf tid: (st.reg.genericOriginOf tid: m)
-    if (st.reg.typetypeOf typeId: own) != ztypes.ztypetype.unitType then return m
     if (st.reg.genericOriginOf tid: own).isZero then return m
     return own
 }
@@ -3433,6 +3514,33 @@ calleekind: record {
     unknown: bool
 }
 
+# walkedUnitFunction -- the function `fid`, named bare in the instance being
+# walked: the copy that instance has, or the copy of an instance owning it -- a
+# nested unit's function or a type's method calls its enclosing unit's functions
+# as that instance's --, the same definition over the instance's arguments, and
+# used on the instance whose member it is. `fid` itself when none has a copy.
+walkedUnitFunction: function {st: zenv.ZSymbolTable fid: ztypes.tid} out ztypes.tid is {
+    if fid.isZero or st.typing.curMonoStamp.isZero then return fid
+    own: instanceCopyOf :st mono: (walkOwnerMono :st) tid: fid
+    usedOn: st.reg.ownerTidOf tid: own
+    if (st.reg.genericOriginOf tid: usedOn).notZero then (
+        stdtypes.markMemberUsed
+        :st
+        ownerTid: usedOn
+        nameId: (st.typing.declNameOf declId: (st.typing.declIdOfType typeId: own))
+    )
+    return own
+}
+
+# walkedUnitCallee -- walkedUnitFunction, or the type a bare callee names, as the
+# walked instance has it: an alias of an application over the unit's parameters
+# (`two: (Own m: 2)`) is completed with its arguments
+walkedUnitCallee: function {st: zenv.ZSymbolTable ast: Ast fid: ztypes.tid} out ztypes.tid is {
+    own: walkedUnitFunction :st :fid
+    if (st.reg.isPartialOf tid: own).not then return own
+    return (instantiate.overUnitArgs :st :ast mono: (walkOwnerMono :st) tid: own)
+}
+
 # bareCalleeKind -- resolve a bare callee NAME and say what it is. The resolved
 # id names the definition wherever it lives, so a callee in another unit is
 # walked at its call site like a local one -- the name-keyed trigger it
@@ -3448,20 +3556,7 @@ bareCalleeKind: function {
     funcId: ztypes.tid
     if cnId.notZero then funcId = bareCalleeTid :st :unitDecl :ast :call :cnId
     if funcId.notZero then valuechecks.walkDefinitionById :st :ast tid: funcId
-    # inside a unit mono's instance walk, a bare callee naming a TEMPLATE
-    # member is the MONO's member: the same definition with the argument
-    # substitution applied to its parameters and return
-    if funcId.notZero when st.typing.curMonoStamp.notZero then {
-        # the walked instance's copy, or the copy of an instance owning it: a
-        # nested unit's function calls its enclosing unit's functions as that
-        # instance's
-        funcId = instanceCopyOf :st mono: (walkOwnerMono :st) tid: funcId
-        # used on the instance whose member it is: the walked one, or an
-        # instance owning it
-        usedOn: st.reg.ownerTidOf tid: funcId
-        if (st.reg.genericOriginOf tid: usedOn).isZero then usedOn = walkOwnerMono :st
-        stdtypes.markMemberUsed :st ownerTid: usedOn nameId: cnId
-    }
+    funcId = walkedUnitCallee :st :ast fid: funcId
     if funcId.isZero then {
         return (calleekind fid: funcId isUser: false isGen: false isCtor: false unknown: false)
     }
@@ -4226,17 +4321,43 @@ constValueOfMemberTidId: function {
     # the member's name id
     nameId: zast.nameid
 } out ztypes.cval is {
-    if unitTid.isZero then return ztypes.noConst
-    nid: nameId
-    if nid.isZero then return ztypes.noConst
+    if unitTid.isZero or nameId.isZero then return ztypes.noConst
+    unitD: templateDeclOf reg: st.reg typing: st.typing tid: unitTid
+    if (st.reg.genericParamCountOf tdecl: unitD) == 0 then {
+        return (constOfMemberRead :st :ast :unitTid readTid: unitTid :nameId)
+    }
     # a template's constant read while one of its instantiations is walked is
     # that instantiation's (activeConstMono); the memo and the value are its
-    readTid: unitTid
-    unitD: templateDeclOf reg: st.reg typing: st.typing tid: unitTid
-    if (st.reg.genericParamCountOf tdecl: unitD) > 0 then {
-        am: activeConstMono :st ownerDecl: unitD
-        if am.notZero then readTid = am
+    am: activeConstMono :st ownerDecl: unitD
+    if am.notZero then return (constOfMemberRead :st :ast :unitTid readTid: am :nameId)
+    # a type or a unit a generic unit declares, named in it, is the one the
+    # instance being walked or evaluated has
+    own: (
+        instantiate.overUnitArgs
+        :st
+        :ast
+        mono: (activeConstMono :st ownerDecl: (st.typing.declParentOf declId: unitD))
+        tid: unitTid
+    )
+    if own != unitTid then return (constValueOfMemberTidId :st :ast unitTid: own :nameId)
+    # over a parameter of the template itself: what the arguments it has decide
+    if (st.reg.isPartialOf tid: unitTid) then {
+        return (constOfInstance :st :ast inst: unitTid :nameId)
     }
+    return (constOfMemberRead :st :ast :unitTid readTid: unitTid :nameId)
+}
+
+# constOfMemberRead -- constValueOfMemberTidId's read: the constant `nameId` of
+# `unitTid`, memoised and valued for `readTid`, the type itself or the instance
+# its template's constant is read for.
+constOfMemberRead: function {
+    ast: Ast
+    st: zenv.ZSymbolTable
+    unitTid: ztypes.tid
+    readTid: ztypes.tid
+    nameId: zast.nameid
+} out ztypes.cval is {
+    nid: nameId
     k: st.typing.memberConstKey parentTypeId: readTid nameId: nid
     sg: st.walk.consts.evalState.get key: k
     if sg.some when sg.done then return (
@@ -6758,10 +6879,32 @@ evalConstDotted: function {
     # subunit is no file unit, so no bare base names it
     iv: constOfInstanceMember :st :scope :ast :unitDecl :parentId :ncId
     if iv.isConst then return iv
+    tv: constOfTypeInstance :st :scope :ast :parentId :ncId
+    if tv.isConst then return tv
     if parentIsDotted then {
         return (evalConstViaDottedParent :st :scope :ast :unitDecl :parentId :gpId :gcId :ncId)
     }
     return ztypes.noConst
+}
+
+# constOfTypeInstance -- the constant, or the arm that carries nothing, `ncId` of the
+# instance of a generic type the parent `parentId` names (`(Cell m: 4).K`, `(opt
+# t: i64).none`): what the walk typed it as, when it names a type, or at unit
+# level what it names. noConst for any other parent.
+constOfTypeInstance: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    parentId: zast.nodeid
+    ncId: zast.nameid
+} out ztypes.cval is {
+    it: walkTypeOf :st nid: parentId
+    if it.isZero then {
+        it = memberaccess.pathInstanceTid :st :ast :scope parentNid: parentId leafId: ncId
+    } else if (st.typing.dpTypeBase.has item: parentId).not then return ztypes.noConst
+    v: constValueOfMemberTidId :st :ast unitTid: it nameId: ncId
+    if v.isConst then return v
+    return (constArmOfType :st :ast ptid: it armNameId: ncId)
 }
 
 # readsSingletonCreate -- the path `ptId.ncId`, whose base has the value `pv`, is
@@ -7585,9 +7728,10 @@ resolveCalledConstantDef: function {
             # construction: `create` is a member of a concrete type and is not
             # generic. A type the generic unit around the definition declares is
             # named bare, so it is constructed too.
-            if (instantiate.namesInstanceApplied :st tid: ctpl) then {
+            if (memberaccess.appliesTemplate :st :ast tid: ctpl call: defn) then {
+                cbu = true
                 errA: st.typing.reportCount
-                if (
+                applied: (
                     resolve.resolveInstantiatedAlias
                     :ast
                     :st
@@ -7595,9 +7739,18 @@ resolveCalledConstantDef: function {
                     :scope
                     :defNameId
                     :defn
-                ) then cbu = true
-                # an instantiation refused for its arguments is reported there
-                if st.typing.reportCount > errA then cbu = true
+                )
+                # an application refused for its arguments is reported there; an
+                # argument that names nothing, where its type-ref is stamped
+                if applied.not when st.typing.reportCount == errA then (
+                    typeref.recordTyperef
+                    :st
+                    :ast
+                    :unitDecl
+                    :scope
+                    thisName: zast.nameid
+                    nid: defn.nid
+                )
             }
             if ckn.not then {
                 crm: "Unknown reference '\{cbn}'"
@@ -7706,6 +7859,7 @@ resolveDottedConstantRead: function {
     # its singleton type: an alias, which resolveAliasKey registers
     xd: declOfUnitDef :st :scope :unitDecl nameId: defNameId
     if (singletonPathAlias :st :ast declId: xd :scope).notZero then return
+    if (resolve.resolveTypeMemberDef :st :ast :scope declId: xd) then return
     if sfLit.length > 0 when sfTy.length > 0 when lookupUnit.notZero then {
         (
             resolveDottedConstantDef
@@ -7953,12 +8107,12 @@ instantiatedAliasFold: function {
     }
     # only a generic template's application instantiates: a head that names
     # none -- an arm's constructor (`optRow.some`), a name with no type, a type
-    # of the generic unit the definition is in, which takes no arguments --
-    # builds a value, which the constant channel folds or refuses, and its arguments
-    # are values, never type applications
+    # of the generic unit the definition is in, which takes no arguments -- and
+    # one given a value (`(Cell v: 3)`) build a value, which the constant channel
+    # folds or refuses, and the arguments are values, never type applications
     head: tdc.callable
     htpl: typeargs.typeApplicationTemplate :st scope: own :ast unitDecl: unm callableNid: head
-    if (instantiate.namesInstanceApplied :st tid: htpl).not then {
+    if (memberaccess.appliesTemplate :st :ast tid: htpl call: tdc).not then {
         st.walk.aliasFoldsOpen.pop
         return false
     }
@@ -8426,6 +8580,15 @@ unfoldedPartWhy: function {
     visiting: ListVal zast.nodeid
 } out bool is {
     plan: consteval.evalConstPlan :ast :nid
+    # a template's constant over a numeric generic parameter has a value in each
+    # instance, and none of its own
+    if plan.shape.name or plan.shape.dottedpath when (
+        constReadsNumericParam
+        :st
+        :ast
+        owner: scope
+        opId: nid
+    ) then return true
     if plan.shape.ifexpr then return (unfoldedIfWhy :st :scope :ast :unitDecl :nid :visiting)
     if plan.shape.caseexpr then return (unfoldedMatchWhy :st :scope :ast :unitDecl :nid :visiting)
     if plan.shape.operator then return (unfoldedBinopWhy :st :scope :ast :unitDecl :nid :visiting)
@@ -8980,9 +9143,6 @@ unfoldedNameWhy: function {
     nameId: zast.nameid
     visiting: ListVal zast.nodeid
 } out bool is {
-    # a template's constant over its numeric generic parameter has a value in
-    # each instantiation, and none of its own
-    if (numericParamOwnerFrom :st :scope :nameId).notZero then return true
     nameText: zast.nameTextCopy :ast ref: nameId
     od: constOwnerDeclForId :st :scope :unitDecl :nameId
     cd: st.typing.declFindChild parentDeclId: od :nameId

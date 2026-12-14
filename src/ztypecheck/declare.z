@@ -2103,10 +2103,12 @@ attachAsConstant: function {
         st.typing.markAsConstDecl declId: md
         return
     }
+    errs: st.typing.reportCount
     statics.constFoldDecl :ast :st declId: md
     folded: statics.constValueOfDecl :st declId: md
     if folded.kind.none then {
-        reported: reportAsMemberNotConstant :st :ast :parentId :item
+        reported: st.typing.reportCount > errs
+        if reported.not then reported = reportAsMemberNotConstant :st :ast :parentId :item
         if reported.not then reported = statics.reportUnknownAsHead :st :ast :parentId :item
         if reported.not then reported = reportAsConstruction :st :ast :parentId :item
         # a bare name or a path that names a type and is no alias -- the item's
@@ -2137,9 +2139,9 @@ instanceOnlyAsConstant: function {
     return (statics.constReadsNumericParam :st :ast owner: tdecl opId: item.operation)
 }
 
-# reportAsConstruction -- an `as` item whose value constructs a type that is not
-# generic (`origin: (Pt x: 0)`): no type application, and no constant either,
-# since only a data value is built outside a function. True when it reported.
+# reportAsConstruction -- an `as` item whose value constructs a type (`origin: (Pt
+# x: 0)`): no type application, which is an alias, and no constant either, since
+# only a data value is built outside a function. True when it reported.
 reportAsConstruction: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -2162,7 +2164,6 @@ reportAsConstruction: function {
         unitDecl: (unitRootOfDecl typing: st.typing declId: td)
         callableNid: headNid
     )
-    if htpl.isZero or (instantiate.namesInstanceApplied :st tid: htpl) then return false
     if (st.reg.typetypeOf typeId: htpl).isUserFamily.not then return false
     nm: zast.nameTextCopy :ast ref: item.name
     (
@@ -2407,6 +2408,34 @@ asItemIsNoMarker: function {
     return (st.typing.declFindChild parentDeclId: ownDecl nameId: vnId).notZero
 }
 
+# bareItemIsNoMarker -- the bare `as` item `item` of the type `ptdecl` declares is no
+# marker: a constant of the type, a name the type's own scope declares
+# (asItemIsNoMarker), or an alias. An alias names a type, which it is asked for
+# where it is read, or here when everything is checked.
+bareItemIsNoMarker: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    parentId: ztypes.tid
+    ptdecl: ztypes.declid
+    item: zast.nameid
+    op: zast.nodeid
+} out bool is {
+    # a member already folded to a constant of the type is no marker, and
+    # neither is a name the type's own scope declares -- reported as having no
+    # value where the constant was asked for
+    if (asItemIsNoMarker :st :ast :parentId :item :op) then return true
+    md: st.typing.declFindChild parentDeclId: ptdecl nameId: item
+    if (memberaccess.asMemberIsAlias :st :ast tdecl: ptdecl :md).not then return false
+    if st.typing.eagerAll then (
+        memberaccess.typeDeclAliasTid
+        :st
+        :ast
+        decl: ptdecl
+        nameId: item
+    )
+    return true
+}
+
 # asItemMarkerTarget -- the facet or protocol an `X.implement` item implements,
 # or none. An item naming a type bare -- an interface as any other -- is
 # refused here as no member an `as` section holds (asItemNamesPlainType,
@@ -2421,6 +2450,8 @@ asItemMarkerTarget: function {
     op: zast.nodeid
     # the item is written `X.implement`; `op` is its X
     implemented: bool
+    # the reports before the item was read: one refused already says no more
+    from: u64
 } out optionval ztypes.tid is {
     mtid: (
         conform.markerTargetId
@@ -2440,6 +2471,10 @@ asItemMarkerTarget: function {
         target: mtid
         :op
     )
+    if st.typing.reportCount > from then {
+        st.typing.refusedValues.add item: op
+        return (optionval.none ztypes.tid)
+    }
     refused: false
     match (
         mtid
@@ -2455,6 +2490,14 @@ asItemMarkerTarget: function {
             if (typeref.reportMissingTypeMember :st :scope :ast :unitDecl :op) then (
                 st.typing.refusedValues.add
                 item: op
+            )
+            if st.typing.reportCount == from then (
+                refuseAsItemNamingNone
+                :st
+                :ast
+                :parentId
+                :item
+                :op
             )
         }
     }
@@ -2473,8 +2516,35 @@ asItemNamesPlainType: function {
     item: zast.nameid
 } out bool is {
     if item == zast.wellKnown.slot.wkTag then return false
-    reportAsItemTypeName :st :ast :parentId :item
+    refuseAsItem :st :ast :parentId :item namesType: true
     return true
+}
+
+# refuseAsItemNamingNone -- an `as` item whose value `op` is no constant, alias or
+# implementation and is not reported yet is refused: `F: lib.fn` made no member
+# and was said nothing about. An opt-out (`create: null`), the tag spec and a
+# marker (`t: anyval.generic`) name none and are no such item.
+refuseAsItemNamingNone: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    parentId: ztypes.tid
+    item: zast.nameid
+    op: zast.nodeid
+} is {
+    n: ast.nodes.get i: op
+    if (isLabelValue op: n) then return
+    if item == zast.wellKnown.slot.wkTag then return
+    if (zast.isGenericParamOp :ast opId: op) then return
+    owner: st.typing.declIdOfType typeId: parentId
+    nm: zast.atomNameIdOf :n
+    if (namesNullType :st :ast ownerDecl: owner nameId: nm) then return
+    # a name nothing declares is its type-ref's to report
+    if nm.notZero when (instantiate.declAtPath :st :ast scope: owner nid: op).isZero then return
+    if n.dottedpath when (
+        typeref.leafNamesNoMember
+        leafId: (atomNameId :ast n: (ast.nodes.getView i: n.child))
+    ) then return
+    refuseAsItem :st :ast :parentId :item namesType: false
 }
 
 # asItemTypeNameRefused -- an `as` item no marker target answered for, whose bare
@@ -2505,13 +2575,15 @@ asItemTypeNameRefused: function {
     asItemNamesPlainType :st :ast :parentId :item
 }
 
-# reportAsItemTypeName -- the E0100 for an `as` item whose value is a type name
-# that is no implementation.
-reportAsItemTypeName: function {
+# refuseAsItem -- the E0100 for an `as` item whose value is nothing an `as` member
+# can be, saying what it names: a function, a unit, a type, or neither a constant
+# nor a type.
+refuseAsItem: function {
     st: zenv.ZSymbolTable
     ast: Ast
     parentId: ztypes.tid
     item: zast.nameid
+    namesType: bool
 } is {
     md: st.typing.declMemberIdOf parentTypeId: parentId nameId: item
     if md.isZero then return
@@ -2522,6 +2594,27 @@ reportAsItemTypeName: function {
     st.typing.refusedValues.add item: ar.operation
     st.typing.setMemberType parentTypeId: parentId nameId: item childTypeId: ztypes.tid.zero
     it: zast.nameTextAt :ast ref: item
+    owner: st.typing.declIdOfType typeId: parentId
+    named: instantiate.declAtPath :st :ast scope: owner nid: ar.operation
+    if named.notZero then named = statics.bareAliasEnd :st :ast declId: named
+    kind: (st.typing.decls.get i: named).kind
+    # a type, unless the value names none
+    what: "a type"
+    hint: "a field belongs in the type's body".string
+    if namesType.not then {
+        what = "no constant or type"
+        hint = String
+    }
+    if (
+        kind.funcDecl or
+        (
+            (st.reg.typetypeOf typeId: (st.typing.declTypeOf declId: named)) ==
+            ztypes.ztypetype.functionType
+        )
+    ) then what = "a function"
+    tt: resolve.declDefTypetype :st :ast declId: named
+    if tt.some when tt == ztypes.ztypetype.functionType then what = "a function"
+    if kind.unitDecl then what = "a unit"
     (
         addErrorWithHint
         :st
@@ -2529,9 +2622,9 @@ reportAsItemTypeName: function {
         lineno: ar.lineno
         colno: ar.colno
         e: zast.err.typeError
-        msg: "'\{it}' names a type: an `as` member is a constant, an alias of another type, an implementation or a generic parameter"
+        msg: "'\{it}' names \{what}: an `as` member is a constant, an alias of another type, an implementation or a generic parameter"
         note: "".string
-        hint: "a field belongs in the type's body".string
+        :hint
         width: it.length
     )
 }
@@ -2599,24 +2692,14 @@ attachMarkers: function {
                 cnm = zast.nameTextCopy :ast ref: (atomNameId :ast n: (ast.nodes.getView i: mmOp))
             }
         }
-        # a member already folded to a constant of the type is no marker, and
-        # neither is a name the type's own scope declares -- reported as having
-        # no value where the constant was asked for
         if isMarker when implemented.not when (
-            asItemIsNoMarker
+            bareItemIsNoMarker
             :st
             :ast
             :parentId
+            :ptdecl
             item: mmName
             op: mmOp
-        ) then isMarker = false
-        # an alias names a type, which it is asked for where it is read
-        if isMarker when implemented.not when (
-            memberaccess.asMemberIsAlias
-            :st
-            :ast
-            tdecl: ptdecl
-            md: (st.typing.declFindChild parentDeclId: ptdecl nameId: mmName)
         ) then isMarker = false
         if isMarker then {
             # `tag: tag` is not a field of the numeric record that carries it:
@@ -2624,6 +2707,7 @@ attachMarkers: function {
             # spell `u8.tag`. A program declaring no sum type never names it,
             # so it resolves when something does -- forceMemberDecl.
             lazyTag: false
+            errs: st.typing.reportCount
             if st.typing.eagerAll.not when mmName == zast.wellKnown.slot.wkTag then {
                 opName: atomNameId :ast n: (ast.nodes.getView i: mmOp)
                 if opName == zast.wellKnown.slot.wkTag then lazyTag = true
@@ -2649,6 +2733,7 @@ attachMarkers: function {
                 item: mmName
                 op: mmOp
                 :implemented
+                from: errs
             )
             if mtid.some then {
                 st.typing.setMemberType parentTypeId: parentId nameId: mmName childTypeId: mtid
@@ -5203,7 +5288,8 @@ markInstanceSpecMethod: function {st: zenv.ZSymbolTable fnId: ztypes.tid} is {
 # declared in its `as` block as every type's are, registered so
 # isGenericParamOf answers for a spec member typed by one rather than resolving
 # it as an ordinary name; one written in the body, which holds only the specs,
-# is refused. True, with the type marked generic, when it declares any.
+# is refused. One a generic unit declares takes that unit's too, as any type
+# there does. True, with the type marked generic, when it has any.
 registerInterfaceGenerics: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -5225,9 +5311,15 @@ registerInterfaceGenerics: function {
             refuseInterfaceBodyParam :st :ast parentId: tid :item
         }
     }
-    if (zast.itemsHaveGenericParam :ast items: od.asItems).not then return false
+    unitTmpl: nestedTemplateUnit :st :ast :scope :unitDecl nameId: defNameId
+    if unitTmpl.isZero when (
+        zast.itemsHaveGenericParam
+        :ast
+        items: od.asItems
+    ).not then return false
     st.reg.setGeneric typeId: tid value: true
     registerGenericParams :st :ast :tdecl items: od.asItems
+    if unitTmpl.notZero then registerUnitParamsOn :st :ast :tdecl :unitTmpl
     return true
 }
 
@@ -5840,41 +5932,74 @@ resolveInlineGenericUnit: function {
             bm: zast.kidAt kids: ast.kids span: bodyIds i: j
             j = j + 1
             bmNode: argRefAt :ast nid: bm
-            if bmNode.nid.notZero then {
-                ownerNmId: defNameId
-                mido: (
-                    resolveMethodFn
-                    :st
-                    scope: rf
-                    :ast
-                    :unitDecl
-                    ownerNameId: ownerNmId
-                    mnameId: bmNode.name
-                    thisName: zast.nameid
-                    opId: bmNode.operation
-                )
-                match (
-                    mido
-                ) case some then {
-                    (
-                        declLinkTemplateMethod
-                        :st
-                        tmplDeclId: templateDecl
-                        memberNameId: bmNode.name
-                        fnTid: mido
-                    )
-                    (
-                        st.typing.setMemberType
-                        parentTypeId: uid
-                        nameId: bmNode.name
-                        childTypeId: mido
-                    )
-                } case none then {
-                    # a type the unit declares is a template over its parameters
-                    resolveUnitNestedType :st :ast :unitDecl scope: rf :bmNode
-                }
+            if bmNode.nid.isZero then continue
+            if (isFunctionDefOp op: (ast.nodes.getView i: bmNode.operation)) then {
+                resolveUnitFunction :st :ast :unitDecl scope: rf unitTid: uid :bmNode
+            } else {
+                # a type the unit declares is a template over its parameters
+                resolveUnitNestedType :st :ast :unitDecl scope: rf :bmNode
             }
         }
+    }
+}
+
+# resolveUnitFunction -- a function in the body of the generic unit `unitTid`, whose
+# declaration is `scope`, resolves once, in the unit's scope: in its turn, or
+# sooner when another member's signature names it as a type
+# (resolveDemandedDecl).
+resolveUnitFunction: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    unitTid: ztypes.tid
+    bmNode: argref
+} is {
+    if (st.typing.declChildOfId parentTypeId: unitTid nameId: bmNode.name).some then return
+    fd: st.typing.declFindChild parentDeclId: scope nameId: bmNode.name
+    if (st.typing.declIsResolving declId: fd) then return
+    st.typing.declSetResolving declId: fd mark: true
+    fnTid: (
+        (
+            resolveMethodFn
+            :st
+            :scope
+            :ast
+            :unitDecl
+            ownerNameId: (st.typing.declNameOf declId: scope)
+            mnameId: bmNode.name
+            thisName: zast.nameid
+            opId: bmNode.operation
+        ).or
+        d: ztypes.tid.zero
+    )
+    st.typing.declSetResolving declId: fd mark: false
+    if fnTid.isZero then return
+    declLinkTemplateMethod :st tmplDeclId: scope memberNameId: bmNode.name :fnTid
+    st.typing.setMemberType parentTypeId: unitTid nameId: bmNode.name childTypeId: fnTid
+}
+
+# resolveUnitMember -- the type or the function `declId`, named as a type, when a
+# generic unit declares it and it is not resolved yet: a member is used before
+# it is declared as after.
+resolveUnitMember: function {st: zenv.ZSymbolTable ast: Ast declId: ztypes.declid} is {
+    if (st.typing.declTypeOf :declId).notZero then return
+    ud: st.typing.declParentOf :declId
+    if (instantiate.declIsUnitTemplate :st :ast declId: ud).not then return
+    unitDecl: unitRootOfDecl typing: st.typing :declId
+    bmNode: argRefAt :ast nid: (st.typing.decls.get i: declId).node
+    if (isFunctionDefOp op: (ast.nodes.getView i: bmNode.operation)) then {
+        (
+            resolveUnitFunction
+            :st
+            :ast
+            :unitDecl
+            scope: ud
+            unitTid: (st.typing.declTypeOf declId: ud)
+            :bmNode
+        )
+    } else {
+        resolveUnitNestedType :st :ast :unitDecl scope: ud :bmNode
     }
 }
 
@@ -5955,110 +6080,100 @@ fnDeclaresGeneric: function {ast: Ast.view op: astnode.view nameId: zast.nameid}
     }
 }
 
-# buildUnitMonoMember -- substitute one member of a generic unit's body into the
-# monomorphised instance: its own generic parameters bound to the instantiation's
-# arguments, its type resolved in the TEMPLATE's scope (lexical scoping -- the
-# instantiating unit is not where the template's names live).
-buildUnitMonoMember: function {
+# declareUnitMonoFunction -- the instance `monoId`'s own copy of the function
+# `fmNode` a generic unit's body writes, with no signature yet: the types of the
+# unit name it in theirs, so each function is declared before any type is made,
+# and filled once all are (fillUnitMonoFunction).
+declareUnitMonoFunction: function {
     st: zenv.ZSymbolTable
     ast: Ast
     rf: ztypes.declid
     tmplUnitName: ztypes.declid
-    tmplNameId: zast.nameid
+    monoId: ztypes.tid
+    tplId: ztypes.tid
+    fmNode: argref
+} is {
+    (
+        resolveUnitFunction
+        :st
+        :ast
+        unitDecl: tmplUnitName
+        scope: rf
+        unitTid: tplId
+        bmNode: fmNode
+    )
+    fn: zast.nameTextCopy :ast ref: fmNode.name
+    newFnId: (
+        st.reg.newType
+        name: fn.stringView
+        ownerTid: monoId
+        typetype: ztypes.ztypetype.functionType
+    )
+    # declared and edged before its parameters are filled: edging claims the
+    # function's own type for its declaration, which is what the parameter writes
+    # -- in fillUnitMonoFunction and registerMonoFnParams -- reach through
+    (
+        st.typing.declSynthMember
+        parentTypeId: monoId
+        nameId: fmNode.name
+        kind: ztyping.declkind.methodDecl
+    )
+    st.typing.setMemberType parentTypeId: monoId nameId: fmNode.name childTypeId: newFnId
+    instantiate.recordUnitMemberCopy :st :monoId :tplId nameId: fmNode.name copy: newFnId
+}
+
+# fillUnitMonoFunction -- the signature of the instance's copy of a function a
+# generic unit's body writes (declareUnitMonoFunction): its own generic
+# parameters bound to the instantiation's arguments, its types resolved in the
+# TEMPLATE's scope (lexical scoping -- the instantiating unit is not where the
+# template's names live).
+fillUnitMonoFunction: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    rf: ztypes.declid
+    tmplUnitName: ztypes.declid
     monoId: ztypes.tid
     tplId: ztypes.tid
     fmNode: argref
     subs: (IdMapV zast.nameid v: ztypes.tid).view
 } is {
-    if (isFunctionDefOp op: (ast.nodes.getView i: fmNode.operation)) then {
-        fn: zast.nameTextCopy :ast ref: fmNode.name
-        srcId: ztypes.tid
-        tfo: st.typing.declChildOfId parentTypeId: tplId nameId: fmNode.name
-        match (
-            tfo
-        ) case some then {
-            srcId = tfo
-        } case none then {
-            mo0: (
-                resolveMethodFn
-                :st
-                scope: rf
-                :ast
-                unitDecl: tmplUnitName
-                ownerNameId: tmplNameId
-                mnameId: fmNode.name
-                thisName: zast.nameid
-                opId: fmNode.operation
-            )
-            {
-                mo0v: mo0.or d: ztypes.tid.zero
-                templateDecl: declOfUnitDef :st scope: rf unitDecl: tmplUnitName nameId: tmplNameId
-                (
-                    declLinkTemplateMethod
-                    :st
-                    tmplDeclId: templateDecl
-                    memberNameId: fmNode.name
-                    fnTid: mo0v
-                )
-            }
-            if mo0.some then {
-                srcId = mo0
-                st.typing.setMemberType parentTypeId: tplId nameId: fmNode.name childTypeId: mo0
-            }
-        }
-        newFnId: (
-            st.reg.newType
-            name: fn.stringView
-            ownerTid: monoId
-            typetype: ztypes.ztypetype.functionType
-        )
-        # declare and edge the method before filling its parameters:
-        # edging claims the method's own function type for its
-        # declaration, which is what the parameter writes below --
-        # here and in registerMonoFnParams -- reach through
+    none: ztypes.tid
+    srcId: (st.typing.declChildOfId parentTypeId: tplId nameId: fmNode.name).or d: none
+    newFnId: (st.typing.declChildOfId parentTypeId: monoId nameId: fmNode.name).or d: none
+    if srcId.notZero then {
         (
-            st.typing.declSynthMember
-            parentTypeId: monoId
-            nameId: fmNode.name
-            kind: ztyping.declkind.methodDecl
-        )
-        st.typing.setMemberType parentTypeId: monoId nameId: fmNode.name childTypeId: newFnId
-        instantiate.recordUnitMemberCopy :st :monoId :tplId nameId: fmNode.name copy: newFnId
-        if srcId.notZero then {
-            (
-                statics.fillMonoMethodSignature
-                :st
-                :ast
-                :rf
-                :tmplUnitName
-                :fmNode
-                :srcId
-                :newFnId
-                :subs
-                :monoId
-                :tplId
-            )
-            instantiate.copyReturnMarkers :st fromFn: srcId toFn: newFnId
-            # and its body: the instance's function is the template's, written
-            # for these arguments -- named by its signature as it is, and native
-            # when it is, with no reference form
-            st.reg.setNative typeId: newFnId value: (st.reg.isNativeOf tid: srcId)
-            if ((st.walk.fn.hasBody.get key: srcId).or d: false) then (
-                st.walk.fn.hasBody.set
-                key: newFnId
-                value: true
-            )
-        }
-        (
-            registerMonoFnParams
+            statics.fillMonoMethodSignature
             :st
             :ast
-            op: (ast.nodes.getView i: fmNode.operation)
-            fnId: newFnId
+            :rf
+            :tmplUnitName
+            :fmNode
+            :srcId
+            :newFnId
             :subs
+            :monoId
+            :tplId
         )
-        if srcId.notZero then keepMonoFnGeneric :st :srcId :newFnId
+        instantiate.copyReturnMarkers :st fromFn: srcId toFn: newFnId
+        # and its body: the instance's function is the template's, written
+        # for these arguments -- named by its signature as it is, and native
+        # when it is, with no reference form
+        st.reg.setNative typeId: newFnId value: (st.reg.isNativeOf tid: srcId)
+        if ((st.walk.fn.hasBody.get key: srcId).or d: false) then (
+            st.walk.fn.hasBody.set
+            key: newFnId
+            value: true
+        )
     }
+    (
+        registerMonoFnParams
+        :st
+        :ast
+        op: (ast.nodes.getView i: fmNode.operation)
+        fnId: newFnId
+        :subs
+    )
+    if srcId.notZero then keepMonoFnGeneric :st :srcId :newFnId
 }
 
 # keepMonoFnGeneric -- a unit function with type parameters of its own stays a

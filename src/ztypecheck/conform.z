@@ -329,7 +329,7 @@ forceAllFields: function {
 # `ownerDecl`, the implementing type, whose own parameters it may name.
 # An `X.implement` item points at its X, and only when X is an interface; an
 # item refused where it is written (refuseMisplacedImplement,
-# reportAsItemTypeName) points at nothing.
+# refuseAsItem) points at nothing.
 markerTargetId: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
@@ -422,15 +422,11 @@ markerApplicationTarget: function {
     ownerDecl: ztypes.declid
 } out optionval ztypes.tid is {
     # only a generic template is applied: a head naming any other type is a
-    # construction (`origin: (Pt x: 0)`), which reportAsConstruction refuses
+    # construction (`origin: (Pt x: 0)`), which reportAsConstruction refuses, and
+    # one naming none is a value's, an operator's (`cap + n`) among them
     hc: statics.callRefAt :ast nid: opNid
-    if hc.callable.notZero then {
-        htpl: typeargs.typeApplicationTemplate :st :scope :ast :unitDecl callableNid: hc.callable
-        if htpl.notZero when (
-            st.reg.isGenericOf
-            tid: htpl
-        ).not then return (optionval.none ztypes.tid)
-    }
+    htpl: typeargs.typeApplicationTemplate :st :scope :ast :unitDecl callableNid: hc.callable
+    if (st.reg.isGenericOf tid: htpl).not then return (optionval.none ztypes.tid)
     r: (
         resolve.resolveMonoRefInline
         :st
@@ -554,7 +550,8 @@ recordImplementation: function {
 # refuseGenericSpecMarker -- a marker naming a GENERIC spec itself (`g: Getter`,
 # `:Getter`) names no interface a type can implement: each instance is its own.
 # Refused at the marker, which is shown the instance form; nothing is inferred
-# from the implementer's methods.
+# from the implementer's methods. One whose parameters are all its generic unit's
+# is the unit instance's own, and is named bare beside it.
 refuseGenericSpecMarker: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -563,7 +560,7 @@ refuseGenericSpecMarker: function {
     markerOp: zast.nodeid
 } is {
     stid: specTypeId
-    if (st.reg.isGenericOf tid: stid).not then return
+    if (instantiate.ownsTypeParams :st tid: stid).not then return
     stt: st.reg.typetypeOf typeId: stid
     if stt != ztypes.ztypetype.protocolType when stt != ztypes.ztypetype.facetType then return
     sn: specWrittenName :st :ast tid: stid
@@ -695,15 +692,16 @@ checkInstanceImplementations: function {
 # instanceSpecOf -- the spec an instance of a generic implementer implements. A
 # spec over the template's own parameter (`g: (Getter v: t)`) is partial, and
 # each instance's is the one its marker member was substituted to -- `(Box i64)`'s
-# `g` is `(Getter v: i64)`; any other spec is the template's own. 0 when the
-# instance's is still partial, which has no methods to check.
+# `g` is `(Getter v: i64)` --, as is one the generic unit around the template
+# declares; any other spec is the template's own. 0 when the instance's is still
+# partial, which has no methods to check.
 instanceSpecOf: function {
     st: zenv.ZSymbolTable.view
     mono: ztypes.tid
     spec: ztypes.tid
     labelNameId: zast.nameid
 } out ztypes.tid is {
-    if (st.reg.isPartialOf tid: spec).not then return spec
+    if (st.reg.isPartialOf tid: spec).not when (st.reg.isGenericOf tid: spec).not then return spec
     lid: labelNameId
     mto: st.typing.declChildOfId parentTypeId: mono nameId: lid
     mt: mto.or d: ztypes.tid.zero
@@ -1447,8 +1445,8 @@ boundAdmitsReftype: function {
 }
 
 # qualifierDecl -- the declaration a constant path's qualifier names, read off
-# the declarations: its root in the owner's unit or as a file unit, then each
-# further segment a member of the unit before it, each step followed through an
+# the declarations: its root in the units the owner is in, the nearest first, or
+# as a file unit, then each further segment a member of the unit before it, each step followed through an
 # alias to what the alias names. Zero when a segment names nothing, or a
 # segment past the root sits under something that is not a unit.
 qualifierDecl: function {
@@ -1472,14 +1470,14 @@ qualifierDecl: function {
     }
     rootId: zast.atomNameIdOf n: q
     if rootId.isZero then return zd
-    td: (
-        st.typing.declFindChild
-        parentDeclId: (unitRootOfDecl typing: st.typing declId: ownerDecl)
-        nameId: rootId
-    )
     # a UNIT is a type too: `n: cfg.LIMIT` reads a constant of a unit the owner's
     # unit declares, or of a file unit (`n: zast.nodeid.zero`)
-    if td.isZero then td = resolve.unitDeclOfName typing: st.typing nameId: rootId
+    td: (
+        memberaccess.declInScope
+        :st
+        scopeDeclId: (resolve.unitScopeOf typing: st.typing declId: ownerDecl)
+        nameId: rootId
+    )
     return (aliasTargetDecl :st :ast aliasDecl: td)
 }
 

@@ -137,6 +137,21 @@ ownsTypeParams: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} out bool i
     return own > (st.reg.genericParamCountOf tdecl: ud)
 }
 
+# parametersFrom -- the definition whose parameters the generic type or unit
+# `tdecl` is written over: itself, or for one with none of its own in a generic
+# unit, what that unit is.
+parametersFrom: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view tdecl: ztypes.declid
+} out ztypes.declid is {
+    cur: tdecl
+    for (ownsTypeParams :st tid: (st.typing.declTypeOf declId: cur)).not loop {
+        up: st.typing.declParentOf declId: cur
+        if (declIsUnitTemplate :st :ast declId: up).not then return cur
+        cur = up
+    }
+    return cur
+}
+
 # namesInstanceApplied -- the template `tid` applied to arguments names an instance:
 # a generic unit, or a type with type parameters of its own. A type a generic
 # unit declares is named bare inside it, and applied it is constructed.
@@ -348,7 +363,11 @@ bindInheritedParams: function {
     via: applicationQualifier :st :ast :unitDecl :scope :at
     if walked then via = instanceTypeOf :st :ast :unitDecl tid: via
     if via.notZero when (st.reg.genericOriginOf tid: via).isZero then {
-        if (st.reg.isGenericOf tid: via) then {
+        # a unit with no parameters of its own, named inside the unit that has
+        # them, is over those as the bare name of a type is
+        from: parametersFrom :st :ast tdecl: (st.typing.declIdOfType typeId: via)
+        inside: memberaccess.scopeIsWithin typing: st.typing :scope root: from
+        if inside.not when (st.reg.isGenericOf tid: via) then {
             refuseTemplateReachedThroughTemplate :st :ast :tplId unitTid: via :at
             return false
         }
@@ -587,6 +606,7 @@ overUnitArgs: function {
     st: zenv.ZSymbolTable ast: Ast mono: ztypes.tid tid: ztypes.tid
 } out ztypes.tid is {
     tplId: st.reg.genericOriginOf tid: mono
+    if tplId.isZero then return tid
     return (
         statics.unitMonoTypeOf
         :st
@@ -606,7 +626,6 @@ overUnitArgs: function {
 constOfMono: function {
     st: zenv.ZSymbolTable ast: Ast mono: ztypes.tid v: ztypes.cval
 } out ztypes.cval is {
-    if (st.reg.genericOriginOf tid: mono).isZero then return v
     r: v
     r.armTid = overUnitArgs :st :ast :mono tid: v.armTid
     r.numTid = overUnitArgs :st :ast :mono tid: v.numTid
@@ -615,21 +634,16 @@ constOfMono: function {
 
 # writtenUnderArgs -- the type or unit `tid`, written at any depth in the generic
 # unit `mono` is of or is in, over the arguments of `mono`, which has those of
-# every unit it is in; `tid` itself for a type written anywhere else, and for
-# one with parameters of its own
+# every unit it is in; `tid` itself for a type that is not generic, for one with
+# parameters of its own, and for a function: a unit instance's are declared when
+# it is built, and a method is its type's
 writtenUnderArgs: function {
     st: zenv.ZSymbolTable ast: Ast mono: ztypes.tid tid: ztypes.tid
 } out ztypes.tid is {
     if (st.reg.isGenericOf :tid).not or (ownsTypeParams :st :tid) then return tid
+    if (st.reg.typetypeOf typeId: tid) == ztypes.ztypetype.functionType then return tid
     tplId: st.reg.genericOriginOf tid: mono
     rf: st.typing.declIdOfType typeId: tplId
-    outer: rf
-    for (declIsUnitTemplate :st :ast declId: (st.typing.declParentOf declId: outer)) loop {
-        outer = st.typing.declParentOf declId: outer
-    }
-    up: st.typing.declParentOf declId: (st.typing.declIdOfType typeId: tid)
-    for up.notZero and (up != outer) loop up = st.typing.declParentOf declId: up
-    if up.isZero then return tid
     return (
         getOrMintSpec
         :st
@@ -737,7 +751,6 @@ activeUnitInstance: function {
 } out ztypes.tid is {
     named: qualifierUnitTid :st :ast :unitDecl :scope :nid
     within: statics.activeConstMono :st ownerDecl: scope
-    if within.isZero then return named
     return (overUnitArgs :st :ast mono: within tid: named)
 }
 
@@ -931,13 +944,12 @@ ensureUnitInstanceMono: function {
         )
         own: owner
         if own.isZero then own = enclosingInstanceOf :st :scope :ast :tdecl :subs :valSubs
-        if own.notZero then st.reg.setOwnerTid typeId: mono owner: own
         # a copy: the join grows the registry the name would be a view into
         tplNm: st.reg.nameOf tid: tplId
         bodies.unitMonoJoinTrie :st tplTid: tplId tplName: tplNm.stringView :args monoId: mono
         for each a: args loop st.reg.appendGenericArg specId: mono arg: a
         recordNumericArgConsts :ast :st :scope monoId: mono :tdecl
-        shareUnitSingletons :st :tdecl encl: own monoId: mono
+        joinUnitInstance :st :tdecl encl: own monoId: mono
         mintNumericSingletons :ast :st :scope monoId: mono :tdecl
     }
     ensureUnitMonoBuilt :st :scope :ast monoId: mono
@@ -959,6 +971,10 @@ enclosingInstanceOf: function {
 } out ztypes.tid is {
     ud: st.typing.declParentOf declId: tdecl
     if ud.isZero or (declIsUnitTemplate :st :ast declId: ud).not then return ztypes.tid.zero
+    # a function's instance is made from the copy the unit's instance has, and a
+    # parameter of its own may have the name of one of the unit's
+    tt: st.reg.typetypeOf typeId: (st.typing.declTypeOf declId: tdecl)
+    if tt == ztypes.ztypetype.functionType then return ztypes.tid.zero
     utpl: st.typing.declTypeOf declId: ud
     if utpl.isZero then return ztypes.tid.zero
     return (ensureUnitInstanceMono :st :scope :ast tplId: utpl tdecl: ud :subs :valSubs)
@@ -1000,10 +1016,8 @@ ensureUnitMonoBuilt: function {
     tdecl: st.typing.declIdOfType typeId: tplId
     if tdecl.isZero then return
     tnode: zast.nodeid
-    tname: zast.nameid
     d: st.typing.decls.get i: tdecl
     tnode = d.node
-    tname = d.name
     d.drop
     if tnode.isZero then return
     opId: zast.nodeid
@@ -1017,7 +1031,6 @@ ensureUnitMonoBuilt: function {
         :scope
         :ast
         tmplUnitName: (unitRootOfDecl typing: st.typing declId: tdecl)
-        tmplNameId: tname
         :monoId
         :tplId
         :subs
@@ -1504,7 +1517,8 @@ mintNamespaceMember: function {
 # record it against both things it is a copy of -- its generic origin (a type,
 # an alias's target, a list, a nested unit), and the template's member of
 # that name, which is what a bare name read in the template resolves to (a
-# function copy carries no origin at all).
+# function copy carries no origin at all). An origin with parameters of its own
+# has an instance for each application (`two: (Own u: u8)`), and no one copy.
 recordUnitMemberCopy: function {
     st: zenv.ZSymbolTable
     monoId: ztypes.tid
@@ -1512,7 +1526,10 @@ recordUnitMemberCopy: function {
     nameId: zast.nameid
     copy: ztypes.tid
 } is {
-    st.typing.unitMemberCopySet mono: monoId member: (st.reg.genericOriginOf tid: copy) :copy
+    origin: st.reg.genericOriginOf tid: copy
+    if (ownsTypeParams :st tid: origin).not then {
+        st.typing.unitMemberCopySet mono: monoId member: origin :copy
+    }
     (
         st.typing.unitMemberCopySet
         mono: monoId
@@ -1627,7 +1644,6 @@ buildUnitMono: function {
     scope: ztypes.declid
     ast: Ast
     tmplUnitName: ztypes.declid
-    tmplNameId: zast.nameid
     monoId: ztypes.tid
     tplId: ztypes.tid
     subs: (IdMapV zast.nameid v: ztypes.tid).view
@@ -1645,6 +1661,31 @@ buildUnitMono: function {
     # type the unit declares as this instance's own copy of it
     allSubs: IdMapV zast.nameid v: ztypes.tid
     for each se: subs.iterateItems loop allSubs.set key: se.key value: se.value
+    # its functions first, as names: a type's field or method is written over them
+    fns: ListVal zast.nodeid
+    bi: u64
+    for bi < bodyIds.count loop {
+        fm: argRefAt :ast nid: (zast.kidAt kids: ast.kids span: bodyIds i: bi)
+        bi = bi + 1
+        if (
+            fm.nid.isZero or
+            (
+                declare.isFunctionDefOp
+                op: (ast.nodes.getView i: fm.operation)
+            ).not
+        ) then continue
+        fns.append from: fm.nid
+        (
+            declare.declareUnitMonoFunction
+            :st
+            :ast
+            :rf
+            :tmplUnitName
+            :monoId
+            :tplId
+            fmNode: fm
+        )
+    }
     {
         mintUnitNestedInstances :st :ast :rf :tmplUnitName :monoId :tplId :bodyIds :allSubs
         statics.mintUnitAliasInstances :st :ast :rf :monoId :tplId :bodyIds :allSubs
@@ -1660,26 +1701,17 @@ buildUnitMono: function {
             :allSubs
         )
         mintUnitNamespaceInstances :st :ast :rf :monoId :tplId :bodyIds :allSubs
-        i: u64
-        for i < bodyIds.count loop {
-            fm: zast.kidAt kids: ast.kids span: bodyIds :i
-            i = i + 1
-            fmNode: argRefAt :ast nid: fm
-            if fmNode.nid.notZero then {
-                (
-                    declare.buildUnitMonoMember
-                    :st
-                    :ast
-                    :rf
-                    :tmplUnitName
-                    :tmplNameId
-                    :monoId
-                    :tplId
-                    :fmNode
-                    subs: allSubs
-                )
-            }
-        }
+        for each f: fns loop (
+            declare.fillUnitMonoFunction
+            :st
+            :ast
+            :rf
+            :tmplUnitName
+            :monoId
+            :tplId
+            fmNode: (argRefAt :ast nid: f)
+            subs: allSubs
+        )
     }
 }
 
@@ -1690,7 +1722,6 @@ buildInstanceMono: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
     program: Ast
-    rtId: zast.nameid
     rtu: ztypes.declid
     rtop: zast.nodeid
     tplId: ztypes.tid
@@ -1706,7 +1737,6 @@ buildInstanceMono: function {
         :scope
         ast: program
         tmplUnitName: rtu
-        tmplNameId: rtId
         monoId: memberIdAt
         :tplId
         :subs
@@ -1767,17 +1797,16 @@ cloneMethodParams: function {
         if paramTid == tplClassId then targetTid = specId
         if paramName == zast.wellKnown.slot.wkThis then targetTid = specId
         if tpn0id.notZero when paramName == tpn0id then targetTid = specId
-        if targetTid == paramTid then {
-            idSub: idTypeSubOf :idSubs key: paramTid
-            match (
-                idSub
-            ) case some then {
-                targetTid = idSub
-            } case none then {
-                rs5: respecialize :st :scope :ast :unitDecl specTid: paramTid :idSubs
-                if rs5.notZero then targetTid = rs5
-            }
-        }
+        if targetTid == paramTid then targetTid = (
+            signatureTidOf
+            :st
+            :scope
+            :ast
+            :unitDecl
+            :specId
+            :idSubs
+            tid: paramTid
+        )
         st.typing.setMemberType parentTypeId: fnTid nameId: paramName childTypeId: targetTid
         if (paramHolds.get i: pi5) then {
             paramOwnership: paramOwnerships.get i: pi5
@@ -1790,6 +1819,25 @@ cloneMethodParams: function {
         }
         pi5 = pi5 + 1
     }
+}
+
+# signatureTidOf -- `tid`, a type a template's method names in its signature, as the
+# instance `specId` has it: the argument the substitutions give it, an
+# instance over them, or the copy the generic unit around the template has.
+signatureTidOf: function {
+    ast: Ast
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    specId: ztypes.tid
+    idSubs: (IdMapV ztypes.tid v: ztypes.genericarg)
+    tid: ztypes.tid
+} out ztypes.tid is {
+    sub: idTypeSubOf :idSubs key: tid
+    if sub.some then return sub
+    spec: respecialize :st :scope :ast :unitDecl specTid: tid :idSubs
+    if spec.notZero then return spec
+    return (ownerCopyOf :st :ast mid: specId :tid)
 }
 
 # unitSiblingReturn -- the template a method's return typeref names by its bare
@@ -1867,22 +1915,18 @@ cloneMethodReturn: function {
         )
     }
     if returnTid.notZero then {
-        rt5: returnTid
+        rt5: generatorCallWrap :st :ast :unitDecl :scope :tplFnId wrap: returnTid :idSubs
         if returnTid == tplClassId then rt5 = specId
-        returnSub: idTypeSubOf :idSubs key: returnTid
-        gw5: generatorCallWrap :st :ast :unitDecl :scope :tplFnId wrap: returnTid :idSubs
-        match (
-            returnSub
-        ) case some then {
-            rt5 = returnSub
-        } case none then {
-            if gw5.notZero then {
-                rt5 = gw5
-            } else {
-                rr5: respecialize :st :scope :ast :unitDecl specTid: returnTid :idSubs
-                if rr5.notZero then rt5 = rr5
-            }
-        }
+        if rt5.isZero then rt5 = (
+            signatureTidOf
+            :st
+            :scope
+            :ast
+            :unitDecl
+            :specId
+            :idSubs
+            tid: returnTid
+        )
         # a return still GENERIC_PARAM-typed stays unset -- a partial the subs
         # could not complete (multi-param chains mint with empty subs) OR a
         # bare parameter no substitution covered. Both must stay unset, so this
@@ -2383,6 +2427,8 @@ substitutedMemberTid: function {
     unitDecl: ztypes.declid
     rf: ztypes.declid
     templateId: ztypes.tid
+    # the instance
+    mid: ztypes.tid
     chId: ztypes.tid
     subs: (IdMapV zast.nameid v: ztypes.tid).view
     idSubs: (IdMapV ztypes.tid v: ztypes.genericarg)
@@ -2401,7 +2447,18 @@ substitutedMemberTid: function {
         sk: siblingKeyOf :st :templateId tid: chId
         if sk.notZero then target = (subs.get key: sk).or d: target
     }
+    if target == chId then target = ownerCopyOf :st :ast :mid tid: chId
     return target
+}
+
+# ownerCopyOf -- `tid`, a type named in the template of the instance `mid`, as the
+# instance of a generic unit that owns `mid` has it: its own copy of a type or a
+# function type the unit declares, made here for a type whose turn has not come;
+# `tid` itself for any other.
+ownerCopyOf: function {
+    st: zenv.ZSymbolTable ast: Ast mid: ztypes.tid tid: ztypes.tid
+} out ztypes.tid is {
+    return (overUnitArgs :st :ast mono: (st.reg.ownerTidOf tid: mid) :tid)
 }
 
 # siblingKeyOf -- the key an instance's substitutions hold `tid` under when it
@@ -2446,7 +2503,7 @@ mintMonoMember: function {
     chId: ztypes.tid
 } out bool is {
     monoNeedsDtor: false
-    target: substitutedMemberTid :ast :st :unitDecl :rf :templateId :chId :subs :idSubs
+    target: substitutedMemberTid :ast :st :unitDecl :rf :templateId :mid :chId :subs :idSubs
     # A VALTYPE HOLDS VALUE DATA ONLY at instantiation: a bound the kinds do
     # not classify (a facet) admits any argument, so a reftype can reach a
     # record field or a variant arm here that refuseReftypeBounds could not
@@ -2495,10 +2552,16 @@ mintMonoMember: function {
         :chId
         :idSubs
     ) then deep = true
+    # a field of a function type declared elsewhere (`f: op`): each instance has
+    # the field
+    isFnField: (
+        deep.not and (st.typing.declIsFnptrFieldId parentTypeId: templateId nameId: chNameId)
+    )
     if deep.not then {
         st.typing.setMemberType parentTypeId: mid nameId: chNameId childTypeId: target
     }
-    if (st.reg.typetypeOf typeId: chId) != ztypes.ztypetype.functionType when (
+    if isFnField then st.typing.setChildFnptrFieldId parentTypeId: mid nameId: chNameId
+    if childIsFunction.not or isFnField when (
         copyMemberMarkers
         :ast
         :st
@@ -2875,7 +2938,7 @@ mintMonoTypedefBase: function {
         st.walk.resolve.typedefClash.set key: mid value: cl
         st.mode.quietBounds = true
     }
-    target: substitutedMemberTid :ast :st :unitDecl :rf :templateId chId: tb :subs :idSubs
+    target: substitutedMemberTid :ast :st :unitDecl :rf :templateId :mid chId: tb :subs :idSubs
     st.mode = savedMode
     bn: zast.nameid
     bn = (st.typing.typedefBaseOf tid: templateId).name
@@ -3221,18 +3284,20 @@ mintNumericSingletons: function {
     }
 }
 
-# shareUnitSingletons -- an instance `monoId` of the template `tdecl` written in a
-# generic unit takes, for each numeric parameter it inherits from the unit, the
-# singleton type of the unit's instance `encl` (0 for none): the same parameter
-# of the same instance is one type. mintNumericSingletons then mints only the
-# template's own.
-shareUnitSingletons: function {
+# joinUnitInstance -- an instance `monoId` of the template `tdecl` written in a
+# generic unit belongs to the unit's instance `encl` (0 for none): it reads that
+# instance's members by their bare names (instanceCopyOf), and takes, for each
+# numeric parameter it inherits from the unit, the singleton type of that
+# instance: the same parameter of the same instance is one type.
+# mintNumericSingletons then mints only the template's own.
+joinUnitInstance: function {
     st: zenv.ZSymbolTable
     tdecl: ztypes.declid
     encl: ztypes.tid
     monoId: ztypes.tid
 } is {
     if encl.isZero then return
+    st.reg.setOwnerTid typeId: monoId owner: encl
     for each pn: (st.reg.genericParamNamesOf tdecl: (st.typing.declParentOf declId: tdecl)) loop {
         s: st.typing.singletonOf instance: encl param: pn
         if s.notZero then (
@@ -3241,13 +3306,6 @@ shareUnitSingletons: function {
             value: s
         )
     }
-}
-
-# unitHasNumericParams -- the declaration `tdecl` (0 for none) has a numeric
-# generic parameter, which a template written in it inherits.
-unitHasNumericParams: function {st: zenv.ZSymbolTable.view tdecl: ztypes.declid} out bool is {
-    if tdecl.isZero then return false
-    return (st.reg.genericNumericParamCountOf :tdecl) > 0
 }
 
 # numericLevelKeyedByParam -- whether a spec's keys put a generic parameter's
@@ -3274,12 +3332,24 @@ numericLevelKeyedByParam: function {
 # mintValuePartialSpec -- the partial such a reference is: the template's
 # arguments recorded, a generic parameter among them, and no trie entry.
 mintValuePartialSpec: function {
-    st: zenv.ZSymbolTable templateId: ztypes.tid args: (ListVal ztypes.genericarg).view
+    st: zenv.ZSymbolTable
+    ast: Ast
+    scope: ztypes.declid
+    templateId: ztypes.tid
+    args: (ListVal ztypes.genericarg).view
 } out ztypes.tid is {
     mid: st.reg.newType name: "" typetype: ztypes.ztypetype.genericParam
     st.reg.setGenericOrigin typeId: mid value: templateId
     st.reg.setPartial typeId: mid value: true
     for each a: args loop st.reg.appendGenericArg specId: mid arg: a
+    (
+        recordNumericArgConsts
+        :ast
+        :st
+        :scope
+        monoId: mid
+        tdecl: (st.typing.declIdOfType typeId: templateId)
+    )
     return mid
 }
 
@@ -3386,7 +3456,7 @@ getOrMintSpec: function {
     # a numeric level keyed by a generic parameter is a partial that stays off
     # the trie, where a value and a type id could coincide
     if trieOk when (numericLevelKeyedByParam :st :tk8 :paramNames :args) then {
-        return (mintValuePartialSpec :st :templateId :args)
+        return (mintValuePartialSpec :st :ast :scope :templateId :args)
     }
     if trieOk then {
         known: specOnTrie :st :templateId :args
@@ -3427,17 +3497,20 @@ getOrMintSpec: function {
             :valSubs
         )
     }
-    # a type of a numeric generic unit is one of its instance's members, so the
-    # instance is built first, and that makes the type: minted before it, the
-    # type was declared a second time, with no fields, by the build its own
-    # minting began
+    # a type of a generic unit is one of its instance's members, so the instance
+    # is built first, and that makes the type: minted before it, the type was
+    # declared a second time, with no fields, by the build its own minting began
     encl: ztypes.tid
-    if trieOk when hasParamKey.not when (
-        unitHasNumericParams
+    if trieOk when hasParamKey.not then encl = (
+        enclosingInstanceOf
         :st
-        tdecl: (st.typing.declParentOf declId: tk8)
-    ) then {
-        encl = enclosingInstanceOf :st :scope :ast tdecl: tk8 :subs :valSubs
+        :scope
+        :ast
+        tdecl: tk8
+        :subs
+        :valSubs
+    )
+    if encl.notZero then {
         made: specOnTrie :st :templateId :args
         if made.notZero then return made
     }
@@ -3459,7 +3532,7 @@ getOrMintSpec: function {
         recordNumericArgConsts :ast :st :scope monoId: mid8 tdecl: tk8
         # a partial's value arguments complete per instance: it has no singletons
         if hasParamKey.not then {
-            shareUnitSingletons :st tdecl: tk8 :encl monoId: mid8
+            joinUnitInstance :st tdecl: tk8 :encl monoId: mid8
             mintNumericSingletons :ast :st :scope monoId: mid8 tdecl: tk8
         }
     }
@@ -3621,6 +3694,7 @@ instanceTypeOf: function {
         si = si + 1
     }
     bindMonoValueParams :st monoId: st.typing.curMonoStamp :subs
+    bindMonoValueParams :st monoId: (statics.walkOwnerMono :st) :subs
     rsp: respecialize :st scope: st.curScope :ast :unitDecl specTid: tid idSubs: subs
     if rsp.notZero then return rsp
     return tid
@@ -3850,23 +3924,7 @@ inferGenericConstruction: function {
     ) then {
         return ztypes.tid.zero
     }
-    paramsM: st.reg.genericParamNamesOf tdecl: tk
-    pmn: paramsM.length
     if (subs.length + valueSubs.length) == 0 then return ztypes.tid.zero
-    # a numeric parameter with no value is the unit's own, read in the walk with
-    # no instance, or was refused, and is reported
-    {
-        pvi: u64
-        for pvi < pmn loop {
-            pvName: paramsM.get i: pvi
-            pvi = pvi + 1
-            pvNumeric: (st.reg.genericParamConstraintOf tdecl: tk paramName: pvName).numKind.has
-            if pvNumeric when (valueSubs.has key: pvName).not then {
-                if (subs.has key: pvName).not then return ztypes.tid
-                return (valuePartialConstruction :st :ast :call :tplId)
-            }
-        }
-    }
     mid: (
         getOrMintSpec
         :st
@@ -4261,9 +4319,12 @@ checkTaggedMemberPath: function {
                 pathNid: dp.nid
                 armTid: abt
                 st.typing.dpTaggedParent.set key: pathNid value: armTid
-                stampedTid: abt
-                stampGate :st nid: dp.nid tid: stampedTid
-                return (callleg handled: true tid: abt)
+                # off an instance over a parameter of the template being walked
+                # (`(optionval t).none`), the value is of that instance
+                vt: walkTypeOf :st nid: dp.parent
+                if (st.reg.isPartialOf tid: vt).not then vt = abt
+                stampGate :st nid: dp.nid tid: vt
+                return (callleg handled: true tid: vt)
             }
             gtpl: false
             isGeneric: st.reg.isGenericOf tid: bt

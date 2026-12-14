@@ -1447,30 +1447,25 @@ typeOfBareName: function {
     node: atomref
 } out ztypes.tid is {
     result: ztypes.tid
-    fo: bareNameTypeLookup :st :unitDecl :ast nameId: node.name nid: node.nid
+    named: bareNameTypeLookup :st :unitDecl :ast nameId: node.name nid: node.nid
     # `type` in a type's members names that type, in a body as in a signature,
     # and in a generic type's members the instance being checked (spec, type):
     # `type.make` is the type's own `make`
     if (bodySelfTypeNameId :st nameId: node.name) != node.name then {
         sty: instantiate.constructionArgTid :st :ast :unitDecl opId: node.nid baseId: node.name
-        if sty.notZero then fo = optionval.some sty
+        if sty.notZero then named = optionval.some sty
     }
-    if fo.some then {
+    if named.some then {
+        written: named
+        fo: written
+        # a function of a generic unit is the walked instance's own
+        isFn: (st.reg.typetypeOf typeId: written) == ztypes.ztypetype.functionType
+        if isFn then fo = statics.walkedUnitFunction :st fid: written
         result = fo
         # A bare no-arg non-generic FUNCTION name is a call: the
         # value is its return (an unregistered shell when out-less).
-        isAutoFn: false
-        isGenFn: false
-        if fo < st.reg.nextTid then {
-            fz: st.reg.typeById.get i: result
-            if fz.typetype == ztypes.ztypetype.functionType then {
-                if fz.isgeneric then {
-                    isGenFn = true
-                } else {
-                    isAutoFn = true
-                }
-            }
-        }
+        isGenFn: isFn and (st.reg.isGenericOf tid: fo)
+        isAutoFn: isFn and isGenFn.not
         # A GENERIC function's name is held to the same rule as any other: read
         # bare it is a call, and a required parameter is reported in the same
         # words. The read BECOMES the call in the tree (rewriteReadAsCall), whose
@@ -1531,7 +1526,8 @@ typeOfBareName: function {
         )
         # atom-use def reference: the DEF's declaration (nodeType
         # carries the auto-call RETURN type above, not the referent)
-        sfF: memberaccess.declSurfaceOfName :st :ast :unitDecl nameId: node.name tid: fo
+        sfF: memberaccess.declSurfaceOfName :st :ast :unitDecl nameId: node.name tid: written
+        if written != fo then sfF = st.typing.declIdOfType typeId: fo
         # a list's name reads its value, never a construction of its type
         isList: sfF.notZero and (st.typing.decls.get i: sfF).kind.staticListDecl
         if st.mode.suppressBareCtor.not when isList.not then (
@@ -1548,7 +1544,7 @@ typeOfBareName: function {
         memberaccess.stampRefDecl :st nid: node.nid declId: sfF
         # the definition the name resolved to, wherever it lives: a namespace
         # member is no definition of the unit the read is written in
-        walkDefinitionById :st :ast tid: fo
+        walkDefinitionById :st :ast tid: written
         pinAutoCallResult :st :ast fid: fo called: bareCall
     }
     return result

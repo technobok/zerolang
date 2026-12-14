@@ -772,7 +772,12 @@ resolveTyperefAtomShell: function {
     if npO.notZero then return (typeref.numericParamBoundOf :st :ast :scope owner: npO :nameId)
     if demand then {
         walkScope: typeargs.scopeFor typing: st.typing :scope :unitDecl
-        demandDefinition :st scope: walkScope :nameId
+        hit: envLookup typing: st.typing scope: walkScope :nameId
+        if hit.declId.notZero then {
+            demandDecl :st declId: hit.declId
+            # a type or a function type a generic unit declares further on
+            declare.resolveUnitMember :st :ast declId: hit.declId
+        }
     }
     return (resolveAtomType :st :scope :ast :unitDecl :nameId :thisName :nid)
 }
@@ -1070,7 +1075,7 @@ checkImplementations: function {ast: Ast st: zenv.ZSymbolTable} is {
         }
         implName: specWrittenName :st :ast tid: implT
         # a marker naming a generic spec itself was refused where it was written
-        if (st.reg.isGenericOf tid: specT) then continue
+        if (instantiate.ownsTypeParams :st tid: specT) then continue
         if (st.reg.isGenericOf tid: implT) when (st.reg.isNativeOf tid: implT).not then {
             (
                 conform.checkInstanceImplementations
@@ -1684,6 +1689,9 @@ resolveAliasKey: function {
     statics.constFoldDecl :st :ast :declId
     cvA: statics.constValueOfDecl :st :declId
     if cvA.isConst then return (st.typing.declTypeOf :declId)
+    if (resolveTypeMemberDef :st :ast scope: ascope :declId) then {
+        return (st.typing.declTypeOf :declId)
+    }
     # a bare alias of a constant that did not fold (`Z: X` after `X: true and
     # 5`) names that constant's value, and there is none: it has no type to
     # chase, and the constant's refusal is the one report. A constant whose
@@ -1728,6 +1736,112 @@ resolveAliasKey: function {
     if r.isZero then r = statics.resolveDeepAlias :st :ast scope: ascope :declId
     refuseArmAliasPayload :st :ast :declId tid: r
     return r
+}
+
+# resolveTypeMemberDef -- the definition `declId`, written in `scope`, whose value is
+# a path to a member of a type and folds to nothing. A type's alias (`X: Cell.Num`,
+# `X: (Cell t: i64).Num`) makes the definition an alias of what it names. On an
+# instance of a generic type any other member is refused here: one the type does
+# not declare, and one that is no constant; on a plain type a method is, and the
+# rest are the alias chase's. True when it settled the definition.
+resolveTypeMemberDef: function {
+    st: zenv.ZSymbolTable ast: Ast scope: ztypes.declid declId: ztypes.declid
+} out bool is {
+    nid: statics.declOperationOf :st :ast :declId
+    dp: statics.dpRefAt :ast :nid
+    if dp.nid.isZero or (statics.constValueOfDecl :st :declId).isConst then return false
+    if (nodeRefused :st :nid) then return true
+    # a generic unit's constant that reads one of a type or a unit it declares
+    # over the unit's number (`UK: Cell.K`) has a value, and a type, in each
+    # instance, and none in the template
+    if (statics.constantAtPath :st :ast :scope :nid).notZero when (
+        statics.constReadsNumericParam
+        :st
+        :ast
+        owner: scope
+        opId: nid
+    ) then return true
+    leafId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
+    inst: (memberaccess.pathTypeReached :st :ast :scope nid: dp.parent).decl
+    td: inst
+    if td.isZero then td = (
+        memberaccess.pathTypeDecl
+        :st
+        :ast
+        scope: (unitScopeOf typing: st.typing declId: scope)
+        nid: dp.parent
+    )
+    if td.isZero or (typeref.leafNamesNoMember :leafId) then return false
+    md: st.typing.declFindChild parentDeclId: td nameId: leafId
+    if (memberaccess.asMemberIsAlias :st :ast tdecl: td :md) then {
+        t: memberaccess.typePathAliasTid :st :ast :scope parentNid: dp.parent :leafId :nid
+        if t.notZero then {
+            registerAliasTarget :st :declId :scope tid: t
+            st.walk.resolve.instantiatedAliases.add item: declId
+        }
+        return true
+    }
+    isMethod: (ast.nodes.get i: (statics.declOperationOf :st :ast declId: md)).functiondef
+    if inst.isZero when isMethod.not then return false
+    return (refuseTypeMemberDef :st :ast :declId :dp typeDecl: td :md)
+}
+
+# refuseTypeMemberDef -- a definition's path `dp` to the member `md` of the type
+# `typeDecl` (0 when it declares none of that name), which is no alias and has
+# no value here, refused: an arm that carries a payload, a field or a method,
+# and a name the type does not declare. False for a constant or an arm that
+# carries nothing, which only each instance of the generic unit around the
+# definition has a value for, and for the type's `create`, refused as a
+# construction.
+refuseTypeMemberDef: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    declId: ztypes.declid
+    dp: dpref
+    typeDecl: ztypes.declid
+    md: ztypes.declid
+} out bool is {
+    nid: dp.nid
+    leafId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
+    if (memberaccess.typeHoldsConstant :st :ast :typeDecl nameId: leafId) then return false
+    isArm: (st.typing.decls.get i: md).kind.armDecl
+    if isArm when (
+        memberaccess.armCarriesPayload
+        :st
+        armTid: (st.typing.declTypeOf declId: typeDecl)
+        armName: leafId
+    ).not then return false
+    if leafId == zast.wellKnown.slot.wkCreate then return false
+    st.typing.refusedValues.add item: nid
+    if isArm then {
+        reportArmAliasPayload :st :ast :declId armName: leafId
+        return true
+    }
+    leaf: zast.nameTextAt :ast ref: leafId
+    if md.notZero then {
+        (
+            statics.reportUnitConstantShape
+            :st
+            nodeid: nid
+            lineno: dp.lineno
+            colno: dp.colno
+            width: 1
+            msg: "a unit-level constant takes a constant value, and '\{leaf}' is none"
+            hint: "read it inside a function".string
+        )
+        return true
+    }
+    cn: ast.nodes.getView i: dp.child
+    (
+        addError
+        :st
+        nodeid: dp.child
+        lineno: (nodeLine n: cn)
+        colno: (nodeCol n: cn)
+        e: zast.err.typeError
+        msg: "type '\{statics.typeExprText :ast nid: dp.parent}' has no member '\{leaf}'"
+    )
+    return true
 }
 
 # registerAliasTarget -- the unit-level alias `declId`, written in `scope`, names
@@ -5406,6 +5520,10 @@ walkNamespaceOwner: function {
     otid: st.typing.declTypeOf declId: od
     # a type nothing resolved is not emitted either
     if otid.isZero then return
+    # one with the parameters of a generic unit around it alone is walked for
+    # each instance, as one with its own is
+    inUnit: (instantiate.ownsTypeParams :st tid: otid).not
+    if inUnit when (st.reg.isGenericOf tid: otid) then return
     if (st.typing.declIsWalked declId: od) then return
     st.typing.declSetWalked declId: od
     prevMono: st.typing.curMonoStamp

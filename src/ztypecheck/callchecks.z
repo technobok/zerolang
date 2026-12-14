@@ -1725,7 +1725,7 @@ reportDottedNoParameters: function {
 }
 
 # reportNoParameters -- an argument, labelled or not, to a function that
-# declares no parameters: say so at the argument. A function whose definition
+# declares no parameters, a type's `create` among them: say so at the argument. A function whose definition
 # writes a parameter the check refused has no member for it, and is not
 # reported again here.
 reportNoParameters: function {
@@ -1738,6 +1738,24 @@ reportNoParameters: function {
         (st.reg.typetypeOf typeId: funcId) == ztypes.ztypetype.functionType
     ) when (fnDefinitionWritesParameters :st :ast :funcId).not then {
         tmm: "too many arguments: function takes no parameters".string
+        fd: st.typing.declIdOfType typeId: funcId
+        built: st.typing.declTypeOf declId: (st.typing.declParentOf declId: fd)
+        if (st.typing.declNameOf declId: fd) == zast.wellKnown.slot.wkCreate then {
+            takes: "none"
+            if (
+                numerics.valIsMonoOf
+                reg: st.reg
+                typing: st.typing
+                tid: built
+                wk: zast.wellKnown.slot.tyStr
+            ) then takes = "its content alone"
+            tmm = "too many arguments: a construction of '\{(
+                specWrittenName
+                :st
+                :ast
+                tid: built
+            )}' takes \{takes}"
+        }
         (
             addError
             :st
@@ -1751,7 +1769,8 @@ reportNoParameters: function {
 }
 
 # fnDefinitionWritesParameters -- the function's own definition writes at least
-# one parameter, whether or not the check accepted it.
+# one parameter, whether or not the check accepted it: a generic unit's, for its
+# instance's copy, which has no definition of its own.
 fnDefinitionWritesParameters: function {
     st: zenv.ZSymbolTable.view
     ast: Ast.view
@@ -1759,10 +1778,17 @@ fnDefinitionWritesParameters: function {
 } out bool is {
     fd: st.typing.declIdOfType typeId: funcId
     if fd.isZero then return false
-    fop: (st.typing.decls.get i: fd).node
-    dn: ast.nodes.getView i: fop
-    if dn.namedoperation then fop = dn.operation
-    return (bodies.fnRefAt :ast nid: fop).nparams > 0
+    fr: bodies.fnRefAt :ast nid: (statics.declOperationOf :st :ast declId: fd)
+    if fr.nid.isZero then {
+        unitTpl: st.reg.genericOriginOf tid: (st.reg.ownerTidOf tid: funcId)
+        written: (
+            st.typing.declFindChild
+            parentDeclId: (st.typing.declIdOfType typeId: unitTpl)
+            nameId: (st.typing.declNameOf declId: fd)
+        )
+        fr = bodies.fnRefAt :ast nid: (statics.declOperationOf :st :ast declId: written)
+    }
+    return fr.nparams > 0
 }
 
 # reportSurplusPositional -- an unlabelled argument whose slot binds no parameter.
@@ -3776,14 +3802,16 @@ wrappedCalleeIsContainer: function {ast: Ast st: zenv.ZSymbolTable wcv: ztypes.t
     return (typeargs.templateTakesCapacity :ast :st tplId: wgi)
 }
 
-# wrappedCalleeIsCallResult -- the parenthesised callee is an ordinary call, so
-# what it yields is a value the outer arguments cannot construct.
-wrappedCalleeIsCallResult: function {st: zenv.ZSymbolTable.view call: callref} out bool is {
+# wrappedCalleeIsCallResult -- the parenthesised callee yields a value, which takes
+# no arguments: it is an ordinary call, or builds an instance of a type.
+wrappedCalleeIsCallResult: function {
+    st: zenv.ZSymbolTable ast: Ast unitDecl: ztypes.declid call: callref
+} out bool is {
     ck: st.typing.callKind.get key: call.callable
-    if ck.some then {
-        return ck == zast.callkind.regular
-    }
-    return false
+    if ck.some when ck == zast.callkind.regular then return true
+    callee: statics.callRefAt :ast nid: call.callable
+    if (st.typing.dpTaggedParent.has key: callee.callable) then return true
+    return (statics.callBuildsInstance :st :ast :unitDecl scope: st.curScope nid: call.callable)
 }
 
 # wrappedCalleeIsCtorType -- a non-FUNCTION wrapped callee is the paren-mono
@@ -3871,7 +3899,7 @@ checkWrappedCall: function {
     if wcv.u64 == 0 then return ztypes.tid.zero
     built: checkWrappedInstanceCall :st :unitDecl :ast :call :wcv
     if built.handled then return built.tid
-    if (wrappedCalleeIsCallResult :st :call) then {
+    if (wrappedCalleeIsCallResult :st :ast :unitDecl :call) then {
         refuseValueCallArgs :st :ast :call vt: wcv nameId: zast.nameid
         checkWrappedValueArgs :st :unitDecl :ast :call
     } else if (wrappedCalleeIsContainer :ast :st :wcv) then {
@@ -3899,7 +3927,11 @@ checkWrappedInstanceCall: function {
     call: callref
     wcv: ztypes.tid
 } out callleg is {
-    if (wrappedCalleeIsCallResult :st :call) then return (callleg handled: false tid: ztypes.tid)
+    if (wrappedCalleeIsCallResult :st :ast :unitDecl :call) then return (
+        callleg
+        handled: false
+        tid: ztypes.tid
+    )
     # a typedef, `(Pairs t: i64) p`, takes a value of its base
     if (st.typing.typedefBaseTidOf tid: wcv).notZero then {
         td: checkTypedefCreate :st :unitDecl :ast :call tdId: wcv
