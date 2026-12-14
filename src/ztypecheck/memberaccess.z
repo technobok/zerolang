@@ -306,8 +306,6 @@ asMemberIsAsItem: function {
 declNamesType: function {st: zenv.ZSymbolTable.view ast: Ast.view d: ztypes.declid} out bool is {
     if d.isZero then return false
     k: (st.typing.decls.get i: d).kind
-    if k.constDecl then return (statics.namesTypesAlias :st :ast declId: d)
-    if k.unitDecl or k.funcDecl then return false
     tto: resolve.declDefTypetype :st :ast declId: d
     if tto.some then {
         return (tto != ztypes.ztypetype.functionType) and (tto != ztypes.ztypetype.unitType)
@@ -349,7 +347,7 @@ pathTypeDecl: function {
     if par.notZero then {
         ud: statics.qualifierUnitDecl :st :scope :ast nid: par
         if ud.isZero then return none
-        d = st.typing.declFindChild parentDeclId: ud nameId: (
+        d = st.typing.declMemberNamed ownerDeclId: ud nameId: (
             atomNameId
             :ast
             n: (ast.nodes.getView i: chd)
@@ -628,29 +626,7 @@ typePathAliasTid: function {
     rdk: nid
     rdv: md
     st.typing.refDecl.set key: rdk value: rdv
-    pn: st.typing.declPublicNsOf owner: td
-    if pn.notZero when (st.typing.declFindChild parentDeclId: pn nameId: leafId).isZero when (
-        scopeIsInside
-        :st
-        :scope
-        outer: td
-    ).not then {
-        dn: ast.nodes.getView i: nid
-        cn: zast.nameTextAt :ast ref: leafId
-        tn: zast.nameTextAt :ast ref: (st.typing.decls.get i: td).name
-        (
-            addErrorWithHint
-            :st
-            nodeid: nid
-            lineno: (nodeLine n: dn)
-            colno: (nodeCol n: dn)
-            e: zast.err.notPublic
-            msg: "'\{cn}' is not public on type '\{tn}'"
-            note: "".string
-            hint: "".string
-            width: 1
-        )
-    }
+    refusePrivateTypePath :st :scope :ast :nid typeDecl: td :leafId
     target: asAliasTargetOf :st :ast tdecl: td :md
     if inst.isZero or target.isZero then return target
     # an alias of the template's numeric parameter (`SAME: cap`) is the
@@ -681,15 +657,10 @@ appliedTypeDecl: function {
 } out ztypes.declid is {
     none: ztypes.declid
     callable: zast.nodeid
-    infix: false
     {
         an: ast.nodes.getView i: app
-        if an.call then {
-            callable = an.callable
-            infix = an.infix
-        }
+        if an.call then callable = an.callable
     }
-    if infix or callable.isZero then return none
     rn: rootNameIdOf :ast n: (ast.nodes.getView i: callable)
     if rn.notZero when (st.lookup nameId: rn).some then return none
     uscope: resolve.unitScopeOf typing: st.typing declId: scope
@@ -724,7 +695,6 @@ givesTypeArgs: function {
     for k < call.nargs loop {
         arg: argRefAt :ast nid: (zast.callArgAt :ast nid: call.nid i: k)
         k = k + 1
-        if arg.name.isZero then continue
         if (typeTakesValueNamed :st :ast :typeDecl nameId: arg.name) then return false
     }
     return true
@@ -761,7 +731,6 @@ typeHoldsConstant: function {
     nameId: zast.nameid
 } out bool is {
     md: st.typing.declFindChild parentDeclId: typeDecl :nameId
-    if md.isZero then return false
     return (
         statics.typeMemberHoldsConstant
         :st
@@ -808,8 +777,7 @@ pathTypeReached: function {
         dp: statics.dpRefAt :ast :nid
         tpl: instantiate.unitTemplateNamed :st :ast :scope nid: dp.parent
         memberId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
-        md: st.typing.declFindChild parentDeclId: tpl nameId: memberId
-        if md.isZero then return none
+        md: st.typing.declMemberNamed ownerDeclId: tpl nameId: memberId
         if (st.typing.decls.get i: md).kind.typeDecl then return (pathtype app: nid :scope decl: md)
         mop: statics.declOperationOf :st :ast declId: md
         named: pathTypeDecl :st :ast scope: tpl nid: mop
@@ -1527,7 +1495,16 @@ registerValueParam: function {
         st.reg.setThisParamName typeId: fid nameId: pm.name
     }
     typeref.stampTypePathAlias :st :ast scope: rf nid: pm.operation
-    typeref.recordTyperef :st scope: rf :ast :unitDecl :thisName nid: pm.operation
+    # a value refused where it is written names no type
+    if (resolve.nodeRefused :st nid: pm.operation).not then (
+        typeref.recordTyperef
+        :st
+        scope: rf
+        :ast
+        :unitDecl
+        :thisName
+        nid: pm.operation
+    )
     # a `.private` parameter is a friend handle: the call must hand it one. A
     # `this.private` receiver is the type's own method, and grants itself
     pmOp: ast.nodes.get i: pm.operation
@@ -1698,7 +1675,8 @@ typeExprLeafId: function {ast: Ast.view opId: zast.nodeid} out zast.nameid is {
 }
 
 # declaredFieldTid -- the slot type of a field declared by a type-ref: the type
-# its folded value gives it, or else the type-ref resolved.
+# its folded value gives it, none for a value refused where it is written, or
+# else the type-ref resolved.
 declaredFieldTid: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
@@ -1710,7 +1688,7 @@ declaredFieldTid: function {
     # the type the declaration's folded value gives it, zero for none
     folded: ztypes.tid
 } out ztypes.tid is {
-    if folded.notZero then return folded
+    if folded.notZero or (resolve.nodeRefused :st nid: fm.operation) then return folded
     statics.refuseUnfoldedConversion :st :ast what: "field" dm: fm
     noteFieldRefOwner :st :ast ownerTid: rid :fm
     return (
@@ -2523,8 +2501,9 @@ armDefaultLeaf: function {
 # of the owner or of a definition enclosing it (`stored: cap.hold`), which the
 # scope the ref waits in does not see; when a value folded, only for a bare
 # name the enclosing scopes declare (`p: false`, `n: LIMIT`, `x: 0.0`), which
-# navigation reads. An expression names nothing, and a name the type's own
-# scope declares (`n: CAP`) is no type the drain could resolve.
+# navigation reads. An expression names nothing, a name the type's own scope
+# declares (`n: CAP`) is no type the drain could resolve, and a value refused
+# where it is written is none.
 valueStampsTyperef: function {
     st: zenv.ZSymbolTable.view
     ast: Ast.view
@@ -2532,6 +2511,7 @@ valueStampsTyperef: function {
     folded: ztypes.tid
     node: zast.nodeid
 } out bool is {
+    if (resolve.nodeRefused :st nid: node) then return false
     if folded.isZero then {
         rootId: rootNameIdOf :ast n: (ast.nodes.getView i: node)
         ownerDecl: st.typing.declIdOfType typeId: ownerTid
@@ -3913,6 +3893,120 @@ refusePrivateUnitPath: function {
     }
 }
 
+# refuseConstantPaths -- every path the constant expression `nid`, written in
+# `scope`, reads is refused where a body's read of it is (refuseMemberPath):
+# the fold takes a value wherever one is, and only from the branch it runs. A
+# path a call applies that names a type or a unit is its type-ref's to check.
+# True when a path has no value here, whatever the fold says.
+refuseConstantPaths: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    nid: zast.nodeid
+} out bool is {
+    refused: refuseMemberPath :st :scope :ast :nid
+    head: pathHead :ast :nid
+    if (ast.nodes.get i: head).atomid then return refused
+    parts: ListVal zast.nodeid
+    statics.appendConstantParts :ast nid: head :parts
+    {
+        n: ast.nodes.getView i: head
+        if n.listblock then statics.appendKidIds :ast span: n.elements ids: parts
+    }
+    i: u64
+    for i < parts.length loop {
+        part: parts.get :i
+        i = i + 1
+        if (pathNamesValue :st :ast :scope nid: part) when (
+            refuseMemberPath
+            :st
+            :scope
+            :ast
+            nid: part
+        ) then refused = true
+        statics.appendConstantParts :ast nid: (pathHead :ast nid: part) :parts
+    }
+    return refused
+}
+
+# pathHead -- what the path `nid` starts from: a name, or a call. `nid` itself when
+# it is no path.
+pathHead: function {ast: Ast.view nid: zast.nodeid} out zast.nodeid is {
+    head: nid
+    dp: statics.dpRefAt :ast nid: head
+    for dp.nid.notZero loop {
+        head = dp.parent
+        dp = statics.dpRefAt :ast nid: head
+    }
+    return head
+}
+
+# pathNamesValue -- the path `nid`, written in `scope`, names no type and no unit.
+pathNamesValue: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid nid: zast.nodeid
+} out bool is {
+    uscope: resolve.unitScopeOf typing: st.typing declId: scope
+    k: (st.typing.decls.get i: (instantiate.declAtPath :st :ast scope: uscope :nid)).kind
+    return (k.typeDecl or k.unitDecl).not
+}
+
+# refuseMemberPath -- each segment of the path `nid`, written in `scope`, from its
+# head on: a member of a generic unit no instance of which the path names, one a
+# unit keeps private (refusePrivateUnitPath), and one a type's `public:` block
+# does not list. True for the first, which has no value.
+refuseMemberPath: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    nid: zast.nodeid
+} out bool is {
+    dp: statics.dpRefAt :ast :nid
+    if dp.nid.isZero then return false
+    if (refuseMemberPath :st :scope :ast nid: dp.parent) then return true
+    ud: statics.qualifierUnitDecl :st :scope :ast nid: dp.parent
+    if ud.notZero then {
+        if (instantiate.refuseUnboundUnitPath :st :scope :ast :dp :ud) then return true
+        refusePrivateUnitPath :st :scope :ast :nid
+        return false
+    }
+    td: statics.typeDeclAtPath :st :ast :scope nid: dp.parent
+    if td.isZero then return false
+    leafId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
+    refusePrivateTypePath :st :scope :ast :nid typeDecl: td :leafId
+    return false
+}
+
+# refusePrivateTypePath -- the path `nid`, written in `scope`, names the member
+# `leafId` of the type `typeDecl`, which the type's `public:` block does not list:
+# refused from outside the type.
+refusePrivateTypePath: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast.view
+    nid: zast.nodeid
+    typeDecl: ztypes.declid
+    leafId: zast.nameid
+} is {
+    pn: st.typing.declPublicNsOf owner: typeDecl
+    if pn.isZero or (scopeIsInside :st :scope outer: typeDecl) then return
+    if (memberPrivateUnder :st :pn nameId: leafId).not then return
+    dn: ast.nodes.getView i: nid
+    cn: zast.nameTextAt :ast ref: leafId
+    tn: zast.nameTextAt :ast ref: (st.typing.decls.get i: typeDecl).name
+    (
+        addErrorWithHint
+        :st
+        nodeid: nid
+        lineno: (nodeLine n: dn)
+        colno: (nodeCol n: dn)
+        e: zast.err.notPublic
+        msg: "'\{cn}' is not public on type '\{tn}'"
+        note: "".string
+        hint: "".string
+        width: 1
+    )
+}
+
 # reportUnknownUnitMember -- `unit.name` naming nothing the unit declares. The hint
 # separates a typo (a near-miss suggestion) from a member that exists but is not
 # in the unit's public interface.
@@ -3996,7 +4090,7 @@ checkUnitQualifiedMember: function {
         match (
             memberDecl
         ) case some then {
-            if (refuseTemplateOnlyConstant :st :ast :dp :bt :cnId) then return (
+            if (refuseTemplateOnlyConstant :st scope: st.curScope :ast :dp :bt :cnId) then return (
                 callleg
                 handled: true
                 tid: ztypes.tid
@@ -4107,11 +4201,12 @@ derivedComparisonMember: function {
 }
 
 # refuseTemplateOnlyConstant -- a generic template's constant that reads one of
-# its numeric generic parameters, read through the template itself where no
-# instance is being walked: it has a value only in an instance. True when it
+# its numeric generic parameters, read in `scope` through the template itself
+# where no instance is being walked: it has a value only in an instance. True when it
 # reported.
 refuseTemplateOnlyConstant: function {
     st: zenv.ZSymbolTable
+    scope: ztypes.declid
     ast: Ast.view
     dp: dpref
     bt: ztypes.tid
@@ -4126,7 +4221,7 @@ refuseTemplateOnlyConstant: function {
     if (statics.activeConstMono :st ownerDecl: tdecl).notZero then return false
     # inside the template each instance's walk values it
     root: instantiate.parametersFrom :st :ast :tdecl
-    if (scopeIsWithin typing: st.typing scope: st.curScope :root) then return false
+    if (scopeIsWithin typing: st.typing :scope :root) then return false
     cd: st.typing.declFindChild parentDeclId: tdecl nameId: cnId
     if cd.isZero then return false
     opId: zast.nodeid
@@ -4179,7 +4274,7 @@ checkUnitUndeclaredMember: function {
     icU: checkInstanceConstant :st :ast :dp :bt :cnId
     if icU.handled then return icU
     if (instanceOnlyConstantNamed :st :ast :bt :cnId) then {
-        refuseTemplateOnlyConstant :st :ast :dp :bt :cnId
+        refuseTemplateOnlyConstant :st scope: st.curScope :ast :dp :bt :cnId
         return (callleg handled: true tid: ztypes.tid)
     }
     if (unitMemberRefused :st :ast :bt nameId: memberId).not then {
@@ -4285,8 +4380,7 @@ baseRunsCall: function {st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodei
 # (`b.cap`, `this.cap`) or a type: not a member of the template or of a mono,
 # but a compile-time constant of the type the base has, and the one static a
 # value reaches, since a value's type fixes it. Typed by the bound; valued when
-# the base's type is a mono, which recorded its argument. A call's result is
-# refused as a base: folding the read would drop the call.
+# the base's type is a mono, which recorded its argument.
 checkNumericParamMember: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -4316,22 +4410,6 @@ checkNumericParamMember: function {
     }
     if isValue then {
         refuseTypeMemberThroughValue :st :ast :dp :bt :cnId
-        return (callleg handled: true tid: ztypes.tid)
-    }
-    if isValue when (baseRunsCall :st :ast nid: dp.parent) then {
-        pn: zast.nameTextAt :ast ref: cnId
-        (
-            addErrorWithHint
-            :st
-            nodeid: dp.nid
-            lineno: dp.lineno
-            colno: dp.colno
-            e: zast.err.typeError
-            msg: "generic parameter '\{pn}' is read from a call's result, and reading it would not make the call"
-            note: String
-            hint: "bind the result first, or read it through the type".string
-            width: 1
-        )
         return (callleg handled: true tid: ztypes.tid)
     }
     if origin.notZero when (st.reg.isPartialOf tid: bt).not then {
@@ -4384,6 +4462,7 @@ templateNamedBase: function {
     if (
         refuseTemplateOnlyParam
         :st
+        scope: st.curScope
         :ast
         :dp
         :bt
@@ -4409,12 +4488,13 @@ walkedInstanceOf: function {
     return row.instance
 }
 
-# refuseTemplateOnlyParam -- a numeric generic parameter read through its generic
-# template itself (`Box.cap`) where no instance is being walked: it has a value
+# refuseTemplateOnlyParam -- a numeric generic parameter read in `scope` through its
+# generic template itself (`Box.cap`) where no instance is being walked: it has a value
 # only in an instance, as a template's constant over it has (refuseTemplateOnlyConstant).
 # Inside the template each instance's walk values it. True when it reported.
 refuseTemplateOnlyParam: function {
     st: zenv.ZSymbolTable
+    scope: ztypes.declid
     ast: Ast.view
     dp: dpref
     bt: ztypes.tid
@@ -4423,7 +4503,7 @@ refuseTemplateOnlyParam: function {
 } out bool is {
     if (st.reg.genericOriginOf tid: bt).notZero then return false
     if (statics.activeConstMono :st ownerDecl: tdecl).notZero then return false
-    if (scopeIsWithin typing: st.typing scope: st.curScope root: tdecl) then return false
+    if (scopeIsWithin typing: st.typing :scope root: tdecl) then return false
     cn: zast.nameTextAt :ast ref: cnId
     tn: specWrittenName :st :ast tid: bt
     (
@@ -4495,7 +4575,7 @@ checkUnresolvedMember: function {
     # instance's fold said why, the template's own walk reads it as not yet
     # known, and a read through the template from anywhere else is refused
     if (instanceOnlyConstantNamed :st :ast :bt :cnId) then {
-        refuseTemplateOnlyConstant :st :ast :dp :bt :cnId
+        refuseTemplateOnlyConstant :st scope: st.curScope :ast :dp :bt :cnId
         return ztypes.tid
     }
     # `T.create` on a type with no `create` to find -- a sum, a `create: null`
@@ -5858,6 +5938,19 @@ checkCall: function {
         colno: call.colno
     ) then return ztypes.tid.zero
     return (callchecks.checkRegularCall :st :unitDecl :ast :call :cnId)
+}
+
+# declaredArmName -- the arm of the sum `tid` a case clause names `written`: the one
+# declared by that name, or the one the type's `public:` block gives it.
+# `written` itself when the type has neither.
+declaredArmName: function {
+    st: zenv.ZSymbolTable.view tid: ztypes.tid written: zast.nameid
+} out zast.nameid is {
+    if st.typing.renameSeen.not then return written
+    sumDecl: templateDeclOf reg: st.reg typing: st.typing :tid
+    arm: st.typing.declMemberNamed ownerDeclId: sumDecl nameId: written
+    if arm.isZero then return written
+    return (st.typing.declNameOf declId: arm)
 }
 
 # publicCaseArm -- the arm a case clause names through its subject type's

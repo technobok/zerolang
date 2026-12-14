@@ -1642,23 +1642,35 @@ literalDefaultTid: function {
     return (statics.scalarTidOf :st :scope :ast nameId: dflt)
 }
 
-# constMatchArm -- the arm a compile-time `match` selects, its arms checked on
-# the way: each names an arm of the subject's type, and names it once, and a
-# match with no else covers them all. 0 when one is refused, the refusal
+# constMatchArm -- the arm a compile-time `match` written in `scope` selects, its
+# arms checked on the way: each names an arm of the subject's type, through its
+# `public:` block from outside the type, and names it once, and a match with no
+# else covers them all. 0 when one is refused, the refusal
 # recorded.
 constMatchArm: function {
     st: zenv.ZSymbolTable
+    scope: ztypes.declid
     ast: Ast
     cr: caseref
     subject: ztypes.cval
 } out zast.nodeid is {
     covered: IdSet zast.nameid
     stmt: zast.nodeid
+    sumDecl: templateDeclOf reg: st.reg typing: st.typing tid: subject.armTid
+    armsPublic: (memberaccess.scopeIsInside :st :scope outer: sumDecl).not
     k: u64
     for k < cr.nclauses loop {
         cl: flow.caseClauseRefAt :ast nid: (zast.caseClauseAt :ast nid: cr.nid i: k)
         k = k + 1
-        armId: cl.name
+        armId: (
+            memberaccess.publicCaseArm
+            :st
+            :ast
+            clause: cl
+            subjT: subject.armTid
+            written: cl.name
+            :armsPublic
+        )
         refusal: constArmRefusal :st :ast subjTid: subject.armTid :armId :covered
         if refusal.length > 0 then {
             constFailMismatch :st nid: cl.nid ln: cl.lineno co: cl.colno msg: refusal.stringView

@@ -709,8 +709,8 @@ declAtPath: function {
         return (memberaccess.declInScope :st scopeDeclId: scope nameId: n.name)
     } case dottedpath then {
         return (
-            st.typing.declFindChild
-            parentDeclId: (declAtPath :st :ast :scope nid: n.parent)
+            st.typing.declMemberNamed
+            ownerDeclId: (declAtPath :st :ast :scope nid: n.parent)
             nameId: (atomNameId :ast n: (ast.nodes.getView i: n.child))
         )
     } else return ztypes.declid
@@ -1514,11 +1514,8 @@ mintNamespaceMember: function {
 }
 
 # recordUnitMemberCopy -- `copy` is the instance `monoId`'s own member `nameId`:
-# record it against both things it is a copy of -- its generic origin (a type,
-# an alias's target, a list, a nested unit), and the template's member of
-# that name, which is what a bare name read in the template resolves to (a
-# function copy carries no origin at all). An origin with parameters of its own
-# has an instance for each application (`two: (Own u: u8)`), and no one copy.
+# recorded against the template's member of that name, which is what a name read
+# in the template resolves to.
 recordUnitMemberCopy: function {
     st: zenv.ZSymbolTable
     monoId: ztypes.tid
@@ -1526,10 +1523,6 @@ recordUnitMemberCopy: function {
     nameId: zast.nameid
     copy: ztypes.tid
 } is {
-    origin: st.reg.genericOriginOf tid: copy
-    if (ownsTypeParams :st tid: origin).not then {
-        st.typing.unitMemberCopySet mono: monoId member: origin :copy
-    }
     (
         st.typing.unitMemberCopySet
         mono: monoId
@@ -3694,7 +3687,6 @@ instanceTypeOf: function {
         si = si + 1
     }
     bindMonoValueParams :st monoId: st.typing.curMonoStamp :subs
-    bindMonoValueParams :st monoId: (statics.walkOwnerMono :st) :subs
     rsp: respecialize :st scope: st.curScope :ast :unitDecl specTid: tid idSubs: subs
     if rsp.notZero then return rsp
     return tid
@@ -4362,11 +4354,13 @@ checkTaggedMemberPath: function {
     return (callleg handled: false tid: ztypes.tid.zero)
 }
 
-# readsUnboundGenericUnit -- a member read through the generic unit `tid`
-# itself, not an instance of it, from outside the declaration that owns its
-# parameters: nothing binds them there. A unit's own body, and a unit nested
+# readsUnboundGenericUnit -- a member read in `scope` through the generic unit
+# `tid` itself, not an instance of it, from outside the declaration that owns
+# its parameters: nothing binds them there. A unit's own body, and a unit nested
 # in it (generic through it), read its members bare.
-readsUnboundGenericUnit: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} out bool is {
+readsUnboundGenericUnit: function {
+    st: zenv.ZSymbolTable.view scope: ztypes.declid tid: ztypes.tid
+} out bool is {
     if (st.reg.isGenericOf :tid).not or (st.reg.genericOriginOf :tid).notZero then return false
     owner: st.typing.declIdOfType typeId: tid
     for owner.notZero while (
@@ -4377,11 +4371,18 @@ readsUnboundGenericUnit: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} o
         owner = st.typing.declParentOf declId: owner
     }
     if owner.isZero then return false
-    cur: st.curScope
-    for cur.notZero loop {
-        if cur == owner then return false
-        cur = st.typing.declParentOf declId: cur
-    }
+    return (memberaccess.scopeIsInside :st :scope outer: owner).not
+}
+
+# refuseUnboundUnitPath -- the path `dp`, written in `scope`, reads a member of the
+# generic unit `ud`, where nothing binds the unit's parameters: the body's
+# refusal of the same read. True once reported.
+refuseUnboundUnitPath: function {
+    st: zenv.ZSymbolTable scope: ztypes.declid ast: Ast.view dp: dpref ud: ztypes.declid
+} out bool is {
+    tid: st.typing.declTypeOf declId: ud
+    if (readsUnboundGenericUnit :st :scope :tid).not then return false
+    reportUnboundUnitRead :st :ast :dp bt: tid
     return true
 }
 
@@ -4391,7 +4392,14 @@ refuseGenericUnitMemberRead: function {
     st: zenv.ZSymbolTable ast: Ast.view dp: dpref bt: ztypes.tid
 } out bool is {
     if (st.reg.typetypeOf typeId: bt) != ztypes.ztypetype.unitType then return false
-    if (readsUnboundGenericUnit :st tid: bt).not then return false
+    if (readsUnboundGenericUnit :st scope: st.curScope tid: bt).not then return false
+    reportUnboundUnitRead :st :ast :dp :bt
+    return true
+}
+
+# reportUnboundUnitRead -- the E0400 for a member read through the generic unit `bt`
+# itself.
+reportUnboundUnitRead: function {st: zenv.ZSymbolTable ast: Ast.view dp: dpref bt: ztypes.tid} is {
     un: st.reg.nameOf tid: bt
     mn: zast.nameTextAt :ast ref: (atomNameId :ast n: (ast.nodes.getView i: dp.child))
     (
@@ -4406,7 +4414,6 @@ refuseGenericUnitMemberRead: function {
         hint: "instantiate it first -- 'w: (\{un} ...)' -- and write 'w.\{mn}'"
         width: un.length
     )
-    return true
 }
 
 # checkMemberNamespace -- a type's members and an instance's are two namespaces.

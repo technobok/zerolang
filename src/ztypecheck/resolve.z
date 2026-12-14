@@ -1164,8 +1164,8 @@ qualifierUnitDeclAt: function {
         pd: qualifierUnitDeclAt :st :scope :ast nid: n.parent :hops
         if pd.isZero then return none
         cd: (
-            st.typing.declFindChild
-            parentDeclId: pd
+            st.typing.declMemberNamed
+            ownerDeclId: pd
             nameId: (atomNameId :ast n: (ast.nodes.getView i: n.child))
         )
         return (unitOfBinding :st :ast declId: cd :hops)
@@ -1740,10 +1740,9 @@ resolveAliasKey: function {
 
 # resolveTypeMemberDef -- the definition `declId`, written in `scope`, whose value is
 # a path to a member of a type and folds to nothing. A type's alias (`X: Cell.Num`,
-# `X: (Cell t: i64).Num`) makes the definition an alias of what it names. On an
-# instance of a generic type any other member is refused here: one the type does
-# not declare, and one that is no constant; on a plain type a method is, and the
-# rest are the alias chase's. True when it settled the definition.
+# `X: (Cell t: i64).Num`) makes the definition an alias of what it names. Any
+# other member with no value is refused here, one the type does not declare
+# among them. True when it settled the definition.
 resolveTypeMemberDef: function {
     st: zenv.ZSymbolTable ast: Ast scope: ztypes.declid declId: ztypes.declid
 } out bool is {
@@ -1772,7 +1771,8 @@ resolveTypeMemberDef: function {
         nid: dp.parent
     )
     if td.isZero or (typeref.leafNamesNoMember :leafId) then return false
-    md: st.typing.declFindChild parentDeclId: td nameId: leafId
+    md: st.typing.declMemberNamed ownerDeclId: td nameId: leafId
+    if md.notZero then leafId = st.typing.declNameOf declId: md
     if (memberaccess.asMemberIsAlias :st :ast tdecl: td :md) then {
         t: memberaccess.typePathAliasTid :st :ast :scope parentNid: dp.parent :leafId :nid
         if t.notZero then {
@@ -1781,9 +1781,42 @@ resolveTypeMemberDef: function {
         }
         return true
     }
-    isMethod: (ast.nodes.get i: (statics.declOperationOf :st :ast declId: md)).functiondef
-    if inst.isZero when isMethod.not then return false
+    if inst.isZero when (refuseTemplateOnlyMember :st :scope :ast :dp typeDecl: td :md) then {
+        st.typing.refusedValues.add item: nid
+        return true
+    }
     return (refuseTypeMemberDef :st :ast :declId :dp typeDecl: td :md)
+}
+
+# refuseTemplateOnlyMember -- a definition's path `dp`, written in `scope`, names the
+# member `md` of the generic type `typeDecl` itself, where only an instance has
+# a value for it: a numeric parameter, or a constant that reads one. The body's
+# report for the same read. True when it reported.
+refuseTemplateOnlyMember: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    dp: dpref
+    typeDecl: ztypes.declid
+    md: ztypes.declid
+} out bool is {
+    bt: st.typing.declTypeOf declId: typeDecl
+    cnId: st.typing.declNameOf declId: md
+    if md.isZero then return false
+    if (st.reg.genericParamConstraintOf tdecl: typeDecl paramName: cnId).numKind.has then {
+        return (
+            memberaccess.refuseTemplateOnlyParam
+            :st
+            :scope
+            :ast
+            :dp
+            :bt
+            :cnId
+            tdecl: typeDecl
+        )
+    }
+    if (memberaccess.typeHoldsConstant :st :ast :typeDecl nameId: cnId).not then return false
+    return (memberaccess.refuseTemplateOnlyConstant :st :scope :ast :dp :bt :cnId)
 }
 
 # refuseTypeMemberDef -- a definition's path `dp` to the member `md` of the type
@@ -1803,6 +1836,7 @@ refuseTypeMemberDef: function {
 } out bool is {
     nid: dp.nid
     leafId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
+    if md.notZero then leafId = st.typing.declNameOf declId: md
     if (memberaccess.typeHoldsConstant :st :ast :typeDecl nameId: leafId) then return false
     isArm: (st.typing.decls.get i: md).kind.armDecl
     if isArm when (
@@ -1832,6 +1866,12 @@ refuseTypeMemberDef: function {
         return true
     }
     cn: ast.nodes.getView i: dp.child
+    # a type is named as it is declared, and an instance as it is written
+    tn: statics.typeExprText :ast nid: dp.parent
+    from: unitScopeOf typing: st.typing declId: (st.typing.declParentOf :declId)
+    if (instantiate.declAtPath :st :ast scope: from nid: dp.parent) == typeDecl then {
+        tn = zast.nameTextCopy :ast ref: (st.typing.declNameOf declId: typeDecl)
+    }
     (
         addError
         :st
@@ -1839,7 +1879,7 @@ refuseTypeMemberDef: function {
         lineno: (nodeLine n: cn)
         colno: (nodeCol n: cn)
         e: zast.err.typeError
-        msg: "type '\{statics.typeExprText :ast nid: dp.parent}' has no member '\{leaf}'"
+        msg: "type '\{tn}' has no member '\{leaf}'"
     )
     return true
 }
@@ -2557,6 +2597,28 @@ aliasTargetUnit: function {
     return (unitDeclOfNameOrOwn :st :scope nameId: unitName)
 }
 
+# declaredTargetName -- the name the target of the alias `adecl`, written in
+# `aParent`, is declared by: `written`, the last name of its path, unless the
+# path names the target by the one its unit's `public:` block gives it.
+declaredTargetName: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    aParent: ztypes.declid
+    adecl: ztypes.declid
+    written: zast.nameid
+} out zast.nameid is {
+    if st.typing.renameSeen.not then return written
+    tgt: (
+        instantiate.declAtPath
+        :st
+        :ast
+        scope: (unitScopeOf typing: st.typing declId: aParent)
+        nid: (statics.declOperationOf :st :ast declId: adecl)
+    )
+    if tgt.isZero then return written
+    return (st.typing.declNameOf declId: tgt)
+}
+
 # chase an alias to the declaration it finally names, so callers compare one
 # key rather than a chain
 resolveAliasKeyIn: function {
@@ -2591,6 +2653,7 @@ resolveAliasKeyIn: function {
     aNameId = ado.name
     ado.drop
     if aNameId.isZero then return ztypes.tid.zero
+    altK.defName = declaredTargetName :st :ast :aParent :adecl written: altK.defName
     st.typing.declSetResolving declId: adecl mark: true
     # A subunit of THIS unit is the nearer scope, so it answers before the
     # file-unit index -- the same order a name written inside a namespace takes.

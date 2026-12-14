@@ -1910,9 +1910,6 @@ bareNameDenotesType: function {
     # a constant names a value, whatever its type is called: `foundation:
     # (c.foundation n: 3)` is a value of the type `foundation`. A constant
     # whose value instantiates a template names that instance, a type.
-    # One that names a type's alias (resolveTypeMemberDef) is an alias of its
-    # target.
-    if (st.walk.resolve.instantiatedAliases.has item: aad) then return true
     if aad.notZero when (st.typing.decls.get i: aad).kind.constDecl when (
         instantiatedAliasFold
         :ast
@@ -3003,48 +3000,73 @@ constReadsNumericParamVia: function {
     followed: ListVal ztypes.declid
 } out bool is {
     if opId.isZero then return false
-    kids: ListVal zast.nodeid
-    nameId: zast.nameid
-    {
-        n: ast.nodes.getView i: opId
-        # a bare name, or a pun's labelled one
-        nameId = atomNameId :ast :n
-        ip: operatorPartsAt :ast nid: opId
-        if ip.found then {
-            kids.append from: ip.lhs
-            kids.append from: ip.rhs
-        }
-        if ip.found.not when n.dottedpath then {
-            if (pathReadsNumericParam :st :ast :owner nid: opId :followed) then return true
-            kids.append from: n.parent
-        }
+    # a bare name, or a pun's labelled one
+    nameId: atomNameId :ast n: (ast.nodes.getView i: opId)
+    isPath: (operatorPartsAt :ast nid: opId).found.not and (dpRefAt :ast nid: opId).nid.notZero
+    if isPath then {
+        if (pathReadsNumericParam :st :ast :owner nid: opId :followed) then return true
         # `type.K`, the path a method body reads its type's bare `K` as, reads K
-        if nameId.isZero then nameId = dottedTypeMemberName :ast :n
-        appendHeldValues :ast :n :kids
-        if ip.found.not when n.call then {
-            kids.append from: n.callable
-            c: callRefAt :ast nid: opId
-            ai: u64
-            for ai < c.nargs loop {
-                (
-                    kids.append
-                    from: (argRefAt :ast nid: (zast.callArgAt :ast nid: c.nid i: ai)).operation
-                )
-                ai = ai + 1
-            }
+        if nameId.isZero then {
+            nameId = dottedTypeMemberName :ast n: (ast.nodes.getView i: opId)
         }
     }
     if nameId.notZero then return (nameReadsNumericParam :st :ast :owner :nameId :followed)
-    for each k: kids loop {
-        if (constReadsNumericParamVia :st :ast :owner opId: k :followed) then return true
+    parts: ListVal zast.nodeid
+    appendConstantParts :ast nid: opId :parts
+    for each part: parts loop {
+        if (constReadsNumericParamVia :st :ast :owner opId: part :followed) then return true
     }
-    return (constBranchReadsNumericParam :st :ast :owner :opId :followed)
+    return false
+}
+
+# appendConstantParts -- the values the constant expression `nid` is made of,
+# appended to the caller's list: an operator's operands, a path's head, a call's
+# callable and arguments, what a labelled or a braced value holds, the
+# conditions and branches of an `if`, and the subject and the arms of a `match`.
+# A list has none: each element is a constant of its own.
+appendConstantParts: function {ast: Ast.view nid: zast.nodeid parts: ListVal zast.nodeid} is {
+    ip: operatorPartsAt :ast :nid
+    if ip.found then {
+        parts.append from: ip.lhs
+        parts.append from: ip.rhs
+        return
+    }
+    clauseIds: ListVal zast.nodeid
+    elseId: zast.nodeid
+    {
+        n: ast.nodes.getView i: nid
+        if n.dottedpath then parts.append from: n.parent
+        if n.namedoperation then parts.append from: n.operation
+        if n.statementline then parts.append from: n.statementline
+        if n.statement then appendKidIds :ast span: n.statements ids: parts
+        if n.call then {
+            parts.append from: n.callable
+            appendKidIds :ast span: n.arguments ids: parts
+        }
+        if n.ifexpr then {
+            appendKidIds :ast span: n.clauses ids: clauseIds
+            elseId = n.elseclause
+        }
+        if n.caseexpr then {
+            parts.append from: n.subject
+            appendKidIds :ast span: n.clauses ids: clauseIds
+            elseId = n.elseclause
+        }
+    }
+    for each clauseId: clauseIds loop {
+        clause: ast.nodes.getView i: clauseId
+        if clause.ifclause then {
+            appendKidIds :ast span: clause.conditions ids: parts
+            parts.append from: clause.statement
+        }
+        if clause.caseclause then parts.append from: clause.statement
+    }
+    if elseId.notZero then parts.append from: elseId
 }
 
 # pathReadsNumericParam -- constReadsNumericParam for a path `nid` written in
-# `owner`: one through an instance over a parameter of the template being
-# walked, which each of its instances makes concrete, or to a constant of a type
-# or a unit (`Cell.K`, `inner.dd`) that reads one its type is not given.
+# `owner`: one to a constant of a type or a unit (`Cell.K`, `inner.dd`) that reads
+# one its type is not given.
 pathReadsNumericParam: function {
     st: zenv.ZSymbolTable.view
     ast: Ast.view
@@ -3052,7 +3074,6 @@ pathReadsNumericParam: function {
     nid: zast.nodeid
     followed: ListVal ztypes.declid
 } out bool is {
-    if (st.reg.isPartialOf tid: (walkTypeOf :st nid: (dpRefAt :ast :nid).parent)) then return true
     md: constantAtPath :st :ast scope: owner :nid
     if md.isZero or (followed.contains item: md) then return false
     followed.append from: md
@@ -3072,6 +3093,18 @@ pathReadsNumericParam: function {
     )
 }
 
+# typeDeclAtPath -- the type the name or the path `nid`, written in `scope`, names,
+# or an instance of which it names (`Cell`, `m.Cell`, `(Cell m: 4)`), read off the
+# declarations; 0 for any other.
+typeDeclAtPath: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid nid: zast.nodeid
+} out ztypes.declid is {
+    uscope: resolve.unitScopeOf typing: st.typing declId: scope
+    td: memberaccess.pathTypeDecl :st :ast scope: uscope :nid
+    if td.notZero then return td
+    return (memberaccess.pathTypeReached :st :ast :scope :nid).decl
+}
+
 # constantAtPath -- the constant the path `nid`, written in `scope`, names in a type,
 # an instance of one or a unit (`Cell.K`, `(Cell m: 4).K`, `inner.dd`), read off the
 # declarations; 0 for any other.
@@ -3079,17 +3112,25 @@ constantAtPath: function {
     st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid nid: zast.nodeid
 } out ztypes.declid is {
     dp: dpRefAt :ast :nid
+    leafId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
+    td: typeDeclAtPath :st :ast :scope nid: dp.parent
+    if td.notZero then {
+        tm: st.typing.declMemberNamed ownerDeclId: td nameId: leafId
+        holds: (
+            typeMemberHoldsConstant
+            :st
+            :ast
+            typeDecl: td
+            defNode: (st.typing.decls.get i: tm).node
+        )
+        if holds then return tm
+        return ztypes.declid
+    }
     uscope: resolve.unitScopeOf typing: st.typing declId: scope
-    td: memberaccess.pathTypeDecl :st :ast scope: uscope nid: dp.parent
-    if td.isZero then td = qualifierUnitDecl :st scope: uscope :ast nid: dp.parent
-    if td.isZero then td = (memberaccess.pathTypeReached :st :ast :scope nid: dp.parent).decl
-    md: (
-        st.typing.declFindChild
-        parentDeclId: td
-        nameId: (atomNameId :ast n: (ast.nodes.getView i: dp.child))
-    )
-    if md.isZero or (declIsConstant :st :ast declId: md).not then return ztypes.declid
-    return md
+    ud: qualifierUnitDecl :st scope: uscope :ast nid: dp.parent
+    md: st.typing.declMemberNamed ownerDeclId: ud nameId: leafId
+    if (declIsConstant :st :ast declId: md) then return md
+    return ztypes.declid
 }
 
 # dottedTypeMemberName -- the member `type.K` names, the path through the
@@ -3156,52 +3197,6 @@ declIsConstant: function {
     if (st.typing.isAsConstDecl :declId) then return true
     if (declIsType :st declId: (st.typing.declParentOf :declId)).not then return false
     return (valueDeclares :ast node: (declOperationOf :st :ast :declId))
-}
-
-# appendHeldValues -- the values a node holds without being an operation of
-# its own, appended to the caller's list: an `if`'s condition is held by a
-# labelled node, and a branch's value by its block's lines.
-appendHeldValues: function {ast: Ast.view n: astnode.view kids: ListVal zast.nodeid} is {
-    if n.namedoperation then kids.append from: n.operation
-    if n.statementline then kids.append from: n.statementline
-    if n.statement then appendKidIds :ast span: n.statements ids: kids
-}
-
-# constBranchReadsNumericParam -- constReadsNumericParam over an `if`'s
-# conditions and branch values, the forms a unit-level `if` folds.
-constBranchReadsNumericParam: function {
-    st: zenv.ZSymbolTable.view
-    ast: Ast.view
-    owner: ztypes.declid
-    opId: zast.nodeid
-    followed: ListVal ztypes.declid
-} out bool is {
-    clauseIds: ListVal zast.nodeid
-    site: readUnitIf :ast nid: opId :clauseIds
-    for each clauseId: clauseIds loop {
-        condIds: ListVal zast.nodeid
-        stmtId: readIfClause :ast :clauseId :condIds
-        for each condId: condIds loop {
-            if (constReadsNumericParamVia :st :ast :owner opId: condId :followed) then return true
-        }
-        if stmtId.notZero when (
-            constReadsNumericParamVia
-            :st
-            :ast
-            :owner
-            opId: stmtId
-            :followed
-        ) then return true
-    }
-    if site.elseId.notZero then return (
-        constReadsNumericParamVia
-        :st
-        :ast
-        :owner
-        opId: site.elseId
-        :followed
-    )
-    return false
 }
 
 # checkUntypedTextCast -- `NAME.text` or `NAME.stringView` where NAME is an
@@ -3520,7 +3515,6 @@ calleekind: record {
 # as that instance's --, the same definition over the instance's arguments, and
 # used on the instance whose member it is. `fid` itself when none has a copy.
 walkedUnitFunction: function {st: zenv.ZSymbolTable fid: ztypes.tid} out ztypes.tid is {
-    if fid.isZero or st.typing.curMonoStamp.isZero then return fid
     own: instanceCopyOf :st mono: (walkOwnerMono :st) tid: fid
     usedOn: st.reg.ownerTidOf tid: own
     if (st.reg.genericOriginOf tid: usedOn).notZero then (
@@ -3537,7 +3531,6 @@ walkedUnitFunction: function {st: zenv.ZSymbolTable fid: ztypes.tid} out ztypes.
 # (`two: (Own m: 2)`) is completed with its arguments
 walkedUnitCallee: function {st: zenv.ZSymbolTable ast: Ast fid: ztypes.tid} out ztypes.tid is {
     own: walkedUnitFunction :st :fid
-    if (st.reg.isPartialOf tid: own).not then return own
     return (instantiate.overUnitArgs :st :ast mono: (walkOwnerMono :st) tid: own)
 }
 
@@ -4196,7 +4189,7 @@ constOfMatch: function {
         )
         return ztypes.noConst
     }
-    stmt: consteval.constMatchArm :st :ast :cr subject: sv
+    stmt: consteval.constMatchArm :st :scope :ast :cr subject: sv
     if stmt.isZero then return ztypes.noConst
     sn: atomNameId :ast n: (ast.nodes.getView i: cr.subject)
     narrows: payload.isConst and sn.notZero
@@ -6792,6 +6785,38 @@ unitDeclOfPath: function {
     return ztypes.declid.zero
 }
 
+# constThroughPublicName -- the constant or the arm a path reads by the names its
+# unit's and its type's `public:` blocks give them (`pub: member`): the name
+# declared is the one a value is kept under. noConst where the path names
+# neither, and through an instance, which has values of its own.
+constThroughPublicName: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    parentId: zast.nodeid
+    ncId: zast.nameid
+} out ztypes.cval is {
+    if st.typing.renameSeen.not then return ztypes.noConst
+    td: typeDeclAtPath :st :ast :scope nid: parentId
+    owner: td
+    if td.isZero then owner = qualifierUnitDecl :st :scope :ast nid: parentId
+    if (st.reg.genericParamCountOf tdecl: owner) > 0 then return ztypes.noConst
+    md: st.typing.declMemberNamed ownerDeclId: owner nameId: ncId
+    if md.isZero then return ztypes.noConst
+    if td.isZero then {
+        constFoldDecl :st :ast declId: md
+        return (constValueOfDecl :st declId: md)
+    }
+    resolve.resolveDemandedDecl :st :ast declId: td
+    return (
+        constArmOfType
+        :st
+        :ast
+        ptid: (st.typing.declTypeOf declId: td)
+        armNameId: (st.typing.declNameOf declId: md)
+    )
+}
+
 # evalConstDotted -- a dotted path's value: a member read off a named base
 # (a unit, a nested namespace, a constant, a type's arm), the arm predicate
 # of a constant whose type is a variant, a method on a string constant, or
@@ -6807,9 +6832,7 @@ evalConstDotted: function {
     ln: u32
     co: u32
 } out ztypes.cval is {
-    ncId: zast.nameid
-    chn: ast.nodes.get i: childId
-    if chn.atomid then ncId = chn.name
+    ncId: atomNameId :ast n: (ast.nodes.getView i: childId)
     if ncId.isZero then return ztypes.noConst
     ptId: zast.nameid
     parentIsDotted: false
@@ -6824,6 +6847,8 @@ evalConstDotted: function {
             gcId = pn.child
         }
     }
+    rv: constThroughPublicName :st :scope :ast :parentId :ncId
+    if rv.isConst then return rv
     tsv: constOfSelfTypeMember :st :scope :ast :unitDecl :ptId :ncId
     if tsv.isConst then return tsv
     ptId = selfTypeNameIn :st :scope nameId: ptId
@@ -7860,6 +7885,16 @@ resolveDottedConstantRead: function {
     xd: declOfUnitDef :st :scope :unitDecl nameId: defNameId
     if (singletonPathAlias :st :ast declId: xd :scope).notZero then return
     if (resolve.resolveTypeMemberDef :st :ast :scope declId: xd) then return
+    # a constant read by the name a `public:` block gives it has its value
+    # already: the definition is folded by what it names
+    if (
+        constThroughPublicName
+        :st
+        :scope
+        :ast
+        parentId: dr.parent
+        ncId: (atomNameId :ast n: (ast.nodes.getView i: dr.child))
+    ).isConst then return
     if sfLit.length > 0 when sfTy.length > 0 when lookupUnit.notZero then {
         (
             resolveDottedConstantDef
@@ -8552,6 +8587,8 @@ unfoldedWhy: function {
     # the computed definitions on the walk's path, so a cycle ends it
     visiting: ListVal zast.nodeid
 } out bool is {
+    # refused where it is written (memberaccess.refuseConstantPaths)
+    if (resolve.nodeRefused :st :nid) then return true
     constFailClear :st
     v: evalConstNode :st :scope :ast :unitDecl :nid
     recorded: st.walk.consts.fail.failed
@@ -8998,7 +9035,7 @@ unfoldedMatchWhy: function {
     if cr.nid.isZero then return false
     if (unfoldedWhy :st :scope :ast :unitDecl nid: cr.subject :visiting) then return true
     sv: evalConstNode :st :scope :ast :unitDecl nid: cr.subject
-    stmt: consteval.constMatchArm :st :ast :cr subject: sv
+    stmt: consteval.constMatchArm :st :scope :ast :cr subject: sv
     constFailClear :st
     if stmt.isZero then return true
     return (unfoldedBranchWhy :st :scope :ast :unitDecl nid: stmt :visiting)

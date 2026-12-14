@@ -646,13 +646,11 @@ checkInstanceImplementations: function {
     implName: StringView
 } is {
     tpl: ztypes.tid
-    spec: ztypes.tid
     label: String
     labelNameId: zast.nameid
     isFacet: false
     crow: st.typing.implementation.get i: row
     tpl = crow.implTypeId
-    spec = crow.specTypeId
     label = crow.label.copy
     labelNameId = crow.labelNameId
     isFacet = crow.isFacet
@@ -668,7 +666,7 @@ checkInstanceImplementations: function {
         errsBefore: st.typing.errors.length
         forceAllMembers :st :ast tid: mono
         # a spec over the template's own parameter is this instance's own
-        instSpec: instanceSpecOf :st :mono :spec :labelNameId
+        instSpec: instanceSpecOf :st :mono :labelNameId
         if instSpec.isZero then continue
         checkImplementationSignature :st :ast implTid: mono specTid: instSpec :markerOp :implName
         if st.typing.errors.length > errsBefore then {
@@ -689,19 +687,17 @@ checkInstanceImplementations: function {
     }
 }
 
-# instanceSpecOf -- the spec an instance of a generic implementer implements. A
+# instanceSpecOf -- the spec an instance of a generic implementer implements under
+# the marker member `labelNameId`: the type that member has in the instance. A
 # spec over the template's own parameter (`g: (Getter v: t)`) is partial, and
-# each instance's is the one its marker member was substituted to -- `(Box i64)`'s
-# `g` is `(Getter v: i64)` --, as is one the generic unit around the template
-# declares; any other spec is the template's own. 0 when the instance's is still
-# partial, which has no methods to check.
+# the instance's is the one its member was substituted to -- `(Box i64)`'s `g` is
+# `(Getter v: i64)` --, as is one the generic unit around the template declares.
+# 0 when the instance's is still partial, which has no methods to check.
 instanceSpecOf: function {
     st: zenv.ZSymbolTable.view
     mono: ztypes.tid
-    spec: ztypes.tid
     labelNameId: zast.nameid
 } out ztypes.tid is {
-    if (st.reg.isPartialOf tid: spec).not when (st.reg.isGenericOf tid: spec).not then return spec
     lid: labelNameId
     mto: st.typing.declChildOfId parentTypeId: mono nameId: lid
     mt: mto.or d: ztypes.tid.zero
@@ -2338,7 +2334,7 @@ typeImplements: function {
         ) then {
             found = true
         } else if og.notZero when crow.implTypeId == og then {
-            isp: instanceSpecOf :st mono: impl spec: crow.specTypeId labelNameId: crow.labelNameId
+            isp: instanceSpecOf :st mono: impl labelNameId: crow.labelNameId
             if isp == spec then found = true
         }
     }
@@ -3771,6 +3767,7 @@ checkResolvedMember: function {
     # a type's `as` constant reads as its value, typed by it
     memberDecl: st.typing.declMemberIdOf parentTypeId: bt nameId: cnId
     if (st.typing.isAsConstDecl declId: memberDecl) then {
+        memberaccess.reportPrivateMember :st :ast :dp :bt :cnId :aliasViaX
         # an instantiation's constant is folded for it when first read: its
         # template's value may read a numeric generic parameter
         acv: statics.constValueOfMemberTidId :ast :st unitTid: bt nameId: cnId
@@ -3778,6 +3775,7 @@ checkResolvedMember: function {
         if acv.kind.none when (
             memberaccess.refuseTemplateOnlyConstant
             :st
+            scope: st.curScope
             :ast
             :dp
             :bt
@@ -5138,7 +5136,7 @@ implementedInstanceOf: function {
         spec: ztypes.tid.zero
         if crow.implTypeId == impl then spec = crow.specTypeId
         if spec.isZero when og.notZero when crow.implTypeId == og then {
-            spec = instanceSpecOf :st mono: impl spec: crow.specTypeId labelNameId: crow.labelNameId
+            spec = instanceSpecOf :st mono: impl labelNameId: crow.labelNameId
         }
         if spec.notZero when (st.reg.genericOriginOf tid: spec) == origin then return spec
     }

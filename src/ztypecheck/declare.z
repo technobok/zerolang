@@ -559,12 +559,7 @@ indexDeclPublicEntries: function {
                 tgt: ztypes.declid
                 if isRef then tgt = st.typing.declFindChild parentDeclId: ownerDeclId nameId: iref
                 if tgt.notZero then {
-                    (
-                        st.typing.declAddChildEdge
-                        parentDeclId: pubDeclId
-                        nameId: m.name
-                        childDeclId: tgt
-                    )
+                    st.typing.declExpose publicNs: pubDeclId nameId: m.name target: tgt
                     # the entry's value node (`:m` labelvalue / `alias: m`
                     # atom) is a navigable reference to the sibling def
                     memberaccess.stampRefDecl :st nid: m.operation declId: tgt
@@ -1920,7 +1915,7 @@ resolveMethodFn: function {
 # is still reported AS a method, carrying no type yet; forceMemberDecl mints the
 # signature when a consumer first needs it. `lazyOk` is false where the caller
 # READS the returned id rather than only recording it -- a generic class's
-# methods feed st.reg.setGeneric, and a unit template's feed declLinkTemplateMethod.
+# methods feed st.reg.setGeneric.
 resolveMethodFnLazy: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -2471,10 +2466,7 @@ asItemMarkerTarget: function {
         target: mtid
         :op
     )
-    if st.typing.reportCount > from then {
-        st.typing.refusedValues.add item: op
-        return (optionval.none ztypes.tid)
-    }
+    if st.typing.reportCount > from then return (optionval.none ztypes.tid)
     refused: false
     match (
         mtid
@@ -2522,8 +2514,8 @@ asItemNamesPlainType: function {
 
 # refuseAsItemNamingNone -- an `as` item whose value `op` is no constant, alias or
 # implementation and is not reported yet is refused: `F: lib.fn` made no member
-# and was said nothing about. An opt-out (`create: null`), the tag spec and a
-# marker (`t: anyval.generic`) name none and are no such item.
+# and was said nothing about. An opt-out (`create: null`) and a marker (`t:
+# anyval.generic`) name none and are no such item.
 refuseAsItemNamingNone: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -2532,8 +2524,6 @@ refuseAsItemNamingNone: function {
     op: zast.nodeid
 } is {
     n: ast.nodes.get i: op
-    if (isLabelValue op: n) then return
-    if item == zast.wellKnown.slot.wkTag then return
     if (zast.isGenericParamOp :ast opId: op) then return
     owner: st.typing.declIdOfType typeId: parentId
     nm: zast.atomNameIdOf :n
@@ -2596,25 +2586,25 @@ refuseAsItem: function {
     it: zast.nameTextAt :ast ref: item
     owner: st.typing.declIdOfType typeId: parentId
     named: instantiate.declAtPath :st :ast scope: owner nid: ar.operation
-    if named.notZero then named = statics.bareAliasEnd :st :ast declId: named
     kind: (st.typing.decls.get i: named).kind
-    # a type, unless the value names none
-    what: "a type"
-    hint: "a field belongs in the type's body".string
-    if namesType.not then {
-        what = "no constant or type"
-        hint = String
-    }
-    if (
+    written: (resolve.declDefTypetype :st :ast declId: named).or d: ztypes.ztypetype.nullType
+    isFn: (
         kind.funcDecl or
+        (written == ztypes.ztypetype.functionType) or
         (
             (st.reg.typetypeOf typeId: (st.typing.declTypeOf declId: named)) ==
             ztypes.ztypetype.functionType
         )
-    ) then what = "a function"
-    tt: resolve.declDefTypetype :st :ast declId: named
-    if tt.some when tt == ztypes.ztypetype.functionType then what = "a function"
-    if kind.unitDecl then what = "a unit"
+    )
+    isUnit: (statics.qualifierUnitDecl :st scope: owner :ast nid: ar.operation).notZero
+    what: "no constant or type"
+    hint: String
+    if namesType when (isFn or isUnit).not then {
+        what = "a type"
+        hint = "a field belongs in the type's body".string
+    }
+    if isFn then what = "a function"
+    if isUnit then what = "a unit"
     (
         addErrorWithHint
         :st
@@ -5932,7 +5922,6 @@ resolveInlineGenericUnit: function {
             bm: zast.kidAt kids: ast.kids span: bodyIds i: j
             j = j + 1
             bmNode: argRefAt :ast nid: bm
-            if bmNode.nid.isZero then continue
             if (isFunctionDefOp op: (ast.nodes.getView i: bmNode.operation)) then {
                 resolveUnitFunction :st :ast :unitDecl scope: rf unitTid: uid :bmNode
             } else {
@@ -5956,27 +5945,17 @@ resolveUnitFunction: function {
     bmNode: argref
 } is {
     if (st.typing.declChildOfId parentTypeId: unitTid nameId: bmNode.name).some then return
-    fd: st.typing.declFindChild parentDeclId: scope nameId: bmNode.name
-    if (st.typing.declIsResolving declId: fd) then return
-    st.typing.declSetResolving declId: fd mark: true
-    fnTid: (
-        (
-            resolveMethodFn
-            :st
-            :scope
-            :ast
-            :unitDecl
-            ownerNameId: (st.typing.declNameOf declId: scope)
-            mnameId: bmNode.name
-            thisName: zast.nameid
-            opId: bmNode.operation
-        ).or
-        d: ztypes.tid.zero
+    (
+        resolveMethodFn
+        :st
+        :scope
+        :ast
+        :unitDecl
+        ownerNameId: (st.typing.declNameOf declId: scope)
+        mnameId: bmNode.name
+        thisName: zast.nameid
+        opId: bmNode.operation
     )
-    st.typing.declSetResolving declId: fd mark: false
-    if fnTid.isZero then return
-    declLinkTemplateMethod :st tmplDeclId: scope memberNameId: bmNode.name :fnTid
-    st.typing.setMemberType parentTypeId: unitTid nameId: bmNode.name childTypeId: fnTid
 }
 
 # resolveUnitMember -- the type or the function `declId`, named as a type, when a
@@ -6862,27 +6841,6 @@ constOfNumericTypedef: function {
     r: v
     r.numTid = tdTid
     return r
-}
-
-# declLinkTemplateMethod -- a generic unit template's method is minted under a
-# mangled `Tmpl_fn` name that no top-level def carries, so linkDeclType cannot
-# find a declaration for it and the function type ends up with none. Bind the
-# template's own method declaration to that type, which makes its parameters --
-# indexed in AST order at pre-index time -- reachable from the type id. The
-# template's Decl is passed IN: a template declared inside a namespace is not a
-# child of its unit root, so no (unit, name) pair reaches it.
-declLinkTemplateMethod: function {
-    st: zenv.ZSymbolTable
-    tmplDeclId: ztypes.declid
-    memberNameId: zast.nameid
-    fnTid: ztypes.tid
-} is {
-    if fnTid.isZero then return
-    if (st.typing.declIdOfType typeId: fnTid).notZero then return
-    if tmplDeclId.isZero then return
-    md: st.typing.declFindChild parentDeclId: tmplDeclId nameId: memberNameId
-    if md.isZero then return
-    st.typing.declSetType declId: md typeId: fnTid
 }
 
 # resolvedByIdsMember -- `unit.def.member` from ids: the unit-level
