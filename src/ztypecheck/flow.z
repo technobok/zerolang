@@ -133,7 +133,7 @@ recordConstMatchFold: function {
     for k < casenode.nclauses loop {
         cl: caseClauseRefAt :ast nid: (zast.caseClauseAt :ast nid: casenode.nid i: k)
         k = k + 1
-        named: memberaccess.declaredArmName :st :tid written: cl.name
+        named: memberaccess.declaredArmName :st :ast :tid written: cl.name
         if named == held then stmt = cl.statement
     }
     if stmt.isZero then return
@@ -1970,8 +1970,10 @@ checkCaseClause: function {
     ast: Ast
     clause: caseclauseref
     subjT: ztypes.tid
+    # the subject's own type, a typedef of `subjT` or `subjT` itself, through
+    # whose `public:` block an arm is named; 0 where arms are named as declared
+    face: ztypes.tid
     isSum: bool
-    armsPublic: bool
     targetName: zast.nameid
     neverId: ztypes.tid
     covered: List String
@@ -1993,7 +1995,15 @@ checkCaseClause: function {
     writtenId: atomNameId :ast n: (ast.nodes.getView i: clause.matcharm)
     # through the public interface a renamed arm is the arm it renames, as a
     # member read is (checkDottedOn): stamped on the clause for the emitter
-    armId: memberaccess.publicCaseArm :st :ast :clause :subjT written: writtenId :armsPublic
+    armId: (
+        memberaccess.publicCaseArm
+        :st
+        :ast
+        :clause
+        subjT: face
+        written: writtenId
+        armsPublic: face.notZero
+    )
     armName: zast.nameTextCopy :ast ref: armId
     if (
         isEmptyBody
@@ -2158,10 +2168,11 @@ caseIsExhaustive: function {
         if mfirst.not then mj.append ", "
         pubA: zast.nameid
         if armsPublic then pubA = (
-            declPublicAliasOf
+            memberaccess.publicNameOn
             :st
-            tid: subjT
-            internalId: (nameIdOf :ast name: mn.stringView)
+            :ast
+            tid: (caseSubjectFace :st subject: casenode.subject :subjT)
+            declared: (nameIdOf :ast name: mn.stringView)
         )
         if pubA.isZero then mj.append mn else mj.append (zast.nameTextAt :ast ref: pubA)
         mfirst = false
@@ -2376,7 +2387,10 @@ walkCaseClauses: function {
     anyEmpty: false
     allDiverge: true
     kindAcc: zenv.divkind.none
-    armsPublic: caseArmsArePublic :st :ast subject: casenode.subject :subjT
+    face: ztypes.tid
+    if (caseArmsArePublic :st :ast subject: casenode.subject :subjT) then {
+        face = caseSubjectFace :st subject: casenode.subject :subjT
+    }
     # a match folded to one arm walks that arm alone, as a folded `if` does
     # (checkIfClauses); `--eager` walks every arm
     fb: st.typing.foldedBranchAt nid: casenode.nid
@@ -2394,8 +2408,8 @@ walkCaseClauses: function {
                 :ast
                 :clause
                 :subjT
+                :face
                 :isSum
-                :armsPublic
                 :targetName
                 :neverId
                 :covered
@@ -3717,24 +3731,14 @@ stampFoldedLoop: function {st: zenv.ZSymbolTable nid: zast.nodeid fold: ztyping.
     )
 }
 
-# declPublicAliasOf -- the public name `tid`'s interface exposes its member
-# `internalId` under when that differs (the reverse of declPublicAliasInternal),
-# zero otherwise.
-declPublicAliasOf: function {
-    st: zenv.ZSymbolTable.view
-    tid: ztypes.tid
-    internalId: zast.nameid
-} out zast.nameid is {
-    if internalId.isZero then return zast.nameid
-    pn: memberaccess.publicNsOf reg: st.reg typing: st.typing :tid
-    if pn.isZero then return zast.nameid
-    po: st.typing.decls.get i: pn
-    for each c: po.children.iterateItems loop {
-        if c.key != internalId when (st.typing.decls.get i: c.value).name == internalId then {
-            return c.key
-        }
-    }
-    return zast.nameid
+# caseSubjectFace -- the type the match subject `subject` was read as, when that is a
+# typedef of the sum `subjT`; `subjT` itself otherwise.
+caseSubjectFace: function {
+    st: zenv.ZSymbolTable.view subject: zast.nodeid subjT: ztypes.tid
+} out ztypes.tid is {
+    t: walkTypeOf :st nid: subject
+    if t != subjT when (typedefSumBase :st tid: t) == subjT then return t
+    return subjT
 }
 
 # caseArmsArePublic -- a match's arms are named through its subject type's

@@ -566,6 +566,12 @@ indexDeclPublicEntry: function {
         return
     }
     if isLabel.not then {
+        # in a type's block it renames what a typedef's base or the compiler gives
+        # the type (checkTypedefListing, checkRenameAlias)
+        if isRef when (st.typing.decls.get i: ownerDeclId).kind.typeDecl then {
+            st.typing.renameSeen = true
+            return
+        }
         (
             indexDeclDef
             :st
@@ -3015,15 +3021,17 @@ scanTypeAsMember: function {
     if (pubIds.has item: n.name).not then excl.append from: n.name
 }
 
-# checkRenameAlias -- a `public:` rename must name a member this type has, and
-# must not collide with one.
+# checkRenameAlias -- a `public:` rename must name a member this type has, as
+# checkListedMember asks, and must not collide with one.
 checkRenameAlias: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
     al: aliasentry
     memberIds: IdSet zast.nameid
+    valtype: bool
+    overBase: bool
 } is {
-    if (memberIds.has item: al.internal).not then {
+    if overBase.not when (ownMemberNamed nameId: al.internal :memberIds :valtype).not then {
         reportListedNothing :st :ast :al what: "a member of this type"
         return
     }
@@ -3053,17 +3061,25 @@ checkListedMember: function {
     memberIds: IdSet zast.nameid
     valtype: bool
 } is {
-    if (memberIds.has item: al.pub) then return
     if al.pub == zast.wellKnown.slot.wkCreate then return
-    if valtype when (memberaccess.isGeneratedValueMember nameId: al.pub) then return
-    partner: conform.comparisonPartner nameId: al.pub
-    if partner.notZero when (memberIds.has item: partner) then return
+    if (ownMemberNamed nameId: al.pub :memberIds :valtype) then return
     reportListedNothing :st :ast :al what: "a member of this type"
 }
 
-# checkTypedefListing -- checkListedMember for the `public:` block of the typedef
-# `tid`, once its base is known: the block may list a member of any type the
-# typedef wraps.
+# ownMemberNamed -- `nameId` is a member the type writes, one of `memberIds`, or one the
+# compiler generates for it.
+ownMemberNamed: function {
+    nameId: zast.nameid memberIds: IdSet zast.nameid valtype: bool
+} out bool is {
+    if (memberIds.has item: nameId) then return true
+    if valtype when (memberaccess.isGeneratedValueMember :nameId) then return true
+    partner: conform.comparisonPartner :nameId
+    return partner.notZero and (memberIds.has item: partner)
+}
+
+# checkTypedefListing -- checkListedMember and checkRenameAlias for the `public:` block
+# of the typedef `tid`, once its base is known: the block may list or rename
+# what the typedef declares and what its base makes public.
 checkTypedefListing: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
@@ -3073,9 +3089,17 @@ checkTypedefListing: function {
     if pn.isZero then return
     for each eId: (zast.kidsOf :ast span: (memberaccess.publicEntriesOf :st :ast :pn)) loop {
         entry: argRefAt :ast nid: eId
-        if (ast.nodes.getView i: entry.operation).labelvalue.not then continue
-        if entry.name == zast.wellKnown.slot.wkCreate then continue
-        if (memberaccess.typeHasMember :st :ast :tid nameId: entry.name) then continue
+        op: ast.nodes.getView i: entry.operation
+        named: zast.atomNameIdOf n: op
+        if op.labelvalue then named = entry.name
+        if named.isZero or (entry.name == zast.wellKnown.slot.wkCreate) then continue
+        if (memberaccess.typeDeclaresOrMakes :st :tid nameId: named) then continue
+        if (memberaccess.typedefGives :st :ast :tid nameId: named) then continue
+        what: "a member of this type".string
+        if (memberaccess.typedefHandsOn :st :ast :tid nameId: named) then {
+            base: specWrittenName :st :ast tid: (st.typing.typedefBaseTidOf :tid)
+            what = "public on its base '\{base}'"
+        }
         (
             reportListedNothing
             :st
@@ -3083,12 +3107,12 @@ checkTypedefListing: function {
             al: (
                 aliasentry
                 pub: entry.name
-                internal: entry.name
+                internal: named
                 line: entry.lineno
                 col: entry.colno
                 node: entry.nid
             )
-            what: "a member of this type"
+            what: what.stringView
         )
     }
 }
@@ -3131,7 +3155,7 @@ installRenameAliases: function {
             if overBase.not then checkListedMember :st :ast :al :memberIds :valtype
             continue
         }
-        checkRenameAlias :st :ast :al :memberIds
+        checkRenameAlias :st :ast :al :memberIds :valtype :overBase
     }
 }
 
