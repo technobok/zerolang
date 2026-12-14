@@ -595,7 +595,10 @@ typePathAliasTid: function {
     # the path, where a refusal is placed
     nid: zast.nodeid
 } out ztypes.tid is {
-    if (st.walk.asTypeShapedNames.has item: leafId).not then return ztypes.tid.zero
+    # a name a `public:` block gives an alias is no item of an `as` section
+    if (st.walk.asTypeShapedNames.has item: leafId).not when st.typing.renameSeen.not then {
+        return ztypes.tid.zero
+    }
     # an operator is a method (`B + 1` calls `B.+`), never an alias
     isOp: false
     {
@@ -610,7 +613,7 @@ typePathAliasTid: function {
         scope: (resolve.unitScopeOf typing: st.typing declId: scope)
         nid: parentNid
     )
-    md: st.typing.declFindChild parentDeclId: td nameId: leafId
+    md: st.typing.declMemberNamed ownerDeclId: td nameId: leafId
     # an INSTANCE of a generic type (`(Box t: i64)`, or a name defined as one)
     # declares no alias of its own: its template's alias, completed with the
     # instance's arguments, is the one it has
@@ -619,7 +622,7 @@ typePathAliasTid: function {
         inst = pathInstanceTid :st :ast :scope :parentNid :leafId
         if inst.isZero then return ztypes.tid.zero
         td = templateDeclOf reg: st.reg typing: st.typing tid: inst
-        md = st.typing.declFindChild parentDeclId: td nameId: leafId
+        md = st.typing.declMemberNamed ownerDeclId: td nameId: leafId
         if (asMemberIsAlias :st :ast tdecl: td :md).not then return ztypes.tid.zero
     }
     # the path refers to the alias, as a path to a definition refers to it
@@ -817,7 +820,7 @@ pathInstanceTid: function {
     leafId: zast.nameid
 } out ztypes.tid is {
     pt: pathTypeReached :st :ast :scope nid: parentNid
-    md: st.typing.declFindChild parentDeclId: pt.decl nameId: leafId
+    md: st.typing.declMemberNamed ownerDeclId: pt.decl nameId: leafId
     if md.isZero then return ztypes.tid
     tag: (st.typing.decls.get i: md).kind.armDecl
     if tag when (
@@ -1634,6 +1637,19 @@ scanTypeField: function {
     pubFound: bool
 } is {
     if n.namedoperation.not then return
+    if (zast.unitOpKindIs :ast opId: n.operation k: zast.unitkind.publicNs) then {
+        (
+            declare.addResolveErrorAt
+            :st
+            nodeid: n.nodeid
+            lineno: n.lineno
+            colno: n.colno
+            e: zast.err.typeError
+            msg: "a `public:` block belongs in the type's `as` section".string
+            width: 6
+        )
+        return
+    }
     memberIds.add item: n.name
     if (typeExprHasPrivate :ast n: (ast.nodes.getView i: n.operation)) then {
         grants.append from: n.name
@@ -3496,26 +3512,17 @@ reportPrivateMember: function {
     cnId: zast.nameid
     aliasViaX: bool
 } is {
-    if aliasViaX.not when (declMemberIsPrivate :st tid: bt nameId: cnId) then {
+    if aliasViaX.not when (declMemberIsPrivate :st :ast tid: bt nameId: cnId) then {
         baseN: ast.nodes.getView i: dp.parent
         if (baseIsPrivateCapable :st :ast :bt baseNode: baseN).not then {
-            cn: zast.nameTextAt :ast ref: cnId
-            cnidP: zast.nodeIdOf n: (ast.nodes.getView i: dp.child)
-            cnlnP: nodeLine n: (ast.nodes.getView i: dp.child)
-            cnclP: nodeCol n: (ast.nodes.getView i: dp.child)
-            btNmP: specWrittenName :st :ast tid: bt
-            pmsgP: "'\{cn}' is not public on type '\{btNmP}'"
             (
-                addErrorWithHint
+                reportNotPublic
                 :st
-                nodeid: cnidP
-                lineno: cnlnP
-                colno: cnclP
-                e: zast.err.notPublic
-                msg: pmsgP
-                note: "".string
-                hint: "".string
-                width: cn.length
+                :ast
+                at: dp.child
+                pn: (publicNsOf reg: st.reg typing: st.typing tid: bt)
+                owner: (specWrittenName :st :ast tid: bt)
+                :cnId
             )
         }
     }
@@ -3540,21 +3547,15 @@ refuseHiddenArm: function {
     if aliasViaX then return false
     baseNodeC: ast.nodes.getView i: dp.parent
     if (baseIsPrivateCapable :st :ast :bt baseNode: baseNodeC) then return false
-    if (declMemberIsPrivate :st tid: bt nameId: cnId).not then return false
-    ccnode: ast.nodes.getView i: dp.child
-    cn: zast.nameTextAt :ast ref: cnId
-    ccbn: specWrittenName :st :ast tid: bt
+    if (declMemberIsPrivate :st :ast tid: bt nameId: cnId).not then return false
     (
-        addErrorWithHint
+        reportNotPublic
         :st
-        nodeid: (zast.nodeIdOf n: ccnode)
-        lineno: (nodeLine n: ccnode)
-        colno: (nodeCol n: ccnode)
-        e: zast.err.notPublic
-        msg: "'\{cn}' is not public on type '\{ccbn}'"
-        note: "".string
-        hint: "".string
-        width: cn.length
+        :ast
+        at: dp.child
+        pn: (publicNsOf reg: st.reg typing: st.typing tid: bt)
+        owner: (specWrittenName :st :ast tid: bt)
+        :cnId
     )
     return true
 }
@@ -3772,9 +3773,16 @@ unitMemberEffectiveName: function {
                 aliasHitU = true
             }
         }
-        if aliasHitU.not when (declMemberIsPrivate :st tid: bt nameId: cnId) then {
-            un: specWrittenName :st :ast tid: bt
-            reportNotPublicOnUnit :st :ast at: dp.child :un :cnId
+        if aliasHitU.not when (declMemberIsPrivate :st :ast tid: bt nameId: cnId) then {
+            (
+                reportNotPublic
+                :st
+                :ast
+                at: dp.child
+                pn: (publicNsOf reg: st.reg typing: st.typing tid: bt)
+                owner: (specWrittenName :st :ast tid: bt)
+                :cnId
+            )
             return zast.nameid
         }
     }
@@ -3806,15 +3814,20 @@ reportSubunitPrivate: function {
     )
 }
 
-# reportNotPublicOnUnit -- E0101 at `at`, the segment naming `cnId`: the unit
-# spelled `un` has a `public:` block that does not list it.
-reportNotPublicOnUnit: function {
+# reportNotPublic -- E0101 at `at`, the segment naming the member `cnId` of the unit
+# or the type spelled `owner`: its `public:` block `pn` does not list the member.
+# The note says where the block is and what one does, the hint how the member is
+# made public (publicListingHint).
+reportNotPublic: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
     at: zast.nodeid
-    un: String.view
+    pn: ztypes.declid
+    owner: String.view
     cnId: zast.nameid
 } is {
+    what: "type"
+    if (st.typing.decls.get i: (st.typing.declParentOf declId: pn)).kind.unitDecl then what = "unit"
     cn: zast.nameTextAt :ast ref: cnId
     an: ast.nodes.getView i: at
     (
@@ -3824,11 +3837,88 @@ reportNotPublicOnUnit: function {
         lineno: (nodeLine n: an)
         colno: (nodeCol n: an)
         e: zast.err.notPublic
-        msg: "'\{cn}' is not public on unit '\{un}'"
-        note: "".string
-        hint: "".string
+        msg: "'\{cn}' is not public on \{what} '\{owner}'"
+        note: "\{what} '\{owner}' has a `public:` block\{(
+            publicBlockPlace
+            :st
+            :ast
+            :pn
+        )}, and only what the block lists can be used outside the \{what}"
+        hint: (publicListingHint :st :ast :pn nameId: cnId)
         width: cn.length
     )
+}
+
+# publicBlockPlace -- where the `public:` block `pn` is written: " (main.z line 4)".
+# "" when the file is not known.
+publicBlockPlace: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view pn: ztypes.declid
+} out String is {
+    nid: (st.typing.decls.get i: pn).node
+    if nid.isZero then return "".string
+    p: st.typing.filePaths.get key: (ast.rowFile.get i: nid)
+    match (
+        p
+    ) case some then {
+        return " (\{p} line \{nodeLine n: (ast.nodes.getView i: nid)})"
+    } case none then return "".string
+}
+
+# publicListingHint -- how the member `nameId`, which the `public:` block `pn` does
+# not list, is used from outside: by the public name it has, or once the block
+# lists it. A member the compiler generates is listed as a written one is, and
+# the half of `==` and `!=` the other gives comes with it.
+publicListingHint: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view pn: ztypes.declid nameId: zast.nameid
+} out String is {
+    owner: st.typing.declParentOf declId: pn
+    md: st.typing.declFindChild parentDeclId: owner :nameId
+    exposed: publicNameOf :st :pn :md
+    if exposed.notZero then return "it is public as `\{zast.nameTextAt :ast ref: exposed}`"
+    cn: zast.nameTextAt :ast ref: nameId
+    if md.isZero when (
+        typedefHandsOn
+        :st
+        :ast
+        tid: (st.typing.declTypeOf declId: owner)
+        :nameId
+    ) then {
+        return "a typedef's block covers what its base gives it too: list `:\{cn}` in the block to make it public"
+    }
+    if (declIsGenerated :st :md).not then return "list `:\{cn}` in the block to make it public"
+    partner: conform.comparisonPartner :nameId
+    if partner.isZero then {
+        return "the compiler generates `\{cn}`, a member like any other: list `:\{cn}` in the block to make it public"
+    }
+    listed: zast.wellKnown.slot.wkOpEq
+    pd: st.typing.declFindChild parentDeclId: owner nameId: partner
+    if (declIsGenerated :st md: pd).not then listed = partner
+    ln: zast.nameTextAt :ast ref: listed
+    return "the compiler generates `\{cn}`, a member like any other: list `:\{ln}` in the block to make `==` and `!=` public"
+}
+
+# publicNameOf -- the other name the `public:` block `pn` gives the member `md`; 0 when
+# it gives none.
+publicNameOf: function {
+    st: zenv.ZSymbolTable.view pn: ztypes.declid md: ztypes.declid
+} out zast.nameid is {
+    if md.isZero then return zast.nameid
+    block: st.typing.decls.get i: pn
+    i: u64
+    for i < block.children.length loop {
+        if ((block.children.valueAt :i).or d: pn) == md then return (block.children.keyAt :i)
+        i = i + 1
+    }
+    return zast.nameid
+}
+
+# declIsGenerated -- the member `md` of a type is one the compiler generates (`==`,
+# `hash`): it stands at its type's own node, having none (declSynthMember), or
+# at none yet.
+declIsGenerated: function {st: zenv.ZSymbolTable.view md: ztypes.declid} out bool is {
+    if md.isZero then return true
+    owner: st.typing.declParentOf declId: md
+    return (st.typing.decls.get i: md).node == (st.typing.decls.get i: owner).node
 }
 
 # refusePrivateUnitPath -- a path written where a type or a unit-level alias is
@@ -3888,8 +3978,8 @@ refusePrivateUnitPath: function {
         )
         return
     }
-    if (memberPrivateUnder :st :pn nameId: cnId) then {
-        reportNotPublicOnUnit :st :ast at: childId :un :cnId
+    if (memberPrivateUnder :st :ast :pn nameId: cnId) then {
+        reportNotPublic :st :ast at: childId :pn owner: un :cnId
     }
 }
 
@@ -3967,12 +4057,15 @@ refuseMemberPath: function {
     if ud.notZero then {
         if (instantiate.refuseUnboundUnitPath :st :scope :ast :dp :ud) then return true
         refusePrivateUnitPath :st :scope :ast :nid
-        return false
-    }
-    td: statics.typeDeclAtPath :st :ast :scope nid: dp.parent
-    if td.isZero then return false
-    leafId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
-    refusePrivateTypePath :st :scope :ast :nid typeDecl: td :leafId
+    } else (
+        refusePrivateTypePath
+        :st
+        :scope
+        :ast
+        :nid
+        typeDecl: (statics.typeDeclAtPath :st :ast :scope nid: dp.parent)
+        leafId: (atomNameId :ast n: (ast.nodes.getView i: dp.child))
+    )
     return false
 }
 
@@ -3989,21 +4082,68 @@ refusePrivateTypePath: function {
 } is {
     pn: st.typing.declPublicNsOf owner: typeDecl
     if pn.isZero or (scopeIsInside :st :scope outer: typeDecl) then return
-    if (memberPrivateUnder :st :pn nameId: leafId).not then return
-    dn: ast.nodes.getView i: nid
-    cn: zast.nameTextAt :ast ref: leafId
-    tn: zast.nameTextAt :ast ref: (st.typing.decls.get i: typeDecl).name
+    if (memberPrivateUnder :st :ast :pn nameId: leafId).not then return
     (
-        addErrorWithHint
+        reportNotPublic
         :st
-        nodeid: nid
-        lineno: (nodeLine n: dn)
-        colno: (nodeCol n: dn)
-        e: zast.err.notPublic
-        msg: "'\{cn}' is not public on type '\{tn}'"
-        note: "".string
-        hint: "".string
-        width: 1
+        :ast
+        at: (statics.dpRefAt :ast :nid).child
+        :pn
+        owner: (zast.nameTextAt :ast ref: (st.typing.decls.get i: typeDecl).name)
+        cnId: leafId
+    )
+}
+
+# refusePrivateOfValue -- the name `nameId` at `at`, written in `scope`, is an operator
+# on the constant `v` or a member read off it at compile time: the `public:`
+# block of its type decides as it does where the read runs.
+refusePrivateOfValue: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    at: zast.nodeid
+    v: ztypes.cval
+    nameId: zast.nameid
+} is {
+    tid: v.armTid
+    if v.kind.aggKind then tid = (st.typing.constAggs.get i: v.aggId.u64).tid
+    if tid.isZero then tid = v.numTid
+    compares: (conform.comparisonPartner :nameId).notZero
+    # a comparison the type does not write is made when it is first asked for
+    if compares when (publicNsOf reg: st.reg typing: st.typing :tid).notZero then (
+        forceMemberOf
+        :st
+        :ast
+        parentTypeId: tid
+        :nameId
+    )
+    hider: memberHiddenBy :st :ast :tid :nameId
+    if hider.isZero then {
+        if compares when v.kind.aggKind then (
+            conform.refuseHiddenPartOp
+            :st
+            :ast
+            :at
+            bt: tid
+            cnId: nameId
+            nameId: zast.wellKnown.slot.wkOpEq
+        )
+        return
+    }
+    if (
+        scopeIsInside
+        :st
+        :scope
+        outer: (templateDeclOf reg: st.reg typing: st.typing tid: hider)
+    ) then return
+    (
+        reportNotPublic
+        :st
+        :ast
+        :at
+        pn: (publicNsOf reg: st.reg typing: st.typing tid: hider)
+        owner: (specWrittenName :st :ast tid: hider)
+        cnId: nameId
     )
 }
 
@@ -4026,7 +4166,7 @@ reportUnknownUnitMember: function {
         hh3: "did you mean '\{suggestion}'?"
         h3 = hh3.take
     }
-    if (declMemberIsPrivate :st tid: bt nameId: cnId) then {
+    if (declMemberIsPrivate :st :ast tid: bt nameId: cnId) then {
         cn: zast.nameTextAt :ast ref: cnId
         hp3: "'\{cn}' is private (not in the public interface)"
         h3 = hp3.take
@@ -4274,7 +4414,6 @@ checkUnitUndeclaredMember: function {
     icU: checkInstanceConstant :st :ast :dp :bt :cnId
     if icU.handled then return icU
     if (instanceOnlyConstantNamed :st :ast :bt :cnId) then {
-        refuseTemplateOnlyConstant :st scope: st.curScope :ast :dp :bt :cnId
         return (callleg handled: true tid: ztypes.tid)
     }
     if (unitMemberRefused :st :ast :bt nameId: memberId).not then {
@@ -5079,7 +5218,7 @@ checkDottedOn: function {
     tdT: bt
     if (declaresOwnInequality :st :ast :bt :cnId).not then {
         bt = typedefMemberOwner :st :ast :bt :cnId
-        if (refuseHiddenTypedefMember :st :ast :dp :bt :cnId) then return ztypes.tid
+        if (refuseHiddenTypedefMember :st :ast :dp :bt :cnId through: tdT) then return ztypes.tid
     }
     if (refuseTypedefArmConstructor :st :unitDecl :ast :dp :tdT :bt :cnId) then return ztypes.tid
     tacc: checkTagAccessor :st :unitDecl :ast :dp :bt :cnId
@@ -5320,14 +5459,18 @@ typedefMemberOwner: function {
     return owner
 }
 
-# refuseHiddenTypedefMember -- a use of a member the typedef `bt` hides.
+# refuseHiddenTypedefMember -- a use of a member the typedef `bt` hides, or that a
+# `public:` block of the typedefs from `through`, the type read, down to it
+# leaves out (refuseUnlistedBaseMember).
 refuseHiddenTypedefMember: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
     dp: dpref
     bt: ztypes.tid
     cnId: zast.nameid
+    through: ztypes.tid
 } out bool is {
+    if (refuseUnlistedBaseMember :st :ast :dp bt: through :cnId) then return true
     struck: typedefStruckName :st :ast tid: bt :cnId
     if struck.isZero then return false
     hn: specWrittenName :st :ast tid: bt
@@ -5941,15 +6084,13 @@ checkCall: function {
 }
 
 # declaredArmName -- the arm of the sum `tid` a case clause names `written`: the one
-# declared by that name, or the one the type's `public:` block gives it.
-# `written` itself when the type has neither.
+# declared by that name, or the one the type's `public:` block gives it. 0 when
+# the type has neither.
 declaredArmName: function {
     st: zenv.ZSymbolTable.view tid: ztypes.tid written: zast.nameid
 } out zast.nameid is {
-    if st.typing.renameSeen.not then return written
     sumDecl: templateDeclOf reg: st.reg typing: st.typing :tid
     arm: st.typing.declMemberNamed ownerDeclId: sumDecl nameId: written
-    if arm.isZero then return written
     return (st.typing.declNameOf declId: arm)
 }
 
@@ -5971,18 +6112,15 @@ publicCaseArm: function {
         st.typing.setAliasInternalId nodeid: clause.nid internalId: intA
         return intA
     }
-    if (declMemberIsPrivate :st tid: subjT nameId: written) then {
-        an: zast.nameTextAt :ast ref: written
-        stn: specWrittenName :st :ast tid: subjT
-        marm: ast.nodes.getView i: clause.matcharm
+    if (declMemberIsPrivate :st :ast tid: subjT nameId: written) then {
         (
-            addError
+            reportNotPublic
             :st
-            nodeid: (zast.nodeIdOf n: marm)
-            lineno: (nodeLine n: marm)
-            colno: (nodeCol n: marm)
-            e: zast.err.notPublic
-            msg: "'\{an}' is not public on type '\{stn}'"
+            :ast
+            at: clause.matcharm
+            pn: (publicNsOf reg: st.reg typing: st.typing tid: subjT)
+            owner: (specWrittenName :st :ast tid: subjT)
+            cnId: written
         )
     }
     return written
@@ -6894,36 +7032,135 @@ publicNsOf: function {
 }
 
 # declMemberIsPrivate -- member `nameId` is private on the type/unit that minted
-# `tid`: true iff that type has a publicNs (a `public:` block) and `nameId` is not
-# one of its exposed edges. A generic instance answers with its template's
-# publicNs (publicNsOf).
+# `tid`: true iff that type has a publicNs (a `public:` block) and the block does
+# not list `nameId` (memberPrivateUnder). A generic instance answers with its
+# template's publicNs (publicNsOf).
 declMemberIsPrivate: function {
     st: zenv.ZSymbolTable.view
+    ast: Ast.view
     tid: ztypes.tid
     nameId: zast.nameid
 } out bool is {
     pn: publicNsOf reg: st.reg typing: st.typing :tid
     if pn.isZero then return false
-    return (memberPrivateUnder :st :pn :nameId)
+    return (memberPrivateUnder :st :ast :pn :nameId)
 }
 
 # memberPrivateUnder -- member `nameId` of the owner of the `public:` block `pn`
-# is one the block does not list.
+# is one the block does not list. A member the compiler generates is asked for
+# as a written one is, and one a typedef's base hands on (typedefHandsOn); of
+# `==` and `!=`, a half the owner does not write is public with the other.
 memberPrivateUnder: function {
     st: zenv.ZSymbolTable.view
+    ast: Ast.view
     pn: ztypes.declid
     nameId: zast.nameid
 } out bool is {
-    od: ztypes.declid
-    po: st.typing.decls.get i: pn
-    od = po.parent
-    md: st.typing.declFindChild parentDeclId: od :nameId
-    # not private if `nameId` is not a declared member, nor the publicNs block
+    owner: st.typing.declParentOf declId: pn
+    md: st.typing.declFindChild parentDeclId: owner :nameId
+    # not private if `nameId` is no member, nor the publicNs block
     # pseudo-member itself
-    if md.isZero then return false
     if md == pn then return false
-    fcP: st.typing.declFindChild parentDeclId: pn :nameId
-    return fcP.isZero
+    if md.isZero when (
+        typedefHandsOn
+        :st
+        :ast
+        tid: (st.typing.declTypeOf declId: owner)
+        :nameId
+    ).not then return false
+    if (blockLists :st :ast :pn :nameId) then return false
+    partner: conform.comparisonPartner :nameId
+    if partner.isZero or (declIsGenerated :st :md).not then return true
+    return (blockLists :st :ast :pn nameId: partner).not
+}
+
+# typedefHandsOn -- the typedef `tid` has the member `nameId` from a type it wraps: one
+# declared there, or a number's conversion (`m.i64`). False for any other type.
+typedefHandsOn: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view tid: ztypes.tid nameId: zast.nameid
+} out bool is {
+    base: st.typing.typedefBaseTidOf :tid
+    if base.isZero then return false
+    link: conform.typedefLinkDeclaring typing: st.typing tid: base name: nameId
+    if (st.typing.declMemberIdOf parentTypeId: link :nameId).notZero then return true
+    if (numerics.isNumericTid :st tid: link).not then return false
+    return (consteval.isNumericTypeName name: (zast.nameTextAt :ast ref: nameId).stringView)
+}
+
+# memberHiddenBy -- the type whose `public:` block keeps the member `nameId` of `tid`
+# from code outside it: `tid`, or a type its typedef chain takes the member
+# from, every block on the way being asked. 0 when it is public.
+memberHiddenBy: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view tid: ztypes.tid nameId: zast.nameid
+} out ztypes.tid is {
+    t: tid
+    for t.notZero loop {
+        if (declMemberIsPrivate :st :ast tid: t :nameId) then return t
+        if (st.typing.declMemberIdOf parentTypeId: t :nameId).notZero then return ztypes.tid
+        t = st.typing.typedefBaseTidOf tid: t
+    }
+    return t
+}
+
+# refuseUnlistedBaseMember -- the path `dp` reads the member `cnId` of a typedef `bt`,
+# which hands it on from its base and whose own `public:` block leaves it out
+# (memberPrivateUnder). One the typedef declares is asked for with its members.
+# True when it reported.
+refuseUnlistedBaseMember: function {
+    st: zenv.ZSymbolTable ast: Ast.view dp: dpref bt: ztypes.tid cnId: zast.nameid
+} out bool is {
+    t: bt
+    for (st.typing.typedefBaseTidOf tid: t).notZero loop {
+        if (st.typing.declMemberIdOf parentTypeId: t nameId: cnId).notZero then return false
+        inside: (
+            scopeIsInside
+            :st
+            scope: st.curScope
+            outer: (templateDeclOf reg: st.reg typing: st.typing tid: t)
+        )
+        if inside.not when (declMemberIsPrivate :st :ast tid: t nameId: cnId) then {
+            (
+                reportNotPublic
+                :st
+                :ast
+                at: dp.child
+                pn: (publicNsOf reg: st.reg typing: st.typing tid: t)
+                owner: (specWrittenName :st :ast tid: t)
+                :cnId
+            )
+            return true
+        }
+        t = st.typing.typedefBaseTidOf tid: t
+    }
+    return false
+}
+
+# publicEntriesOf -- the entries the `public:` block `pn` writes.
+publicEntriesOf: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view pn: ztypes.declid
+} out zast.kidspan is {
+    block: (argRefAt :ast nid: (st.typing.decls.get i: pn).node).operation
+    return (zast.unitBodyIdsAt :ast unitId: block)
+}
+
+# blockLists -- the `public:` block `pn` lists `nameId`: an entry exposes a member by
+# that name, or labels one the compiler generates, which nothing declares when
+# the entries are bound.
+blockLists: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    pn: ztypes.declid
+    nameId: zast.nameid
+} out bool is {
+    if (st.typing.declFindChild parentDeclId: pn :nameId).notZero then return true
+    for each eId: (zast.kidsOf :ast span: (publicEntriesOf :st :ast :pn)) loop {
+        entry: argRefAt :ast nid: eId
+        if entry.name == nameId when (
+            ast.nodes.getView
+            i: entry.operation
+        ).labelvalue then return true
+    }
+    return false
 }
 
 # declPublicAliasInternal -- the internal member name that public alias `name`

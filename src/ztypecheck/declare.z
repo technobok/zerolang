@@ -538,8 +538,8 @@ indexDeclPublicEntries: function {
             mId: zast.kidAt kids: ast.kids span: bodyIds i: vx39
             vx39 = vx39 + 1
             m: argRefAt :ast nid: mId
-            nested: refuseNestedVisibility :st :ast :m
-            if m.nid.notZero when nested.not then {
+            if (refuseNestedVisibility :st :ast :m) then continue
+            {
                 # the entry's value row is read through a view scoped to this
                 # block: the index walk below lends ast
                 iref: m.name
@@ -572,6 +572,23 @@ indexDeclPublicEntries: function {
                         nameRef: m.name
                         nopNodeId: m.nid
                         opNodeId: m.operation
+                    )
+                } else if (st.typing.decls.get i: ownerDeclId).kind.unitDecl then {
+                    # a type may list a member the compiler generates, and its
+                    # own check knows which (checkListedMember)
+                    (
+                        reportListedNothing
+                        :st
+                        :ast
+                        al: (
+                            aliasentry
+                            pub: m.name
+                            internal: m.name
+                            line: m.lineno
+                            col: m.colno
+                            node: m.nid
+                        )
+                        what: "a definition of this unit"
                     )
                 }
             }
@@ -2885,7 +2902,16 @@ scanPublicEntry: function {
     bop: ast.nodes.getView i: bn.operation
     match (
         bop
-    ) case labelvalue then null case atomid then {
+    ) case labelvalue then {
+        aliases.append from: (
+            aliasentry
+            pub: bn.name
+            internal: bn.name
+            line: bn.lineno
+            col: bn.colno
+            node: bn.nodeid
+        )
+    } case atomid then {
         if bn.name != bop.name then aliases.append from: (
             aliasentry
             pub: bn.name
@@ -2965,26 +2991,16 @@ scanTypeAsMember: function {
 }
 
 # checkRenameAlias -- a `public:` rename must name a member this type has, and
-# must not collide with one. Answers whether the alias stands.
+# must not collide with one.
 checkRenameAlias: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
     al: aliasentry
     memberIds: IdSet zast.nameid
-} out bool is {
+} is {
     if (memberIds.has item: al.internal).not then {
-        iTxt: zast.nameTextAt :ast ref: al.internal
-        (
-            addResolveErrorAt
-            :st
-            nodeid: al.node
-            lineno: al.line
-            colno: al.col
-            e: zast.err.typeError
-            msg: "public interface exposes '\{iTxt}', which is not a member of this type"
-            width: 1
-        )
-        return false
+        reportListedNothing :st :ast :al what: "a member of this type"
+        return
     }
     if (memberIds.has item: al.pub) then {
         pTxt: zast.nameTextAt :ast ref: al.pub
@@ -2998,21 +3014,104 @@ checkRenameAlias: function {
             msg: "public alias '\{pTxt}' collides with a member of the same name"
             width: 1
         )
-        return false
     }
-    return true
 }
 
-# installRenameAliases -- validate the renames against the now-known member set
-# and record that the type has one, which is what turns the rename machinery on.
+# checkListedMember -- an entry `:name` of a `public:` block lists a member of the
+# type: one it writes, or one the compiler generates -- `create`, the
+# comparisons and `hash` of a value type, and the negation of a comparison it
+# writes.
+checkListedMember: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    al: aliasentry
+    memberIds: IdSet zast.nameid
+    valtype: bool
+} is {
+    if (memberIds.has item: al.pub) then return
+    if al.pub == zast.wellKnown.slot.wkCreate then return
+    if valtype when (isGeneratedValueMember nameId: al.pub) then return
+    partner: conform.comparisonPartner nameId: al.pub
+    if partner.notZero when (memberIds.has item: partner) then return
+    reportListedNothing :st :ast :al what: "a member of this type"
+}
+
+# isGeneratedValueMember -- a member a value type has without writing it: `==`, `!=`
+# and `hash`.
+isGeneratedValueMember: function {nameId: zast.nameid} out bool is {
+    if (conform.comparisonPartner :nameId).notZero then return true
+    return nameId == zast.wellKnown.slot.wkHash
+}
+
+# checkTypedefListing -- checkListedMember for the `public:` block of the typedef
+# `tid`, once its base is known: the block may list a member of any type the
+# typedef wraps.
+checkTypedefListing: function {st: zenv.ZSymbolTable ast: Ast.view tid: ztypes.tid} is {
+    pn: st.typing.declPublicNsOf owner: (st.typing.declIdOfType typeId: tid)
+    if pn.isZero then return
+    for each eId: (zast.kidsOf :ast span: (memberaccess.publicEntriesOf :st :ast :pn)) loop {
+        entry: argRefAt :ast nid: eId
+        if (ast.nodes.getView i: entry.operation).labelvalue.not then continue
+        if (isGeneratedValueMember nameId: entry.name) then continue
+        if entry.name == zast.wellKnown.slot.wkCreate then continue
+        if (st.typing.declMemberIdOf parentTypeId: tid nameId: entry.name).notZero then continue
+        if (memberaccess.typedefHandsOn :st :ast :tid nameId: entry.name) then continue
+        (
+            reportListedNothing
+            :st
+            :ast
+            al: (
+                aliasentry
+                pub: entry.name
+                internal: entry.name
+                line: entry.lineno
+                col: entry.colno
+                node: entry.nid
+            )
+            what: "a member of this type"
+        )
+    }
+}
+
+# reportListedNothing -- the entry `al` of a `public:` block names nothing its type or
+# unit has.
+reportListedNothing: function {
+    st: zenv.ZSymbolTable ast: Ast.view al: aliasentry what: StringView
+} is {
+    (
+        addResolveErrorAt
+        :st
+        nodeid: al.node
+        lineno: al.line
+        colno: al.col
+        e: zast.err.typeError
+        msg: "public interface exposes '\{(
+            zast.nameTextAt
+            :ast
+            ref: al.internal
+        )}', which is not \{what}"
+        width: 1
+    )
+}
+
+# installRenameAliases -- validate the block's entries against the now-known member
+# set (checkListedMember, checkRenameAlias) and record that the type renames
+# one, which is what turns the rename machinery on.
 installRenameAliases: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
     aliases: (ListVal aliasentry).view
     memberIds: IdSet zast.nameid
+    valtype: bool
+    # a typedef, whose block may list what its base declares (checkTypedefListing)
+    overBase: bool
 } is {
     for each al: aliases loop {
-        if (checkRenameAlias :st :ast :al :memberIds) then st.typing.renameSeen = true
+        if al.pub == al.internal then {
+            if overBase.not then checkListedMember :st :ast :al :memberIds :valtype
+            continue
+        }
+        checkRenameAlias :st :ast :al :memberIds
     }
 }
 
@@ -3026,6 +3125,8 @@ scanVisibility: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
     onode: objref
+    # a value type, which has a comparison and a `hash` it does not write
+    valtype: bool
     excl: ListVal zast.nameid
     grants: ListVal zast.nameid
 } is {
@@ -3069,7 +3170,15 @@ scanVisibility: function {
         kA2iter = kA2iter + 1
         scanTypeAsMember :ast n: (ast.nodes.getView i: a2Id) :memberIds :excl :pubIds
     }
-    installRenameAliases :st :ast :aliases :memberIds
+    (
+        installRenameAliases
+        :st
+        :ast
+        :aliases
+        :memberIds
+        :valtype
+        overBase: (recordIsTypedef rnode: onode)
+    )
 }
 
 # applyGrantsPrivate -- mark each `.private`-typed field as a friend handle.
@@ -3140,11 +3249,12 @@ scanUnitVisibility: function {
         if (pubIds.has item: mnidU).not then st.walk.privacySeen = true
     }
     for each alU: aliases loop {
-        okU: true
         # an atom naming no sibling is not a rename but a definition of the
         # block, resolved in the block's scope like any alias
-        if (memberIds.has item: alU.internal).not then okU = false
-        if okU when (memberIds.has item: alU.pub) then {
+        if alU.pub != alU.internal when (memberIds.has item: alU.internal) when (
+            memberIds.has
+            item: alU.pub
+        ) then {
             pTxtU: zast.nameTextAt :ast ref: alU.pub
             (
                 addResolveErrorAt
@@ -3156,9 +3266,7 @@ scanUnitVisibility: function {
                 msg: "public alias '\{pTxtU}' collides with a definition of the same name"
                 width: 1
             )
-            okU = false
         }
-        if okU then st.typing.renameSeen = true
     }
 }
 
@@ -3257,6 +3365,7 @@ applyUnitVisibility: function {
                     if nmV == st.reg.regMainUnitId when (
                         memberaccess.declMemberIsPrivate
                         :st
+                        ast: program
                         tid: utidV
                         nameId: zast.wellKnown.slot.wkMain
                     ) then {
@@ -3550,6 +3659,7 @@ recordTypedefBase: function {
     if (refuseTypedefOfItself :st own: rid base: tdt onode: rnode) then return
     if tdt.notZero then {
         st.typing.setTypedefBase tid: rid base: (ztyping.typedefbase name: tdb tid: tdt)
+        checkTypedefListing :st :ast tid: rid
     }
 }
 
@@ -3687,7 +3797,7 @@ resolveRecord: function {
     st.reg.setNative typeId: rt value: rnode.isNative
     pvExcl_rrid: ListVal zast.nameid
     pvGrants_rrid: ListVal zast.nameid
-    scanVisibility :st :ast onode: rnode excl: pvExcl_rrid grants: pvGrants_rrid
+    scanVisibility :st :ast onode: rnode valtype: true excl: pvExcl_rrid grants: pvGrants_rrid
     st.reg.setValtype typeId: rt value: true
     asItems: objAsItemsOf :ast nid: rnode.nid
     isgen: zast.itemsHaveGenericParam :ast items: asItems
@@ -3985,7 +4095,7 @@ resolveVariant: function {
     st.reg.setNative typeId: variantTid value: vnode.isNative
     pvExcl_vvid: ListVal zast.nameid
     pvGrants_vvid: ListVal zast.nameid
-    scanVisibility :st :ast onode: vnode excl: pvExcl_vvid grants: pvGrants_vvid
+    scanVisibility :st :ast onode: vnode valtype: true excl: pvExcl_vvid grants: pvGrants_vvid
     st.reg.setValtype typeId: variantTid value: true
     # a choice's values are static: set before its arms resolve, so an arm may
     # carry an untyped number (fieldSlotTid)
@@ -4406,7 +4516,7 @@ resolveUnion: function {
     uuid: uid
     pvExcl_uuid: ListVal zast.nameid
     pvGrants_uuid: ListVal zast.nameid
-    scanVisibility :st :ast onode: vnode excl: pvExcl_uuid grants: pvGrants_uuid
+    scanVisibility :st :ast onode: vnode valtype: false excl: pvExcl_uuid grants: pvGrants_uuid
     st.reg.setValtype typeId: uid value: false
     uDecl: st.typing.declIdOfType typeId: uid
     isgen: false
@@ -5068,6 +5178,7 @@ resolveClassTypedefBase: function {
     if (memberaccess.fieldTypeNeedsCleanup :st tid: baseTid isBorrowed: false) then needsDtor = true
     if tdbase.notZero or baseTid.notZero then {
         st.typing.setTypedefBase tid: cid base: (ztyping.typedefbase name: tdbase tid: baseTid)
+        checkTypedefListing :st :ast tid: cid
     }
     return needsDtor
 }
@@ -5185,7 +5296,7 @@ resolveClass: function {
     st.reg.setNative typeId: cid value: cnode.isNative
     pvExcl_ccid: ListVal zast.nameid
     pvGrants_ccid: ListVal zast.nameid
-    scanVisibility :st :ast onode: cnode excl: pvExcl_ccid grants: pvGrants_ccid
+    scanVisibility :st :ast onode: cnode valtype: false excl: pvExcl_ccid grants: pvGrants_ccid
     st.reg.setValtype typeId: cid value: false
     # the system's String owns its bytes, whatever its native layout declares
     needsDtor: (unitDecl == st.typing.systemUnitRoot) and (nameId == zast.wellKnown.slot.tyString)
@@ -5338,7 +5449,7 @@ resolveFacet: function {
     ffid: fid
     pvExcl_ffid: ListVal zast.nameid
     pvGrants_ffid: ListVal zast.nameid
-    scanVisibility :st :ast onode: fnode excl: pvExcl_ffid grants: pvGrants_ffid
+    scanVisibility :st :ast onode: fnode valtype: false excl: pvExcl_ffid grants: pvGrants_ffid
     st.reg.setValtype typeId: fid value: true
     attachInterfaceAsConstants :st :ast parentId: fid :fnode
     isgen: registerInterfaceGenerics :st :ast :unitDecl :scope :defNameId tid: fid :fnode
@@ -5500,7 +5611,7 @@ resolveProtocol: function {
     ppid: pid
     pvExcl_ppid: ListVal zast.nameid
     pvGrants_ppid: ListVal zast.nameid
-    scanVisibility :st :ast onode: fnode excl: pvExcl_ppid grants: pvGrants_ppid
+    scanVisibility :st :ast onode: fnode valtype: false excl: pvExcl_ppid grants: pvGrants_ppid
     st.reg.setValtype typeId: pid value: false
     attachInterfaceAsConstants :st :ast parentId: pid :fnode
     isgen: registerInterfaceGenerics :st :ast :unitDecl :scope defNameId: nameId tid: pid :fnode

@@ -2549,6 +2549,10 @@ hashableUnmetReason: function {
     ck: ztypes.constraintkind
     tid: ztypes.tid
 } out String is {
+    if ck.valHashable or ck.refHashable then {
+        hw: hiddenKeyReason :ast :st :tid
+        if hw.length > 0 then return hw
+    }
     if ck == ztypes.constraintkind.valHashable when (st.reg.isValtypeOf :tid) then {
         return (valHashableUnmetReason :ast :st :tid)
     }
@@ -2567,6 +2571,41 @@ hashableUnmetReason: function {
         }
     }
     return "".string
+}
+
+# hiddenKeyReason -- why the `==` and the `hash` of `tid` are not a map's to use: a
+# `public:` block, of the type or of a type it holds, leaves one out. "" when
+# none does.
+hiddenKeyReason: function {
+    ast: Ast.view
+    st: zenv.ZSymbolTable.view
+    tid: ztypes.tid
+} out String is {
+    op: zast.wellKnown.slot.wkOpEq
+    hidden: hiddenIn :st :ast :tid nameId: op
+    if hidden.isZero then {
+        op = zast.wellKnown.slot.wkHash
+        hidden = hiddenIn :st :ast :tid nameId: op
+    }
+    if hidden.isZero then return "".string
+    opn: zast.nameTextAt :ast ref: op
+    hider: memberaccess.memberHiddenBy :st :ast tid: hidden nameId: op
+    return "the `public:` block of '\{(
+        specWrittenName
+        :st
+        :ast
+        tid: hider
+    )}' does not list `:\{opn}`, and a key's `==` and `hash` must be public"
+}
+
+# hiddenIn -- `tid` when a `public:` block hides its `nameId` (opIsHidden), else the
+# type it holds whose own is hidden (hiddenPartOf); 0 for neither.
+hiddenIn: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view tid: ztypes.tid nameId: zast.nameid
+} out ztypes.tid is {
+    if (opIsHidden :st :ast :tid :nameId) then return tid
+    seen: IdSet ztypes.tid
+    return (hiddenPartOf :st :ast :tid :nameId :seen)
 }
 
 # valHashableUnmetReason -- the first thing that leaves a value type with no
@@ -2612,6 +2651,8 @@ typeIsHashable: function {
     tid: ztypes.tid
 } out bool is {
     if tid.isZero then return false
+    if (opIsHidden :st :ast :tid nameId: zast.wellKnown.slot.wkOpEq) then return false
+    if (opIsHidden :st :ast :tid nameId: zast.wellKnown.slot.wkHash) then return false
     if (st.reg.isValtypeOf :tid) then {
         if (valEqMissingPart :ast :st :tid).notZero then return false
         return (valHashMissingPart :ast :st :tid).isZero
@@ -3361,10 +3402,107 @@ arrayElemTid: function {reg: ztypes.ZTypeRegistry.view tid: ztypes.tid} out ztyp
     return ztypes.tid
 }
 
+# opIsHidden -- a `public:` block keeps the `==`, `hash` or `compare` `nameId` of
+# `tid` from code outside the type. What a holder generates, a list does with
+# its elements and a map with its keys is such code, wherever it is used.
+opIsHidden: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view tid: ztypes.tid nameId: zast.nameid
+} out bool is {
+    return (memberaccess.memberHiddenBy :st :ast :tid :nameId).notZero
+}
+
+# hiddenPartOf -- the type in `tid` whose own `==` or `hash` `nameId` the generated
+# one of `tid` would call and a `public:` block hides (opIsHidden): a part, or a
+# part's part. Zero when there is none, a part with no such member included.
+hiddenPartOf: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    tid: ztypes.tid
+    nameId: zast.nameid
+    seen: IdSet ztypes.tid
+} out ztypes.tid is {
+    src: valOpSource :ast reg: st.reg typing: st.typing :tid :nameId
+    if src.generated.not or (seen.has item: tid) then return ztypes.tid
+    seen.add item: tid
+    parts: ListVal ztypes.tid
+    (
+        valPartTids
+        reg: st.reg
+        typing: st.typing
+        tid: (valOpOwner typing: st.typing :tid :nameId)
+        :parts
+    )
+    for each p: parts loop {
+        if (opIsHidden :st :ast tid: p :nameId) then return p
+        inner: hiddenPartOf :st :ast tid: p :nameId :seen
+        if inner.notZero then return inner
+    }
+    return ztypes.tid
+}
+
+# refuseHiddenPartOp -- the member `cnId` of `bt`, at `at`, is generated from the
+# `nameId` each part of `bt` has, and a `public:` block hides a part's
+# (hiddenPartOf). True when it reported.
+refuseHiddenPartOp: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    at: zast.nodeid
+    bt: ztypes.tid
+    cnId: zast.nameid
+    nameId: zast.nameid
+} out bool is {
+    seen: IdSet ztypes.tid
+    part: hiddenPartOf :st :ast tid: bt :nameId :seen
+    if part.isZero then return false
+    reportHiddenPartOp :st :ast :at :bt :cnId :part :nameId
+    return true
+}
+
+# reportHiddenPartOp -- E0101 for the member `cnId` read on `bt`, which calls the
+# `nameId` of `part`, a type it holds, whose `public:` block does not list it.
+reportHiddenPartOp: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    at: zast.nodeid
+    bt: ztypes.tid
+    cnId: zast.nameid
+    part: ztypes.tid
+    nameId: zast.nameid
+} is {
+    cn: zast.nameTextAt :ast ref: cnId
+    opn: zast.nameTextAt :ast ref: nameId
+    hider: memberaccess.memberHiddenBy :st :ast tid: part :nameId
+    pn: memberaccess.publicNsOf reg: st.reg typing: st.typing tid: hider
+    hn: specWrittenName :st :ast tid: hider
+    n: ast.nodes.getView i: at
+    (
+        addErrorWithHint
+        :st
+        nodeid: (zast.nodeIdOf :n)
+        lineno: (nodeLine :n)
+        colno: (nodeCol :n)
+        e: zast.err.notPublic
+        msg: "'\{cn}' of '\{specWrittenName :st :ast tid: bt}' uses the '\{opn}' of '\{(
+            specWrittenName
+            :st
+            :ast
+            tid: part
+        )}', which is not public"
+        note: "type '\{hn}' has a `public:` block\{(
+            memberaccess.publicBlockPlace
+            :st
+            :ast
+            :pn
+        )}, and only what the block lists can be used outside the type"
+        hint: (memberaccess.publicListingHint :st :ast :pn :nameId)
+        width: cn.length
+    )
+}
+
 # valEqMissingPart -- the first part of `tid` that leaves it with no `==`, or
 # `tid` itself when its own is struck off; zero when the type has one. A
 # generated `==` compares the parts with their own, so it exists only when every
-# part has one. A valtype cannot hold itself, so `depth` only bounds a
+# part has one, and has it public (opIsHidden). A valtype cannot hold itself, so `depth` only bounds a
 # malformed chain.
 valEqMissingPart: function {
     ast: Ast.view
@@ -3395,6 +3533,7 @@ valEqMissingPartSeen: function {
         # an untyped number holds the i64 or f64 it is emitted as, and compares
         # as that number does
         if (isLiteralTypeId reg: st.reg tid: p) then continue
+        if (opIsHidden :st :ast tid: p nameId: zast.wellKnown.slot.wkOpEq) then return p
         if (valEqMissingPartSeen :ast :st tid: p :seen).notZero then return p
     }
     return ztypes.tid
@@ -3438,6 +3577,7 @@ valHashMissingPartSeen: function {
         # hash, so neither has a floatliteral
         if p == st.reg.literalFloatTid then return p
         if p == st.reg.literalIntTid then continue
+        if (opIsHidden :st :ast tid: p nameId: zast.wellKnown.slot.wkHash) then return p
         if (valHashMissingPartSeen :ast :st tid: p :seen).notZero then return p
     }
     return ztypes.tid
@@ -3478,6 +3618,13 @@ refuseListMemberWithoutElemOp: function {
     elem: listElemTid :st :ast tid: bt
     if elem.isZero then return false
     if (st.reg.typetypeOf typeId: elem) == ztypes.ztypetype.genericParam then return false
+    op: zast.wellKnown.slot.wkOpEq
+    if isSort then op = zast.wellKnown.slot.wkCompare
+    hidden: hiddenIn :st :ast tid: elem nameId: op
+    if hidden.notZero then {
+        reportHiddenPartOp :st :ast at: dp.child :bt :cnId part: hidden nameId: op
+        return true
+    }
     if isCmp when (listElemHasEq :st :ast :elem) then {
         markValOpUsed :ast :st tid: elem nameId: zast.wellKnown.slot.wkOpEq how: opuse.implied
         return false
@@ -3579,6 +3726,8 @@ refuseHashWithoutPartHash: function {
         noteHashRead :st :ast tid: bt mid: mo
         return false
     }
+    hash: zast.wellKnown.slot.wkHash
+    if (refuseHiddenPartOp :st :ast at: dp.child :bt cnId: hash nameId: hash) then return true
     btn: specWrittenName :st :ast tid: bt
     m: "type '\{btn}' has no member 'hash'"
     h: String
@@ -3629,6 +3778,15 @@ refuseEqWithoutPartEq: function {
         st.walk.valEqMissing.set key: bt value: miss
     }
     if miss.isZero then return false
+    if (
+        refuseHiddenPartOp
+        :st
+        :ast
+        at: dp.child
+        :bt
+        :cnId
+        nameId: zast.wellKnown.slot.wkOpEq
+    ) then return true
     cn: zast.nameTextAt :ast ref: cnId
     btn: specWrittenName :st :ast tid: bt
     m: "type '\{btn}' has no member '\{cn}'"
