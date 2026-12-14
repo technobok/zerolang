@@ -606,13 +606,7 @@ typePathAliasTid: function {
         isOp = isOperatorName name: lt.stringView
     }
     if isOp then return ztypes.tid.zero
-    td: (
-        pathTypeDecl
-        :st
-        :ast
-        scope: (resolve.unitScopeOf typing: st.typing declId: scope)
-        nid: parentNid
-    )
+    td: aliasOwnerNamed :st :ast :scope nid: parentNid
     md: st.typing.declMemberNamed ownerDeclId: td nameId: leafId
     # an INSTANCE of a generic type (`(Box t: i64)`, or a name defined as one)
     # declares no alias of its own: its template's alias, completed with the
@@ -640,6 +634,17 @@ typePathAliasTid: function {
         if isg.notZero then return isg
     }
     return (instantiate.overUnitArgs :st :ast mono: inst tid: target)
+}
+
+# aliasOwnerNamed -- the type the parent `nid` of a path written in `scope` names
+# (pathTypeDecl): `type` in a type's members names that type.
+aliasOwnerNamed: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid nid: zast.nodeid
+} out ztypes.declid is {
+    written: zast.atomNameIdOf n: (ast.nodes.getView i: nid)
+    if written == zast.wellKnown.slot.wkType then return (callchecks.enclosingTypeDecl :st :scope)
+    uscope: resolve.unitScopeOf typing: st.typing declId: scope
+    return (pathTypeDecl :st :ast scope: uscope :nid)
 }
 
 # appliedTypeDecl -- the declaration of the type the call `app`, written in
@@ -773,10 +778,11 @@ pathTypeReached: function {
     if from.isZero then from = resolve.unitScopeOf typing: st.typing declId: scope
     d: instantiate.declAtPath :st :ast scope: from :nid
     if d.isZero then {
-        # no declaration's own path: a type of a unit's instance, or a value
+        # no declaration's own path: a type of a unit's instance, an alias of a
+        # type's, or a value
         dp: statics.dpRefAt :ast :nid
-        tpl: instantiate.unitTemplateNamed :st :ast :scope nid: dp.parent
         memberId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
+        tpl: pathOwnerReached :st :ast :scope parentNid: dp.parent :memberId :hops
         md: st.typing.declMemberNamed ownerDeclId: tpl nameId: memberId
         named: md
         if (st.typing.decls.get i: md).kind.typeDecl.not then {
@@ -790,26 +796,44 @@ pathTypeReached: function {
         owns: instantiate.ownsTypeParams :st tid: (st.typing.declTypeOf declId: named)
         return (pathtype app: nid :scope decl: named open: owns)
     }
-    # a unit or a type is no name for another type, nor is a type's field
-    k: (st.typing.decls.get i: d).kind
-    at: st.typing.declParentOf declId: d
-    names: k.reexportDecl or k.constDecl
-    if names.not then names = (
-        typeHoldsConstant
-        :st
-        :ast
-        typeDecl: at
-        nameId: (st.typing.declNameOf declId: d)
-    )
-    if names.not then return none
+    if (mayNameAnother :st :ast declId: d).not then return none
     return (
         pathTypeReached
         :st
         :ast
-        scope: at
+        scope: (st.typing.declParentOf declId: d)
         nid: (statics.declOperationOf :st :ast declId: d)
         hops: hops - 1
     )
+}
+
+# pathOwnerReached -- what the parent `parentNid` of a path to `memberId` is an instance
+# of: a generic unit, or a type with an alias the path may name. Most parents are
+# values, and no alias has the name.
+pathOwnerReached: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    scope: ztypes.declid
+    parentNid: zast.nodeid
+    memberId: zast.nameid
+    hops: u64
+} out ztypes.declid is {
+    tpl: instantiate.unitTemplateNamed :st :ast :scope nid: parentNid
+    if tpl.notZero then return tpl
+    if (st.walk.asTypeShapedNames.has item: memberId).not then return tpl
+    return (pathTypeReached :st :ast :scope nid: parentNid hops: hops - 1).decl
+}
+
+# mayNameAnother -- the definition `declId` may be another name for a type: a unit's
+# alias or constant, or an `as` item of a type. A unit or a type is none, nor is a
+# type's field.
+mayNameAnother: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view declId: ztypes.declid
+} out bool is {
+    k: (st.typing.decls.get i: declId).kind
+    if k.reexportDecl or k.constDecl then return true
+    at: st.typing.declParentOf :declId
+    return (typeHoldsConstant :st :ast typeDecl: at nameId: (st.typing.declNameOf :declId))
 }
 
 # pathInstanceTid -- the instance of a generic type a path's parent names
@@ -839,14 +863,28 @@ pathInstanceTid: function {
         (typeHoldsConstant :st :ast typeDecl: pt.decl nameId: leafId) or
         (asMemberIsAlias :st :ast tdecl: pt.decl :md)
     ).not then return ztypes.tid
-    if (ast.nodes.get i: pt.app).call.not then return (
-        instantiate.memberThroughInstance
-        :st
-        scope: pt.scope
-        :ast
-        unitDecl: (owningUnitDecl :st declId: pt.scope)
-        nid: pt.app
-    )
+    if (ast.nodes.get i: pt.app).call.not then {
+        ofUnit: (
+            instantiate.memberThroughInstance
+            :st
+            scope: pt.scope
+            :ast
+            unitDecl: (owningUnitDecl :st declId: pt.scope)
+            nid: pt.app
+        )
+        if ofUnit.notZero then return ofUnit
+        # the alias of a type's instance (`(W q: 4).In`)
+        ap: statics.dpRefAt :ast nid: pt.app
+        return (
+            typePathAliasTid
+            :st
+            :ast
+            scope: pt.scope
+            parentNid: ap.parent
+            leafId: (atomNameId :ast n: (ast.nodes.getView i: ap.child))
+            nid: pt.app
+        )
+    }
     owner: callchecks.enclosingTypeDecl :st :scope
     t: (
         typeref.resolveTyperefShell
@@ -4658,6 +4696,8 @@ refuseTemplateOnlyParam: function {
     tdecl: ztypes.declid
 } out bool is {
     if (st.reg.genericOriginOf tid: bt).notZero then return false
+    # read off an instance over a parameter of the definition being walked
+    if (st.reg.isPartialOf tid: (walkTypeOf :st nid: dp.parent)) then return false
     if (statics.activeConstMono :st ownerDecl: tdecl).notZero then return false
     if (scopeIsWithin typing: st.typing :scope root: tdecl) then return false
     cn: zast.nameTextAt :ast ref: cnId
@@ -7137,7 +7177,6 @@ declaresMember: function {
 } out bool is {
     if (st.typing.declFindChild parentDeclId: typeDecl :nameId).notZero then return true
     partner: conform.comparisonPartner :nameId
-    if partner.isZero then return false
     return (st.typing.declFindChild parentDeclId: typeDecl nameId: partner).notZero
 }
 

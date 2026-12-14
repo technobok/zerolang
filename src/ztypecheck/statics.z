@@ -1816,23 +1816,6 @@ bareAliasEnd: function {
     return cur
 }
 
-# declaresConstant -- the definition `declId` (0 for none) is a constant: one written as
-# a value, or a path to one that only each instance of the generic unit around
-# it has a value for (`X: Cell.K`, `X: inner.K`), which reads as a re-export.
-declaresConstant: function {
-    st: zenv.ZSymbolTable.view ast: Ast.view declId: ztypes.declid
-} out bool is {
-    if declId.isZero then return false
-    if (st.typing.decls.get i: declId).kind.constDecl then return true
-    return (
-        constReadsNumericParam
-        :st
-        :ast
-        owner: (st.typing.declParentOf :declId)
-        opId: (declOperationOf :st :ast :declId)
-    )
-}
-
 # qualifierIsUnitPath -- the definition value `valueNid` is `<path>.<name>` with
 # a qualifier that is itself a path and names a unit (`u.sub` in `u.sub.duo`)
 qualifierIsUnitPath: function {
@@ -8252,6 +8235,25 @@ appliesNoTemplate: function {
     return (st.reg.typetypeOf typeId: htpl).isUserFamily
 }
 
+# namesTypeWhenRead -- the definition `declId` is an application of a type and has no
+# value: a unit's declares the instance as its type (instantiatedAliasFold); a
+# type's alias (`In: (T m: q)`) is given none, which would make it a field.
+namesTypeWhenRead: function {st: zenv.ZSymbolTable ast: Ast declId: ztypes.declid} out bool is {
+    own: st.typing.declParentOf :declId
+    if (declIsType :st declId: own) when (
+        callRefAt
+        :ast
+        nid: (declOperationOf :st :ast :declId)
+    ).nid.notZero when (
+        memberaccess.asMemberIsAlias
+        :st
+        :ast
+        tdecl: own
+        md: declId
+    ) then return true
+    return (instantiatedAliasFold :ast :st :declId)
+}
+
 # constFoldDecl -- fold the constant `declId` declares and register the type its
 # value carries, addressed by the DECLARATION alone. This is the door a lookup
 # takes when it finds a constant that has not folded yet: a constant's TYPE
@@ -8263,7 +8265,7 @@ constFoldDecl: function {
     declId: ztypes.declid
 } is {
     if declId.isZero then return
-    if (instantiatedAliasFold :ast :st :declId) then return
+    if (namesTypeWhenRead :st :ast :declId) then return
     own: st.typing.declParentOf :declId
     if own.isZero then return
     nmNode: st.typing.declNameOf :declId
