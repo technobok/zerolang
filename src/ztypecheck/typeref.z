@@ -216,6 +216,8 @@ recordDottedTyperef: function {
     cnId = atomNameId :ast n: cNode
     pNode: ast.nodes.get i: parentId
     pnId = atomNameId :ast n: pNode
+    # from here on the member is asked for by the name it is declared by
+    cnId = pathMemberName :st :ast :scope :parentId written: cnId
     if (recordUnitPathTyperef :st :ast :scope :thisName :nid :parentId :pnId :cnId) then return
     if (qualifierNamesUnit :st :scope qualId: pnId memberId: cnId) then {
         # a unit INSTANCE's member type names the instance's own copy, which
@@ -308,6 +310,20 @@ stampDottedMember: function {
     npT: numericParamTyperef :st :scope :ast :unitDecl :nid :parentId leafId: cnId :thisName
     if npT.notZero then return
     instantiate.stampNestedTyperef :st :scope :ast :unitDecl unitId: pnId memberId: cnId :nid
+}
+
+# pathMemberName -- the name the member `written` of what the path `parentId` names is
+# declared by, when that is a unit (memberDeclaredName); `written` otherwise.
+pathMemberName: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    scope: ztypes.declid
+    parentId: zast.nodeid
+    written: zast.nameid
+} out zast.nameid is {
+    if st.typing.renameSeen.not then return written
+    ud: statics.qualifierUnitDecl :st :scope :ast nid: parentId
+    return (resolve.memberDeclaredName typing: st.typing :ud :written)
 }
 
 # recordUnitPathTyperef -- a dotted type-ref naming a member of a unit through an
@@ -744,11 +760,7 @@ dottedTyperefShell: function {
         if qm.notZero then return qm
     }
     if (qualifierNamesUnit :st :scope qualId: pId memberId: cId) then {
-        resolve.demandUnitMember :st unitNameId: pId nameId: cId
-        ud8: resolve.unitDeclOfNameOrOwn :st :scope nameId: pId
-        parentDecl: resolve.descendNamedId :st :scope :ast unitDecl: ud8 nameId: cId
-        if parentDecl.notZero then return parentDecl
-        return (resolve.resolveAtomType :st :scope :ast :unitDecl nameId: cId :thisName)
+        return (unitMemberTyperef :st :ast :scope :nid unitId: pId memberId: cId)
     } else {
         # a dotted numeric literal (4.u64, 2.5.f32) declares the SUFFIX
         # type: peeling to the numeric parent would collapse it to the
@@ -761,6 +773,29 @@ dottedTyperefShell: function {
         }
         return (peeledTyperef :st :scope :ast :unitDecl :nid :parentId leafId: cId :thisName)
     }
+}
+
+# unitMemberTyperef -- the type the type-ref `nid`, `unitId.memberId` written in `scope`,
+# names in a file unit. No type is made up for a name the unit does not
+# declare, which is refused; one its `public:` block defines (`BigInt:
+# bigint.BigInt`) is no name of the unit's scope.
+unitMemberTyperef: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    scope: ztypes.declid
+    nid: zast.nodeid
+    unitId: zast.nameid
+    memberId: zast.nameid
+} out ztypes.tid is {
+    resolve.demandUnitMember :st unitNameId: unitId nameId: memberId
+    ud: resolve.unitDeclOfNameOrOwn :st :scope nameId: unitId
+    t: resolve.descendNamedId :st :scope :ast unitDecl: ud nameId: memberId
+    if t.notZero then return t
+    if (refuseMissingUnitMemberType :st :ast :scope uk: nid) then return ztypes.tid.zero
+    own: statics.qualifiedMemberScope :st unitRoot: ud :memberId
+    md: st.typing.declMemberNamed ownerDeclId: own nameId: memberId
+    resolve.resolveDemandedDecl :st :ast declId: md
+    return (st.typing.declTypeOf declId: md)
 }
 
 # numericParamTyperef -- a dotted type-ref whose leaf is a numeric generic
@@ -1226,10 +1261,8 @@ refuseMissingUnitMemberType: function {
     leafId: atomNameId :ast n: (ast.nodes.getView i: tdp.child)
     ud: statics.qualifierUnitDecl :st :scope :ast nid: tdp.parent
     if ud.isZero then return false
-    if (st.typing.declFindChild parentDeclId: ud nameId: leafId).notZero then return false
-    pb: st.typing.declPublicNsOf owner: ud
-    inPublic: pb.notZero and (st.typing.declFindChild parentDeclId: pb nameId: leafId).notZero
-    if inPublic then return false
+    own: statics.qualifiedMemberScope :st unitRoot: ud memberId: leafId
+    if (st.typing.declMemberNamed ownerDeclId: own nameId: leafId).notZero then return false
     # a unit nothing has read yet has no type of its own: resolving it names it
     if (st.typing.declTypeOf declId: ud).isZero then resolve.resolveDemandedDecl :st :ast declId: ud
     (
@@ -1282,6 +1315,7 @@ refuseUnknownPathHead: function {
     }
     if unknown.not then return false
     reportUnknownTypeHead :st :ast :callableId
+    st.typing.refusedValues.add item: callableId
     return true
 }
 
