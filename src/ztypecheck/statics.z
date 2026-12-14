@@ -1594,17 +1594,30 @@ pathNamesTypeConstant: function {
         leafId = zast.atomNameIdOf n: (ast.nodes.getView i: n.child)
         qualNid = n.parent
     }
-    if leafId.isZero then return false
+    if leafId.isZero or (typeref.leafNamesNoMember :leafId) then return false
+    # a unit, by its name, an alias or a path, or a generic unit's instance
+    owner: st.typing.declIdOfType typeId: ownerTid
+    ud: (
+        unitNamedAt
+        :st
+        :ast
+        scope: (resolve.unitScopeOf typing: st.typing declId: owner)
+        nid: qualNid
+    )
+    if ud.notZero then return (
+        unitMemberHoldsValue
+        :st
+        :ast
+        unitDecl: (qualifiedMemberScope :st unitRoot: ud memberId: leafId)
+        nameId: leafId
+    )
     td: (
         conform.qualifierDecl
         :st
         :ast
-        ownerDecl: (st.typing.declIdOfType typeId: ownerTid)
+        ownerDecl: owner
         node: qualNid
     )
-    if td.notZero when (st.typing.decls.get i: td).kind.unitDecl then {
-        return (unitMemberHoldsValue :st :ast unitDecl: td nameId: leafId)
-    }
     # an element of a list, or its length
     if td.notZero when (st.typing.decls.get i: td).kind.staticListDecl then return true
     # an instance of a generic type has its template's constants
@@ -1612,10 +1625,24 @@ pathNamesTypeConstant: function {
         memberaccess.pathTypeReached
         :st
         :ast
-        scope: (st.typing.declIdOfType typeId: ownerTid)
+        scope: owner
         nid: qualNid
     ).decl
-    return (memberaccess.typeHoldsConstant :st :ast typeDecl: td nameId: leafId)
+    declared: resolve.memberDeclaredName typing: st.typing ud: td written: leafId
+    return (memberaccess.typeHoldsConstant :st :ast typeDecl: td nameId: declared)
+}
+
+# unitNamedAt -- the unit the path `nid`, written in `scope`, names: by its name, an alias
+# or a path, or the generic one an instance is of, which only a call or a
+# constant can name. 0 for none.
+unitNamedAt: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid nid: zast.nodeid
+} out ztypes.declid is {
+    ud: qualifierUnitDecl :st :ast :scope :nid
+    if ud.notZero then return ud
+    d: instantiate.declAtPath :st :ast :scope :nid
+    if (st.typing.decls.get i: d).kind.typeDecl then return ztypes.declid
+    return (instantiate.unitTemplateNamed :st :ast :scope :nid)
 }
 
 # valueDeclares -- a field or parameter declaration whose value, when it folds,
@@ -1779,7 +1806,7 @@ instanceMemberIsType: function {
         tpl: instantiate.unitTemplateNamed :st :ast scope: from nid: dp.parent
         if tpl.isZero then return (aliasNamesType :st :ast declId: cur)
         memberId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
-        cur = st.typing.declFindChild parentDeclId: tpl nameId: memberId
+        cur = st.typing.declMemberNamed ownerDeclId: tpl nameId: memberId
         kind: (st.typing.decls.get i: cur).kind
         if kind.typeDecl or kind.unitDecl then return true
         if kind.constDecl then return (resolve.declNamesInstantiation :st :ast declId: cur)
@@ -4292,6 +4319,7 @@ constOfUnitMember: function {
 } out ztypes.cval is {
     ud: resolve.unitWrittenAt :st :scope nameId: ptId
     owner: qualifiedMemberScope :st unitRoot: ud memberId: ncId
+    typePublicBlock :st :ast blockDecl: owner
     return (constValueOfMemberId :st scope: owner :ast unitDecl: ud nameId: ncId)
 }
 
@@ -4362,9 +4390,11 @@ constOfMemberRead: function {
     od: st.typing.declIdOfType typeId: unitTid
     if od.isZero then od = templateDeclOf reg: st.reg typing: st.typing tid: unitTid
     if od.isZero then return ztypes.noConst
-    cd: st.typing.declFindChild parentDeclId: od nameId: nid
+    cd: st.typing.declMemberNamed ownerDeclId: od nameId: nid
     if cd.isZero then return ztypes.noConst
     constFoldDecl :st :ast declId: cd
+    # one the unit's `public:` block defines is the block's
+    if (st.typing.declParentOf declId: cd) != od then return (constValueOfDecl :st declId: cd)
     v: st.typing.memberConstOf parentTypeId: readTid nameId: nid
     return (instantiate.constOfMono :st :ast mono: readTid :v)
 }
@@ -7028,8 +7058,11 @@ constOfInstanceMember: function {
         put = instantiate.activeUnitInstance :st :scope :ast :unitDecl nid: parentId
     }
     if (st.reg.typetypeOf typeId: put) != ztypes.ztypetype.unitType then return ztypes.noConst
-    if (st.reg.genericOriginOf tid: put).isZero then return ztypes.noConst
-    return (constOfInstance :st :ast inst: put nameId: ncId)
+    tplId: st.reg.genericOriginOf tid: put
+    if tplId.isZero then return ztypes.noConst
+    ud: st.typing.declIdOfType typeId: tplId
+    declared: resolve.memberDeclaredName typing: st.typing :ud written: ncId
+    return (constOfInstance :st :ast inst: put nameId: declared)
 }
 
 # constOfInstance -- the constant `nameId` of the template `inst` is an instance
@@ -8255,6 +8288,15 @@ namesTypeWhenRead: function {st: zenv.ZSymbolTable ast: Ast declId: ztypes.decli
     return (instantiatedAliasFold :ast :st :declId)
 }
 
+# typePublicBlock -- a `public:` block `blockDecl` that defines a constant has its type
+# before the constant is folded, for the value is kept under it. Any other
+# declaration is left as it is.
+typePublicBlock: function {st: zenv.ZSymbolTable ast: Ast blockDecl: ztypes.declid} is {
+    if (resolve.declIsPublicBlock :st declId: blockDecl).not then return
+    if (st.typing.declTypeOf declId: blockDecl).notZero then return
+    resolve.resolveDemandedDecl :st :ast declId: blockDecl
+}
+
 # constFoldDecl -- fold the constant `declId` declares and register the type its
 # value carries, addressed by the DECLARATION alone. This is the door a lookup
 # takes when it finds a constant that has not folded yet: a constant's TYPE
@@ -8269,6 +8311,7 @@ constFoldDecl: function {
     if (namesTypeWhenRead :st :ast :declId) then return
     own: st.typing.declParentOf :declId
     if own.isZero then return
+    typePublicBlock :st :ast blockDecl: own
     nmNode: st.typing.declNameOf :declId
     if nmNode.isZero then return
     dnode: zast.nodeid
