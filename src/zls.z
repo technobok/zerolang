@@ -6954,9 +6954,71 @@ addTypeMembersIn: function {
                     mo: (pt8.get i: mk8)
                 )
             )
-            if typeOnly.not then addCand :sink name: cn.stringView kind: k
+            # nor is a constant of the type
+            constOnly: onValue and (o.typing.isAsConstDecl declId: md)
+            if (typeOnly or constOnly).not then addCand :sink name: cn.stringView kind: k
         }
         mk8 = mk8 + 1
+    }
+    addHandedMembers :prog :o :tid :sink :skipNumeric :privateOk :onValue
+    if privateOk.not then addPublicNames :prog :o :tid :sink :onValue
+}
+
+# addHandedMembers -- the members the typedef `tid` has from its base, by the names the
+# base makes public; from outside, those its own `public:` block lists.
+addHandedMembers: function {
+    prog: Ast.view
+    o: zenv.ZSymbolTable.view
+    tid: ztypes.tid
+    sink: (MapRV String v: u8)
+    skipNumeric: bool
+    privateOk: bool
+    onValue: bool
+} is {
+    base: o.typing.typedefBaseTidOf :tid
+    if base.isZero then return
+    handed: MapRV String v: u8
+    addTypeMembersIn :prog :o tid: base sink: handed :skipNumeric privateOk: false :onValue
+    pn: ztypecheck.publicNsOf reg: o.reg typing: o.typing :tid
+    for each h: handed.iterateItems loop {
+        nameId: zast.poolFind pool: prog.names text: h.key.stringView
+        listed: ztypecheck.publicEntryNames st: o ast: prog :pn :nameId
+        if pn.isZero or privateOk or listed.notZero then (
+            addCand
+            :sink
+            name: h.key.stringView
+            kind: h.value
+        )
+    }
+}
+
+# addPublicNames -- the names the `public:` block of `tid` gives its members that are not
+# their own, each with its member's kind; on a value none a constant has.
+addPublicNames: function {
+    prog: Ast.view
+    o: zenv.ZSymbolTable.view
+    tid: ztypes.tid
+    sink: (MapRV String v: u8)
+    onValue: bool
+} is {
+    pn: ztypecheck.publicNsOf reg: o.reg typing: o.typing :tid
+    if pn.isZero then return
+    for each eId: (
+        zast.kidsOf
+        ast: prog
+        span: (ztypecheck.publicEntriesOf st: o ast: prog :pn)
+    ) loop {
+        pub: (ztypecheck.argRefAt ast: prog nid: eId).name
+        declared: ztypecheck.declPublicAliasInternal st: o ast: prog :tid nameId: pub
+        if declared.isZero then continue
+        link: ztypecheck.typedefLinkDeclaring typing: o.typing :tid name: declared
+        md: o.typing.declMemberIdOf parentTypeId: link nameId: declared
+        if onValue when (o.typing.isAsConstDecl declId: md) then continue
+        mt: (o.typing.declChildOfId parentTypeId: link nameId: declared).or d: ztypes.tid.zero
+        k: 5.u8
+        if (o.reg.typetypeOf typeId: mt) == ztypes.ztypetype.functionType then k = 2
+        nm: zast.nameTextAt ast: prog ref: pub
+        addCand :sink name: nm.stringView kind: k
     }
 }
 
