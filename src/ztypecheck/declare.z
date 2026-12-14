@@ -526,74 +526,96 @@ indexDeclPublicEntries: function {
     pubDeclId: ztypes.declid
     pubOpId: zast.nodeid
 } is {
-    # the block's arm and entries are read as plain values: the index walk
-    # below lends ast
-    isUnit: false
-    popArm: rowArmAt :ast nid: pubOpId
-    if popArm.unitdef then isUnit = true
-    if isUnit then {
-        bodyIds: zast.unitBodyIdsAt :ast unitId: pubOpId
-        vx39: u64
-        for vx39 < bodyIds.count loop {
-            mId: zast.kidAt kids: ast.kids span: bodyIds i: vx39
-            vx39 = vx39 + 1
-            m: argRefAt :ast nid: mId
-            if (refuseNestedVisibility :st :ast :m) then continue
-            {
-                # the entry's value row is read through a view scoped to this
-                # block: the index walk below lends ast
-                iref: m.name
-                isRef: false
-                isLabel: false
-                {
-                    mop: ast.nodes.getView i: m.operation
-                    if mop.labelvalue then {
-                        isRef = true
-                        isLabel = true
-                    }
-                    if mop.atomid then {
-                        iref = mop.name
-                        isRef = true
-                    }
-                }
-                tgt: ztypes.declid
-                if isRef then tgt = st.typing.declFindChild parentDeclId: ownerDeclId nameId: iref
-                if tgt.notZero then {
-                    st.typing.declExpose publicNs: pubDeclId nameId: m.name target: tgt
-                    # the entry's value node (`:m` labelvalue / `alias: m`
-                    # atom) is a navigable reference to the sibling def
-                    memberaccess.stampRefDecl :st nid: m.operation declId: tgt
-                } else if isLabel.not then {
-                    (
-                        indexDeclDef
-                        :st
-                        :ast
-                        parentDeclId: pubDeclId
-                        nameRef: m.name
-                        nopNodeId: m.nid
-                        opNodeId: m.operation
-                    )
-                } else if (st.typing.decls.get i: ownerDeclId).kind.unitDecl then {
-                    # a type may list a member the compiler generates, and its
-                    # own check knows which (checkListedMember)
-                    (
-                        reportListedNothing
-                        :st
-                        :ast
-                        al: (
-                            aliasentry
-                            pub: m.name
-                            internal: m.name
-                            line: m.lineno
-                            col: m.colno
-                            node: m.nid
-                        )
-                        what: "a definition of this unit"
-                    )
-                }
-            }
-        }
+    if (rowArmAt :ast nid: pubOpId).unitdef.not then return
+    bodyIds: zast.unitBodyIdsAt :ast unitId: pubOpId
+    i: u64
+    for i < bodyIds.count loop {
+        m: argRefAt :ast nid: (zast.kidAt kids: ast.kids span: bodyIds :i)
+        i = i + 1
+        if (refuseNestedVisibility :st :ast :m) then continue
+        indexDeclPublicEntry :st :ast :ownerDeclId :pubDeclId :m
     }
+}
+
+# indexDeclPublicEntry -- one entry `m` of indexDeclPublicEntries' block.
+indexDeclPublicEntry: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    ownerDeclId: ztypes.declid
+    pubDeclId: ztypes.declid
+    m: argref
+} is {
+    # the entry's value row is read as plain values: the index walk below lends
+    # ast
+    iref: m.name
+    isRef: false
+    isLabel: false
+    {
+        mop: ast.nodes.getView i: m.operation
+        isLabel = mop.labelvalue
+        isRef = mop.labelvalue or mop.atomid
+        if mop.atomid then iref = mop.name
+    }
+    if isLabel.not then refuseTakenPublicName :st :ast :ownerDeclId entry: m
+    tgt: ztypes.declid
+    if isRef then tgt = st.typing.declFindChild parentDeclId: ownerDeclId nameId: iref
+    if tgt.notZero then {
+        st.typing.declExpose publicNs: pubDeclId nameId: m.name target: tgt
+        # the entry's value node (`:m` labelvalue / `alias: m` atom) is a
+        # navigable reference to the sibling def
+        memberaccess.stampRefDecl :st nid: m.operation declId: tgt
+        return
+    }
+    if isLabel.not then {
+        (
+            indexDeclDef
+            :st
+            :ast
+            parentDeclId: pubDeclId
+            nameRef: m.name
+            nopNodeId: m.nid
+            opNodeId: m.operation
+        )
+        return
+    }
+    # a type may list a member the compiler generates, and its own check knows
+    # which (checkListedMember)
+    if (st.typing.decls.get i: ownerDeclId).kind.unitDecl then (
+        reportListedNothing
+        :st
+        :ast
+        al: (
+            aliasentry
+            pub: m.name
+            internal: m.name
+            line: m.lineno
+            col: m.colno
+            node: m.nid
+        )
+        what: "a definition of this unit"
+    )
+}
+
+# refuseTakenPublicName -- the `entry` of the `public:` block of the unit `ownerDeclId`
+# gives a definition a name (`a: b`), or defines one (`a: 3`), that the unit has
+# already: which of the two a reader gets is not said. A type's block is checked
+# once its fields are known (checkRenameAlias).
+refuseTakenPublicName: function {
+    st: zenv.ZSymbolTable ast: Ast.view ownerDeclId: ztypes.declid entry: argref
+} is {
+    if (st.typing.decls.get i: ownerDeclId).kind.unitDecl.not then return
+    if (st.typing.declFindChild parentDeclId: ownerDeclId nameId: entry.name).isZero then return
+    taken: zast.nameTextAt :ast ref: entry.name
+    (
+        addResolveErrorAt
+        :st
+        nodeid: entry.nid
+        lineno: entry.lineno
+        colno: entry.colno
+        e: zast.err.typeError
+        msg: "public name '\{taken}' collides with a definition of the same name"
+        width: 1
+    )
 }
 
 # linkDeclType -- record the canonical id on the indexed Decl and the Decl on
@@ -2880,11 +2902,10 @@ refuseNestedVisibility: function {st: zenv.ZSymbolTable ast: Ast.view m: argref}
     return true
 }
 
-# scanPublicEntry -- one entry of a `public:` block. Every entry exports its
+# scanPublicEntry -- one entry of a type's `public:` block. Every entry exports its
 # own name; an entry spelled as a bare atom whose name DIFFERS from the atom's
-# is a rename and is recorded as one. `badMsg` is what any other shape is
-# reported as, and "" means it is not an error here -- a TYPE's interface
-# admits only those two shapes, while a unit's block also holds its own
+# is a rename and is recorded as one. A type's interface admits only those two
+# shapes; a unit's block, read by indexDeclPublicEntries, also holds its own
 # definitions.
 scanPublicEntry: function {
     st: zenv.ZSymbolTable
@@ -2892,7 +2913,6 @@ scanPublicEntry: function {
     nid: zast.nodeid
     pubIds: IdSet zast.nameid
     aliases: ListVal aliasentry
-    badMsg: StringView
 } is {
     bn: ast.nodes.getView i: nid
     if bn.namedoperation.not then return
@@ -2921,30 +2941,29 @@ scanPublicEntry: function {
             node: bn.nodeid
         )
     } else {
-        if badMsg.length > 0 then (
+        (
             addResolveErrorAt
             :st
             nodeid: bn.nodeid
             lineno: bn.lineno
             colno: bn.colno
             e: zast.err.typeError
-            msg: badMsg.string
+            msg: "a public interface entry must be ':member' or 'alias: member'".string
             width: 1
         )
     }
 }
 
-# scanPublicBlock -- scanPublicEntry over every entry of one `public:` block.
+# scanPublicBlock -- scanPublicEntry over every entry of a type's `public:` block.
 scanPublicBlock: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
     body: zast.kidspan
     pubIds: IdSet zast.nameid
     aliases: ListVal aliasentry
-    badMsg: StringView
 } is {
     for each bId: (zast.kidsOf :ast span: body) loop {
-        scanPublicEntry :st :ast nid: bId :pubIds :aliases :badMsg
+        scanPublicEntry :st :ast nid: bId :pubIds :aliases
     }
 }
 
@@ -2969,7 +2988,6 @@ scanTypeAsBlock: function {
         body: opNode.body
         :pubIds
         :aliases
-        badMsg: "a public interface entry must be ':member' or 'alias: member'"
     )
     return true
 }
@@ -3046,16 +3064,23 @@ isGeneratedValueMember: function {nameId: zast.nameid} out bool is {
 # checkTypedefListing -- checkListedMember for the `public:` block of the typedef
 # `tid`, once its base is known: the block may list a member of any type the
 # typedef wraps.
-checkTypedefListing: function {st: zenv.ZSymbolTable ast: Ast.view tid: ztypes.tid} is {
+checkTypedefListing: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    tid: ztypes.tid
+    valtype: bool
+} is {
     pn: st.typing.declPublicNsOf owner: (st.typing.declIdOfType typeId: tid)
     if pn.isZero then return
     for each eId: (zast.kidsOf :ast span: (memberaccess.publicEntriesOf :st :ast :pn)) loop {
         entry: argRefAt :ast nid: eId
         if (ast.nodes.getView i: entry.operation).labelvalue.not then continue
-        if (isGeneratedValueMember nameId: entry.name) then continue
+        if valtype when (isGeneratedValueMember nameId: entry.name) then continue
         if entry.name == zast.wellKnown.slot.wkCreate then continue
-        if (st.typing.declMemberIdOf parentTypeId: tid nameId: entry.name).notZero then continue
-        if (memberaccess.typedefHandsOn :st :ast :tid nameId: entry.name) then continue
+        if (typedefHasMember :st :ast :tid nameId: entry.name) then continue
+        # the negation of a comparison written there is generated with it
+        partner: conform.comparisonPartner nameId: entry.name
+        if partner.notZero when (typedefHasMember :st :ast :tid nameId: partner) then continue
         (
             reportListedNothing
             :st
@@ -3071,6 +3096,15 @@ checkTypedefListing: function {st: zenv.ZSymbolTable ast: Ast.view tid: ztypes.t
             what: "a member of this type"
         )
     }
+}
+
+# typedefHasMember -- the typedef `tid` declares the member `nameId`, or has it from a
+# type it wraps.
+typedefHasMember: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view tid: ztypes.tid nameId: zast.nameid
+} out bool is {
+    if (st.typing.declMemberIdOf parentTypeId: tid :nameId).notZero then return true
+    return (memberaccess.typedefHandsOn :st :ast :tid :nameId)
 }
 
 # reportListedNothing -- the entry `al` of a `public:` block names nothing its type or
@@ -3193,79 +3227,30 @@ applyGrantsPrivate: function {
     }
 }
 
-# scanUnitMember -- one top-level member of a unit, sorted into what it is: a
-# `private:` block (which cannot be redefined -- private already includes every
-# definition), a `public:` block (whose entries the interface is read from), or
-# an ordinary definition (which is a member the interface may name). Returns
-# true when it was a public block, which is what tells the caller the unit
-# declares an interface at all.
-scanUnitMember: function {
-    st: zenv.ZSymbolTable
-    ast: Ast.view
-    nid: zast.nodeid
-    pubIds: IdSet zast.nameid
-    aliases: ListVal aliasentry
-    memberIds: IdSet zast.nameid
-    memberNameList: ListVal zast.nameid
-} out bool is {
-    um: ast.nodes.getView i: nid
-    if um.namedoperation.not then return false
-    if (zast.unitOpKindIs :ast opId: um.operation k: zast.unitkind.publicNs).not then {
-        memberIds.add item: um.name
-        memberNameList.append from: um.name
-        return false
-    }
-    uop: ast.nodes.getView i: um.operation
-    if uop.unitdef.not then return false
-    # "" for badMsg: an atom naming no sibling is not a malformed entry here but
-    # a DEFINITION of the block (`MAX: 10`), which a unit's public block may hold
-    scanPublicBlock :st :ast body: uop.body :pubIds :aliases badMsg: ""
-    return true
-}
-
 # scanUnitVisibility -- restrict a file unit's public interface. A `public:`
 # block lists the exposed top-level definitions; unlisted defs become private
 # (E0101 when referenced from another unit) and `alias: internal` entries
 # expose a def under a different public name. A unit exposes its members
-# through its publicNs declaration subtree, exactly as a type does.
+# through its publicNs declaration subtree, exactly as a type does; here the
+# program learns that a unit hides something at all.
 scanUnitVisibility: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
     unitdefId: zast.nodeid
 } is {
-    pubIds: IdSet zast.nameid
-    memberIds: IdSet zast.nameid
-    memberNameList: ListVal zast.nameid
-    aliases: ListVal aliasentry
-    pubFound: false
-    bodyIds: zast.unitBodyIdsAt :ast unitId: unitdefId
-    for each umId: (zast.kidsOf :ast span: bodyIds) loop {
-        sawPub: scanUnitMember :st :ast nid: umId :pubIds :aliases :memberIds :memberNameList
-        if sawPub then pubFound = true
-    }
-    if pubFound.not then return
+    pubOp: unitMemberOfKind :ast :unitdefId k: zast.unitkind.publicNs
+    if pubOp.isZero then return
+    pop: ast.nodes.getView i: pubOp
+    if pop.unitdef.not then return
     refusePublicTestsBlock :st :ast :unitdefId
-    for each mnidU: memberNameList loop {
-        if (pubIds.has item: mnidU).not then st.walk.privacySeen = true
+    listed: IdSet zast.nameid
+    for each bId: (zast.kidsOf :ast span: pop.body) loop {
+        listed.add item: (argRefAt :ast nid: bId).name
     }
-    for each alU: aliases loop {
-        # an atom naming no sibling is not a rename but a definition of the
-        # block, resolved in the block's scope like any alias
-        if alU.pub != alU.internal when (memberIds.has item: alU.internal) when (
-            memberIds.has
-            item: alU.pub
-        ) then {
-            pTxtU: zast.nameTextAt :ast ref: alU.pub
-            (
-                addResolveErrorAt
-                :st
-                nodeid: alU.node
-                lineno: alU.line
-                colno: alU.col
-                e: zast.err.typeError
-                msg: "public alias '\{pTxtU}' collides with a definition of the same name"
-                width: 1
-            )
+    for each umId: (zast.kidsOf :ast span: (zast.unitBodyIdsAt :ast unitId: unitdefId)) loop {
+        um: argRefAt :ast nid: umId
+        if um.nid.notZero when um.operation != pubOp when (listed.has item: um.name).not then {
+            st.walk.privacySeen = true
         }
     }
 }
@@ -3659,7 +3644,7 @@ recordTypedefBase: function {
     if (refuseTypedefOfItself :st own: rid base: tdt onode: rnode) then return
     if tdt.notZero then {
         st.typing.setTypedefBase tid: rid base: (ztyping.typedefbase name: tdb tid: tdt)
-        checkTypedefListing :st :ast tid: rid
+        checkTypedefListing :st :ast tid: rid valtype: true
     }
 }
 
@@ -5178,7 +5163,7 @@ resolveClassTypedefBase: function {
     if (memberaccess.fieldTypeNeedsCleanup :st tid: baseTid isBorrowed: false) then needsDtor = true
     if tdbase.notZero or baseTid.notZero then {
         st.typing.setTypedefBase tid: cid base: (ztyping.typedefbase name: tdbase tid: baseTid)
-        checkTypedefListing :st :ast tid: cid
+        checkTypedefListing :st :ast tid: cid valtype: false
     }
     return needsDtor
 }

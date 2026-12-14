@@ -751,6 +751,8 @@ pathtype: record {
     scope: ztypes.declid.zero
     # the type's declaration
     decl: ztypes.declid.zero
+    # the type has parameters of its own, and the path gives them no arguments
+    open: false
 }
 
 # pathTypeReached -- the instance of a generic type `nid`, written in `scope`, names:
@@ -781,18 +783,17 @@ pathTypeReached: function {
         tpl: instantiate.unitTemplateNamed :st :ast :scope nid: dp.parent
         memberId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
         md: st.typing.declMemberNamed ownerDeclId: tpl nameId: memberId
-        if (st.typing.decls.get i: md).kind.typeDecl then return (pathtype app: nid :scope decl: md)
-        mop: statics.declOperationOf :st :ast declId: md
-        named: pathTypeDecl :st :ast scope: tpl nid: mop
-        if named.isZero then named = (
-            pathTypeReached
-            :st
-            :ast
-            scope: tpl
-            nid: mop
-            hops: hops - 1
-        ).decl
-        return (pathtype app: nid :scope decl: named)
+        named: md
+        if (st.typing.decls.get i: md).kind.typeDecl.not then {
+            mop: statics.declOperationOf :st :ast declId: md
+            named = pathTypeDecl :st :ast scope: tpl nid: mop
+            if named.isZero then {
+                r: pathTypeReached :st :ast scope: tpl nid: mop hops: hops - 1
+                return (pathtype app: nid :scope decl: r.decl open: r.open)
+            }
+        }
+        owns: instantiate.ownsTypeParams :st tid: (st.typing.declTypeOf declId: named)
+        return (pathtype app: nid :scope decl: named open: owns)
     }
     # a unit or a type is no name for another type
     k: (st.typing.decls.get i: d).kind
@@ -3855,7 +3856,6 @@ publicBlockPlace: function {
     st: zenv.ZSymbolTable.view ast: Ast.view pn: ztypes.declid
 } out String is {
     nid: (st.typing.decls.get i: pn).node
-    if nid.isZero then return "".string
     p: st.typing.filePaths.get key: (ast.rowFile.get i: nid)
     match (
         p
@@ -3902,7 +3902,6 @@ publicListingHint: function {
 publicNameOf: function {
     st: zenv.ZSymbolTable.view pn: ztypes.declid md: ztypes.declid
 } out zast.nameid is {
-    if md.isZero then return zast.nameid
     block: st.typing.decls.get i: pn
     i: u64
     for i < block.children.length loop {
@@ -4108,18 +4107,9 @@ refusePrivateOfValue: function {
     tid: v.armTid
     if v.kind.aggKind then tid = (st.typing.constAggs.get i: v.aggId.u64).tid
     if tid.isZero then tid = v.numTid
-    compares: (conform.comparisonPartner :nameId).notZero
-    # a comparison the type does not write is made when it is first asked for
-    if compares when (publicNsOf reg: st.reg typing: st.typing :tid).notZero then (
-        forceMemberOf
-        :st
-        :ast
-        parentTypeId: tid
-        :nameId
-    )
     hider: memberHiddenBy :st :ast :tid :nameId
     if hider.isZero then {
-        if compares when v.kind.aggKind then (
+        if v.kind.aggKind when (conform.comparisonPartner :nameId).notZero then (
             conform.refuseHiddenPartOp
             :st
             :ast
@@ -4386,6 +4376,29 @@ refuseTemplateOnlyConstant: function {
         width: cn.length
     )
     return true
+}
+
+# refuseTemplateOnlyAlias -- the path `dp` a body reads names a generic type's alias of
+# a number (`K: m`), the singleton type `tid`, through the type itself: it has
+# a value only in an instance, as a constant that reads the number has
+# (refuseTemplateOnlyConstant). True when it reported.
+refuseTemplateOnlyAlias: function {
+    st: zenv.ZSymbolTable ast: Ast dp: dpref tid: ztypes.tid
+} out bool is {
+    row: st.typing.singletons.get key: tid
+    if row.none then return false
+    if row.instance.notZero then return false
+    md: statics.constantAtPath :st :ast scope: st.curScope nid: dp.nid
+    if md.isZero then return false
+    return (
+        resolve.refuseTemplateOnlyMember
+        :st
+        scope: st.curScope
+        :ast
+        :dp
+        typeDecl: (st.typing.declParentOf declId: md)
+        :md
+    )
 }
 
 # checkUnitUndeclaredMember -- `unit.name` naming no member of the unit

@@ -8658,19 +8658,23 @@ unfoldedPartWhy: function {
     visiting: ListVal zast.nodeid
 } out bool is {
     plan: consteval.evalConstPlan :ast :nid
-    # a template's constant over a numeric generic parameter has a value in each
-    # instance, and none of its own
-    if plan.shape.name or plan.shape.dottedpath when (
-        constReadsNumericParam
+    if plan.shape.dottedpath then return (
+        unfoldedPathWhy
         :st
+        :scope
         :ast
-        owner: scope
-        opId: nid
-    ) then return true
+        :unitDecl
+        :nid
+        parentId: plan.parentId
+        childId: plan.childId
+    )
     if plan.shape.ifexpr then return (unfoldedIfWhy :st :scope :ast :unitDecl :nid :visiting)
     if plan.shape.caseexpr then return (unfoldedMatchWhy :st :scope :ast :unitDecl :nid :visiting)
     if plan.shape.operator then return (unfoldedBinopWhy :st :scope :ast :unitDecl :nid :visiting)
     if plan.shape.name then {
+        # a template's constant over a numeric generic parameter has a value in
+        # each instance, and none of its own
+        if (constReadsNumericParam :st :ast owner: scope opId: nid) then return true
         return (unfoldedNameWhy :st :scope :ast :unitDecl :nid nameId: plan.nameId :visiting)
     }
     if plan.shape.call then {
@@ -8678,26 +8682,28 @@ unfoldedPartWhy: function {
         if (checkConstantMethodShape :st :scope :ast :unitDecl :nid) then return true
         return (unfoldedCallWhy :st :scope :ast :unitDecl :nid :visiting)
     }
-    if plan.shape.dottedpath when (
-        unfoldedMemberWhy
-        :st
-        :scope
-        :ast
-        parentId: plan.parentId
-        childId: plan.childId
-    ) then return true
-    if plan.shape.dottedpath when (
-        checkConstantMethodShape
-        :st
-        :scope
-        :ast
-        :unitDecl
-        :nid
-    ) then return true
-    if plan.shape.dottedpath when (unfoldedMethodReadWhy :st :scope :ast :unitDecl :nid) then {
-        return true
-    }
     return false
+}
+
+# unfoldedPathWhy -- unfoldedPartWhy for the path `nid`, `parentId` and the name
+# `childId`: a constant of a type, a read of a numeric generic parameter, a
+# member the type does not have, a method whose call is refused, or one no fold
+# runs.
+unfoldedPathWhy: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    nid: zast.nodeid
+    parentId: zast.nodeid
+    childId: zast.nodeid
+} out bool is {
+    if (unfoldedConstantWhy :st :scope :ast :nid) then return true
+    # each instance's value, as for a name
+    if (constReadsNumericParam :st :ast owner: scope opId: nid) then return true
+    if (unfoldedMemberWhy :st :scope :ast :parentId :childId) then return true
+    if (checkConstantMethodShape :st :scope :ast :unitDecl :nid) then return true
+    return (unfoldedMethodReadWhy :st :scope :ast :unitDecl :nid)
 }
 
 # unfoldedMethodReadWhy -- a member read on a constant (`A.hash`) with no value:
@@ -9159,6 +9165,27 @@ unfoldedBinopWhy: function {
     return true
 }
 
+# unfoldedConstantWhy -- a path with no value names a constant of a type. One of a
+# generic type itself that reads a number the type is given has a value only in
+# an instance, and is refused here; any other was refused where it is written.
+# False for a path to anything else.
+unfoldedConstantWhy: function {
+    st: zenv.ZSymbolTable scope: ztypes.declid ast: Ast nid: zast.nodeid
+} out bool is {
+    cd: constantAtPath :st :ast :scope :nid
+    if cd.isZero then return false
+    (
+        resolve.refuseTemplateOnlyMember
+        :st
+        :scope
+        :ast
+        dp: (dpRefAt :ast :nid)
+        typeDecl: (st.typing.declParentOf declId: cd)
+        md: cd
+    )
+    return true
+}
+
 # unfoldedMemberWhy -- a path `T.m` with no value, where `T` names a type that
 # declares no member `m`: the body's unknown-member error, at the member. True
 # when it reported.
@@ -9179,7 +9206,7 @@ unfoldedMemberWhy: function {
     tid: st.typing.declTypeOf declId: hit.declId
     if tid.isZero then return false
     if (st.reg.typetypeOf typeId: tid) == ztypes.ztypetype.unitType then return false
-    if (st.typing.declFindChild parentDeclId: hit.declId nameId: cn).notZero then return false
+    if (st.typing.declMemberNamed ownerDeclId: hit.declId nameId: cn).notZero then return false
     tn: specWrittenName :st :ast :tid
     mn: zast.nameTextAt :ast ref: cn
     msg: "type '\{tn}' has no member '\{mn}'"

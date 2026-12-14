@@ -1750,6 +1750,18 @@ resolveTypeMemberDef: function {
     dp: statics.dpRefAt :ast :nid
     if dp.nid.isZero or (statics.constValueOfDecl :st :declId).isConst then return false
     if (nodeRefused :st :nid) then return true
+    leafId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
+    td: (memberaccess.pathTypeReached :st :ast :scope nid: dp.parent).decl
+    if td.isZero then td = (
+        memberaccess.pathTypeDecl
+        :st
+        :ast
+        scope: (unitScopeOf typing: st.typing declId: scope)
+        nid: dp.parent
+    )
+    if td.isZero or (typeref.leafNamesNoMember :leafId) then return false
+    md: st.typing.declMemberNamed ownerDeclId: td nameId: leafId
+    if (refuseTemplateOnlyMember :st :scope :ast :dp typeDecl: td :md) then return true
     # a generic unit's constant that reads one of a type or a unit it declares
     # over the unit's number (`UK: Cell.K`) has a value, and a type, in each
     # instance, and none in the template
@@ -1760,18 +1772,6 @@ resolveTypeMemberDef: function {
         owner: scope
         opId: nid
     ) then return true
-    leafId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
-    inst: (memberaccess.pathTypeReached :st :ast :scope nid: dp.parent).decl
-    td: inst
-    if td.isZero then td = (
-        memberaccess.pathTypeDecl
-        :st
-        :ast
-        scope: (unitScopeOf typing: st.typing declId: scope)
-        nid: dp.parent
-    )
-    if td.isZero or (typeref.leafNamesNoMember :leafId) then return false
-    md: st.typing.declMemberNamed ownerDeclId: td nameId: leafId
     if (memberaccess.asMemberIsAlias :st :ast tdecl: td :md) then {
         t: memberaccess.typePathAliasTid :st :ast :scope parentNid: dp.parent :leafId :nid
         if t.notZero then {
@@ -1780,16 +1780,13 @@ resolveTypeMemberDef: function {
         }
         return true
     }
-    if inst.isZero when (refuseTemplateOnlyMember :st :scope :ast :dp typeDecl: td :md) then {
-        return true
-    }
     return (refuseTypeMemberDef :st :ast :declId :dp typeDecl: td :md)
 }
 
-# refuseTemplateOnlyMember -- a definition's path `dp`, written in `scope`, names the
-# member `md` of the generic type `typeDecl` itself, where only an instance has
-# a value for it: a numeric parameter, or a constant that reads one. The body's
-# report for the same read. True when it reported.
+# refuseTemplateOnlyMember -- the path `dp`, written in `scope`, names the member `md` of
+# the generic type `typeDecl` itself, not of an instance of it, where only an
+# instance has a value for it: a numeric parameter, or a constant that reads
+# one. True when it reported.
 refuseTemplateOnlyMember: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
@@ -1798,6 +1795,8 @@ refuseTemplateOnlyMember: function {
     typeDecl: ztypes.declid
     md: ztypes.declid
 } out bool is {
+    reached: memberaccess.pathTypeReached :st :ast :scope nid: dp.parent
+    if reached.decl.notZero when reached.open.not then return false
     bt: st.typing.declTypeOf declId: typeDecl
     cnId: st.typing.declNameOf declId: md
     if (st.reg.genericParamConstraintOf tdecl: typeDecl paramName: cnId).numKind.has then {
@@ -1819,10 +1818,10 @@ refuseTemplateOnlyMember: function {
 # refuseTypeMemberDef -- a definition's path `dp` to the member `md` of the type
 # `typeDecl` (0 when it declares none of that name), which is no alias and has
 # no value here, refused: an arm that carries a payload, a field or a method,
-# and a name the type does not declare. False for a constant or an arm that
-# carries nothing, which only each instance of the generic unit around the
-# definition has a value for, and for the type's `create`, refused as a
-# construction.
+# and a name the type does not declare. A constant with no value is refused where
+# it is written, and the definition with it. False for an arm that carries
+# nothing, which only each instance of the generic unit around the definition
+# has a value for, and for the type's `create`, refused as a construction.
 refuseTypeMemberDef: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -1835,7 +1834,10 @@ refuseTypeMemberDef: function {
     # the name written, which a `public:` block may have given the member
     leafId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
     declared: st.typing.declNameOf declId: md
-    if (memberaccess.typeHoldsConstant :st :ast :typeDecl nameId: declared) then return false
+    if (memberaccess.typeHoldsConstant :st :ast :typeDecl nameId: declared) then {
+        st.typing.refusedValues.add item: nid
+        return true
+    }
     isArm: (st.typing.decls.get i: md).kind.armDecl
     if isArm when (
         memberaccess.armCarriesPayload
