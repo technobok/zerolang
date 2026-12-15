@@ -504,9 +504,11 @@ refuseNonGenericApplication: function {
     scope: ztypes.declid
     tplId: ztypes.tid
     at: zast.nodeid
+    # the application whose head `at` is
+    app: zast.nodeid
 } out bool is {
     if (st.reg.isGenericOf tid: tplId) then return false
-    if (refuseFunctionApplication :st :ast :tplId :at) then return true
+    if (refuseFunctionApplication :st :ast :tplId :at :app) then return true
     name: specWrittenName :st :ast tid: tplId
     n: ast.nodes.getView i: at
     msg: "'\{name}' is not generic: it takes no type arguments"
@@ -528,17 +530,17 @@ refuseNonGenericApplication: function {
     return true
 }
 
-# refuseFunctionApplication -- a call written where a type or a default goes, whose head
-# `tplId` is a function (`k: (make n: 2)`): it runs only when called, so it is
-# neither a type nor a value known at compile time, and is refused in the words
-# the same call written as a unit's constant gets. True when it reported.
+# refuseFunctionApplication -- a call `app` written where a type or a default goes,
+# whose head `at` names a function, `tplId` (`k: (make n: 2)`): it runs only when
+# called, so it is neither a type nor a value known at compile time, and is
+# refused in the words the same call written as a unit's constant gets. The
+# call is refused where it is written (ZTyping.refusedValues): what it declares
+# has no type a use could be checked against. True when it reported.
 refuseFunctionApplication: function {
-    st: zenv.ZSymbolTable ast: Ast.view tplId: ztypes.tid at: zast.nodeid
+    st: zenv.ZSymbolTable ast: Ast.view tplId: ztypes.tid at: zast.nodeid app: zast.nodeid
 } out bool is {
     if (st.reg.typetypeOf typeId: tplId) != ztypes.ztypetype.functionType then return false
     fn: statics.typeExprText :ast nid: at
-    callee: statics.callRefAt :ast nid: at
-    if callee.nid.notZero then fn = statics.typeExprText :ast nid: callee.callable
     n: ast.nodes.getView i: at
     (
         addErrorWithHint
@@ -552,7 +554,7 @@ refuseFunctionApplication: function {
         hint: "a function runs when it is called: a declaration takes a type, or a default known at compile time".string
         width: 1
     )
-    st.typing.refusedValues.add item: at
+    st.typing.refusedValues.add item: app
     return true
 }
 
@@ -631,8 +633,10 @@ completeApplication: function {
     valSubsR: (IdMapV zast.nameid v: u64)
     firstA: ztypes.tid
     at: zast.nodeid
+    # the application whose head `at` is
+    app: zast.nodeid
 } out bool is {
-    if (refuseNonGenericApplication :st :ast :scope :tplId :at) then return false
+    if (refuseNonGenericApplication :st :ast :scope :tplId :at :app) then return false
     validateMonoRefLabels :ast :st :arguments :tplId
     if (
         instantiate.bindInheritedParams
@@ -778,9 +782,10 @@ refuseConcreteHead: function {
     ast: Ast
     unitDecl: ztypes.declid
     callableNid: zast.nodeid
+    app: zast.nodeid
 } out ztypes.tid is {
     tpl: typeApplicationTemplate :st :scope :ast :unitDecl :callableNid
-    if tpl.notZero then refuseNonGenericApplication :st :ast :scope tplId: tpl at: callableNid
+    if tpl.notZero then refuseNonGenericApplication :st :ast :scope tplId: tpl at: callableNid :app
     return ztypes.tid.zero
 }
 
@@ -798,6 +803,8 @@ refusePathHead: function {
     ast: Ast
     unitDecl: ztypes.declid
     callableNid: zast.nodeid
+    # the application whose head `callableNid` is
+    app: zast.nodeid
     # the application is written as an operator between two values
     infix: bool
 } out ztypes.tid is {
@@ -879,7 +886,7 @@ refusePathHead: function {
         d: ztypes.tid.zero
     )
     if head.notZero then {
-        refuseNonGenericApplication :st :ast :scope tplId: head at: callableNid
+        refuseNonGenericApplication :st :ast :scope tplId: head at: callableNid :app
         return ztypes.tid.zero
     }
     typeref.reportUnknownTypeHead :st :ast callableId: callableNid
@@ -949,12 +956,13 @@ refuseTypePathHead: function {
     ast: Ast
     unitDecl: ztypes.declid
     callableNid: zast.nodeid
+    app: zast.nodeid
     infix: bool
 } out ztypes.tid is {
     if infix or (pathThroughType :st :scope :ast :unitDecl :callableNid).not then {
         return ztypes.tid.zero
     }
-    return (refusePathHead :st :scope :ast :unitDecl :callableNid :infix)
+    return (refusePathHead :st :scope :ast :unitDecl :callableNid :app :infix)
 }
 
 # mintMonoRefParts -- resolveMonoRefParts once the site is set.
@@ -988,7 +996,7 @@ mintMonoRefParts: function {
         ) then {
             tplId = typeApplicationTemplate :st :scope :ast :unitDecl :callableNid
             if tplId.isZero then {
-                return (refuseTypePathHead :st :scope :ast :unitDecl :callableNid :infix)
+                return (refuseTypePathHead :st :scope :ast :unitDecl :callableNid app: nid :infix)
             }
         }
         typeSubs: IdMapV zast.nameid v: ztypes.tid
@@ -1011,13 +1019,30 @@ mintMonoRefParts: function {
             :strayNumbers
         )
         firstA: firstOut.get i: 0
-        if allOk.not then return (refuseConcreteHead :st :scope :ast :unitDecl :callableNid)
+        if allOk.not then return (
+            refuseConcreteHead
+            :st
+            :scope
+            :ast
+            :unitDecl
+            :callableNid
+            app: nid
+        )
         # no argument read is no application
         if (
             (typeSubs.length + valSubsR.length + strayNumbers.length) == 0
         ) then return ztypes.tid.zero
         if tplId.isZero then tplId = typeApplicationTemplate :st :scope :ast :unitDecl :callableNid
-        if tplId.isZero then return (refusePathHead :st :scope :ast :unitDecl :callableNid :infix)
+        if tplId.isZero then return (
+            refusePathHead
+            :st
+            :scope
+            :ast
+            :unitDecl
+            :callableNid
+            app: nid
+            :infix
+        )
         refuseLiteralTypeArgs :st :ast :arguments :typeSubs :firstA :tplId
         if (
             completeApplication
@@ -1031,6 +1056,7 @@ mintMonoRefParts: function {
             :valSubsR
             :firstA
             at: callableNid
+            app: nid
         ).not then {
             return tplId
         }
