@@ -8551,16 +8551,14 @@ resolveCalleeFuncId: function {
     return result
 }
 
-# calleeTakesReceiver -- the call `callId` (0 while it is being typed and no call
-# yet) whose callee is the node `nid` passes the receiver as an argument, the
-# first: the callee is a bare name, which no dot hands a receiver, or a member
-# read through a type (`Item.plus`), as the checker records it: for the call
-# made one on its receiver (typedRecv), for one kept as written
-# (callBaseNamesType), or, with no call yet, for the path (dpTypeBase).
+# calleeTakesReceiver -- a call whose callee is the node `nid` passes the receiver
+# as an argument, the first: the callee is a bare name, which no dot hands a
+# receiver, or a member read through a type (`Item.plus`), as the checker
+# records it: for the call made one on its receiver (typedRecv), or for the path
+# (dpTypeBase), which a call kept as written has too.
 calleeTakesReceiver: function {
-    o: (Option zenv.ZSymbolTable).view prog: Ast.view nid: zast.nodeid callId: zast.nodeid
+    o: (Option zenv.ZSymbolTable).view prog: Ast.view nid: zast.nodeid
 } out bool is {
-    if nid.isZero then return false
     base: zast.nodeid
     {
         n: prog.nodes.getView i: nid
@@ -8571,7 +8569,6 @@ calleeTakesReceiver: function {
         # a method call through its type became the call on its receiver, keyed
         # by the `v.m` it became (typedRecv)
         if (o.typing.typedRecv.get key: nid).some then return true
-        if callId.notZero when (o.typing.callBaseNamesType.has item: callId) then return true
         return (o.typing.dpTypeBase.has item: base)
     }
     return false
@@ -8644,10 +8641,18 @@ leafNidAt: function {
     return leafNid
 }
 
+# receiverWritten -- the callee `nid` of a call written through its type, which the
+# checker made the call on its receiver (typedRecv): the receiver was written, as
+# an argument, and the dot now passes it
+receiverWritten: function {o: (Option zenv.ZSymbolTable).view nid: zast.nodeid} out bool is {
+    if o.some then return (o.typing.typedRecv.get key: nid).some
+    return false
+}
+
 # takenLabels -- the labels a label completion leaves out for the call to `funcId`
-# whose arguments are `argIds`: those written, and the receiver's when the call
-# does not pass it as an argument (`takesRecv` false, calleeTakesReceiver) or an
-# unlabelled argument has passed it
+# whose arguments are `argIds`: those written; the receiver's, which is declared
+# first, when the dot passes it (`takesRecv` false, calleeTakesReceiver); and
+# that of the parameter an unlabelled argument passes, the first the dot leaves
 takenLabels: function {
     o: (Option zenv.ZSymbolTable).view
     prog: Ast.view
@@ -8656,46 +8661,38 @@ takenLabels: function {
     takesRecv: bool
 } out List String is {
     taken: List String
-    recvPassed: false
+    unlabelled: false
     for each aid: argIds loop {
+        # each argument is a named operation, whose label is 0 when none is written
         anode: prog.nodes.getView i: aid
-        if anode.namedoperation.not then {
-            recvPassed = true
+        if anode.namedoperation.not then continue
+        if anode.name.isZero then {
+            unlabelled = true
             continue
         }
-        lbl: zast.nameTextCopy ast: prog ref: anode.name
-        if lbl.length > 0 then taken.append lbl
+        taken.append (zast.nameTextCopy ast: prog ref: anode.name)
     }
-    if recvPassed or takesRecv.not then {
-        rn: receiverLabel :o :prog :funcId
-        if rn.length > 0 then taken.append rn
+    if o.some then {
+        names: List String
+        tids: ListVal ztypes.tid
+        nameIds: ListVal zast.nameid
+        userParams :prog :o tid: funcId :names :tids :nameIds withRecv: true
+        first: u64
+        if takesRecv.not when nameIds.length > 0 when (
+            ((nameIds.get i: 0) == zast.wellKnown.slot.wkThis) or
+            (o.reg.thisParamNameIs tid: funcId nameId: (nameIds.get i: 0))
+        ) then {
+            taken.append (names.get i: 0).copy
+            first = 1
+        }
+        if unlabelled when first < names.length then taken.append (names.get i: first).copy
     }
     return taken
 }
 
-# receiverLabel -- the label of `funcId`'s receiver, the shorthand `this` or the type's
-# recorded long-form name; "" for a function with none
-receiverLabel: function {
-    o: (Option zenv.ZSymbolTable).view prog: Ast.view funcId: ztypes.tid
-} out String is {
-    if o.some then {
-        n: o.typing.declRowSlots ownerTid: funcId
-        k: u64
-        for k < n loop {
-            rw: o.typing.declRowAt ownerTid: funcId membersOnly: true slot: k
-            k = k + 1
-            if rw.keep when (
-                (rw.name == zast.wellKnown.slot.wkThis) or
-                (o.reg.thisParamNameIs tid: funcId nameId: rw.name)
-            ) then return (zast.nameTextCopy ast: prog ref: rw.name)
-        }
-    }
-    return "".string
-}
-
 # emitLabels -- append `funcId`'s parameter labels, minus those `supplied` names
-# (takenLabels: the labels written, and the receiver's where the call does not
-# pass it), to `arr` as kind-5 items with a type[+ownership] detail. Shared by
+# (takenLabels: the labels written, and those of the parameters the dot and an
+# unlabelled argument pass), to `arr` as kind-5 items with a type[+ownership] detail. Shared by
 # the bare-name and call-node arg-label paths. Returns true when it emitted a
 # label context (the callee has parameters to label).
 emitLabels: function {
@@ -8805,7 +8802,7 @@ argLabelComplete: function {
                 :prog
                 funcId: bfid
                 argIds: none
-                takesRecv: (calleeTakesReceiver :o :prog nid: bleaf callId: zast.nodeid)
+                takesRecv: (calleeTakesReceiver :o :prog nid: bleaf)
             )
             return (emitLabels :arr :o :prog funcId: bfid supplied: taken :prefix :site)
         }
@@ -8839,7 +8836,9 @@ argLabelComplete: function {
         :prog
         :funcId
         :argIds
-        takesRecv: (calleeTakesReceiver :o :prog nid: calNid :callId)
+        takesRecv: (
+            (calleeTakesReceiver :o :prog nid: calNid) and (receiverWritten :o nid: calNid).not
+        )
     )
     return (emitLabels :arr :o :prog :funcId supplied: taken :prefix :site)
 }
@@ -9104,15 +9103,7 @@ signatureHelpAnswer: function {
     )
     funcId: resolveCalleeFuncId o: snap.st nid: leafNid
     if funcId.isZero then return Value.nul
-    callId: (
-        sp.innerRangeOfKind
-        curPos: (nodePosOf prog: snap.prog nid: leafNid)
-        kind: rangekind.call
-        slack: 0
-        prog: snap.prog
-        wantFsno: (docFsnoOf r: snap rel: docRel)
-    )
-    withRecv: calleeTakesReceiver o: snap.st prog: snap.prog nid: leafNid :callId
+    withRecv: calleeTakesReceiver o: snap.st prog: snap.prog nid: leafNid
     label: (
         fnSigTextOpt
         vfs: snap.vfs

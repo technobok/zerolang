@@ -210,8 +210,6 @@ indexDeclDef: function {
         if (zast.unitOpKindIs :ast opId: opNodeId k: zast.unitkind.publicNs) then {
             # the exported-namespace block: entries become name -> sibling
             # edges, filled by indexDeclPublicEntries after the unit walk.
-            # Any block anywhere -- a nested unit's, a hidden subunit's --
-            # restricts a surface, so the visibility check is armed.
             defDecl = (
                 st.typing.declNew
                 name: nameRef
@@ -219,7 +217,6 @@ indexDeclDef: function {
                 kind: ztyping.declkind.publicNs
                 node: nopNodeId
             )
-            st.walk.privacySeen = true
         } else {
             defDecl = (
                 st.typing.declNew
@@ -3033,19 +3030,11 @@ scanTypeAsBlock: function {
 }
 
 # scanTypeAsMember -- one `as`-item that is an ordinary definition rather than a
-# visibility block: a member the interface may name, and one a `public:` block
-# that does not name it excludes.
-scanTypeAsMember: function {
-    ast: Ast.view
-    n: astnode.view
-    memberIds: IdSet zast.nameid
-    excl: ListVal zast.nameid
-    pubIds: IdSet zast.nameid
-} is {
+# visibility block: a member the interface may name.
+scanTypeAsMember: function {ast: Ast.view n: astnode.view memberIds: IdSet zast.nameid} is {
     if n.namedoperation.not then return
     if (zast.unitOpKindIs :ast opId: n.operation k: zast.unitkind.publicNs) then return
     memberIds.add item: n.name
-    if (pubIds.has item: n.name).not then excl.append from: n.name
 }
 
 # checkRenameAlias -- a `public:` rename must name a member this type has, as
@@ -3186,19 +3175,16 @@ installRenameAliases: function {
     }
 }
 
-# scanVisibility -- one AST-only pass over a type's `public:` block filling two
-# out-lists (with-scoped iterators, no lock outlives the scan): `excl` = pool
-# ids of USER-declared members NOT in the block (empty when there is no block --
-# the all-public default; synthesized members are never listed); `grants` = pool
-# ids of fields whose declared type is a `.private` handle (independent of any
-# `public:` block). The resolver applies both once the members are registered.
+# scanVisibility -- one AST-only pass over a type's fields and `public:` block: it
+# fills `grants`, the pool ids of the fields whose declared type is a `.private`
+# handle (whether or not a `public:` block is written), which the resolver applies
+# once the members are registered, and checks the block's names and renames.
 scanVisibility: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
     onode: objref
     # a value type, which has a comparison and a `hash` it does not write
     valtype: bool
-    excl: ListVal zast.nameid
     grants: ListVal zast.nameid
 } is {
     pubIds: IdSet zast.nameid
@@ -3229,9 +3215,6 @@ scanVisibility: function {
             n: (ast.nodes.getView i: fId)
             :memberIds
             :grants
-            :excl
-            :pubIds
-            :pubFound
         )
     }
     if pubFound.not then return
@@ -3239,7 +3222,7 @@ scanVisibility: function {
     for kA2iter < onode.nas loop {
         a2Id: zast.objAsItemAt :ast nid: onode.nid i: kA2iter
         kA2iter = kA2iter + 1
-        scanTypeAsMember :ast n: (ast.nodes.getView i: a2Id) :memberIds :excl :pubIds
+        scanTypeAsMember :ast n: (ast.nodes.getView i: a2Id) :memberIds
     }
     (
         installRenameAliases
@@ -3789,9 +3772,8 @@ resolveRecord: function {
     # routing can ask the declaration whether a type is runtime-backed instead
     # of comparing its name. Mirrors resolveClass.
     st.reg.setNative typeId: rt value: rnode.isNative
-    pvExcl_rrid: ListVal zast.nameid
     pvGrants_rrid: ListVal zast.nameid
-    scanVisibility :st :ast onode: rnode valtype: true excl: pvExcl_rrid grants: pvGrants_rrid
+    scanVisibility :st :ast onode: rnode valtype: true grants: pvGrants_rrid
     st.reg.setValtype typeId: rt value: true
     asItems: objAsItemsOf :ast nid: rnode.nid
     isgen: zast.itemsHaveGenericParam :ast items: asItems
@@ -3897,7 +3879,6 @@ resolveRecord: function {
         neDecl: neAsR or isDecls.ne
         hashOk: true
     )
-    if pvExcl_rrid.length > 0 then st.walk.privacySeen = true
     applyGrantsPrivate :st parentId: rid grants: pvGrants_rrid
 }
 
@@ -4100,9 +4081,8 @@ resolveVariant: function {
     # routing can ask the declaration rather than compare a name. Mirrors
     # resolveRecord and resolveClass.
     st.reg.setNative typeId: variantTid value: vnode.isNative
-    pvExcl_vvid: ListVal zast.nameid
     pvGrants_vvid: ListVal zast.nameid
-    scanVisibility :st :ast onode: vnode valtype: true excl: pvExcl_vvid grants: pvGrants_vvid
+    scanVisibility :st :ast onode: vnode valtype: true grants: pvGrants_vvid
     st.reg.setValtype typeId: variantTid value: true
     # a choice's values are static: set before its arms resolve, so an arm may
     # carry an untyped number (fieldSlotTid)
@@ -4247,7 +4227,6 @@ resolveVariant: function {
     attachSumMethods :st :ast :unitDecl :scope :defNameId :vnode sumTid: variantTid :isgen
     attachMarkers :st :scope :ast :unitDecl parentId: variantTid objId: vnode.nid
     giveSumValueMembers :st :ast :isgen :variantTid :vAsItems hashOk: true
-    if pvExcl_vvid.length > 0 then st.walk.privacySeen = true
     applyGrantsPrivate :st parentId: vvid grants: pvGrants_vvid
 }
 
@@ -4518,9 +4497,8 @@ resolveUnion: function {
         typetype: ztypes.ztypetype.unionType
     )
     uuid: uid
-    pvExcl_uuid: ListVal zast.nameid
     pvGrants_uuid: ListVal zast.nameid
-    scanVisibility :st :ast onode: vnode valtype: false excl: pvExcl_uuid grants: pvGrants_uuid
+    scanVisibility :st :ast onode: vnode valtype: false grants: pvGrants_uuid
     st.reg.setValtype typeId: uid value: false
     uDecl: st.typing.declIdOfType typeId: uid
     isgen: false
@@ -4613,7 +4591,6 @@ resolveUnion: function {
     if allNull.not then {
         st.reg.setNeedsDestructor typeId: uid
     }
-    if pvExcl_uuid.length > 0 then st.walk.privacySeen = true
     applyGrantsPrivate :st parentId: uuid grants: pvGrants_uuid
 }
 
@@ -5230,7 +5207,6 @@ finishClassDef: function {
     isgen: bool
     cnode: objref
     needsDtorIn: bool
-    pvExcl: (ListVal zast.nameid).view
     pvGrants: (ListVal zast.nameid).view
 } is {
     needsDtor: needsDtorIn
@@ -5261,7 +5237,6 @@ finishClassDef: function {
     if needsDtor then {
         st.reg.setNeedsDestructor typeId: cid
     }
-    if pvExcl.length > 0 then st.walk.privacySeen = true
     applyGrantsPrivate :st parentId: ccid grants: pvGrants
 }
 
@@ -5298,9 +5273,8 @@ resolveClass: function {
     # runtime-backed instead of comparing its unit's name. Mirrors
     # resolveFunction, which has always written the function-path flag.
     st.reg.setNative typeId: cid value: cnode.isNative
-    pvExcl_ccid: ListVal zast.nameid
     pvGrants_ccid: ListVal zast.nameid
-    scanVisibility :st :ast onode: cnode valtype: false excl: pvExcl_ccid grants: pvGrants_ccid
+    scanVisibility :st :ast onode: cnode valtype: false grants: pvGrants_ccid
     st.reg.setValtype typeId: cid value: false
     # the system's String owns its bytes, whatever its native layout declares
     needsDtor: (unitDecl == st.typing.systemUnitRoot) and (nameId == zast.wellKnown.slot.tyString)
@@ -5376,7 +5350,6 @@ resolveClass: function {
         :isgen
         :cnode
         needsDtorIn: needsDtor
-        pvExcl: pvExcl_ccid
         pvGrants: pvGrants_ccid
     )
 }
@@ -5451,9 +5424,8 @@ resolveFacet: function {
         typetype: ztypes.ztypetype.facetType
     )
     ffid: fid
-    pvExcl_ffid: ListVal zast.nameid
     pvGrants_ffid: ListVal zast.nameid
-    scanVisibility :st :ast onode: fnode valtype: false excl: pvExcl_ffid grants: pvGrants_ffid
+    scanVisibility :st :ast onode: fnode valtype: false grants: pvGrants_ffid
     st.reg.setValtype typeId: fid value: true
     attachInterfaceAsConstants :st :ast parentId: fid :fnode
     isgen: registerInterfaceGenerics :st :ast :unitDecl :scope :defNameId tid: fid :fnode
@@ -5511,7 +5483,6 @@ resolveFacet: function {
             childTypeId: createId
         )
     }
-    if pvExcl_ffid.length > 0 then st.walk.privacySeen = true
     applyGrantsPrivate :st parentId: ffid grants: pvGrants_ffid
 }
 
@@ -5613,9 +5584,8 @@ resolveProtocol: function {
         typetype: ztypes.ztypetype.protocolType
     )
     ppid: pid
-    pvExcl_ppid: ListVal zast.nameid
     pvGrants_ppid: ListVal zast.nameid
-    scanVisibility :st :ast onode: fnode valtype: false excl: pvExcl_ppid grants: pvGrants_ppid
+    scanVisibility :st :ast onode: fnode valtype: false grants: pvGrants_ppid
     st.reg.setValtype typeId: pid value: false
     attachInterfaceAsConstants :st :ast parentId: pid :fnode
     isgen: registerInterfaceGenerics :st :ast :unitDecl :scope defNameId: nameId tid: pid :fnode
@@ -5677,7 +5647,6 @@ resolveProtocol: function {
     # a protocol's own markers (`:Crossing`) hold for every value of it
     attachMarkers :st :scope :ast :unitDecl parentId: pid objId: fnode.nid
     st.reg.setNeedsDestructor typeId: pid
-    if pvExcl_ppid.length > 0 then st.walk.privacySeen = true
     applyGrantsPrivate :st parentId: ppid grants: pvGrants_ppid
 }
 
