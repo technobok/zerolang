@@ -2361,6 +2361,42 @@ methodsAreTemplate: function {
     return (st.reg.isGenericOf tid: parentId)
 }
 
+# attachedMethodTid -- the type of the method the `as` item `am` of `parentId` is. A
+# function a field of the type is declared by was resolved when the field
+# attached (fieldHeadMemberTid), and keeps that signature. None for an item that
+# is no function, a constant included that has its type from a field reading it
+# as its default (`n: Cell.K`).
+attachedMethodTid: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    parentId: ztypes.tid
+    am: argref
+    lazyOk: bool
+} out optionval ztypes.tid is {
+    had: st.typing.declChildOfId parentTypeId: parentId nameId: am.name
+    if had.some then {
+        if (st.reg.typetypeOf typeId: had) == ztypes.ztypetype.functionType then {
+            return (optionval.some had)
+        }
+        return (optionval.none ztypes.tid)
+    }
+    ownerNameId: st.typing.declNameOf declId: (st.typing.declIdOfType typeId: parentId)
+    return (
+        resolveMethodFnLazy
+        :st
+        :scope
+        :ast
+        :unitDecl
+        :ownerNameId
+        mnameId: am.name
+        thisName: ownerNameId
+        opId: am.operation
+        :lazyOk
+    )
+}
+
 # attachMethods -- resolve an as-block's method items (namedoperation -> functiondef)
 # as children of `parentId`, returning whether one is named `create` (so the caller
 # skips the synth create). Takes the item list by value so its iterator's lock is
@@ -2400,20 +2436,14 @@ attachMethods: function {
                     )
                 }
             }
-            ownerNmId: defNameId
-            # a function a field of the type is declared by was resolved when
-            # the field attached (fieldHeadMemberTid), and keeps that signature
-            mido: st.typing.declChildOfId parentTypeId: parentId nameId: am.name
-            if mido.none then mido = (
-                resolveMethodFnLazy
+            mido: (
+                attachedMethodTid
                 :st
                 :scope
                 :ast
                 :unitDecl
-                ownerNameId: ownerNmId
-                mnameId: am.name
-                thisName: ownerNmId
-                opId: am.operation
+                :parentId
+                :am
                 lazyOk: agen.not
             )
             match (

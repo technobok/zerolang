@@ -216,8 +216,6 @@ recordDottedTyperef: function {
     cnId = atomNameId :ast n: cNode
     pNode: ast.nodes.get i: parentId
     pnId = atomNameId :ast n: pNode
-    # from here on the member is asked for by the name it is declared by
-    cnId = pathMemberName :st :ast :scope :parentId written: cnId
     if (recordUnitPathTyperef :st :ast :scope :thisName :nid :parentId :pnId :cnId) then return
     if (qualifierNamesUnit :st :scope qualId: pnId memberId: cnId) then {
         # a unit INSTANCE's member type names the instance's own copy, which
@@ -310,20 +308,6 @@ stampDottedMember: function {
     npT: numericParamTyperef :st :scope :ast :unitDecl :nid :parentId leafId: cnId :thisName
     if npT.notZero then return
     instantiate.stampNestedTyperef :st :scope :ast :unitDecl unitId: pnId memberId: cnId :nid
-}
-
-# pathMemberName -- the name the member `written` of what the path `parentId` names is
-# declared by, when that is a unit (memberDeclaredName); `written` otherwise.
-pathMemberName: function {
-    st: zenv.ZSymbolTable.view
-    ast: Ast.view
-    scope: ztypes.declid
-    parentId: zast.nodeid
-    written: zast.nameid
-} out zast.nameid is {
-    if st.typing.renameSeen.not then return written
-    ud: statics.qualifierUnitDecl :st :scope :ast nid: parentId
-    return (resolve.memberDeclaredName typing: st.typing :ud :written)
 }
 
 # recordUnitPathTyperef -- a dotted type-ref naming a member of a unit through an
@@ -787,7 +771,6 @@ unitMemberTyperef: function {
     unitId: zast.nameid
     memberId: zast.nameid
 } out ztypes.tid is {
-    resolve.demandUnitMember :st unitNameId: unitId nameId: memberId
     ud: resolve.unitDeclOfNameOrOwn :st :scope nameId: unitId
     t: resolve.descendNamedId :st :scope :ast unitDecl: ud nameId: memberId
     if t.notZero then return t
@@ -1003,7 +986,7 @@ peeledTyperef: function {
     }
     reportPeeledLeaf :st :scope :ast :unitDecl :nid :leafId
     pt: resolveTyperefShell :st :scope :ast :unitDecl nid: parentId :thisName
-    reportAppliedLeaf :st :ast :nid :parentId :leafId tid: pt
+    reportAppliedLeaf :st :scope :ast :nid :parentId :leafId tid: pt
     return pt
 }
 
@@ -1013,6 +996,7 @@ peeledTyperef: function {
 # `tid` is what the parent resolved to.
 reportAppliedLeaf: function {
     st: zenv.ZSymbolTable
+    scope: ztypes.declid
     ast: Ast
     nid: zast.nodeid
     parentId: zast.nodeid
@@ -1029,6 +1013,7 @@ reportAppliedLeaf: function {
     ).isZero then return
     if (leafNamesNoMember :leafId) then return
     if (st.typing.declChildOfId parentTypeId: tid nameId: leafId).some then return
+    if (memberaccess.refuseHiddenBaseMember :st :scope :ast :nid :tid nameId: leafId) then return
     n: ast.nodes.getView i: nid
     tn: specWrittenName :st :ast :tid
     (
@@ -1360,11 +1345,16 @@ resolveFieldTyperef: function {
     return cid
 }
 
-# leafNamesNoMember -- a path leaf that marks its root rather than naming a
-# member of it: `.generic`, `.implement`, an ownership or access marker, and
-# the tag spec.
+# leafNamesNoMember -- a path leaf that names no member of the type its root is: a
+# marker (leafMarksRoot), or the tag spec.
 leafNamesNoMember: function {leafId: zast.nameid} out bool is {
     if leafId == zast.wellKnown.slot.wkTag then return true
+    return (leafMarksRoot :leafId)
+}
+
+# leafMarksRoot -- a path leaf that marks its root rather than naming a member of it:
+# `.generic`, `.implement`, or an ownership or access marker.
+leafMarksRoot: function {leafId: zast.nameid} out bool is {
     if (isStripMarkerId nameId: leafId) then return true
     k: zast.markerKindOfName id: leafId
     return k.genericBound or k.implementMarker
@@ -1406,16 +1396,16 @@ reportMissingTypeMember: function {
     # declared, and not typed yet
     td: templateDeclOf reg: st.reg typing: st.typing tid: rt
     if (st.typing.declMemberNamed ownerDeclId: td nameId: leafId).notZero then return false
-    if (statics.typedefGivesConstant :st :ast typeDecl: td nameId: leafId) then return false
-    # one a typedef's base has and a block leaves out is refused as that
+    if (statics.typedefConstant :st :ast typeDecl: td nameId: leafId).notZero then return false
     if (
-        memberaccess.baseMemberHidden
+        memberaccess.refuseHiddenBaseMember
         :st
+        :scope
         :ast
+        nid: op
         tid: (st.typing.declTypeOf declId: td)
         nameId: leafId
     ) then {
-        memberaccess.refuseConstantPaths :st :scope :ast nid: op
         st.typing.refusedValues.add item: op
         return true
     }
@@ -1423,6 +1413,13 @@ reportMissingTypeMember: function {
     member: zast.nameTextAt :ast ref: leafId
     # the item is refused where it is written: what names it says nothing more
     st.typing.refusedValues.add item: op
+    if (
+        memberaccess.refuseTypedefArm
+        :st
+        :ast
+        dp: (statics.dpRefAt :ast nid: op)
+        tid: (st.typing.declTypeOf declId: td)
+    ) then return true
     (
         addErrorWithHint
         :st

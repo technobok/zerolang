@@ -1209,7 +1209,7 @@ constOfTypedFold: function {
     # a typedef's operator is its base's, forwarded with the base's signature:
     # the fold is the base's, in the base -- unless a link of it writes the
     # operator itself, whose call is that type's own
-    writesOp: conform.typedefWritesMember typing: st.typing tid: gov name: opnId
+    writesOp: conform.typedefWritesMember typing: st.typing reg: st.reg tid: gov name: opnId
     if writesOp then return ztypes.noConst
     gov = conform.typedefChaseTid typing: st.typing tid: gov
     rm: constStandsInMessage :st :ast v: landing target: gov
@@ -1304,6 +1304,7 @@ constIntNot: function {st: zenv.ZSymbolTable v: ztypes.cval} out ztypes.cval is 
     if (
         conform.typedefWritesMember
         typing: st.typing
+        reg: st.reg
         tid: v.numTid
         name: zast.wellKnown.slot.wkNot
     ) then return ztypes.noConst
@@ -1502,7 +1503,7 @@ typedConversionFolds: function {
     ln: u32
     co: u32
 } out bool is {
-    link: conform.typedefLinkDeclaring typing: st.typing tid: v.numTid name: targetId
+    link: conform.typedefLinkDeclaring typing: st.typing reg: st.reg tid: v.numTid name: targetId
     # a member of a link named like the scalar that is no function is no
     # conversion: a constant of its `as` section, an alias or an implementation
     # (one of its types), or a hide -- what the read reaches, which a value does
@@ -2823,7 +2824,8 @@ constCompareOrder: function {
 
 # constOfMethodCall -- a method on a string constant (`"abcd".length`) or an
 # option constant (`(S.indexOf "#").or d: 0`) is a CALL whose callable is a
-# dotted path: the receiver folds and the child names the method. noConst
+# dotted path: the receiver folds and the child names the method, or the
+# operator a `public:` block gives that name (`n.plus m`). noConst
 # when the call is not that shape or its receiver does not fold.
 constOfMethodCall: function {
     st: zenv.ZSymbolTable
@@ -2845,10 +2847,37 @@ constOfMethodCall: function {
     }
     if recvId.isZero then return ztypes.noConst
     rcv: statics.evalConstNode :st :scope :ast :unitDecl nid: recvId
+    written: atomNameId :ast n: (ast.nodes.get i: methodId)
+    mnc: (
+        memberaccess.declaredNameIn
+        :st
+        :ast
+        :scope
+        tid: (memberaccess.typeOfValue :st v: rcv)
+        nameId: written
+    )
+    if mnc != written when args.length == 1 when (
+        memberaccess.isOperatorName
+        name: (zast.nameTextAt :ast ref: mnc).stringView
+    ) then return (
+        statics.constOfOperation
+        :st
+        :scope
+        :ast
+        :unitDecl
+        br: (
+            binref
+            :nid
+            lhs: recvId
+            operator: methodId
+            rhs: (argRefAt :ast nid: (args.get i: 0)).operation
+            lineno: ln
+            colno: co
+        )
+    )
     if (
         rcv.kind.svalKind.not and (optionPayloadTid :st :ast v: rcv).isZero
     ) then return ztypes.noConst
-    mnc: atomNameId :ast n: (ast.nodes.get i: methodId)
     if mnc.isZero then return ztypes.noConst
     if rcv.kind.svalKind.not then return (
         constOptionOr
@@ -3447,7 +3476,7 @@ refuseZeroDivisor: function {st: zenv.ZSymbolTable ast: Ast.view nid: zast.nodei
     lt: walkTypeOf :st nid: br.lhs
     # a typedef divides as its base, unless a link of it writes the operator
     # itself: then the call is that type's own
-    if (conform.typedefWritesMember typing: st.typing tid: lt name: opnId) then return
+    if (conform.typedefWritesMember typing: st.typing reg: st.reg tid: lt name: opnId) then return
     nk: numerics.baseNumKind :st tid: lt
     if nk.has.not then return
     if (ztypes.isFloatKind k: nk.kind) then return

@@ -1142,9 +1142,8 @@ qualifiedMemberTid: function {
     ud: statics.qualifierUnitDecl :st :scope :ast nid: qualNid
     if ud.isZero then return ztypes.tid.zero
     owner: st.typing.declParentOf declId: ud
-    declared: memberDeclaredName typing: st.typing :ud written: memberId
     if owner == st.typing.programRoot then {
-        demandUnitMember :st unitNameId: (st.typing.declNameOf declId: ud) nameId: declared
+        declared: memberDeclaredName typing: st.typing :ud written: memberId
         return (descendNamedId :st :scope :ast unitDecl: ud nameId: declared)
     }
     return (
@@ -1153,7 +1152,7 @@ qualifiedMemberTid: function {
         :ast
         ownerDeclId: owner
         nestedNameId: (st.typing.declNameOf declId: ud)
-        defName: declared
+        defName: memberId
     )
 }
 
@@ -1559,7 +1558,8 @@ declDeclaresUnit: function {
 
 # nestedUnitMemberTid -- `sub.member` where `sub` is a nested unit of the unit
 # that owns `ownerDeclId`: two edges of the Decl tree, each resolved on demand
-# the way any definition is. 0 when either edge is missing.
+# the way any definition is. The member may be one the unit's `public:` block
+# defines or names. 0 when either edge is missing.
 nestedUnitMemberTid: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -1570,8 +1570,9 @@ nestedUnitMemberTid: function {
     subTid: nestedUnitTidOf :st :ast :ownerDeclId :nestedNameId
     if subTid.isZero then return ztypes.tid.zero
     sub: st.typing.declFindChild parentDeclId: ownerDeclId nameId: nestedNameId
-    mem: st.typing.declFindChild parentDeclId: sub nameId: defName
+    mem: st.typing.declMemberNamed ownerDeclId: sub nameId: defName
     if mem.isZero then return ztypes.tid.zero
+    own: st.typing.declParentOf declId: mem
     # declare before bind, as descendNamed does for a file unit's member: a
     # TYPE member's canonical id is declared (in the member's own scope)
     # before its definition resolves, so a reference that reaches it while
@@ -1583,11 +1584,11 @@ nestedUnitMemberTid: function {
         declared = (
             declareCanonicalTypeId
             :st
-            scope: sub
+            scope: own
             :ast
-            unitDecl: sub
+            unitDecl: own
             ownerNameId: zast.nameid
-            nameId: defName
+            nameId: (st.typing.declNameOf declId: mem)
             typetype: tto
         )
     }
@@ -1774,10 +1775,27 @@ resolveTypeMemberDef: function {
         nid: dp.parent
     )
     if td.isZero or (typeref.leafNamesNoMember :leafId) then return false
-    # a constant a typedef has from its base folds as any constant does
-    if (statics.typedefGivesConstant :st :ast typeDecl: td nameId: leafId) then return false
     md: st.typing.declMemberNamed ownerDeclId: td nameId: leafId
-    if (refuseTemplateOnlyMember :st :scope :ast :dp typeDecl: td :md) then return true
+    # a constant a typedef has from its base is the base's
+    given: statics.typedefConstant :st :ast typeDecl: td nameId: leafId
+    ofUnit: false
+    if given.notZero then {
+        # a typedef a generic unit declares over its number (`td: typedef (Box cap: n)`)
+        # has the value in each instance of the unit, and takes no arguments
+        resolveDemandedDecl :st :ast declId: td
+        ofUnit = (instantiate.ownsTypeParams :st tid: (st.typing.declTypeOf declId: td)).not
+        md = given
+        td = st.typing.declParentOf declId: given
+    }
+    if ofUnit.not when (
+        refuseTemplateOnlyMember
+        :st
+        :scope
+        :ast
+        :dp
+        typeDecl: td
+        :md
+    ) then return true
     # a generic unit's constant that reads one of a type or a unit it declares
     # over the unit's number (`UK: Cell.K`) has a value, and a type, in each
     # instance, and none in the template
@@ -1883,7 +1901,8 @@ refuseTypeMemberDef: function {
     }
     # one a typedef's base has, which a block leaves out, is refused as that
     ttid: st.typing.declTypeOf declId: typeDecl
-    if (memberaccess.baseMemberHidden :st :ast tid: ttid nameId: leafId) then return true
+    if (memberaccess.memberHiddenBy :st :ast tid: ttid nameId: leafId).notZero then return true
+    if (memberaccess.refuseTypedefArm :st :ast :dp tid: ttid) then return true
     cn: ast.nodes.getView i: dp.child
     # a type is named as it is declared, and an instance as it is written
     tn: statics.typeExprText :ast nid: dp.parent

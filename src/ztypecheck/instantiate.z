@@ -3346,7 +3346,20 @@ mintValuePartialSpec: function {
         monoId: mid
         tdecl: (st.typing.declIdOfType typeId: templateId)
     )
+    setPartialTypedefBase :st :ast partial: mid
     return mid
+}
+
+# setPartialTypedefBase -- `partial`, an application of a generic typedef over a
+# parameter in scope (`(Over t: t)`), wraps what its template does, over the
+# arguments it has: its base's members are its own, as an instance's are
+# (mintMonoTypedefBase). Any other type is left as it is.
+setPartialTypedefBase: function {st: zenv.ZSymbolTable ast: Ast partial: ztypes.tid} is {
+    if (st.reg.isPartialOf tid: partial).not then return
+    tb: st.typing.typedefBaseOf tid: (st.reg.genericOriginOf tid: partial)
+    if tb.tid.isZero then return
+    over: overUnitArgs :st :ast mono: partial tid: tb.tid
+    st.typing.setTypedefBase tid: partial base: (ztyping.typedefbase name: tb.name tid: over)
 }
 
 # buildSpecIdSubs -- the same substitutions the trie keys carry, keyed by the
@@ -3526,6 +3539,7 @@ getOrMintSpec: function {
     if trieOk when mid8.notZero then {
         registerSpecOnTrie :st :templateId :mid8 :args
         recordNumericArgConsts :ast :st :scope monoId: mid8 tdecl: tk8
+        setPartialTypedefBase :st :ast partial: mid8
         # a partial's value arguments complete per instance: it has no singletons
         if hasParamKey.not then {
             joinUnitInstance :st tdecl: tk8 :encl monoId: mid8
@@ -4119,7 +4133,7 @@ genericTypeConstruction: function {
 # through. Each instance's walk has the value and mints the concrete type.
 valuePartialConstruction: function {
     st: zenv.ZSymbolTable
-    ast: Ast.view
+    ast: Ast
     call: callref
     tplId: ztypes.tid
 } out ztypes.tid is {
@@ -4131,6 +4145,7 @@ valuePartialConstruction: function {
         mid = st.reg.newType name: tplNm.stringView typetype: ztypes.ztypetype.genericParam
         st.reg.setGenericOrigin typeId: mid value: tplId
         st.reg.setPartial typeId: mid value: true
+        setPartialTypedefBase :st :ast partial: mid
         st.walk.valuePartialAt.set key: call.nid value: mid
     }
     gcal: stampNodeId n: (ast.nodes.getView i: call.callable)
@@ -4306,7 +4321,7 @@ checkTaggedMemberPath: function {
                 return (callleg handled: true tid: ztypes.tid.zero)
             }
             if isVal.not then {
-                if (memberaccess.refuseBareArmPayload :st :ast :dp :bt :cnId) then {
+                if (memberaccess.refuseBareArmPayload :st :ast :dp :bt armName: cnId) then {
                     return (callleg handled: true tid: ztypes.tid.zero)
                 }
                 abt: bt
@@ -4476,7 +4491,6 @@ checkMemberNamespace: function {
             :unitDecl
             :dp
             :bt
-            :cnId
             instanceMember: true
             functionMember: true
         )
@@ -4505,7 +4519,6 @@ checkMemberNamespace: function {
         :unitDecl
         :dp
         :bt
-        :cnId
         instanceMember: false
         functionMember: true
     )
@@ -4608,7 +4621,6 @@ checkDataMemberNamespace: function {
         :unitDecl
         :dp
         :bt
-        :cnId
         instanceMember: isConst.not
         functionMember: false
     )
@@ -4624,14 +4636,13 @@ reportMemberNamespace: function {
     unitDecl: ztypes.declid
     dp: dpref
     bt: ztypes.tid
-    cnId: zast.nameid
     # the member belongs to each instance and was reached through the type;
     # otherwise it belongs to the type and was reached through an instance
     instanceMember: bool
     # the member is a function (called) rather than data (read)
     functionMember: bool
 } is {
-    cn: zast.nameTextCopy :ast ref: cnId
+    cn: memberaccess.writtenMemberName :ast :dp
     tn: specWrittenName :st :ast tid: bt
     verb: "read"
     if functionMember then verb = "call"
