@@ -5903,7 +5903,8 @@ matchStaticArgs: function {
 
 # staticFieldValue -- one field of a data construction: its argument at
 # `argNid` folded, else its default, fitted to the field's type
-# (constFitToField). noConst, reported, when it has neither or does not fit.
+# (constFitToField). noConst, reported or its fold's failure pending, when it has
+# neither or does not fit.
 staticFieldValue: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
@@ -6296,7 +6297,8 @@ recordFieldRows: function {
 }
 
 # constFitToField -- the constant `v` as the value of a data field of type
-# `ftid`, or noConst with the reason reported at the argument: an untyped
+# `ftid`, or noConst with the reason reported at the argument, or left pending
+# when the fold recorded one: an untyped
 # number fits the field's number type (constFitsType) or stays untyped in an
 # intliteral or floatliteral field, an untyped string is text, and any other
 # value -- a typed number, an arm, a data value -- must already be of the
@@ -6313,11 +6315,10 @@ constFitToField: function {
     co: u32
 } out ztypes.cval is {
     if v.kind.none then {
-        # the fold's own reason, when it recorded one (a cycle, an overflow)
-        if st.walk.consts.fail.failed then {
-            reportPendingConstFail :st
-            return ztypes.noConst
-        }
+        # the fold's own reason, when it recorded one (a cycle, an overflow), is
+        # left pending for the definition that pulled the value, which renders
+        # it once: a read of the value folds it again
+        if st.walk.consts.fail.failed then return ztypes.noConst
         (
             addError
             :st
@@ -7505,19 +7506,20 @@ constructionHint: function {ast: Ast.view defNameId: zast.nameid} out String is 
     return "construct it inside a function, or make '\{dn}' a function that returns the value"
 }
 
-# refuseConstantConstruction -- a unit-level constant whose dotted value `defn`
-# builds a value is refused as a construction. A path naming a member its type
+# refuseBuiltValue -- a constant whose dotted value `defn` builds a value, a unit's
+# or a type's (`scope`), is refused as a construction. A path naming a member its type
 # does not declare was refused where it is written (reportDeepAliasMissing): it
 # builds nothing, and says nothing more.
-refuseConstantConstruction: function {
+refuseBuiltValue: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
+    scope: ztypes.declid
     defNameId: zast.nameid
     defn: dpref
     width: u64
 } is {
     if (resolve.nodeRefused :st nid: defn.nid) then return
-    dm: "a unit-level constant takes a literal value, not a construction".string
+    dm: constructionRefusal :st :scope
     dh: constructionHint :ast :defNameId
     (
         reportUnitConstantShape
@@ -7530,6 +7532,17 @@ refuseConstantConstruction: function {
         hint: dh
     )
     st.typing.refusedValues.add item: defn.nid
+}
+
+# constructionRefusal -- the words refusing a definition in `scope` whose value builds
+# a value at run time: a type's `as` constant is named as declare's
+# reportAsConstruction names it, and a unit's as a unit-level constant
+constructionRefusal: function {st: zenv.ZSymbolTable.view scope: ztypes.declid} out String is {
+    if (
+        st.typing.decls.get
+        i: scope
+    ).kind.typeDecl then return "a type constant takes a constant value, not a construction".string
+    return "a unit-level constant takes a literal value, not a construction".string
 }
 
 # constructionUnder -- the call the qualifiers of the path `nid` start from, when it
@@ -7551,6 +7564,8 @@ constructionUnder: function {
     tpl: typeargs.typeApplicationTemplate :st :scope :ast :unitDecl callableNid: call.callable
     if (st.reg.typetypeOf typeId: tpl).isUserFamily.not then return zast.nodeid
     if (callBuildsInstance :st :ast :unitDecl :scope nid: root).not then return zast.nodeid
+    # a data value is built at compile time: it folds, or its own fold says why
+    if (st.reg.isStaticOf tid: tpl) then return zast.nodeid
     held: st.walk.consts.fail
     rv: evalConstNode :st :scope :ast :unitDecl nid: root
     st.walk.consts.fail = held
@@ -7605,7 +7620,7 @@ refuseMemberOfConstruction: function {
     root: constructionUnder :st :ast :unitDecl :scope :nid
     if root.isZero then return false
     if (refuseTypeConstantOff :st :ast :unitDecl :scope :nid :root).not then {
-        refuseConstantConstruction :st :ast :defNameId defn: (dpRefAt :ast :nid) width: 1
+        refuseBuiltValue :st :ast :scope :defNameId defn: (dpRefAt :ast :nid) width: 1
     }
     st.walk.consts.shapesReported.add item: nid
     return true
@@ -7788,7 +7803,7 @@ resolveDottedConstantDef: function {
                 tid: sct
             ) then isCtor = false
         }
-        if isCtor then refuseConstantConstruction :st :ast :defNameId :defn width: sfLit.length
+        if isCtor then refuseBuiltValue :st :ast :scope :defNameId :defn width: sfLit.length
     }
     if (isNumericLiteralName name: sfLit) then {
         # THE SAME FIT CHECK A BODY PERFORMS. Without it `big: 300.u8` at unit
@@ -7965,7 +7980,7 @@ refuseAppliedConstruction: function {
         lineno: (nodeLine :n)
         colno: (nodeCol :n)
         width: 1
-        msg: "a unit-level constant takes a literal value, not a construction".string
+        msg: (constructionRefusal :st :scope)
         hint: (constructionHint :ast :defNameId)
     )
     st.walk.consts.shapesReported.add item: nid
@@ -9104,7 +9119,7 @@ unfoldedConstructionWhy: function {
         lineno: (nodeLine :n)
         colno: (nodeCol :n)
         width: 1
-        msg: "a unit-level constant takes a literal value, not a construction".string
+        msg: (constructionRefusal :st :scope)
         hint: "construct it inside a function, or make the constant a function that returns the value".string
     )
     return true
