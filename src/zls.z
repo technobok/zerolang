@@ -2169,6 +2169,9 @@ Spans: class {
     # matched: the checker resolves the arm by name through the subject's type
     # and records nothing on it
     caseArm: (IdMapV zast.nodeid v: casearm)
+    # the numeric literals written inside a template: each instance gives one its
+    # type, which the template's own walk does not know
+    templateLiterals: IdSet zast.nodeid
     # the function the walk is in, 0 outside one
     curFn: zast.nodeid
     # the generic parameters the walk is inside the template of, innermost
@@ -2307,6 +2310,10 @@ Spans: class {
             if (ast.made.has item: n.nodeid) then return
             t.addRow :ast id: n.nodeid line: n.lineno col: n.colno name: n.name kind: hitkind.use
             t.noteGenericUse id: n.nodeid name: n.name
+            if t.generics.length > 0 when (
+                ztypecheck.isNumericLiteralName
+                name: (zast.nameTextAt :ast ref: n.name).stringView
+            ) then t.templateLiterals.add item: n.nodeid
         } case labelvalue then {
             t.addRow :ast id: n.nodeid line: n.lineno col: n.colno name: n.name kind: hitkind.use
         } case dottedpath then {
@@ -2919,7 +2926,8 @@ isLiteralTid: function {o: (Option zenv.ZSymbolTable).view tid: ztypes.tid} out 
 
 # literalNote -- what a numeric literal BECOMES, which is the one thing about it
 # a reader cannot get from the source. Unpinned it falls to the default type;
-# pinned, it already wears the type that pinned it. "" for anything else.
+# pinned, it already wears the type that pinned it; in a template each instance
+# gives it its type. "" for anything else.
 literalNote: function {
     o: (Option zenv.ZSymbolTable).view
     ast: Ast.view
@@ -2928,8 +2936,11 @@ literalNote: function {
     nodeTid: ztypes.tid
     # the unit the literal's note is shown in
     site: ztypes.declid
+    # the literal is written inside a template (Spans.templateLiterals)
+    inTemplate: bool
 } out String is {
     if (ztypecheck.isNumericLiteralName :name).not then return "".string
+    if inTemplate then return (templateLiteralNote :name)
     if o.some then {
         falls: literalFallNote st: o :refTid
         if falls.length > 0 then return falls
@@ -2944,6 +2955,14 @@ literalNote: function {
         }
     }
     return "".string
+}
+
+# templateLiteralNote -- literalNote for a literal written inside a template, whose
+# type each instance gives it
+templateLiteralNote: function {name: StringView} out String is {
+    kind: "an integer literal"
+    if (ztypes.isFloatLexeme numstr: name) then kind = "a float literal"
+    return "\{kind}: each instance of the generic definition gives it its type"
 }
 
 # literalFallNote -- the default an unpinned literal falls to, by the literal
@@ -3506,6 +3525,8 @@ fnSigTextOpt: function {
     name: StringView
     # the unit the signature is shown in
     site: ztypes.declid
+    # the call passes the receiver as an argument (calleeTakesReceiver)
+    withRecv: false
 } out String is {
     docs: paramDocs :o :prog :vfs :tid
     leads: paramLeadDocs :o :prog :vfs :tid
@@ -3521,7 +3542,7 @@ fnSigTextOpt: function {
         ptids: ListVal ztypes.tid
         pnids: ListVal zast.nameid
         {
-            userParams :prog :o :tid names: pnames tids: ptids nameIds: pnids
+            userParams :prog :o :tid names: pnames tids: ptids nameIds: pnids :withRecv
         }
         # render each param display string once the member list is collected:
         # resolving a member declaration locks `o` exclusively. A defaulted
@@ -3566,6 +3587,8 @@ fnParamDisplays: function {
     tid: ztypes.tid
     # the unit the parameters are shown in
     site: ztypes.declid
+    # the call passes the receiver as an argument (calleeTakesReceiver)
+    withRecv: false
 } out List String is {
     result: List String
     if o.some then {
@@ -3573,7 +3596,7 @@ fnParamDisplays: function {
         ptids: ListVal ztypes.tid
         pnids: ListVal zast.nameid
         {
-            userParams :prog :o :tid names: pnames tids: ptids nameIds: pnids
+            userParams :prog :o :tid names: pnames tids: ptids nameIds: pnids :withRecv
         }
         pi: u64
         for pi < pnames.length loop {
@@ -5359,6 +5382,7 @@ navHoverAnswer: function {
         refTid: hit.tid
         nodeTid: (nodeTypeAt o: snap.st nid: hit.nodeid)
         :site
+        inTemplate: (sp.templateLiterals.has item: hit.nodeid)
     )
     appendNote :docBody note: ln9.stringView
     return (hoverMarkdown code: body.stringView doc: docBody.stringView)
@@ -6869,10 +6893,11 @@ addTypeMembers: function {
 }
 
 # userParams -- a function type's user parameters, in declaration order:
-# names, type ids and name pool ids, with the receiver skipped. The receiver
-# is either the shorthand `this` or the type's recorded long-form receiver
-# name. Collected in one pass because resolving a member declaration takes an
-# exclusive lock on `o`, so no caller may probe while enumerating.
+# names, type ids and name pool ids, with the receiver skipped unless `withRecv`
+# (a call that passes it as an argument). The receiver is either the shorthand
+# `this` or the type's recorded long-form receiver name. Collected in one pass
+# because resolving a member declaration takes an exclusive lock on `o`, so no
+# caller may probe while enumerating.
 userParams: function {
     prog: Ast.view
     o: zenv.ZSymbolTable.view
@@ -6880,6 +6905,7 @@ userParams: function {
     names: List String
     tids: ListVal ztypes.tid
     nameIds: ListVal zast.nameid
+    withRecv: false
 } is {
     otmk: tid
     mk: u64
@@ -6895,7 +6921,7 @@ userParams: function {
             isRecv: (
                 (mnid == zast.wellKnown.slot.wkThis) or (o.reg.thisParamNameIs :tid nameId: mnid)
             )
-            if isRecv.not then {
+            if isRecv.not or withRecv then {
                 names.append cn.string
                 tids.append mtid
                 nameIds.append mnid
@@ -7035,6 +7061,12 @@ memberHidden: function {
     privateOk: bool
 } out bool is {
     if skipNumeric when (ztypecheck.isNumericTypeName :name) then return true
+    # a generated `==`, `!=` or `hash` that would call a part's own, which the
+    # part's `public:` block hides, is refused wherever it is read
+    if (ztypecheck.isGeneratedValueMember :nameId) then {
+        seen: IdSet ztypes.tid
+        if (ztypecheck.hiddenPartOf st: o ast: prog :tid :nameId :seen).notZero then return true
+    }
     if privateOk then return false
     return (ztypecheck.declMemberIsPrivate st: o ast: prog :tid :nameId)
 }
@@ -8519,23 +8551,30 @@ resolveCalleeFuncId: function {
     return result
 }
 
-# bareCalleeFuncId -- a lone function/method name with no label yet parses as
-# an atom/dotted-path, not a call node, so the arg-label path has nothing to sit
-# inside. Resolve the identifier just before the trailing whitespace via the
-# same leaf-span + def recipe navAnswer uses; a function/method type yields its
-# function id, anything else (a value arg, a keyword, an unresolved leaf) 0.
-bareCalleeFuncId: function {
-    o: (Option zenv.ZSymbolTable).view
-    prog: Ast.view
-    ltv: StringView
-    ws: u64
-    cursorPos: zast.nodepos
-    sp: Spans.view
-    docFs: zvfs.fsno
-} out ztypes.tid is {
-    leafNid: cursorLeafNid :prog :ltv :ws :cursorPos :sp :docFs
-    if leafNid.isZero then return ztypes.tid.zero
-    return (resolveCalleeFuncId :o nid: leafNid)
+# calleeTakesReceiver -- the call `callId` (0 while it is being typed and no call
+# yet) whose callee is the node `nid` passes the receiver as an argument, the
+# first: the callee is a bare name, which no dot hands a receiver, or a member
+# read through a type (`Item.plus`), as the checker records it: for the call
+# made one on its receiver (typedRecv), for one kept as written
+# (callBaseNamesType), or, with no call yet, for the path (dpTypeBase).
+calleeTakesReceiver: function {
+    o: (Option zenv.ZSymbolTable).view prog: Ast.view nid: zast.nodeid callId: zast.nodeid
+} out bool is {
+    if nid.isZero then return false
+    base: zast.nodeid
+    {
+        n: prog.nodes.getView i: nid
+        if n.dottedpath.not then return true
+        base = n.parent
+    }
+    if o.some then {
+        # a method call through its type became the call on its receiver, keyed
+        # by the `v.m` it became (typedRecv)
+        if (o.typing.typedRecv.get key: nid).some then return true
+        if callId.notZero when (o.typing.callBaseNamesType.has item: callId) then return true
+        return (o.typing.dpTypeBase.has item: base)
+    }
+    return false
 }
 
 # cursorLeafNid -- the node id of the identifier immediately before the
@@ -8605,10 +8644,60 @@ leafNidAt: function {
     return leafNid
 }
 
-# emitLabels -- append `funcId`'s parameter labels (minus the receiver and any
-# already-supplied labels) to `arr` as kind-5 items with a type[+ownership]
-# detail. Shared by the bare-name and call-node arg-label paths. Returns true
-# when it emitted a label context (the callee has non-receiver params).
+# takenLabels -- the labels a label completion leaves out for the call to `funcId`
+# whose arguments are `argIds`: those written, and the receiver's when the call
+# does not pass it as an argument (`takesRecv` false, calleeTakesReceiver) or an
+# unlabelled argument has passed it
+takenLabels: function {
+    o: (Option zenv.ZSymbolTable).view
+    prog: Ast.view
+    funcId: ztypes.tid
+    argIds: (ListVal zast.nodeid).view
+    takesRecv: bool
+} out List String is {
+    taken: List String
+    recvPassed: false
+    for each aid: argIds loop {
+        anode: prog.nodes.getView i: aid
+        if anode.namedoperation.not then {
+            recvPassed = true
+            continue
+        }
+        lbl: zast.nameTextCopy ast: prog ref: anode.name
+        if lbl.length > 0 then taken.append lbl
+    }
+    if recvPassed or takesRecv.not then {
+        rn: receiverLabel :o :prog :funcId
+        if rn.length > 0 then taken.append rn
+    }
+    return taken
+}
+
+# receiverLabel -- the label of `funcId`'s receiver, the shorthand `this` or the type's
+# recorded long-form name; "" for a function with none
+receiverLabel: function {
+    o: (Option zenv.ZSymbolTable).view prog: Ast.view funcId: ztypes.tid
+} out String is {
+    if o.some then {
+        n: o.typing.declRowSlots ownerTid: funcId
+        k: u64
+        for k < n loop {
+            rw: o.typing.declRowAt ownerTid: funcId membersOnly: true slot: k
+            k = k + 1
+            if rw.keep when (
+                (rw.name == zast.wellKnown.slot.wkThis) or
+                (o.reg.thisParamNameIs tid: funcId nameId: rw.name)
+            ) then return (zast.nameTextCopy ast: prog ref: rw.name)
+        }
+    }
+    return "".string
+}
+
+# emitLabels -- append `funcId`'s parameter labels, minus those `supplied` names
+# (takenLabels: the labels written, and the receiver's where the call does not
+# pass it), to `arr` as kind-5 items with a type[+ownership] detail. Shared by
+# the bare-name and call-node arg-label paths. Returns true when it emitted a
+# label context (the callee has parameters to label).
 emitLabels: function {
     arr: Arr
     o: (Option zenv.ZSymbolTable).view
@@ -8619,16 +8708,16 @@ emitLabels: function {
     # the unit the completion labels are shown in
     site: ztypes.declid
 } out bool is {
-    # callee params (skip receiver), collected before any declaration read
+    # callee params, collected before any declaration read
     pnames: List String
     pnids: ListVal zast.nameid
     pptids: ListVal ztypes.tid
     {
         if o.some then {
-            userParams :prog :o tid: funcId names: pnames tids: pptids nameIds: pnids
+            userParams :prog :o tid: funcId names: pnames tids: pptids nameIds: pnids withRecv: true
         }
     }
-    if pnames.length == 0 then return false
+    if pnames.length == supplied.length then return false
     ri: u64
     for ri < pnames.length loop {
         pn: pnames.get i: ri
@@ -8700,17 +8789,25 @@ argLabelComplete: function {
         :prog
         wantFsno: docFs
     )
-    supplied: List String
     # a bare function/method name (no label yet) has no call node; on a fresh
     # arg position (empty prefix) resolve the identifier just before the cursor
     # and, when it names a function/method, offer its labels. Gated to the
     # empty-prefix case so typing a value still falls through to scope
     # completion; given priority since a slack-matched call node may be nearby.
     if prefix.length == 0 then {
-        bfid: bareCalleeFuncId :o :prog :ltv :ws :cursorPos :sp :docFs
+        bleaf: cursorLeafNid :prog :ltv :ws :cursorPos :sp :docFs
+        bfid: resolveCalleeFuncId :o nid: bleaf
         if bfid.notZero then {
-            empty: List String
-            return (emitLabels :arr :o :prog funcId: bfid supplied: empty :prefix :site)
+            none: ListVal zast.nodeid
+            taken: (
+                takenLabels
+                :o
+                :prog
+                funcId: bfid
+                argIds: none
+                takesRecv: (calleeTakesReceiver :o :prog nid: bleaf callId: zast.nodeid)
+            )
+            return (emitLabels :arr :o :prog funcId: bfid supplied: taken :prefix :site)
         }
     }
     if callId.isZero then return false
@@ -8736,17 +8833,15 @@ argLabelComplete: function {
     calNid = zast.nodeIdOf n: caln
     funcId: resolveCalleeFuncId :o nid: calNid
     if funcId.isZero then return false
-    # supplied labels (each arg -> namedoperation.name ref -> text)
-    for each aid: argIds loop {
-        nameRef: zast.nameid
-        anode: prog.nodes.getView i: aid
-        if anode.namedoperation then nameRef = anode.name
-        if nameRef.notZero then {
-            lbl: zast.nameTextCopy ast: prog ref: nameRef
-            if lbl.length > 0 then supplied.append lbl
-        }
-    }
-    return (emitLabels :arr :o :prog :funcId :supplied :prefix :site)
+    taken: (
+        takenLabels
+        :o
+        :prog
+        :funcId
+        :argIds
+        takesRecv: (calleeTakesReceiver :o :prog nid: calNid :callId)
+    )
+    return (emitLabels :arr :o :prog :funcId supplied: taken :prefix :site)
 }
 
 # HeadScan -- the running state of the backward scan for the head of the call
@@ -9009,9 +9104,27 @@ signatureHelpAnswer: function {
     )
     funcId: resolveCalleeFuncId o: snap.st nid: leafNid
     if funcId.isZero then return Value.nul
-    label: fnSigTextOpt vfs: snap.vfs prog: snap.prog o: snap.st tid: funcId name: nmS :site
+    callId: (
+        sp.innerRangeOfKind
+        curPos: (nodePosOf prog: snap.prog nid: leafNid)
+        kind: rangekind.call
+        slack: 0
+        prog: snap.prog
+        wantFsno: (docFsnoOf r: snap rel: docRel)
+    )
+    withRecv: calleeTakesReceiver o: snap.st prog: snap.prog nid: leafNid :callId
+    label: (
+        fnSigTextOpt
+        vfs: snap.vfs
+        prog: snap.prog
+        o: snap.st
+        tid: funcId
+        name: nmS
+        :site
+        :withRecv
+    )
     if label.length == 0 then return Value.nul
-    pdisps: fnParamDisplays prog: snap.prog o: snap.st tid: funcId :site
+    pdisps: fnParamDisplays prog: snap.prog o: snap.st tid: funcId :site :withRecv
     activeIdx: activeParamIndex :pdisps label: activeLabel.stringView
     params: signatureParams :pdisps
     siginfo: newObj
