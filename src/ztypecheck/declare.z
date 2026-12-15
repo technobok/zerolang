@@ -3853,6 +3853,19 @@ resolveRecord: function {
         :rid
         :isgen
     )
+    # the comparisons the type is given exist before its `as` constants fold, which
+    # may compare its values (`same: A == B`); its `hash` is given last
+    if isgen.not then (
+        synthValueMembers
+        :st
+        :ast
+        ownerTid: rid
+        ownerDecl: ridDecl
+        :asItems
+        eqDecl: eqAsR or isDecls.eq
+        neDecl: neAsR or isDecls.ne
+        hashOk: false
+    )
     hasCreateAs: attachMethods :st :scope :ast :unitDecl :defNameId parentId: rt objId: rnode.nid
     attachMarkers :st :scope :ast :unitDecl parentId: rid objId: rnode.nid
     if isDecls.create.not when hasCreateAs.not then {
@@ -4111,29 +4124,6 @@ resolveVariant: function {
         inGenericUnit: unitTmplV.notZero
     )
     if unitTmplV.notZero then isgen = true
-    eqAsV: false
-    neAsV: false
-    {
-        onEqAsV: ast.nodes.getView i: vnode.nid
-        if onEqAsV.objectdef then {
-            eqAsV = (
-                asBindingOf
-                :st
-                :ast
-                ownerDecl: vDecl
-                asItems: onEqAsV.asItems
-                nameId: zast.wellKnown.slot.wkOpEq
-            ).declared
-            neAsV = (
-                asBindingOf
-                :st
-                :ast
-                ownerDecl: vDecl
-                asItems: onEqAsV.asItems
-                nameId: zast.wellKnown.slot.wkOpNe
-            ).declared
-        }
-    }
     vAsItems: zast.kidspan first: 0 count: 0
     vOn: ast.nodes.get i: vnode.nid
     if vOn.objectdef then vAsItems = vOn.asItems
@@ -4252,21 +4242,41 @@ resolveVariant: function {
             :allNullV
         )
     }
+    # the comparisons first, for the `as` constants; the `hash` last (resolveRecord)
+    giveSumValueMembers :st :ast :isgen :variantTid :vAsItems hashOk: false
     attachSumMethods :st :ast :unitDecl :scope :defNameId :vnode sumTid: variantTid :isgen
     attachMarkers :st :scope :ast :unitDecl parentId: variantTid objId: vnode.nid
-    if isgen.not then (
+    giveSumValueMembers :st :ast :isgen :variantTid :vAsItems hashOk: true
+    if pvExcl_vvid.length > 0 then st.walk.privacySeen = true
+    applyGrantsPrivate :st parentId: vvid grants: pvGrants_vvid
+}
+
+# giveSumValueMembers -- synthValueMembers for the variant `variantTid`, whose `as`
+# section is `vAsItems`, on that section's terms, unless it is a template
+# (`isgen`), whose instances are given their own.
+giveSumValueMembers: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    isgen: bool
+    variantTid: ztypes.tid
+    vAsItems: zast.kidspan
+    hashOk: bool
+} is {
+    if isgen then return
+    vDecl: st.typing.declIdOfType typeId: variantTid
+    eq: asBindingOf :st :ast ownerDecl: vDecl asItems: vAsItems nameId: zast.wellKnown.slot.wkOpEq
+    ne: asBindingOf :st :ast ownerDecl: vDecl asItems: vAsItems nameId: zast.wellKnown.slot.wkOpNe
+    (
         synthValueMembers
         :st
         :ast
         ownerTid: variantTid
         ownerDecl: vDecl
         asItems: vAsItems
-        eqDecl: eqAsV
-        neDecl: neAsV
-        hashOk: true
+        eqDecl: eq.declared
+        neDecl: ne.declared
+        :hashOk
     )
-    if pvExcl_vvid.length > 0 then st.walk.privacySeen = true
-    applyGrantsPrivate :st parentId: vvid grants: pvGrants_vvid
 }
 
 # unionCustomTagId -- a sum's list-sourced tag, if any: an `as { tag:

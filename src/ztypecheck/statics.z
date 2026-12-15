@@ -1898,14 +1898,6 @@ qualifierIsUnitPath: function {
     return (unitDeclOfPath :st :scope :ast nid: vn.parent).notZero
 }
 
-# isNamedTypeFamily -- `tid` is a type a definition names (a record, class,
-# variant, union, protocol or facet), not a function or a value's type.
-isNamedTypeFamily: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} out bool is {
-    if tid.isZero then return false
-    tt: st.reg.typetypeOf typeId: tid
-    return tt.isUserFamily
-}
-
 # unitNestedCopyNamed -- `tid` is an instance of a type a generic unit declares,
 # and `nameId` is that type's name.
 unitNestedCopyNamed: function {
@@ -4550,7 +4542,7 @@ unitMemberHoldsValue: function {
     }
     if opId.isZero then return false
     op: ast.nodes.getView i: opId
-    return (op.functiondef or op.objectdef or op.unitdef or op.listblock).not
+    return (op.functiondef or op.objectdef or op.unitdef).not
 }
 
 # typeMemberHoldsConstant -- the member written at `defNode` is one of the type's
@@ -7540,6 +7532,83 @@ refuseConstantConstruction: function {
     st.typing.refusedValues.add item: defn.nid
 }
 
+# constructionUnder -- the call the qualifiers of the path `nid` start from, when it
+# builds a value of a user type that has no value at compile time and the path
+# reads a member of the value (`(Rec v: 3).v`, `(Rec v: 3).v.i64`). Zero for
+# none: an application of a generic type names one (callBuildsInstance), a data
+# value or a typedef of a number built there is a constant, and a constant of
+# the type is read off it whatever is built.
+constructionUnder: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    nid: zast.nodeid
+} out zast.nodeid is {
+    root: nid
+    # the path read straight off the root
+    first: nid
+    for (dpRefAt :ast nid: root).nid.notZero loop {
+        first = root
+        root = (dpRefAt :ast nid: root).parent
+    }
+    if root == nid then return zast.nodeid
+    call: callRefAt :ast nid: root
+    if call.nid.isZero or call.infix then return zast.nodeid
+    tpl: typeargs.typeApplicationTemplate :st :scope :ast :unitDecl callableNid: call.callable
+    if (st.reg.typetypeOf typeId: tpl).isUserFamily.not then return zast.nodeid
+    if (callBuildsInstance :st :ast :unitDecl :scope nid: root).not then return zast.nodeid
+    # a constant of the type is read off it whatever value is built
+    if (
+        memberaccess.typeHoldsConstant
+        :st
+        :ast
+        typeDecl: (st.typing.declIdOfType typeId: tpl)
+        nameId: (atomNameId :ast n: (ast.nodes.getView i: (dpRefAt :ast nid: first).child))
+    ) then return zast.nodeid
+    held: st.walk.consts.fail
+    rv: evalConstNode :st :scope :ast :unitDecl nid: root
+    st.walk.consts.fail = held
+    if rv.isConst then return zast.nodeid
+    return root
+}
+
+# refuseConstructionRead -- a unit-level constant whose dotted value builds a value:
+# an application's construction (refuseAppliedConstruction), or a member read
+# off a construction (refuseMemberOfConstruction). True when it reported.
+refuseConstructionRead: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    defNameId: zast.nameid
+    nid: zast.nodeid
+} out bool is {
+    if (refuseAppliedConstruction :st :ast :unitDecl :scope :defNameId :nid) then return true
+    return (refuseMemberOfConstruction :st :ast :unitDecl :scope :defNameId :nid)
+}
+
+# refuseMemberOfConstruction -- a unit-level constant reading a member of a
+# construction (`V: (Rec v: 3).v`) is refused as the construction is, unless it
+# folds: only a `data` value is built at compile time. True when it reported.
+refuseMemberOfConstruction: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    defNameId: zast.nameid
+    nid: zast.nodeid
+} out bool is {
+    if (constructionUnder :st :ast :unitDecl :scope :nid).isZero then return false
+    held: st.walk.consts.fail
+    v: evalConstNode :st :scope :ast :unitDecl :nid
+    st.walk.consts.fail = held
+    if v.isConst then return false
+    refuseConstantConstruction :st :ast :defNameId defn: (dpRefAt :ast :nid) width: 1
+    st.walk.consts.shapesReported.add item: nid
+    return true
+}
+
 # resolveDottedConstantDef -- a unit-level constant whose value is a dotted path.
 # That is a width-suffixed literal (`1.u32`, the child naming the type), a variant
 # arm read (`false: bool.false` -- a compile-time value, the shape core.z uses 41
@@ -8071,7 +8140,7 @@ resolveDottedConstantRead: function {
     defnId: zast.nodeid
 } is {
     if (typeref.refuseMisplacedImplement :st :ast nid: defnId) then return
-    if (refuseAppliedConstruction :st :ast :unitDecl :scope :defNameId nid: defnId) then return
+    if (refuseConstructionRead :st :ast :unitDecl :scope :defNameId nid: defnId) then return
     dr: dpRefAt :ast nid: defnId
     sfLit: String
     sfTy: String
@@ -8929,12 +8998,37 @@ unfoldedPathWhy: function {
     unitDecl: ztypes.declid
     nid: zast.nodeid
 } out bool is {
+    if (unfoldedConstructionWhy :st :scope :ast :unitDecl :nid) then return true
     if (unfoldedConstantWhy :st :scope :ast :nid) then return true
     # each instance's value, as for a name
     if (constReadsNumericParam :st :ast owner: scope opId: nid) then return true
     if (unfoldedMemberWhy :st :scope :ast :nid) then return true
     if (checkConstantMethodShape :st :scope :ast :unitDecl :nid) then return true
     return (unfoldedMethodReadWhy :st :scope :ast :unitDecl :nid)
+}
+
+# unfoldedConstructionWhy -- the path `nid` reads a member of a construction, which
+# only a function body builds. True when it reported.
+unfoldedConstructionWhy: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    nid: zast.nodeid
+} out bool is {
+    if (constructionUnder :st :ast :unitDecl :scope :nid).isZero then return false
+    n: ast.nodes.getView i: nid
+    (
+        reportUnitConstantShape
+        :st
+        nodeid: nid
+        lineno: (nodeLine :n)
+        colno: (nodeCol :n)
+        width: 1
+        msg: "a unit-level constant takes a literal value, not a construction".string
+        hint: "construct it inside a function, or make the constant a function that returns the value".string
+    )
+    return true
 }
 
 # unfoldedMethodReadWhy -- a member read on a constant (`A.hash`) with no value:
@@ -9431,6 +9525,14 @@ unfoldedMemberWhy: function {
     if tid.isZero then return false
     if (st.reg.typetypeOf typeId: tid) == ztypes.ztypetype.unitType then return false
     if (st.typing.declMemberNamed ownerDeclId: hit.declId nameId: cn).notZero then return false
+    # what a typedef has from a link of its chain is that link's member
+    if (
+        resolve.typedefChainMember
+        :st
+        :ast
+        typeDecl: hit.declId
+        leafId: cn
+    ).notZero then return false
     # one a typedef's base has and a block leaves out was refused as that
     if (memberaccess.memberHiddenBy :st :ast :tid nameId: cn).notZero then return true
     tn: specWrittenName :st :ast :tid

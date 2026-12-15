@@ -1854,6 +1854,28 @@ noteFieldRefOwner: function {
     st.walk.fieldRefOwner.set key: kf value: od
 }
 
+# refuseParamAmongFields -- the field `fm` of a `kind` (a record or a class) is written
+# as a generic parameter (`t: anyval.generic`): it declares nothing, and is
+# refused where it is written, as one in an interface's body is
+# (declare.refuseInterfaceBodyParam). True when it reported.
+refuseParamAmongFields: function {
+    st: zenv.ZSymbolTable ast: Ast.view fm: argref kind: StringView
+} out bool is {
+    if (declare.isGenericParam :ast op: (ast.nodes.getView i: fm.operation)).not then return false
+    pn: zast.nameTextAt :ast ref: fm.name
+    (
+        declare.addResolveErrorAt
+        :st
+        nodeid: fm.nid
+        lineno: fm.lineno
+        colno: fm.colno
+        e: zast.err.genericError
+        msg: "'\{pn}' is a generic parameter: a \{kind} declares its parameters in its `as` block, as every type does, and its body holds only its fields"
+        width: pn.length
+    )
+    return true
+}
+
 # attachDeclaredField -- a field declared by a type-ref rather than by a
 # sibling method: resolve its slot type, refuse what a record may not hold,
 # attach it, and record the marker and default the declaration carries.
@@ -1867,6 +1889,7 @@ attachDeclaredField: function {
     fm: argref
     fname: StringView
 } is {
+    if (refuseParamAmongFields :st :ast :fm kind: "record") then return
     folded: statics.foldedDeclType :st :ast ownerTid: rid dm: fm
     cid: declaredFieldTid :st :scope :ast :unitDecl :defNameId :rid :fm :folded
     # a list that did not fold declares nothing; its fold said why
@@ -2616,7 +2639,7 @@ armDefaultLeaf: function {
     }
     sumDecl: templateDeclOf reg: st.reg typing: st.typing tid: slotTid
     declared: resolve.memberDeclaredName typing: st.typing ud: sumDecl written: leaf
-    if (st.typing.declMemberIdOf parentTypeId: slotTid nameId: declared).isZero then return none
+    if (zenv.isSumArm ty: st.typing reg: st.reg tid: slotTid nameId: declared).not then return none
     return declared
 }
 
@@ -2744,6 +2767,7 @@ resolveNamedFieldSlot: function {
     fm: argref
 } out bool is {
     needsDtor: false
+    if (refuseParamAmongFields :st :ast :fm kind: "class") then return needsDtor
     refuseMarkedFunctionType :st :ast :unitDecl :scope typeNid: fm.operation
     fieldOwn: declare.pathOwnership :ast n: (ast.nodes.getView i: fm.operation)
     # THE VALUE DECLARES THE TYPE, when the declaration is a value. A field
@@ -4443,34 +4467,44 @@ checkArrayIndexMember: function {
     bt: ztypes.tid
     cnId: zast.nameid
 } out callleg is {
-    # A compile-time numeric index on an array instance projects the element
-    # type (`a.0` reads / reassigns element zero). An index is a whole number:
-    # `a.0.3` reads the member `0.3`, which the lexer spells as one float.
-    if (isNumericLiteralNameAt :ast ref: cnId) when (
+    unhandled: callleg handled: false tid: ztypes.tid.zero
+    if (isNumericLiteralNameAt :ast ref: cnId).not then return unhandled
+    # an index is a whole number: `a.0.3` reads the member `0.3`, which the
+    # lexer spells as one float
+    if (
         ztypes.isFloatLexeme
         numstr: (zast.nameTextAt :ast ref: cnId).stringView
-    ).not then {
-        isArr: false
-        elemTid: ztypes.tid
-        baseOrigin: st.reg.genericOriginOf tid: bt
-        if baseOrigin.notZero then elemTid = baseOrigin
-        if elemTid.notZero then isArr = (
-            elemTid == (stdtypes.stdTidRo :ast :st wk: zast.wellKnown.slot.tyArray)
-        )
-        if isArr then {
-            forceMemberOf :st :ast parentTypeId: bt nameId: zast.wellKnown.slot.wkGet
-            go8: st.typing.declChildOfId parentTypeId: bt nameId: zast.wellKnown.slot.wkGet
-            if go8.some then {
-                ro8: conform.methodReturnOf reg: st.reg typing: st.typing mid: go8
-                if ro8.some then {
-                    stamped: ro8
-                    stampGate :st nid: dp.nid tid: stamped
-                    return (callleg handled: true tid: ro8)
-                }
-            }
-        }
-    }
-    return (callleg handled: false tid: ztypes.tid.zero)
+    ) then return unhandled
+    arr: indexedArrayOf :st :ast :bt
+    if arr.isZero then return unhandled
+    # a typedef of an array indexes its base's storage; its `public:` blocks
+    # decide as for `get`, which the index reads
+    if arr != bt when (
+        refuseUnlistedBaseMember
+        :st
+        :ast
+        :dp
+        :bt
+        cnId: zast.wellKnown.slot.wkGet
+    ) then return (callleg handled: true tid: ztypes.tid.zero)
+    forceMemberOf :st :ast parentTypeId: arr nameId: zast.wellKnown.slot.wkGet
+    go8: st.typing.declChildOfId parentTypeId: arr nameId: zast.wellKnown.slot.wkGet
+    if go8.none then return unhandled
+    ro8: conform.methodReturnOf reg: st.reg typing: st.typing mid: go8
+    if ro8.none then return unhandled
+    stamped: ro8
+    stampGate :st nid: dp.nid tid: stamped
+    return (callleg handled: true tid: ro8)
+}
+
+# indexedArrayOf -- the array instance a value of `bt` indexes: `bt` itself, or the
+# array at the end of its typedef chain; 0 for any other type.
+indexedArrayOf: function {st: zenv.ZSymbolTable ast: Ast bt: ztypes.tid} out ztypes.tid is {
+    arr: conform.typedefChaseTid typing: st.typing tid: bt
+    origin: st.reg.genericOriginOf tid: arr
+    if origin.isZero then return ztypes.tid
+    if origin != (stdtypes.stdTidRo :ast :st wk: zast.wellKnown.slot.tyArray) then return ztypes.tid
+    return arr
 }
 
 # derivedComparisonMember -- `==` or `!=` resolved to the declared partner it
@@ -6345,7 +6379,7 @@ checkCall: function {
 # declared by that name, or the one the type's `public:` block gives it. 0 when
 # the type has neither.
 declaredArmName: function {
-    st: zenv.ZSymbolTable.view ast: Ast.view tid: ztypes.tid written: zast.nameid
+    st: zenv.ZSymbolTable.view tid: ztypes.tid written: zast.nameid
 } out zast.nameid is {
     sumDecl: templateDeclOf reg: st.reg typing: st.typing :tid
     arm: st.typing.declMemberNamed ownerDeclId: sumDecl nameId: written

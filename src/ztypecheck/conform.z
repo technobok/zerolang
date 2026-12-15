@@ -1508,7 +1508,13 @@ aliasTargetDecl: function {
         hops = hops + 1
         tk: resolve.reexportTargetIdsOf typing: st.typing :ast declId: d
         if tk.unitName.isZero then return d
-        du: boundQualifierUnit :st scope: (st.typing.declParentOf declId: d) qualId: tk.unitName
+        du: (
+            resolve.unitNamedBy
+            :st
+            scope: (st.typing.declParentOf declId: d)
+            :ast
+            nameId: tk.unitName
+        )
         if du.isZero then return ztypes.declid.zero
         nd: declOfUnitDef :st scope: du unitDecl: du nameId: tk.defName
         if nd.isZero then return nd
@@ -2085,10 +2091,11 @@ sumArmHeadDecl: function {
         )
     } else if n.dottedpath then {
         qu: (
-            boundQualifierUnit
+            resolve.unitNamedBy
             :st
             :scope
-            qualId: (atomNameId :ast n: (ast.nodes.getView i: n.parent))
+            :ast
+            nameId: (atomNameId :ast n: (ast.nodes.getView i: n.parent))
         )
         if qu.notZero then {
             d = (
@@ -2160,7 +2167,7 @@ boundDeclOf: function {
     d: ztypes.declid
     if cd.boundName.isZero or cd.boundApp.notZero then return d
     if cd.boundQual.notZero then {
-        qu: boundQualifierUnit :st scope: tdecl qualId: cd.boundQual
+        qu: resolve.unitNamedBy :st scope: tdecl :ast nameId: cd.boundQual
         if qu.isZero then return d
         d = st.typing.declFindChild parentDeclId: qu nameId: cd.boundName
         if d.isZero then return d
@@ -2247,22 +2254,6 @@ boundApplicationTid: function {
     return r
 }
 
-# boundQualifierUnit -- the unit a qualified bound (`pr.Rd.generic`) is reached
-# through: a file unit, or a unit declared in scope (a subunit), found down the
-# declaration path as a type application's unit path is; zero for none.
-boundQualifierUnit: function {
-    st: zenv.ZSymbolTable.view
-    scope: ztypes.declid
-    qualId: zast.nameid
-} out ztypes.declid is {
-    fu: resolve.fileUnitNamedAt :st :scope nameId: qualId
-    if fu.notZero then return fu
-    d: memberaccess.declInScope :st scopeDeclId: scope nameId: qualId
-    if d.isZero then return d
-    if (st.typing.decls.get i: d).kind.unitDecl then return d
-    return ztypes.declid
-}
-
 # namedBoundTid -- the type a named bound resolves to, 0 when it names none.
 namedBoundTid: function {
     ast: Ast
@@ -2278,7 +2269,7 @@ namedBoundTid: function {
     # written type is, nearest scope first (a definition nothing has demanded
     # yet is resolved where the walk meets it)
     if cd.boundQual.notZero then {
-        qu: boundQualifierUnit :st scope: tdecl qualId: cd.boundQual
+        qu: resolve.unitNamedBy :st scope: tdecl :ast nameId: cd.boundQual
         if qu.isZero then return ztypes.tid
         return (resolve.scopeMemberTid :st :ast root: qu nameId: cd.boundName)
     }
