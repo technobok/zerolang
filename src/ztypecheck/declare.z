@@ -3166,13 +3166,42 @@ installRenameAliases: function {
     # a typedef, whose block may list what its base declares (checkTypedefListing)
     overBase: bool
 } is {
+    # each member's public name, its first one
+    named: IdMapV zast.nameid v: zast.nameid
     for each al: aliases loop {
+        first: named.get key: al.internal
+        if first.some then {
+            reportSecondPublicName :st :ast :al :first
+            continue
+        }
+        named.set key: al.internal value: al.pub
         if al.pub == al.internal then {
             if overBase.not then checkListedMember :st :ast :al :memberIds :valtype
             continue
         }
         checkRenameAlias :st :ast :al :memberIds :valtype :overBase
     }
+}
+
+# reportSecondPublicName -- the entry `al` of a type's `public:` block names a member
+# an earlier entry made public as `first`: a member has one public name.
+reportSecondPublicName: function {
+    st: zenv.ZSymbolTable ast: Ast.view al: aliasentry first: zast.nameid
+} is {
+    mn: zast.nameTextAt :ast ref: al.internal
+    pn: zast.nameTextAt :ast ref: al.pub
+    already: "by its own name".string
+    if first != al.internal then already = "as '\{zast.nameTextAt :ast ref: first}'"
+    (
+        addResolveErrorAt
+        :st
+        nodeid: al.node
+        lineno: al.line
+        colno: al.col
+        e: zast.err.typeError
+        msg: "'\{pn}' would be a second public name for '\{mn}', which is public \{already} already: a member has one public name"
+        width: 1
+    )
 }
 
 # scanVisibility -- one AST-only pass over a type's fields and `public:` block: it
