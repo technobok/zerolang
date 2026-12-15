@@ -2266,9 +2266,11 @@ refuseNonStaticMember: function {
 # refuseReftypeMember -- A VALTYPE HOLDS VALUE DATA ONLY, the dual of the Box
 # rule below: a record field, a variant arm and a record typedef's base may
 # not be a reftype (a class, a union, a protocol, a heap native such as
-# String), directly or through a typedef. The declaration is refused, not the
-# use: the synthesised `==` and hash read the value's bytes, and a member
-# behind a pointer has none to read. `what` names the member kind and
+# String), directly or through a typedef, nor a non-owned member (`.view`,
+# `.borrow`) of any type. The declaration is refused, not the use: the
+# synthesised `==` and hash read the value's bytes, a member behind a pointer
+# has none to read, and a copy of the valtype would copy a non-owned member's
+# lock. `what` names the member kind and
 # `remedy` the reftype the author should declare instead. True when refused,
 # so the caller can skip the member the way refuseStringArmPayload's does.
 refuseReftypeMember: function {
@@ -2281,12 +2283,20 @@ refuseReftypeMember: function {
     remedy: StringView
     name: StringView
 } out bool is {
-    if (st.reg.isReftypeOf :tid).not then return false
+    # a member that points at a value outside (`.view`, `.borrow`) locks it for
+    # the holder's life, and a valtype is copied freely, which would copy the lock
+    nonOwned: false
+    own: declare.pathOwnership :ast n: (ast.nodes.getView i: fm.operation)
+    if own.some then nonOwned = own != ztypes.zparamownership.takeMode
+    if nonOwned.not when (st.reg.isReftypeOf :tid).not then return false
     # the type the author WROTE: a mono's minted name (`ListRef_String`) is
     # not a name the program spells anywhere
     tn: statics.typeExprText :ast nid: fm.operation
     if tn.length == 0 then tn = specWrittenName :st :ast :tid
     mr: "a \{what} holds valtypes; make '\{owner}' a \{remedy} to hold '\{tn}'"
+    if nonOwned when (st.reg.isReftypeOf :tid).not then {
+        mr = "a \{what} holds a value of its own, and '\{owner}' is copied freely; make '\{owner}' a \{remedy} to hold '\{tn}'"
+    }
     (
         declare.addResolveErrorAt
         :st
