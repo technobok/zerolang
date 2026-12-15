@@ -506,6 +506,7 @@ refuseNonGenericApplication: function {
     at: zast.nodeid
 } out bool is {
     if (st.reg.isGenericOf tid: tplId) then return false
+    if (refuseFunctionApplication :st :ast :tplId :at) then return true
     name: specWrittenName :st :ast tid: tplId
     n: ast.nodes.getView i: at
     msg: "'\{name}' is not generic: it takes no type arguments"
@@ -524,6 +525,34 @@ refuseNonGenericApplication: function {
         e: zast.err.genericError
         :msg
     )
+    return true
+}
+
+# refuseFunctionApplication -- a call written where a type or a default goes, whose head
+# `tplId` is a function (`k: (make n: 2)`): it runs only when called, so it is
+# neither a type nor a value known at compile time, and is refused in the words
+# the same call written as a unit's constant gets. True when it reported.
+refuseFunctionApplication: function {
+    st: zenv.ZSymbolTable ast: Ast.view tplId: ztypes.tid at: zast.nodeid
+} out bool is {
+    if (st.reg.typetypeOf typeId: tplId) != ztypes.ztypetype.functionType then return false
+    fn: statics.typeExprText :ast nid: at
+    callee: statics.callRefAt :ast nid: at
+    if callee.nid.notZero then fn = statics.typeExprText :ast nid: callee.callable
+    n: ast.nodes.getView i: at
+    (
+        addErrorWithHint
+        :st
+        nodeid: at
+        lineno: (nodeLine :n)
+        colno: (nodeCol :n)
+        e: zast.err.constError
+        msg: "'\{fn}' has no compile-time value"
+        note: String
+        hint: "a function runs when it is called: a declaration takes a type, or a default known at compile time".string
+        width: 1
+    )
+    st.typing.refusedValues.add item: at
     return true
 }
 
