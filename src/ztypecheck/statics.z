@@ -7535,9 +7535,8 @@ refuseConstantConstruction: function {
 # constructionUnder -- the call the qualifiers of the path `nid` start from, when it
 # builds a value of a user type that has no value at compile time and the path
 # reads a member of the value (`(Rec v: 3).v`, `(Rec v: 3).v.i64`). Zero for
-# none: an application of a generic type names one (callBuildsInstance), a data
-# value or a typedef of a number built there is a constant, and a constant of
-# the type is read off it whatever is built.
+# none: an application of a generic type names one (callBuildsInstance), and a
+# data value or a typedef of a number built there is a constant.
 constructionUnder: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -7546,26 +7545,13 @@ constructionUnder: function {
     nid: zast.nodeid
 } out zast.nodeid is {
     root: nid
-    # the path read straight off the root
-    first: nid
-    for (dpRefAt :ast nid: root).nid.notZero loop {
-        first = root
-        root = (dpRefAt :ast nid: root).parent
-    }
+    for (dpRefAt :ast nid: root).nid.notZero loop root = (dpRefAt :ast nid: root).parent
     if root == nid then return zast.nodeid
     call: callRefAt :ast nid: root
     if call.nid.isZero or call.infix then return zast.nodeid
     tpl: typeargs.typeApplicationTemplate :st :scope :ast :unitDecl callableNid: call.callable
     if (st.reg.typetypeOf typeId: tpl).isUserFamily.not then return zast.nodeid
     if (callBuildsInstance :st :ast :unitDecl :scope nid: root).not then return zast.nodeid
-    # a constant of the type is read off it whatever value is built
-    if (
-        memberaccess.typeHoldsConstant
-        :st
-        :ast
-        typeDecl: (st.typing.declIdOfType typeId: tpl)
-        nameId: (atomNameId :ast n: (ast.nodes.getView i: (dpRefAt :ast nid: first).child))
-    ) then return zast.nodeid
     held: st.walk.consts.fail
     rv: evalConstNode :st :scope :ast :unitDecl nid: root
     st.walk.consts.fail = held
@@ -7574,8 +7560,9 @@ constructionUnder: function {
 }
 
 # refuseConstructionRead -- a unit-level constant whose dotted value builds a value:
-# an application's construction (refuseAppliedConstruction), or a member read
-# off a construction (refuseMemberOfConstruction). True when it reported.
+# an application's construction (refuseAppliedConstruction), a member read off a
+# construction (refuseMemberOfConstruction), or a member read off a call's or an
+# operation's value (foldValueBaseRead). True when it answered for the read.
 refuseConstructionRead: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -7585,7 +7572,24 @@ refuseConstructionRead: function {
     nid: zast.nodeid
 } out bool is {
     if (refuseAppliedConstruction :st :ast :unitDecl :scope :defNameId :nid) then return true
-    return (refuseMemberOfConstruction :st :ast :unitDecl :scope :defNameId :nid)
+    if (refuseMemberOfConstruction :st :ast :unitDecl :scope :defNameId :nid) then return true
+    return (foldValueBaseRead :st :ast :unitDecl :scope :nid)
+}
+
+# foldValueBaseRead -- a unit-level constant that reads a member off a call's or an
+# operation's value (`(A + B).v`, valueBaseOf) has the value it folds to, or is
+# refused where it is written with the part that says why. True for such a read.
+foldValueBaseRead: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    nid: zast.nodeid
+} out bool is {
+    if (valueBaseOf :st :scope :ast :unitDecl :nid).isZero then return false
+    visiting: ListVal zast.nodeid
+    unfoldedWhy :ast :st :unitDecl :scope :nid :visiting
+    return true
 }
 
 # refuseMemberOfConstruction -- a unit-level constant reading a member of a
@@ -7599,13 +7603,57 @@ refuseMemberOfConstruction: function {
     defNameId: zast.nameid
     nid: zast.nodeid
 } out bool is {
-    if (constructionUnder :st :ast :unitDecl :scope :nid).isZero then return false
-    held: st.walk.consts.fail
-    v: evalConstNode :st :scope :ast :unitDecl :nid
-    st.walk.consts.fail = held
-    if v.isConst then return false
-    refuseConstantConstruction :st :ast :defNameId defn: (dpRefAt :ast :nid) width: 1
+    root: constructionUnder :st :ast :unitDecl :scope :nid
+    if root.isZero then return false
+    if (refuseTypeConstantOff :st :ast :unitDecl :scope :nid :root) then {
+        st.typing.refusedValues.add item: nid
+    } else {
+        refuseConstantConstruction :st :ast :defNameId defn: (dpRefAt :ast :nid) width: 1
+    }
     st.walk.consts.shapesReported.add item: nid
+    return true
+}
+
+# refuseTypeConstantOff -- the member the path `nid` reads straight off the
+# construction `root` is a constant of the type built there (`(Rec v: 3).lim`),
+# refused in a body's words: it belongs to the type, not to an instance. True
+# when it reported.
+refuseTypeConstantOff: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    nid: zast.nodeid
+    root: zast.nodeid
+} out bool is {
+    first: nid
+    for (dpRefAt :ast nid: first).parent != root loop first = (dpRefAt :ast nid: first).parent
+    dp: dpRefAt :ast nid: first
+    tpl: (
+        typeargs.typeApplicationTemplate
+        :st
+        :scope
+        :ast
+        :unitDecl
+        callableNid: (callRefAt :ast nid: root).callable
+    )
+    if (
+        memberaccess.typeHoldsConstant
+        :st
+        :ast
+        typeDecl: (st.typing.declIdOfType typeId: tpl)
+        nameId: (atomNameId :ast n: (ast.nodes.getView i: dp.child))
+    ).not then return false
+    (
+        instantiate.reportMemberNamespace
+        :st
+        :ast
+        :unitDecl
+        :dp
+        bt: tpl
+        instanceMember: false
+        functionMember: false
+    )
     return true
 }
 
@@ -9004,7 +9052,40 @@ unfoldedPathWhy: function {
     if (constReadsNumericParam :st :ast owner: scope opId: nid) then return true
     if (unfoldedMemberWhy :st :scope :ast :nid) then return true
     if (checkConstantMethodShape :st :scope :ast :unitDecl :nid) then return true
-    return (unfoldedMethodReadWhy :st :scope :ast :unitDecl :nid)
+    if (unfoldedMethodReadWhy :st :scope :ast :unitDecl :nid) then return true
+    # a member read off a call's or an operation's value (`(A + B).v`): the
+    # value says why it has none
+    base: valueBaseOf :st :scope :ast :unitDecl :nid
+    if base.isZero then return false
+    visiting: ListVal zast.nodeid
+    return (unfoldedPartWhy :ast :st :unitDecl :scope nid: base :visiting)
+}
+
+# valueBaseOf -- the call or operation the path `nid` reads its members off, when
+# it gives a value: an operation, or a call of a function (calleeFieldFnTid). 0
+# for a base that names a type or a unit (`(cells t: i64).Cell`), and for a name.
+valueBaseOf: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    nid: zast.nodeid
+} out zast.nodeid is {
+    base: nid
+    for (dpRefAt :ast nid: base).nid.notZero loop base = (dpRefAt :ast nid: base).parent
+    if base == nid then return zast.nodeid
+    call: callRefAt :ast nid: base
+    if call.nid.isZero then return zast.nodeid
+    if call.infix then return base
+    if (
+        calleeFieldFnTid
+        :st
+        :scope
+        :ast
+        :unitDecl
+        callableId: call.callable
+    ).isZero then return zast.nodeid
+    return base
 }
 
 # unfoldedConstructionWhy -- the path `nid` reads a member of a construction, which
@@ -9016,7 +9097,9 @@ unfoldedConstructionWhy: function {
     unitDecl: ztypes.declid
     nid: zast.nodeid
 } out bool is {
-    if (constructionUnder :st :ast :unitDecl :scope :nid).isZero then return false
+    root: constructionUnder :st :ast :unitDecl :scope :nid
+    if root.isZero then return false
+    if (refuseTypeConstantOff :st :ast :unitDecl :scope :nid :root) then return true
     n: ast.nodes.getView i: nid
     (
         reportUnitConstantShape
