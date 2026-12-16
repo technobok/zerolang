@@ -495,7 +495,7 @@ refuseTypedefTypePositionFrom: function {
 # refuseNonGenericApplication -- a type application whose head is no generic
 # template names nothing: an instance of a type with no parameters is not a
 # type. True, with the error laid at the head `at`, when `tplId` is not generic:
-# the caller refuses the application with it (refuseHeadedApplication). A head
+# the caller refuses the application with it (WalkState.refusedHeads). A head
 # that names a constant found the constant's type, and is reported as the value
 # it is.
 refuseNonGenericApplication: function {
@@ -772,7 +772,6 @@ refuseConcreteHead: function {
     ast: Ast
     unitDecl: ztypes.declid
     callableNid: zast.nodeid
-    app: zast.nodeid
 } out ztypes.tid is {
     tpl: typeApplicationTemplate :st :scope :ast :unitDecl :callableNid
     if tpl.notZero when (
@@ -782,18 +781,8 @@ refuseConcreteHead: function {
         :scope
         tplId: tpl
         at: callableNid
-    ) then refuseHeadedApplication :st :ast at: callableNid :app
+    ) then st.walk.refusedHeads.add item: callableNid
     return ztypes.tid.zero
-}
-
-# refuseHeadedApplication -- the type application `app`, whose head is `at`, was read
-# whole and refused, with the cause reported at the head. A reader that resolves
-# the reference without its node (`app` zero) finds the refusal by the head.
-refuseHeadedApplication: function {
-    st: zenv.ZSymbolTable ast: Ast.view at: zast.nodeid app: zast.nodeid
-} is {
-    st.walk.refusedHeads.add item: at
-    if app.notZero then refuseApplication :st :ast nid: app
 }
 
 # refusePathHead -- a type application whose head is a path that names no
@@ -810,8 +799,6 @@ refusePathHead: function {
     ast: Ast
     unitDecl: ztypes.declid
     callableNid: zast.nodeid
-    # the application whose head `callableNid` is
-    app: zast.nodeid
     # the application is written as an operator between two values
     infix: bool
 } out ztypes.tid is {
@@ -840,6 +827,7 @@ refusePathHead: function {
         } else null
     }
     if isPath.not then return ztypes.tid.zero
+    st.walk.refusedHeads.add item: callableNid
     if infix then {
         (
             declare.addResolveErrorAt
@@ -886,32 +874,50 @@ refusePathHead: function {
         )
         return ztypes.tid.zero
     }
-    # a type read through a marker (`pt.view`) is that type
-    head: resolve.resolveDottedArgTid :st :scope :ast nid: callableNid
-    if head.isZero when rootLeaf then head = (
-        (walkLookupTyperefById :ast :st :unitDecl :scope baseId: rootId).or
-        d: ztypes.tid.zero
-    )
-    if head.notZero then {
-        refused: refuseNonGenericApplication :st :ast :scope tplId: head at: callableNid
-        if refused.not then refused = refuseMarkedHead :st :ast :callableNid
-        if refused then refuseHeadedApplication :st :ast at: callableNid :app
+    head: headPathType :st :scope :ast :unitDecl :callableNid
+    if head.isZero then {
+        typeref.reportUnknownTypeHead :st :ast callableId: callableNid
         return ztypes.tid.zero
     }
-    typeref.reportUnknownTypeHead :st :ast callableId: callableNid
+    if (
+        refuseNonGenericApplication
+        :st
+        :ast
+        :scope
+        tplId: head
+        at: callableNid
+    ).not then refuseMarkedHead :st :ast :callableNid
     return ztypes.tid.zero
+}
+
+# headPathType -- the type the path `callableNid`, the head of a type application,
+# names: what the path reaches, or with a marker at its end (`pt.view`,
+# `lib.Box.take`) the type before it. 0 for a path to anything else.
+headPathType: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    callableNid: zast.nodeid
+} out ztypes.tid is {
+    t: resolve.resolveDottedArgTid :st :scope :ast nid: callableNid
+    if t.notZero then return t
+    dp: statics.dpRefAt :ast nid: callableNid
+    if (
+        isStripMarkerId
+        nameId: (atomNameId :ast n: (ast.nodes.getView i: dp.child))
+    ).not then return ztypes.tid.zero
+    baseId: atomNameId :ast n: (ast.nodes.getView i: dp.parent)
+    if baseId.isZero then return (resolve.resolveDottedArgTid :st :scope :ast nid: dp.parent)
+    return ((walkLookupTyperefById :ast :st :unitDecl :scope :baseId).or d: ztypes.tid.zero)
 }
 
 # refuseMarkedHead -- the head `callableNid` of a type application is a generic type
 # under an ownership or access marker (`(Box.view i64)`): the marker is of the
-# whole type, which its arguments complete. True when it reported.
-refuseMarkedHead: function {
-    st: zenv.ZSymbolTable ast: Ast.view callableNid: zast.nodeid
-} out bool is {
+# whole type, which its arguments complete. Reported there.
+refuseMarkedHead: function {st: zenv.ZSymbolTable ast: Ast.view callableNid: zast.nodeid} is {
     dp: statics.dpRefAt :ast nid: callableNid
-    leafId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
-    if (isStripMarkerId nameId: leafId).not then return false
-    marker: zast.nameTextAt :ast ref: leafId
+    marker: zast.nameTextAt :ast ref: (atomNameId :ast n: (ast.nodes.getView i: dp.child))
     base: statics.typeExprText :ast nid: dp.parent
     spelled: statics.typeExprText :ast nid: callableNid
     (
@@ -926,7 +932,6 @@ refuseMarkedHead: function {
         hint: "write the marker after the application, as `(\{base} ...).\{marker}`"
         width: spelled.length
     )
-    return true
 }
 
 # refuseLiteralTypeArgs -- each argument of a type reference to the template
@@ -997,13 +1002,12 @@ refuseTypePathHead: function {
     ast: Ast
     unitDecl: ztypes.declid
     callableNid: zast.nodeid
-    app: zast.nodeid
     infix: bool
 } out ztypes.tid is {
     if infix or (pathThroughType :st :scope :ast :unitDecl :callableNid).not then {
         return ztypes.tid.zero
     }
-    return (refusePathHead :st :scope :ast :unitDecl :callableNid :app :infix)
+    return (refusePathHead :st :scope :ast :unitDecl :callableNid :infix)
 }
 
 # mintMonoRefParts -- resolveMonoRefParts once the site is set.
@@ -1037,7 +1041,7 @@ mintMonoRefParts: function {
         ) then {
             tplId = typeApplicationTemplate :st :scope :ast :unitDecl :callableNid
             if tplId.isZero then {
-                return (refuseTypePathHead :st :scope :ast :unitDecl :callableNid app: nid :infix)
+                return (refuseTypePathHead :st :scope :ast :unitDecl :callableNid :infix)
             }
         }
         typeSubs: IdMapV zast.nameid v: ztypes.tid
@@ -1067,7 +1071,6 @@ mintMonoRefParts: function {
             :ast
             :unitDecl
             :callableNid
-            app: nid
         )
         # no argument read is no application
         if (
@@ -1081,7 +1084,6 @@ mintMonoRefParts: function {
             :ast
             :unitDecl
             :callableNid
-            app: nid
             :infix
         )
         refuseLiteralTypeArgs :st :ast :arguments :typeSubs :firstA :tplId
@@ -1098,7 +1100,7 @@ mintMonoRefParts: function {
             :firstA
             at: callableNid
         ).not then {
-            refuseHeadedApplication :st :ast at: callableNid app: nid
+            st.walk.refusedHeads.add item: callableNid
             return ztypes.tid.zero
         }
         # the synth `.call` return's wrapper is the one its element takes
@@ -1684,20 +1686,14 @@ resolveTyperefCallShell: function {
         )
         refusePunValues :st :ast :argIds
     }
-    # a refused numeric argument is reported where it is written: the
-    # reference names no type, and the member it declares is refused there
-    # (memberTyperefRefused), so no value is compared with a shell named for it
-    if argRefused then return (refuseApplication :st :ast :nid)
-    # a generic head was reported above, a path, an application or a type that
-    # takes no arguments where it is written (typeref, refuseNonGenericApplication);
-    # a head that names nothing, or takes none as written, is reported here
-    if headIsGeneric.not when (
-        refuseArglessHead
-        :st
-        :ast
-        :callableId
-        :nid
-    ).not when hn9.length > 0 when (
+    # a refused argument is reported where it is written, and the head is judged
+    # all the same: a generic one was reported above, a path, an application or a
+    # type that takes no arguments where it is written (typeref,
+    # refuseNonGenericApplication); a head that names nothing, or takes none as
+    # written, is reported here
+    if headIsGeneric.not when (refuseArglessHead :st :ast :callableId).not when (
+        hn9.length > 0
+    ) when (
         typeApplicationTemplate
         :st
         :scope
@@ -1708,13 +1704,13 @@ resolveTyperefCallShell: function {
     return (refuseApplication :st :ast :nid)
 }
 
-# refuseArglessHead -- the head `callableId` of the type application `nid` takes no
+# refuseArglessHead -- the head `callableId` of a type application takes no
 # arguments, whatever is defined later: a value as written, a number, a text or a
 # list (`(5 i64)`, `("s" i64)`), or the type being declared (`(this i64)`).
-# Reported there, and the application refused. Any other name, a path or an
-# application is judged where it is written. True when it refused.
+# Reported there. Any other name, a path or an application is judged where it is
+# written. True when it refused.
 refuseArglessHead: function {
-    st: zenv.ZSymbolTable ast: Ast.view callableId: zast.nodeid nid: zast.nodeid
+    st: zenv.ZSymbolTable ast: Ast.view callableId: zast.nodeid
 } out bool is {
     cn: ast.nodes.getView i: callableId
     if cn.call or cn.dottedpath then return false
@@ -1740,8 +1736,6 @@ refuseArglessHead: function {
         e: zast.err.typeError
         msg: "\{subject} is \{what}: it takes no arguments"
     )
-    st.typing.refusedValues.add item: callableId
-    refuseApplication :st :ast :nid
     return true
 }
 
@@ -1755,8 +1749,6 @@ refuseApplication: function {
     st: zenv.ZSymbolTable ast: Ast.view nid: zast.nodeid
 } out ztypes.tid is {
     st.typing.refusedValues.add item: nid
-    got: memberaccess.placeholderAt :st :nid
-    if got.notZero then return got
     spelled: statics.typeExprText :ast :nid
     shell: st.reg.newType name: spelled.stringView typetype: ztypes.ztypetype.recordType
     ztyping.nodeTypeSet tbl: st.typing.nodeType :nid tid: shell
