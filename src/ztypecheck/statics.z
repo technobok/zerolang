@@ -606,6 +606,44 @@ staticListKindHasType: function {kind: ztypes.zconstkind} out bool is {
     return kind.armKind or kind.aggKind
 }
 
+# unnamedElemTid -- the element type of a list that names none: its first element's
+# for arms, data values and lists (staticListFirstValueTid), else the one `etId`
+# names. An element's suffix (`0.u8`) and the untyped default name the prelude's
+# type whatever the unit declares, as a literal's suffix does in a body.
+# `litId`, untyped, for a name that is none.
+unnamedElemTid: function {
+    ast: Ast
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    etId: zast.nameid
+    vals: (ListVal ztypes.cval).view
+    litId: ztypes.tid
+} out ztypes.tid is {
+    first: staticListFirstValueTid :ast :st :scope :vals
+    if first.notZero then return first
+    return ((walkLookupTyperefFrom :st :ast scope: ztypes.declid baseId: etId).or d: litId)
+}
+
+# noElemHasValue -- the list `dnode`, written in `scope`, has elements and none of them a
+# value, here or in an instance (constReadsNumericParam): each says why where it
+# is written, and what the list holds is not known
+noElemHasValue: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    scope: ztypes.declid
+    dnode: staticlistref
+    vals: (ListVal ztypes.cval).view
+} out bool is {
+    k: u64
+    for k < vals.length loop {
+        if (vals.get i: k).isConst then return false
+        el: argRefAt :ast nid: (zast.listElemAt :ast nid: dnode.nid i: k)
+        if (constReadsNumericParam :st :ast owner: scope opId: el.operation) then return false
+        k = k + 1
+    }
+    return k > 0
+}
+
 # staticListFirstValueTid -- the type of a list's first element with a value
 # when that is an arm, a data value or a list: the type a list naming none has
 # as its element type. 0 for a list of numbers or strings, or of no value.
@@ -663,6 +701,9 @@ staticListElemTypeName: function {
 } out zast.nameid is {
     pick: zast.nameid
     if outTid.notZero then pick = resolve.typeNameIdOf reg: st.reg :ast tid: outTid
+    # an element has a value: none has yet where each reads a numeric parameter,
+    # which is an integer
+    valued: false
     allFloat: true
     allString: true
     kU: u64
@@ -672,6 +713,7 @@ staticListElemTypeName: function {
         kU = kU + 1
         # an element with no value was refused already, and says nothing here
         if cv.kind.none then continue
+        valued = true
         allString = allString and cv.kind.svalKind
         allFloat = allFloat and cv.kind.fvalKind
         tgId: listElemTagName :ast :st :cv :elId
@@ -681,8 +723,8 @@ staticListElemTypeName: function {
         }
     }
     if pick.notZero then return pick
-    if allString when dnode.nelems > 0 then return (ast.internString text: "text")
-    if allFloat when dnode.nelems > 0 then return (ast.internString text: "f64")
+    if valued when allString then return (ast.internString text: "text")
+    if valued when allFloat then return (ast.internString text: "f64")
     return (ast.internString text: "i64")
 }
 
@@ -1076,6 +1118,8 @@ resolveStaticListInto: function {
     if vparts.isValue then ew = vparts.elem
     vals: staticListElemValues :ast :st :unitDecl :scope :dnode elemWant: ew
     st.walk.consts.mono = prevMono
+    # a list that names no type is of its elements', and fails with them
+    if vparts.isValue.not when (noElemHasValue :st :ast :scope :dnode :vals) then return 0
     # a typed value type names the element type the elements' own tags are
     # weighed against; an untyped one, or an `out` refused below, names none
     etT: ztypes.tid
@@ -1098,16 +1142,7 @@ resolveStaticListInto: function {
         # instance's row is a value of its own
         if (st.reg.typetypeOf typeId: elemTid) == ztypes.ztypetype.genericParam then vt = ot
     } else {
-        # an element's suffix (`0.u8`) or the untyped default names the
-        # prelude's type whatever the unit declares, as a literal's suffix
-        # does in a body
-        lk: walkLookupTyperefFrom :st :ast scope: ztypes.declid baseId: etId
-        if lk.some then {
-            elemTid = lk
-        }
-        # a list of arms, data values or lists is of its first element's type
-        ft: staticListFirstValueTid :ast :st :scope :vals
-        if ft.notZero then elemTid = ft
+        elemTid = unnamedElemTid :ast :st :scope :etId :vals :litId
     }
     ek: numerics.baseNumKind :st tid: elemTid
     # a list of mixed kinds has no element type to check its elements against
@@ -7590,6 +7625,8 @@ refuseConstructionRead: function {
     nid: zast.nodeid
 } out bool is {
     if (refuseAppliedConstruction :st :ast :unitDecl :scope :defNameId :nid) then return true
+    # a value that is no path reads no member
+    if (dpRefAt :ast :nid).nid.isZero then return false
     if (refuseMemberOfConstruction :st :ast :unitDecl :scope :defNameId :nid) then return true
     return (foldValueBaseRead :st :ast :unitDecl :scope :nid)
 }
@@ -9072,8 +9109,9 @@ unfoldedPathWhy: function {
 }
 
 # valueBaseOf -- the call or operation the path `nid` reads its members off, when
-# it gives a value: an operation, or a call of a function (calleeFieldFnTid). 0
-# for a base that names a type or a unit (`(cells t: i64).Cell`), and for a name.
+# it gives a value: an operation, a call of a function (calleeFieldFnTid), or one
+# whose callee names nothing, which the call itself is asked why. 0 for a base
+# that names a type or a unit (`(cells t: i64).Cell`), and for a name.
 valueBaseOf: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
@@ -9093,7 +9131,9 @@ valueBaseOf: function {
         :ast
         :unitDecl
         callableId: call.callable
-    ).isZero then return zast.nodeid
+    ).notZero then return base
+    head: typeargs.typeApplicationTemplate :st :scope :ast :unitDecl callableNid: call.callable
+    if head.notZero then return zast.nodeid
     return base
 }
 
@@ -9346,6 +9386,9 @@ unfoldedCalleeWhy: function {
         )
         return true
     }
+    # a data value with a field whose type names none is refused there
+    built: typeargs.typeApplicationTemplate :st :scope :ast :unitDecl callableNid: call.callable
+    if (st.reg.isStaticOf tid: built) when (anyFieldUntyped :st tid: built) then return true
     (
         reportUnfolded
         :st
@@ -9356,6 +9399,16 @@ unfoldedCalleeWhy: function {
         hint: "only `error` and the string constant methods are evaluated at compile time".string
     )
     return true
+}
+
+# anyFieldUntyped -- a field of the type `tid` is declared by a type that names none
+# (memberaccess.isPlaceholder)
+anyFieldUntyped: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} out bool is {
+    ids: ListVal ztypes.tid
+    names: ListVal zast.nameid
+    conform.dataFieldIds reg: st.reg typing: st.typing :tid :ids nameIds: names
+    for each ft: ids loop if (memberaccess.isPlaceholder :st tid: ft) then return true
+    return false
 }
 
 # unfoldedIfWhy -- a compile-time `if` with no value. The clauses are asked in

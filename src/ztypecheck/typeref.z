@@ -82,6 +82,39 @@ recordLiteralTyperef: function {
     }
 }
 
+# refuseNoDeclaredType -- `this` or `type`, written as a type where no type is being
+# declared (`f: function {r: type}` in a unit), names none. True when it reported.
+refuseNoDeclaredType: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    scope: ztypes.declid
+    thisName: zast.nameid
+    nameId: zast.nameid
+    nid: zast.nodeid
+} out bool is {
+    if thisName.notZero then return false
+    # a method's own scope is inside its type's
+    cur: scope
+    for cur.notZero loop {
+        if (st.typing.decls.get i: cur).kind.typeDecl then return false
+        cur = st.typing.declParentOf declId: cur
+    }
+    n: ast.nodes.getView i: nid
+    spelled: zast.nameTextAt :ast ref: nameId
+    (
+        declare.addResolveErrorAt
+        :st
+        nodeid: nid
+        lineno: (nodeLine :n)
+        colno: (nodeCol :n)
+        e: zast.err.typeError
+        msg: "'\{spelled}' is the type being declared: no type is declared here"
+        width: spelled.length
+    )
+    st.typing.refusedValues.add item: nid
+    return true
+}
+
 # recordResolvedName -- record (nid -> name) for post-demand resolution; the `this` and
 # `type` self-keywords record as the enclosing type (thisName).
 recordResolvedName: function {
@@ -95,63 +128,60 @@ recordResolvedName: function {
     nid: zast.nodeid
     recScope: ztypes.declid
 } is {
-    if nameId == zast.wellKnown.slot.wkThis then {
+    if (resolve.namesDeclaredType :nameId) then {
+        if (refuseNoDeclaredType :st :ast :scope :thisName :nameId :nid) then return
         recordNodeNameId :st nameId: thisName :nid scope: recScope
-    } else {
-        if nameId == zast.wellKnown.slot.wkType then {
-            recordNodeNameId :st nameId: thisName :nid scope: recScope
-        } else {
-            if (isNumericLiteralNameAt :ast ref: nameId) then {
-                recordLiteralTyperef :st :ast :nid :nameId :recScope
-            } else {
-                if (bodies.refuseParamAsType :st :ast :nameId :nid) then return
-                # a numeric generic parameter as a type is refused where the
-                # declaration is written (refuseSingletonDeclType) and keeps
-                # its bound's type, known now and in no scope the deferred
-                # stamp searches
-                npO: statics.numericParamTypeOwner :st :unitDecl :scope :nameId :thisName
-                if npO.notZero then {
-                    npT: numericParamBoundOf :st :ast :scope owner: npO :nameId
-                    ztyping.nodeTypeSet tbl: st.typing.nodeType :nid tid: npT
-                    npD: st.typing.declFindChild parentDeclId: npO :nameId
-                    memberaccess.stampRefDecl :st :nid declId: npD
-                    npk: nid
-                    st.walk.noStampNode.set key: npk value: true
-                    return
-                }
-                # a template's own param name still RECORDS (the pending
-                # map feeds mono substitution) but never name-resolves: mark
-                # it no-stamp so resolution doesn't chase or report it
-                gskip: false
-                gpnr: nameId
-                if thisName.notZero then {
-                    enclK: declOfUnitDef :st :scope :unitDecl nameId: thisName
-                    if (st.reg.isGenericParamOf tdecl: enclK name: gpnr) then {
-                        gskip = true
-                    } else if (ast.nodes.get i: nid).labelvalue.not when (
-                        st.typing.declFindChild
-                        parentDeclId: enclK
-                        nameId: gpnr
-                    ).notZero then {
-                        # a member of the enclosing type: the stamp asks the
-                        # type whether it is an alias
-                        akn: nid
-                        st.walk.aliasRefOwner.set key: akn value: enclK
-                    }
-                }
-                if gskip.not when st.walk.bounds.sigGenericDecl.notZero when (
-                    st.reg.isGenericParamOf
-                    tdecl: st.walk.bounds.sigGenericDecl
-                    name: gpnr
-                ) then gskip = true
-                recordNodeNameId :st :nameId :nid scope: recScope
-                if gskip then {
-                    nsg: nid
-                    nsv: true
-                    st.walk.noStampNode.set key: nsg value: nsv
-                }
-            }
+        return
+    }
+    if (isNumericLiteralNameAt :ast ref: nameId) then {
+        recordLiteralTyperef :st :ast :nid :nameId :recScope
+        return
+    }
+    if (bodies.refuseParamAsType :st :ast :nameId :nid) then return
+    # a numeric generic parameter as a type is refused where the
+    # declaration is written (refuseSingletonDeclType) and keeps
+    # its bound's type, known now and in no scope the deferred
+    # stamp searches
+    npO: statics.numericParamTypeOwner :st :unitDecl :scope :nameId :thisName
+    if npO.notZero then {
+        npT: numericParamBoundOf :st :ast :scope owner: npO :nameId
+        ztyping.nodeTypeSet tbl: st.typing.nodeType :nid tid: npT
+        npD: st.typing.declFindChild parentDeclId: npO :nameId
+        memberaccess.stampRefDecl :st :nid declId: npD
+        npk: nid
+        st.walk.noStampNode.set key: npk value: true
+        return
+    }
+    # a template's own param name still RECORDS (the pending
+    # map feeds mono substitution) but never name-resolves: mark
+    # it no-stamp so resolution doesn't chase or report it
+    gskip: false
+    gpnr: nameId
+    if thisName.notZero then {
+        enclK: declOfUnitDef :st :scope :unitDecl nameId: thisName
+        if (st.reg.isGenericParamOf tdecl: enclK name: gpnr) then {
+            gskip = true
+        } else if (ast.nodes.get i: nid).labelvalue.not when (
+            st.typing.declFindChild
+            parentDeclId: enclK
+            nameId: gpnr
+        ).notZero then {
+            # a member of the enclosing type: the stamp asks the
+            # type whether it is an alias
+            akn: nid
+            st.walk.aliasRefOwner.set key: akn value: enclK
         }
+    }
+    if gskip.not when st.walk.bounds.sigGenericDecl.notZero when (
+        st.reg.isGenericParamOf
+        tdecl: st.walk.bounds.sigGenericDecl
+        name: gpnr
+    ) then gskip = true
+    recordNodeNameId :st :nameId :nid scope: recScope
+    if gskip then {
+        nsg: nid
+        nsv: true
+        st.walk.noStampNode.set key: nsg value: nsv
     }
 }
 
