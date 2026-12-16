@@ -1657,10 +1657,47 @@ tagConstOf: function {
     }
 }
 
-# tagEnumWritten -- whether the non-ordinal variant `tid`'s tag enum is written:
-# where C spells it, where its struct stores the tag as the enum (`tsc`, its
-# tagStorageCType, empty), or where its generated `==` is written beside it and
-# switches on the constants. Those two are the type's own uses of it.
+# tagEnumTracked -- the sum `tid` writes its tag enum only where C spells it
+# (nativepieces.noteTagEnumUse): a variant, and a union that instantiates no
+# template. An instance of a generic union (an Option's, a Result's) writes it
+# always: the collection templates spell their options' tags after the reached
+# types are fixed.
+tagEnumTracked: function {prog: Program.view tid: ztypes.tid} out bool is {
+    tt: prog.reg.typetypeOf typeId: tid
+    if tt == ztypes.ztypetype.variantType then return true
+    return (tt == ztypes.ztypetype.unionType) and (prog.reg.genericOriginOf :tid).isZero
+}
+
+# destroySwitchesOnTag -- the union `tid`'s destroy is written, and frees an arm's
+# payload under the arm's tag constant (emitUnionMono): one it owns, in a cell of
+# its own.
+destroySwitchesOnTag: function {prog: Program.view ctx: Ctx.view tid: ztypes.tid} out bool is {
+    if (prog.reg.typetypeOf typeId: tid) != ztypes.ztypetype.unionType then return false
+    if (destroyWritten :prog :ctx :tid).not then return false
+    ids: ListVal ztypes.tid
+    arms: ListVal zast.nameid
+    variantArmIds :prog :tid :ids nameIds: arms
+    for each arm: arms loop {
+        if (armFreesCell :prog :tid :arm) then return true
+    }
+    return false
+}
+
+# armFreesCell -- the union `tid` owns the payload of arm `arm` and holds it in a
+# heap cell: an inline payload is a value in the slot, and a non-owned arm's
+# points at its pinned source, so neither is destroyed or freed
+armFreesCell: function {prog: Program.view tid: ztypes.tid arm: zast.nameid} out bool is {
+    if (prog.typing.declIsBorrowedFieldId parentTypeId: tid nameId: arm) then return false
+    if (armHasPayload :prog :tid :arm).not then return false
+    return (armIsInlineC :prog :tid :arm).not
+}
+
+# tagEnumWritten -- whether the non-ordinal sum `tid`'s tag enum is written: always
+# for one whose uses are not tracked (tagEnumTracked), else where C spells it,
+# where its struct stores the tag as the enum (`tsc`, its tagStorageCType,
+# empty), where its generated `==` is written beside it and switches on the
+# constants, or where its destroy does. Those three are the type's own uses of
+# it.
 tagEnumWritten: function {
     prog: Program.view
     ctx: Ctx
@@ -1671,7 +1708,11 @@ tagEnumWritten: function {
     if (ctx.reach.eqUsed.has item: tid) when (eqGenerated :prog :ctx :tid) then {
         ctx.reach.tagEnumUses.add item: tid
     }
-    return (ctx.reach.tagEnumUses.has item: tid)
+    if (tagEnumTracked :prog :tid).not then return true
+    if (ctx.reach.tagEnumUses.has item: tid) then return true
+    if (destroySwitchesOnTag :prog :ctx :tid).not then return false
+    ctx.reach.tagEnumUses.add item: tid
+    return true
 }
 
 # armOrdinalOf -- the position of the arm named `armId` among sum `tid`'s arms
@@ -1886,19 +1927,8 @@ emitUnionMono: function {
     unionInlineArmTids :prog :tid acc: inlTids
     preEmitEmbeddedTypes :prog :ctx ids: inlTids :buf
     vc: spelledCname :ctx :tid
-    buf.append "typedef enum {\n"
-    ai: u64
+    emitSumEnum :prog :ctx :tid :aidsNm ctype: "" cn: vc.stringView :buf
     an: aidsNm.length
-    for ai < an loop {
-        aname: aidsNm.get i: ai
-        tg: spelledTagConst :prog :ctx :tid armId: aname
-        tv: armTagValueText :prog :tid armNameId: aname
-        lt: "    \{tg}\{tv},\n"
-        buf.append lt
-        ai = ai + 1
-    }
-    le: "} \{vc}_tag_t;\n"
-    buf.append le
     if (isFwdDeclared typeDefs: ctx.typeDefs :tid) then {
         lopenU: "struct \{vc}_t {\n"
         buf.append lopenU
@@ -1931,11 +1961,7 @@ emitUnionMono: function {
     pj: u64
     for pj < an loop {
         pname: aidsNm.get i: pj
-        # an inline payload is a value in the slot, and a non-owned arm's
-        # points at its pinned source: nothing to destroy or free in either
-        owned: (prog.typing.declIsBorrowedFieldId parentTypeId: tid nameId: pname).not
-        hasP: armHasPayload :prog :tid arm: pname
-        if hasP when owned when (armIsInlineC :prog :tid arm: pname).not then {
+        if (armFreesCell :prog :tid arm: pname) then {
             ptg: spelledTagConst :prog :ctx :tid armId: pname
             lcase: "        case \{ptg}:\n"
             buf.append lcase
@@ -4897,11 +4923,11 @@ closeStructBody: function {
     }
 }
 
-# emitVariantEnum -- a variant's enum of arm tag constants: its tag type, written
-# where C spells it (tagEnumWritten), or for an ordinal (`ctype` its C scalar)
+# emitSumEnum -- a sum's enum of arm tag constants: its tag type, written where C
+# spells it (tagEnumWritten), or for an ordinal variant (`ctype` its C scalar)
 # an enum that names no type -- its tag type is never spelled -- and the
 # ordinal's own type where written C spells it
-emitVariantEnum: function {
+emitSumEnum: function {
     prog: Program.view
     ctx: Ctx
     tid: ztypes.tid
@@ -4962,7 +4988,7 @@ emitOneVariant: function {
     # Comparison is `==` (rowShapeOf keys it as a scalar), so there is no
     # comparator to emit either.
     ovc: consts.ordinalVariantCType :prog :tid
-    emitVariantEnum :prog :ctx :tid :aidsNm ctype: ovc.stringView cn: vc.stringView :buf
+    emitSumEnum :prog :ctx :tid :aidsNm ctype: ovc.stringView cn: vc.stringView :buf
     if ovc.length > 0 then return
     an: aidsNm.length
     openStructBody typeDefs: ctx.typeDefs :tid cn: vc.stringView :buf
