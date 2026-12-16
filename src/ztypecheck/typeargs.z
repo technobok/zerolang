@@ -1651,21 +1651,34 @@ resolveTyperefCallShell: function {
     }
     # a generic head was reported above, a path or an application where it is
     # written (typeref, refuseNonGenericApplication); a literal is reported here
-    if headIsGeneric.not then reportValueHead :st :ast :callableId
+    if headIsGeneric.not then refuseArglessHead :st :ast :callableId :nid
     refuseApplication :st :nid
     return ztypes.tid.zero
 }
 
-# reportValueHead -- the head of a type application is a literal, a text or a
-# list (`("s" i64)`), which no definition could give a type to. A path or an
-# application, the other heads that are no name, is reported where it is
-# written.
-reportValueHead: function {st: zenv.ZSymbolTable ast: Ast callableId: zast.nodeid} is {
+# refuseArglessHead -- the head `callableId` of the type application `nid` takes no
+# arguments, whatever is defined later: a value as written, a number, a text or a
+# list (`(5 i64)`, `("s" i64)`), or the type being declared (`(this i64)`).
+# Reported there, and the application refused. Any other name, a path or an
+# application is judged where it is written. True when it refused.
+refuseArglessHead: function {
+    st: zenv.ZSymbolTable ast: Ast.view callableId: zast.nodeid nid: zast.nodeid
+} out bool is {
     cn: ast.nodes.getView i: callableId
-    if cn.call or cn.dottedpath then return
-    what: "a value"
-    if cn.atomstring then what = "a text"
-    if cn.listblock then what = "a list"
+    if cn.call or cn.dottedpath then return false
+    hn: atomNameId :ast n: cn
+    self: (hn == zast.wellKnown.slot.wkThis) or (hn == zast.wellKnown.slot.wkType)
+    if hn.notZero when self.not when (isNumericLiteralNameAt :ast ref: hn).not then return false
+    subject: "the head of this type application"
+    what: "a value, not a type"
+    if cn.atomstring then what = "a text, not a type"
+    if cn.listblock then what = "a list, not a type"
+    spelled: "'\{zast.nameTextAt :ast ref: hn}'"
+    if hn.notZero then {
+        subject = spelled.stringView
+        what = "a number, not a type"
+        if self then what = "the type being declared"
+    }
     (
         addError
         :st
@@ -1673,8 +1686,11 @@ reportValueHead: function {st: zenv.ZSymbolTable ast: Ast callableId: zast.nodei
         lineno: (nodeLine n: cn)
         colno: (nodeCol n: cn)
         e: zast.err.typeError
-        msg: "the head of this type application is \{what}, not a type: it takes no arguments"
+        msg: "\{subject} is \{what}: it takes no arguments"
     )
+    st.typing.refusedValues.add item: callableId
+    refuseApplication :st :nid
+    return true
 }
 
 # refuseApplication -- the type application `nid` names no type: it answers
@@ -1702,7 +1718,7 @@ plainHeadOrShell: function {
     nid: zast.nodeid
 } out ztypes.tid is {
     plain: typeApplicationTemplate :st :scope :ast :unitDecl callableNid: callableId
-    if plain.isZero then {
+    if plain.isZero when (refuseArglessHead :st :ast :callableId :nid).not then {
         reportUnknownHead :st :ast :callableId
         refuseApplication :st :nid
     }
@@ -1710,25 +1726,12 @@ plainHeadOrShell: function {
 }
 
 # reportUnknownHead -- the head of a type application, a name that names no
-# type: a number, which no later definition could give a type to, or an unknown
-# name, reported as a bare type-ref's is. The head is refused with it, so the
+# type, reported as a bare type-ref's is. The head is refused with it, so the
 # pass over pending type-refs (stampOnePendingTyperef) names it no second time.
 reportUnknownHead: function {st: zenv.ZSymbolTable ast: Ast callableId: zast.nodeid} is {
     cn: ast.nodes.getView i: callableId
     hn: atomNameId :ast n: cn
     st.typing.refusedValues.add item: callableId
-    if hn.notZero when (isNumericLiteralNameAt :ast ref: hn) then {
-        (
-            addError
-            :st
-            nodeid: callableId
-            lineno: (nodeLine n: cn)
-            colno: (nodeCol n: cn)
-            e: zast.err.typeError
-            msg: "'\{zast.nameTextAt :ast ref: hn}' is a number, not a type: it takes no arguments"
-        )
-        return
-    }
     ht: zast.nameTextAt :ast ref: hn
     (
         declare.addResolveErrorAt
