@@ -288,6 +288,9 @@ bareGenericType: function {
         recordMonoRef :st :ast :mono :nid at: nid :unitDecl
         return mono
     }
+    # a unit is no type: a path through it is refused as a read of the unit
+    # (typeThroughBareUnit), and the unit written as a type as what it is
+    if (st.reg.typetypeOf typeId: tid) == ztypes.ztypetype.unitType then return tid
     tn: st.reg.nameOf :tid
     own: (nameIdOf :ast name: tn.stringView) == thisName
     if thisName.isZero then own = (callchecks.enclosingTypeDecl :st :scope) == tdecl
@@ -429,7 +432,12 @@ qualifierUnitTid: function {
     nid: zast.nodeid
 } out ztypes.tid is {
     d: declAtPath :st :ast scope: (resolve.unitScopeOf typing: st.typing declId: scope) :nid
-    if (st.typing.decls.get i: d).kind.unitDecl then return (st.typing.declTypeOf declId: d)
+    if (st.typing.decls.get i: d).kind.unitDecl then {
+        ut: st.typing.declTypeOf declId: d
+        di: defaultsUnitInstance :st :ast :unitDecl :scope tid: ut
+        if di.notZero then return di
+        return ut
+    }
     return (unitInstanceNamed :st :scope :ast :unitDecl :nid)
 }
 
@@ -541,17 +549,20 @@ fillApplicationDefaults: function {
 
 # templateHasDefaults -- one of the template's parameters declares a default.
 templateHasDefaults: function {st: zenv.ZSymbolTable.view tdecl: ztypes.declid} out bool is {
+    return (defaultedParamCount :st :tdecl) > 0
+}
+
+# defaultedParamCount -- how many of the generic parameters of `tdecl` have a
+# default
+defaultedParamCount: function {st: zenv.ZSymbolTable.view tdecl: ztypes.declid} out u64 is {
+    n: u64
     pi: u64
     for pi < (st.reg.genericParamCountOf :tdecl) loop {
         pn: st.reg.genericParamNameAt :tdecl i: pi
         pi = pi + 1
-        if (
-            st.reg.genericParamConstraintOf
-            :tdecl
-            paramName: pn
-        ).defaultNode.notZero then return true
+        if (st.reg.genericParamConstraintOf :tdecl paramName: pn).defaultNode.notZero then n = n + 1
     }
-    return false
+    return n
 }
 
 # qualifierValueIsCall -- the declaration `nameId` names in scope is a definition
@@ -692,6 +703,14 @@ unitInstanceNamed: function {
         )
     }
     d: declAtPath :st :ast scope: (resolve.unitScopeOf typing: st.typing declId: scope) :nid
+    if (st.typing.decls.get i: d).kind.unitDecl then return (
+        defaultsUnitInstance
+        :st
+        :ast
+        :unitDecl
+        :scope
+        tid: (st.typing.declTypeOf declId: d)
+    )
     if d.notZero then return (boundUnitInstance :st :ast declId: d)
     if (ast.nodes.getView i: nid).dottedpath.not then return ztypes.tid
     return (memberThroughInstance :st :scope :ast :unitDecl :nid)
@@ -4380,8 +4399,90 @@ refuseUnboundUnitPath: function {
 } out bool is {
     tid: st.typing.declTypeOf declId: ud
     if (readsUnboundGenericUnit :st :scope :tid).not then return false
+    if (
+        (defaultedParamCount :st tdecl: ud) == (st.reg.genericParamCountOf tdecl: ud)
+    ) then return false
     reportUnboundUnitRead :st :ast :dp bt: tid
     return true
+}
+
+# bareUnitInstance -- the generic unit `bt`, read bare in a body, is the instance
+# its parameters' defaults make (defaultsUnitInstance); `bt` itself otherwise.
+bareUnitInstance: function {
+    st: zenv.ZSymbolTable ast: Ast unitDecl: ztypes.declid dp: dpref bt: ztypes.tid
+} out ztypes.tid is {
+    mono: defaultsUnitInstance :st :ast :unitDecl scope: st.curScope tid: bt
+    if mono.isZero then return bt
+    recordMonoRef :st :ast :mono nid: dp.parent at: dp.parent :unitDecl
+    return mono
+}
+
+# defaultsUnitInstance -- the generic unit `tid`, named bare in `scope` where
+# nothing binds its parameters (readsUnboundGenericUnit), is the instance its
+# parameters' defaults make when every one has a default, as a type named bare
+# is (bareGenericType). 0 otherwise: inside its own declaration, a unit whose
+# parameter has no default, and anything that is no generic unit.
+defaultsUnitInstance: function {
+    st: zenv.ZSymbolTable ast: Ast unitDecl: ztypes.declid scope: ztypes.declid tid: ztypes.tid
+} out ztypes.tid is {
+    if (st.reg.typetypeOf typeId: tid) != ztypes.ztypetype.unitType then return ztypes.tid
+    if (readsUnboundGenericUnit :st :scope :tid).not then return ztypes.tid
+    return (defaultsInstance :st :ast :unitDecl :tid :scope)
+}
+
+# stampBareUnitTyperef -- the type-ref `nid` (`wrap.Cell`, or `w.Cell` with `w:
+# wrap`) whose qualifier names the unit `ud`: when that is a generic unit named
+# where nothing binds its parameters, stamped with the type of the instance its
+# defaults make, or refused where it is written when a parameter has no default
+# (typeThroughBareUnit). True when it answered for the ref.
+stampBareUnitTyperef: function {
+    st: zenv.ZSymbolTable ast: Ast scope: ztypes.declid nid: zast.nodeid ud: ztypes.declid
+} out bool is {
+    if ud.isZero then return false
+    ut: st.typing.declTypeOf declId: ud
+    if (readsUnboundGenericUnit :st :scope tid: ut).not then return false
+    gt: (
+        typeThroughBareUnit
+        :st
+        :ast
+        unitDecl: (unitRootOfDecl typing: st.typing declId: scope)
+        :scope
+        unitTid: ut
+        pathNid: nid
+    )
+    if gt.isZero then {
+        st.typing.refusedValues.add item: nid
+        return true
+    }
+    stampUnitMember :st :nid tid: gt
+    return true
+}
+
+# typeThroughBareUnit -- the type the path `pathNid` (`wrap.Cell`) names through the
+# generic unit `unitTid`, named where nothing binds its parameters: the type of
+# the instance its defaults make (defaultsUnitInstance), or 0 when a parameter
+# has no default, refused as a member read through the unit is.
+typeThroughBareUnit: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    unitTid: ztypes.tid
+    pathNid: zast.nodeid
+} out ztypes.tid is {
+    dp: statics.dpRefAt :ast nid: pathNid
+    inst: defaultsUnitInstance :st :ast :unitDecl :scope tid: unitTid
+    if inst.isZero then {
+        reportUnboundUnitRead :st :ast :dp bt: unitTid
+        return ztypes.tid.zero
+    }
+    return (
+        memberOfInstance
+        :st
+        :ast
+        :inst
+        memberId: (atomNameId :ast n: (ast.nodes.getView i: dp.child))
+    )
 }
 
 # refuseGenericUnitMemberRead -- a member read through the unit `bt` that
