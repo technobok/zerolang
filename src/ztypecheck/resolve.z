@@ -42,6 +42,7 @@ indexOneUnitDef: function {st: zenv.ZSymbolTable program: Ast ruId: zast.nodeid}
             kind: ztyping.declkind.unitDecl
             node: ruId
         )
+        declare.noteGenericUnit :st ast: program unitId: opId
         st.typing.declSetUnitScope declId: udid
         st.typing.declSetType declId: udid typeId: utl
         declare.indexUnitBody :st ast: program unitopId: opId unitDeclId: udid
@@ -564,10 +565,14 @@ resolveMonoRefInline: function {
 # name the enclosing type (the recordResolvedName mapping), and nothing when
 # there is none.
 monoArgNameId: function {anId: zast.nameid thisName: zast.nameid} out zast.nameid is {
-    if (
-        (anId == zast.wellKnown.slot.wkThis) or (anId == zast.wellKnown.slot.wkType)
-    ) then return thisName
+    if (namesDeclaredType nameId: anId) then return thisName
     return anId
+}
+
+# namesDeclaredType -- `nameId`, written as a type, is the type being declared:
+# `this` or `type`.
+namesDeclaredType: function {nameId: zast.nameid} out bool is {
+    return (nameId == zast.wellKnown.slot.wkThis) or (nameId == zast.wellKnown.slot.wkType)
 }
 
 # monoRefArgTid -- resolve one mono type-reference argument to a tid. An unlabelled
@@ -1129,7 +1134,9 @@ memberDeclaredName: function {
 # qualifiedMemberTid -- `q.Member` where the qualifier path `qualNid` names a
 # unit (qualifierUnitDecl): a file unit, a unit declared inside another
 # (inline, a hidden subunit, `rem.deeper`), or an alias of one (`c: rem`). The
-# member of that unit's own declaration; 0 when the qualifier names no unit.
+# member of that unit's own declaration; 0 when the qualifier names no unit, or
+# one of a generic unit from outside it, whose members are an instance's
+# (instantiate.memberThroughInstance).
 qualifiedMemberTid: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
@@ -1140,6 +1147,12 @@ qualifiedMemberTid: function {
     if memberId.isZero then return ztypes.tid.zero
     ud: statics.qualifierUnitDecl :st :scope :ast nid: qualNid
     if ud.isZero then return ztypes.tid.zero
+    if st.typing.genericUnitSeen when (
+        instantiate.readsUnboundGenericUnit
+        :st
+        :scope
+        tid: (instantiate.unitTypeOf :st :ast :ud)
+    ) then return ztypes.tid.zero
     owner: st.typing.declParentOf declId: ud
     if owner == st.typing.programRoot then {
         declared: memberDeclaredName typing: st.typing :ud written: memberId

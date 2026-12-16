@@ -249,44 +249,69 @@ recordDottedTyperef: function {
         )
     } else {
         if (isStripMarkerId nameId: cnId) then {
-            bnId: rootNameIdOf :ast n: (ast.nodes.get i: parentId)
-            (
-                recordResolvedName
-                :st
-                :scope
-                :ast
-                :unitDecl
-                :thisName
-                nameId: bnId
-                :nid
-                recScope: scope
-            )
-            # a parameterized parent ((List of: String).take) has no base
-            # name; the marker dp wears the parent's mono stamp.
-            if bnId.isZero then {
-                (
-                    resolve.resolveMonoRefInline
-                    :st
-                    :scope
-                    :ast
-                    :unitDecl
-                    :thisName
-                    enclDecl: ztypes.declid
-                    opNid: parentId
-                    :nid
-                )
-            }
-            # Ownership markers peel and stamp the inner ref; `.private` /
-            # `.public` resolve the pair atomically (no base-atom stamp).
-            if cnId != zast.wellKnown.slot.wkPrivate when (
-                cnId != zast.wellKnown.slot.wkPublic
-            ) then {
-                recordTyperef :st :scope :ast :unitDecl :thisName nid: parentId
-            }
+            recordMarkedTyperef :st :scope :ast :unitDecl :thisName :nid
         } else {
             stampDottedMember :st :scope :ast :unitDecl :thisName :nid :parentId :pnId :cnId
         }
     }
+}
+
+# recordMarkedTyperef -- the type-ref `nid` is a marker (`Box.take`). On a bare name the
+# node is recorded as that name is, and on an application it wears
+# the application's instance; on a path (`lib.Box.take`) it has the type the path
+# names, which is recorded as it is written alone.
+recordMarkedTyperef: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    thisName: zast.nameid
+    nid: zast.nodeid
+} is {
+    dp: statics.dpRefAt :ast :nid
+    parentId: dp.parent
+    if (ast.nodes.get i: parentId).dottedpath then {
+        recordTyperef :st :scope :ast :unitDecl :thisName nid: parentId
+        if (resolve.nodeRefused :st nid: parentId) then return
+        t: resolveTyperefShell :st :scope :ast :unitDecl nid: parentId :thisName
+        if t.notZero then ztyping.nodeTypeSet tbl: st.typing.nodeType :nid tid: t
+        return
+    }
+    baseId: atomNameId :ast n: (ast.nodes.getView i: parentId)
+    (
+        recordResolvedName
+        :st
+        :scope
+        :ast
+        :unitDecl
+        :thisName
+        nameId: baseId
+        :nid
+        recScope: scope
+    )
+    if baseId.isZero then (
+        resolve.resolveMonoRefInline
+        :st
+        :scope
+        :ast
+        :unitDecl
+        :thisName
+        enclDecl: ztypes.declid
+        opNid: parentId
+        :nid
+    )
+    # an ownership marker peels and stamps the inner ref; `.private` and
+    # `.public` resolve the pair as one, with no stamp of the base's own
+    leafId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
+    if leafId != zast.wellKnown.slot.wkPrivate when leafId != zast.wellKnown.slot.wkPublic then (
+        recordTyperef
+        :st
+        :scope
+        :ast
+        :unitDecl
+        :thisName
+        nid: parentId
+    )
 }
 
 # stampDottedMember -- the stamp of a dotted type-ref naming a member of what its
@@ -483,10 +508,7 @@ recordTyperef: function {
         recordDottedTyperef :st :ast :unitDecl :scope :thisName :nid
         return
     }
-    if kind.atomid or kind.labelvalue when st.mode.typerefHead.not then (
-        st.walk.bareTyperefNodes.add
-        item: nid
-    )
+    if kind.atomid or kind.labelvalue then noteBareTyperef :st :nameId :nid
     if kind.atomid then {
         recordResolvedName :st :scope :ast :unitDecl :thisName :nameId :nid recScope: scope
         return
@@ -494,6 +516,14 @@ recordTyperef: function {
     if kind.labelvalue then {
         recordResolvedName :st :scope :ast :unitDecl :thisName :nameId :nid recScope: scope
     }
+}
+
+# noteBareTyperef -- the type-ref `nid` is written as the bare name `nameId`, which for a
+# generic type is the instance its defaults make, unless it heads an application.
+# The type being declared (`this`, `type`) is the instance being checked instead.
+noteBareTyperef: function {st: zenv.ZSymbolTable nameId: zast.nameid nid: zast.nodeid} is {
+    if st.mode.typerefHead or (resolve.namesDeclaredType :nameId) then return
+    st.walk.bareTyperefNodes.add item: nid
 }
 
 # refuseAppliedTwice -- the type reference `nid` gives arguments to a head
@@ -1169,11 +1199,8 @@ resolveTyperefShell: function {
             demand: kind.atomid
             :nid
         )
-        # a receiver's `this` is the type being declared
-        if nameId != zast.wellKnown.slot.wkThis then {
-            return (instantiate.bareGenericType :st :ast :unitDecl tid: r :nid :scope :thisName)
-        }
-        return r
+        if (resolve.namesDeclaredType :nameId) then return r
+        return (instantiate.bareGenericType :st :ast :unitDecl tid: r :nid :scope :thisName)
     }
     if kind.call then return (
         typeargs.resolveTyperefCallShell
