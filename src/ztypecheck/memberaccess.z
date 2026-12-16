@@ -2236,6 +2236,7 @@ refuseNonStaticMember: function {
     arm: false
 } out bool is {
     if tid.isZero or (statics.isStaticMemberTid :st :ast :tid) then return false
+    if (isPlaceholder :st :tid) then return false
     # a type parameter: the data type itself is refused (refuseDataShape)
     if (st.reg.typetypeOf typeId: tid) == ztypes.ztypetype.genericParam then return false
     tn: specWrittenName :st :ast :tid
@@ -3163,7 +3164,8 @@ baseIsPrivateCapable: function {
 # declarations substituted. What instantiation mints is each member's
 # substituted TYPE, never a new member NAME, so the names are all known here.
 # Only a bare shell, which no unit declares, stays lenient: it has no member
-# set yet for the check to be complete against.
+# set yet for the check to be complete against. So does a typedef of one
+# (wrapsPlaceholder), whose members are its base's.
 memberStrictType: function {st: zenv.ZSymbolTable.view bt: ztypes.tid} out bool is {
     # `null` -- what a function without an `out` returns -- declares nothing, so
     # its member set is complete and empty
@@ -3180,7 +3182,7 @@ memberStrictType: function {st: zenv.ZSymbolTable.view bt: ztypes.tid} out bool 
     if gorig.notZero then declTid = gorig
     hasUnit: (resolve.unitDeclOfTid reg: st.reg typing: st.typing tid: declTid).notZero
     if hasUnit.not then return false
-    return true
+    return (wrapsPlaceholder :st tid: bt).not
 }
 
 # typecheck a dotted member-access expression, enforcing visibility and locks.
@@ -3399,6 +3401,61 @@ memberTyperefRefused: function {
     if n.namedoperation.not then return false
     if (st.typing.refusedValues.has item: n.operation) then return true
     return (namesFailedConstant :st :ast scope: d.parent opId: n.operation)
+}
+
+# memberReadRefused -- a read of member `nameId` of `bt` has no type, its declared
+# type refused where it is written (memberTyperefRefused). An arm is read as its
+# test, or built, whatever it holds.
+memberReadRefused: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    bt: ztypes.tid
+    nameId: zast.nameid
+} out bool is {
+    if (memberTyperefRefused :st :ast :bt :nameId).not then return false
+    return (zenv.isSumArm ty: st.typing reg: st.reg tid: bt :nameId).not
+}
+
+# knownType -- the type `tid` a name has, zero for a placeholder (isPlaceholder): a
+# value of no type, which no use reports again
+knownType: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} out ztypes.tid is {
+    if st.typing.errors.length > 0 when (isPlaceholder :st :tid) then return ztypes.tid.zero
+    return tid
+}
+
+# isPlaceholder -- the type `tid` stands for a declared type that names none: a
+# record type with no declaration, made for the unknown name or the refused type
+# application (typeargs.refuseApplication) it is spelled as. The refusal is the
+# one error: no value is judged against a placeholder. A numeric parameter's
+# singleton type has no declaration of its own either, and is a type.
+isPlaceholder: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} out bool is {
+    if (st.reg.typetypeOf typeId: tid) != ztypes.ztypetype.recordType then return false
+    if (st.typing.isSingletonType :tid) then return false
+    return (templateDeclOf reg: st.reg typing: st.typing :tid).isZero
+}
+
+# placeholderAt -- the placeholder the type-ref node `nid` was given (isPlaceholder),
+# zero for none
+placeholderAt: function {st: zenv.ZSymbolTable.view nid: zast.nodeid} out ztypes.tid is {
+    t: ztyping.nodeTypeAt tbl: st.typing.nodeType :nid
+    if (isPlaceholder :st tid: t) then return t
+    return ztypes.tid.zero
+}
+
+# wrapsPlaceholder -- the type `tid` is a typedef whose base, or one further down its
+# chain, names no type (isPlaceholder): what it has from its base is not known,
+# so a use that asks for it is no second error.
+wrapsPlaceholder: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} out bool is {
+    if st.typing.errors.length == 0 then return false
+    t: st.typing.typedefBaseTidOf :tid
+    # a typedef of itself, which is refused, has no end to its chain
+    hops: 16.u64
+    for t.notZero while hops > 0 loop {
+        if (isPlaceholder :st tid: t) then return true
+        t = st.typing.typedefBaseTidOf tid: t
+        hops = hops - 1
+    }
+    return false
 }
 
 # namesFailedConstant -- `opId` is a bare name whose nearest declaration, from

@@ -1046,6 +1046,27 @@ missingCtorFields: function {
     }
 }
 
+# mayBeRefusedDefault -- the field/param `pnId` of `effId`, of type `pcid`, is
+# declared by a call that was refused (`k: (make n: 2)`): a call there is a type
+# application or a default, and which was meant is not known, so that it is
+# given no value is no second error. One declared by an unknown name takes a
+# value: the name was a type's.
+mayBeRefusedDefault: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    effId: ztypes.tid
+    pcid: ztypes.tid
+    pnId: zast.nameid
+} out bool is {
+    if (memberaccess.isPlaceholder :st tid: pcid).not then return false
+    md: memberaccess.declMemberOf :st ownerTid: effId nameId: pnId
+    if md.isZero then return false
+    field: argRefAt :ast nid: (st.typing.decls.get i: md).node
+    if field.operation.isZero then return false
+    op: ast.nodes.getView i: field.operation
+    return op.call
+}
+
 # walkDefaultedFnField -- a construction that leaves a FUNCTION-typed field to
 # its default calls through that function, so the function is used there: walk
 # it, or a function another unit declares has no body to emit.
@@ -1076,8 +1097,9 @@ isReceiverParamName: function {pnameId: zast.nameid thisPnId: zast.nameid} out b
 }
 
 # fieldSupplied -- a required field/param of `effId` that needs no argument
-# here: a construction's field filled some other way, one with a default, or
-# one an argument of the call binds.
+# here: a construction's field filled some other way, one with a default, one
+# an argument of the call binds, or one whose refused declaration may have been a
+# default (mayBeRefusedDefault).
 fieldSupplied: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
@@ -1089,7 +1111,8 @@ fieldSupplied: function {
 } out bool is {
     if isCtor when (ctorFieldIsFilled :st ownerTid: effId fieldTid: pcid) then return true
     if (st.typing.declHasDefaultId parentTypeId: effId nameId: pnId) then return true
-    return (ctorArgProvided :st :ast :call nameId: pnId)
+    if (ctorArgProvided :st :ast :call nameId: pnId) then return true
+    return (mayBeRefusedDefault :st :ast :effId :pcid :pnId)
 }
 
 # receiverParamNameOf -- the pool id of a method's receiver-parameter name, 0
@@ -2662,7 +2685,7 @@ checkTaggedCtorArg: function {
         armId: unionCtorArmId
     )
     uparmo: st.typing.declChildOfId parentTypeId: dtp nameId: unionCtorArmId
-    uparmid: uparmo.or d: ztypes.tid.zero
+    uparmid: memberaccess.knownType :st tid: (uparmo.or d: ztypes.tid.zero)
     # a number literal payload that fits coerces at the arm's payload type
     # (restamp the bare node); one that does not is the mismatch below
     if (literalPayloadCoerces :st :ast :arg vt: uvt armTid: uparmid) then {
