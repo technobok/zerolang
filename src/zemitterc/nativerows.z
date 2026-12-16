@@ -1052,11 +1052,7 @@ typeReached: function {reach: ReachState.view tid: ztypes.tid} out bool is {
 }
 
 # memberSigReachEdges -- the signature of each member written beside a type
-# that no call spells: a native iterator's `call`, which its cursor is written
-# with, and every member of a protocol or facet, whose vtable lists them all.
-# Any other member's signature is spelled where written C calls it -- a method
-# with a body by its own job, an iterator's `call` with a body included, and a
-# native by its call.
+# that no call spells (sigWrittenBeside).
 memberSigReachEdges: function {
     prog: Program.view
     ctx: Ctx.view
@@ -1071,9 +1067,15 @@ memberSigReachEdges: function {
         slot = slot + 1
         if rw.keep.not then continue
         if (prog.reg.typetypeOf typeId: rw.tid) != ztypes.ztypetype.functionType then continue
+        if allMembers.not when (
+            sigWrittenBeside
+            :prog
+            :ctx
+            owner: tid
+            member: rw.tid
+            name: rw.name
+        ).not then continue
         if (ctx.fnJobAt.get key: rw.tid).some then continue
-        if allMembers.not when rw.name != zast.wellKnown.slot.wkCall then continue
-        if allMembers.not when (prog.reg.isNativeOf tid: rw.tid).not then continue
         at: acc.length
         acc.append (prog.reg.returnTypeOf tid: rw.tid)
         # the return a vtable slot or a wrapper is written with (methodRetCtype)
@@ -1087,6 +1089,20 @@ memberSigReachEdges: function {
             at = at + 1
         }
     }
+}
+
+# sigWrittenBeside -- the signature of method `member`, named `name`, is written
+# with its owner, no call spelling it: a native iterator's `call`, which its
+# cursor is written with where written C steps it (memberUsed). A protocol or
+# facet's vtable lists every member, whatever this answers. Any other member's
+# signature is spelled where written C calls it -- a method with a body by its
+# own job, an iterator's `call` with a body included, and a native by its call.
+sigWrittenBeside: function {
+    prog: Program.view ctx: Ctx.view owner: ztypes.tid member: ztypes.tid name: zast.nameid
+} out bool is {
+    if name != zast.wellKnown.slot.wkCall then return false
+    if (prog.reg.isNativeOf tid: member).not then return false
+    return (memberUsed reach: ctx.reach mono: owner member: memberWord.slot.call)
 }
 
 # containerReachEdges -- what a container's templates spell beyond its used
@@ -1310,6 +1326,14 @@ rtKeepReached: function {pieces: PieceState.view plan: RtPlan key: StringView re
             val: false
         )
     }
+}
+
+# keepCursorStep -- plan `plan` with the step of the cursor type `cursor`, the
+# section whose `reached` key is `key` (the cursor's own, then `.call`), left out
+# unless written C steps the cursor.
+keepCursorStep: function {ctx: Ctx.view plan: RtPlan cursor: ztypes.tid key: StringView} is {
+    stepped: memberUsed reach: ctx.reach mono: cursor member: memberWord.slot.call
+    rtKeepReached pieces: ctx.pieces :plan :key reached: stepped
 }
 
 # rtRender -- plan `plan`'s template as the instance writes it: the text outside
@@ -2138,8 +2162,7 @@ emitListSliceOnDemand: function {
     }
 }
 
-# emitListIterCursor -- the cursor struct and its `call`, written ONCE per
-# ListIter mono. The cursor holds the WINDOW it walks -- `{data, length, idx}`
+# emitListIterCursor -- the cursor struct, written ONCE per ListIter mono. The cursor holds the WINDOW it walks -- `{data, length, idx}`
 # -- not the container, which is what lets a List and a view of it share it: the
 # two resolve `iterate` to the same ListIter mono, and a cursor naming its
 # container would put two different bodies under that one typedef name (which
@@ -2156,23 +2179,27 @@ emitListSliceOnDemand: function {
 # same at either end, and a reverse walk over an empty window ends before it
 # subtracts anything. Counting down a position is the alternative, and it is
 # the underflow `iterateReverse` exists to remove.
-emitListIterCursor: function {
+emitListIterCursor: function {ctx: Ctx liId: ztypes.tid ect: StringView buf: String.borrow} is {
+    listIterMark :ctx tid: liId
+    li: cbaseNoPrefix :ctx tid: liId
+    s0: "typedef struct {\n    \{ect}* data;\n    uint64_t length;\n    uint64_t idx;\n    bool down;\n} z_\{li}_t;\n"
+    buf.append s0
+}
+
+# emitListIterStep -- the `call` of the list cursor `liId`, which yields the view
+# union `ovId`: written where written C steps the cursor.
+emitListIterStep: function {
+    prog: Program.view
     ctx: Ctx
     liId: ztypes.tid
     ovId: ztypes.tid
-    # the yielded option's `none` tag constant
-    ovNone: StringView
-    # the yielded option's `some` tag constant
-    ovSome: StringView
-    ect: StringView
     buf: String.borrow
 } is {
-    if (listIterEmitted :ctx tid: liId) then return
-    listIterMark :ctx tid: liId
+    if (memberUsed reach: ctx.reach mono: liId member: memberWord.slot.call).not then return
+    ovNone: spelledTagConst :prog :ctx tid: ovId armId: zast.wellKnown.slot.wkNone
+    ovSome: spelledTagConst :prog :ctx tid: ovId armId: zast.wellKnown.slot.wkSome
     li: cbaseNoPrefix :ctx tid: liId
     ov: cbaseNoPrefix :ctx tid: ovId
-    s0: "typedef struct {\n    \{ect}* data;\n    uint64_t length;\n    uint64_t idx;\n    bool down;\n} z_\{li}_t;\n"
-    buf.append s0
     s1: "static z_\{ov}_t z_\{li}_call(z_\{li}_t* _it);\n"
     buf.append s1
     s2: "static z_\{ov}_t z_\{li}_call(z_\{li}_t* _it) {\n"
@@ -2189,8 +2216,7 @@ emitListIterCursor: function {
     buf.append s7
 }
 
-# emitIterCursorOf -- the list cursor `liId` and the view union its `call`
-# yields, emitted once. False when either was never minted, or the cursor is
+# emitIterCursorOf -- the list cursor `liId` and its step, emitted once. False when either was never minted, or the cursor is
 # spelled by nothing the program writes, which leaves the walk with nothing to
 # emit.
 emitIterCursorOf: function {
@@ -2205,18 +2231,8 @@ emitIterCursorOf: function {
     ovId: monoMethodReturn :prog monoId: liId nameId: zast.wellKnown.slot.wkCall
     if ovId.isZero then return false
     if (listIterEmitted :ctx tid: liId) then return true
-    ovNone: spelledTagConst :prog :ctx tid: ovId armId: zast.wellKnown.slot.wkNone
-    ovSome: spelledTagConst :prog :ctx tid: ovId armId: zast.wellKnown.slot.wkSome
-    (
-        emitListIterCursor
-        :ctx
-        :liId
-        :ovId
-        ovNone: ovNone.stringView
-        ovSome: ovSome.stringView
-        :ect
-        :buf
-    )
+    emitListIterCursor :ctx :liId :ect :buf
+    emitListIterStep :prog :ctx :liId :ovId :buf
     return true
 }
 
@@ -2749,6 +2765,7 @@ emitSetMono: function {
     ti: tmplTextOf :ctx key: p
     if (rtEmpty pieces: ctx.pieces id: ti) then return
     plan: rtSectionPlan :ctx mono: monoId id: ti
+    keepCursorStep :ctx :plan cursor: siId key: "SETITER.call"
     needHash: rtPlanSpells pieces: ctx.pieces :plan name: "HASH_BODY"
     needEq: rtPlanSpells pieces: ctx.pieces :plan name: "EQ_BODY"
     # the key's own `hash` and `==` where it has them, the kind's otherwise
@@ -3029,6 +3046,8 @@ emitMapIters: function {
             key: "MAPENTRY"
             reached: (typeReached reach: ctx.reach tid: meId)
         )
+        keepCursorStep :ctx :plan cursor: mkiId key: "MAPKEYITER.call"
+        keepCursorStep :ctx :plan cursor: miiId key: "MAPITEMITER.call"
         kt: RtKeys.create
         rtKey pieces: ctx.pieces keys: kt name: "NAME" val: nm
         rtKey pieces: ctx.pieces keys: kt name: "KEY_T" val: keyT
@@ -3501,6 +3520,7 @@ emitIdMapIters: function {
         key: "IDMAPENTRY"
         reached: (typeReached reach: ctx.reach tid: meId)
     )
+    keepCursorStep :ctx :plan cursor: miiId key: "IDMAPITEMITER.call"
     kt: RtKeys.create
     rtKey pieces: ctx.pieces keys: kt name: "NAME" val: nm
     rtKey pieces: ctx.pieces keys: kt name: "KEY_T" val: keyT
@@ -3551,6 +3571,7 @@ emitIdSetMono: function {
         member: memberWord.slot.itemsCap
     )
     plan: rtSectionPlan :ctx mono: monoId id: ti
+    keepCursorStep :ctx :plan cursor: siId key: "IDSETITER.call"
     rtOptionKeys :prog :ctx :plan keys: kt key: "OPTIONVIEW" tid: ovId
     buf.append (rtRender pieces: ctx.pieces :plan keys: kt)
     # IdSet is one form only, so this writes for every instance that calls it
