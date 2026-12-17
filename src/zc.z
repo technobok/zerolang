@@ -176,7 +176,6 @@ opt: list {
     nativecFiles: "--nativec-files"
     markNatives: "--mark-natives"
     lineMarks: "--line-marks"
-    eager: "--eager"
     src: "--src"
     system: "--system"
     emitC: "--emit-c"
@@ -269,13 +268,12 @@ compileSpec: function out cli.Spec is {
         help: "".string
         required: false
     )
-    addSwitch :sp name: opt.eager
     return sp
 }
 
-# buildableSpec -- compileSpec's members but -o and --eager: what `zc check`
-# takes, which writes nothing, and the base of a command whose executable is
-# temporary, which no -o could place
+# buildableSpec -- compileSpec's members but -o: what `zc check` takes, which
+# writes nothing, and the base of a command whose executable is temporary, which
+# no -o could place
 buildableSpec: function out cli.Spec is {
     sp: newSpec prog: "zc"
     addToolchain :sp
@@ -306,21 +304,10 @@ buildSpec: function out cli.Spec is {
     return sp
 }
 
-# runSpec -- what `zc run` takes: build's flags but -o, since the executable it
-# runs is temporary. What follows `--` is not read: `run` hands it to the
-# program.
+# runSpec -- what `zc run` and `zc test` take: build's flags but -o, since the
+# executable each runs is temporary. What follows `--` is not read: `run` hands
+# it to the program.
 runSpec: function out cli.Spec is {
-    sp: buildableSpec
-    addSwitch :sp name: opt.eager
-    addEmitSwitches :sp
-    addSwitch :sp name: opt.saveTemps
-    return sp
-}
-
-# testSpec -- what `zc test` takes: buildableSpec's members, the switches of a
-# command that writes C, and --save-temps. No --eager: a test build checks what
-# its tests reach, never every definition.
-testSpec: function out cli.Spec is {
     sp: buildableSpec
     addEmitSwitches :sp
     addSwitch :sp name: opt.saveTemps
@@ -377,8 +364,7 @@ cobjSpec: function out cli.Spec is {
 # one with no command for any other slot
 commandSpec: function {subW: u64} out cli.Spec is {
     if subW == zcWord.slot.vBuild then return buildSpec
-    if subW == zcWord.slot.vRun then return runSpec
-    if subW == zcWord.slot.vTest then return testSpec
+    if (subW == zcWord.slot.vRun) or (subW == zcWord.slot.vTest) then return runSpec
     if subW == zcWord.slot.vEmit then return emitSpec
     if subW == zcWord.slot.vDump then return dumpSpec
     if subW == zcWord.slot.vCheck then return buildableSpec
@@ -476,7 +462,7 @@ printUsage: function is {
     io.eprintln "  -o OUT  --src DIR  --release  --cc CC  --cc-mode MODE"
     io.eprintln "  --target TRIPLE"
     io.eprintln "  --cflags STR  --ldflags STR  --save-temps  --time  --fast-hash"
-    io.eprintln "  --readable-names  --mark-natives  --line-marks  --eager"
+    io.eprintln "  --readable-names  --mark-natives  --line-marks"
     io.eprintln "  --system DIR  --tcc-lib DIR  -h/--help  -V/--version"
     io.eprintln "A command takes its own flags only (zc help <command>). A value is"
     io.eprintln "written `--name VALUE` or `--name=VALUE`."
@@ -493,7 +479,7 @@ printCommandHelp: function {zv: zast.Vocab.view cmd: StringView} is {
         io.eprintln "Flags: --src DIR (may repeat) --system DIR --release"
         io.eprintln "       --cc CC --cc-mode spawn|inproc --tcc-lib DIR --target TRIPLE"
         io.eprintln "       --cflags STR --ldflags STR --save-temps --time"
-        io.eprintln "       --fast-hash --readable-names --eager"
+        io.eprintln "       --fast-hash --readable-names"
         io.eprintln "       --nativec-files --mark-natives --line-marks"
     } else if w == zcWord.slot.vRun then {
         io.eprintln "usage: zc run <src> [flags] [-- args]"
@@ -510,7 +496,7 @@ printCommandHelp: function {zv: zast.Vocab.view cmd: StringView} is {
         io.eprintln "printed in order, a failing test's output after it, then the count; the exit"
         io.eprintln "code is 1 when a test failed. With no <src>, every unit directly in each"
         io.eprintln "source directory (--src, or project.zd's sourceDirs) is tested, in name"
-        io.eprintln "order. It takes the flags of build but --eager and -o."
+        io.eprintln "order. It takes the flags of build but -o."
     } else if w == zcWord.slot.vCheck then {
         io.eprintln "usage: zc check [src] [flags]"
         io.eprintln "Report every compile error in <src>: in each definition and each function"
@@ -542,7 +528,7 @@ printCommandHelp: function {zv: zast.Vocab.view cmd: StringView} is {
         io.eprintln "--canon emits the id-normalized model instead. The model of a unit that"
         io.eprintln "declares `main` is what a build of it checks; of any other unit, all that is"
         io.eprintln "written in it and what that uses, as zc check reads it."
-        io.eprintln "Flags: --src DIR (may repeat) --system DIR --release --eager"
+        io.eprintln "Flags: --src DIR (may repeat) --system DIR --release"
         io.eprintln "       --cc CC --cc-mode spawn|inproc --tcc-lib DIR --target TRIPLE"
         io.eprintln "       --cflags STR --ldflags STR --fast-hash --readable-names"
     } else if w == zcWord.slot.vNatives then {
@@ -1464,8 +1450,6 @@ ZcFlags: class {
     lineMarks: bool
     # --link: `zc cobj` prints the libraries the file declares after its objects
     link: bool
-    # --eager: typecheck every definition, not only what main reaches
-    eagerCheck: bool
     # under `run`, the arguments that belong to the program and not to zc:
     # everything after `--`
     progArgs: List String
@@ -1505,7 +1489,6 @@ ZcFlags: class {
             markNatives: (p.hasFlag name: opt.markNatives)
             lineMarks: (p.hasFlag name: opt.lineMarks)
             link: (p.hasFlag name: opt.link)
-            eagerCheck: (p.hasFlag name: opt.eager)
             :progArgs
         )
     }
@@ -1567,7 +1550,6 @@ ZcFlags: class {
         if pf.release then t.release = true
         if pf.fastHash then t.fastHash = true
         if pf.readableNames then t.readableNames = true
-        if pf.eager then t.eagerCheck = true
     }
 
     # applyProjectPaths -- the directories project.zd gives, under the project
@@ -1623,7 +1605,6 @@ ZcFlags: class {
         f.release = t.release
         f.fastHash = t.fastHash
         f.readableNames = t.readableNames
-        f.eager = t.eagerCheck
         f.cCompiler = paths.cc.copy
         f.cCompilerMode = paths.ccMode.copy
         f.cFlags = t.cflags.copy
@@ -2654,7 +2635,6 @@ compileUnit: function {
     }
     reg: ztypes.newRegistry
     reach: ztypecheck.checkreach.fromMain
-    if cf.eagerCheck then reach = ztypecheck.checkreach.everything
     if whole then reach = ztypecheck.checkreach.mainUnit
     if after.test then reach = ztypecheck.checkreach.tests
     st: (
