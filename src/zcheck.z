@@ -35,6 +35,7 @@ public: unit {
     :addUnit
     :addSubunit
     :loadFolder
+    :declaresMain
     :unitsInDir
     :dataRefusals
 }
@@ -260,6 +261,31 @@ unitsInDir: function {dir: StringView} out List String is {
     return names
 }
 
+# unitOpNamed -- the definition of the parsed unit `unitname`; 0 when the tree
+# holds none of that name
+unitOpNamed: function {ast: Ast.view unitname: StringView} out zast.nodeid is {
+    nameId: zast.poolFind pool: ast.names text: unitname
+    for each uId: ast.units loop {
+        u: ast.nodes.getView i: uId
+        if u.namedoperation when u.name == nameId then return u.operation
+    }
+    return zast.nodeid
+}
+
+# declaresMain -- the parsed unit `unitname` declares the function `main`, which a
+# build starts from
+declaresMain: function {ast: Ast.view unitname: StringView} out bool is {
+    unitOp: unitOpNamed :ast :unitname
+    if unitOp.isZero then return false
+    for each mId: (zast.kidsOf :ast span: (zast.unitBodyIdsAt :ast unitId: unitOp)) loop {
+        m: zast.namedSiteAt :ast nid: mId
+        if m.name == zast.wellKnown.slot.wkMain then {
+            return (ast.nodes.getView i: m.operation).functiondef
+        }
+    }
+    return false
+}
+
 # loadFolder -- load into the parsed tree every implementation subunit the
 # folder of the unit `unitname` holds, and every subunit their folders hold in
 # turn: one the unit does not name is loaded by nothing else. Answers why each
@@ -272,12 +298,7 @@ loadFolder: function {
     unitname: StringView
 } out List zast.ErrorData is {
     errs: List zast.ErrorData
-    unitOp: zast.nodeid
-    nameId: zast.poolFind pool: p.ast.names text: unitname
-    for each uId: p.ast.units loop {
-        u: p.ast.nodes.getView i: uId
-        if u.namedoperation when u.name == nameId then unitOp = u.operation
-    }
+    unitOp: unitOpNamed ast: p.ast :unitname
     fname: "\{unitname}.z"
     unitFile: vfs.walk parent: rootid name: fname.stringView
     if unitOp.notZero then loadFolderSubunits :p :vfs :rootid :unitOp :unitFile :unitname :errs

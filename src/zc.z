@@ -539,7 +539,9 @@ printCommandHelp: function {zv: zast.Vocab.view cmd: StringView} is {
     } else if w == zcWord.slot.vDump then {
         io.eprintln "usage: zc dump <src> [--canon] [flags]"
         io.eprintln "Dump the typecheck model as SQL to -o FILE (or stdout)."
-        io.eprintln "--canon emits the id-normalized model instead."
+        io.eprintln "--canon emits the id-normalized model instead. The model of a unit that"
+        io.eprintln "declares `main` is what a build of it checks; of any other unit, all that is"
+        io.eprintln "written in it and what that uses, as zc check reads it."
         io.eprintln "Flags: --src DIR (may repeat) --system DIR --release --eager"
         io.eprintln "       --cc CC --cc-mode spawn|inproc --tcc-lib DIR --target TRIPLE"
         io.eprintln "       --cflags STR --ldflags STR --fast-hash --readable-names"
@@ -2638,7 +2640,10 @@ compileUnit: function {
     if (zast.isErrorAt ast: prog id: prog.root) then {
         reportParseError :prog :vfs fallbackFsno: mainFsno
     }
-    if after.test then {
+    # a dump of a unit with no `main`, which no build starts from, is of all that is
+    # written in the unit, as `zc check` reads it
+    whole: wantRows and (zcheck.declaresMain ast: prog unitname: cf.unitname.stringView).not
+    if whole or after.test then {
         # the parser loads into the tree it holds
         p.ast swap prog
         unloaded: zcheck.loadFolder :p :vfs :rootid unitname: cf.unitname.stringView
@@ -2650,6 +2655,7 @@ compileUnit: function {
     reg: ztypes.newRegistry
     reach: ztypecheck.checkreach.fromMain
     if cf.eagerCheck then reach = ztypecheck.checkreach.everything
+    if whole then reach = ztypecheck.checkreach.mainUnit
     if after.test then reach = ztypecheck.checkreach.tests
     st: (
         ztypecheck.typecheck
