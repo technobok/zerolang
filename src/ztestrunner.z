@@ -262,9 +262,26 @@ Flagged: class {
     args: List String
 }
 
-# errorFlagLists -- the ERROR kind's flags files under tests/fixtures: the
-# hand-written one, then the one constparitygen writes
-errorFlagLists: list { "errors_flags.zd" "cpar_flags.zd" } out staticlist StringView
+# errorFlagLists -- the ERROR kind's flags file under tests/fixtures
+errorFlagLists: list { "errors_flags.zd" } out staticlist StringView
+
+# errorCheckedLists -- the files under tests/fixtures naming the ERROR kind's
+# programs that `zc check` is run on: the hand-written one, then the one
+# constparitygen writes
+errorCheckedLists: list { "errors_checked.zd" "cpar_checked.zd" } out staticlist StringView
+
+# checkedPrograms -- the programs each of errorCheckedLists names
+checkedPrograms: function {r: Runner.view} out Set String is {
+    names: Set String
+    for each f: errorCheckedLists loop {
+        doc: (zd.read path: "\{r.root}/tests/fixtures/\{f}".stringView).orPanic
+        for each n: (doc.itemsAt path: "programs").orPanic loop names.add (
+            n.textAt
+            path: ""
+        ).orPanic.copy
+    }
+    return names
+}
 
 # readFlags -- the programs of the flags file at `path`, appended to `into`
 readFlags: function {path: StringView into: (List Flagged).borrow} is {
@@ -1081,9 +1098,9 @@ appendPrograms: function {progs: List String dir: StringView} is {
 }
 
 # runDoccodeCases -- the DOCCODE kind: every zerolang example of docs/*.pdoc and
-# README.md (zdocblocks) is wrapped into a program and emitted with `zc emit
-# --eager`. An unmarked block must compile; an `error` block must fail, its
-# first error that code; a `check` block is not compiled; an `expect`
+# README.md (zdocblocks) is wrapped into a program, checked with `zc check` and
+# emitted with `zc emit`. An unmarked block must pass both; an `error` block must
+# fail, its first error that code; a `check` block is not compiled; an `expect`
 # block is also built and run, and must print that text. A checked block
 # that parses -- every one but an `error` of a syntax error (E00xx) -- must also
 # be laid out as `zl fmt` lays it. The skipped and the unformatted are counted
@@ -1237,8 +1254,8 @@ blockAt: function {b: zdocblocks.DocBlock.view} out String is {
     return s
 }
 
-# doccodeJob -- write `content` to `path` and the job that checks it: `zc emit
-# --eager` when tool is "emit", and then the C compiler over the C it wrote,
+# doccodeJob -- write `content` to `path` and the job that checks it: `zc check`
+# when tool is "emit", then `zc emit`, then the C compiler over the C that wrote,
 # compiled and not linked; else the zl at `tool` as `fmt --check`. An example
 # that `runs` is then built and run (doccodeRunSteps). A step's exit is data,
 # read by the verdicts: a step that fails ends its job there.
@@ -1257,20 +1274,17 @@ doccodeJob: function {
         argv.append from: r.sys.copy
     } else if tool.endsWith "emit" then {
         argv.append from: r.zc.copy
-        argv.append from: "emit".string
+        argv.append from: "check".string
         argv.append from: path.string
-        argv.append from: "--eager".string
         argv.append from: "--system".string
         argv.append from: r.sys.copy
-        argv.append from: "-o".string
-        argv.append from: "\{path}.c"
     } else {
         argv.append from: tool.string
         argv.append from: "fmt".string
         argv.append from: "--check".string
         argv.append from: path.string
     }
-    compiles: (tool.endsWith "emit") and (zcc.ccFamilyOf ccPath: r.cc.stringView).msvc.not
+    isProgram: tool.endsWith "emit"
     steps: List PoolStep
     steps.append (
         zjobs.mkStep
@@ -1279,10 +1293,11 @@ doccodeJob: function {
         outPath: os.nullDevice.stringView
         errPath: errPath.stringView
         timeoutSecs: r.timeoutSecs
-        allowFail: compiles.not
+        allowFail: isProgram.not
         zlinkFrom: ""
     )
-    if compiles then {
+    if isProgram then steps.append (doccodeEmitStep :r :path)
+    if isProgram when (zcc.ccFamilyOf ccPath: r.cc.stringView).msvc.not then {
         ccErrPath: "\{path}.c.err"
         steps.append (
             zjobs.mkStep
@@ -1297,6 +1312,30 @@ doccodeJob: function {
         if runs then doccodeRunSteps :r :path :steps
     }
     return (zjobs.mkJob name: path :steps)
+}
+
+# doccodeEmitStep -- `zc emit` of the example at `path`, its C to `<path>.c` and
+# its errors to `<path>.emit.err`
+doccodeEmitStep: function {r: Runner.view path: StringView} out PoolStep is {
+    argv: List String
+    argv.append from: r.zc.copy
+    argv.append from: "emit".string
+    argv.append from: path.string
+    argv.append from: "--system".string
+    argv.append from: r.sys.copy
+    argv.append from: "-o".string
+    argv.append from: "\{path}.c"
+    errPath: "\{path}.emit.err"
+    return (
+        zjobs.mkStep
+        :argv
+        cwd: ""
+        outPath: os.nullDevice.stringView
+        errPath: errPath.stringView
+        timeoutSecs: r.timeoutSecs
+        allowFail: false
+        zlinkFrom: ""
+    )
 }
 
 # doccodeRunSteps -- the two steps that run the example at `path`, onto
@@ -1356,6 +1395,16 @@ doccodeCcArgv: function {r: Runner.view path: StringView} out List String is {
     return a
 }
 
+# doccodeErrors -- what zc said of the example whose files start with `stem`: the
+# check's errors, then the emit's -- one that checks clean may reach an `error`
+# call -- or a data file's
+doccodeErrors: function {stem: StringView dataFile: bool} out String is {
+    if dataFile then return (slurp path: (stem.concat ".zd.err").stringView)
+    text: slurp path: (stem.concat ".z.err").stringView
+    text.append (slurp path: (stem.concat ".z.emit.err").stringView)
+    return text
+}
+
 # doccodeVerdict -- one block that is not skipped: its argument or naming
 # problem, else its emit's verdict, reported as a FAIL or counted as a pass.
 doccodeVerdict: function {
@@ -1374,10 +1423,7 @@ doccodeVerdict: function {
     if problem.length == 0 then problem = naming.string
     if problem.length == 0 then {
         stem: doccodeStem :dir page: b.page.stringView :bi
-        errExt: ".z.err"
-        if b.dataFile then errExt = ".zd.err"
-        errPath: stem.stringView.concat errExt
-        errText: slurp path: errPath.stringView
+        errText: doccodeErrors stem: stem.stringView dataFile: b.dataFile
         status: statuses.get i: emitAt.u64.orPanic
         problem = emitVerdict :status errText: errText.stringView want: b.errorCode.stringView
         # an emit that wrote no error ran, and what failed is a later step
@@ -3253,25 +3299,41 @@ runLeakCases: function {r: Runner} is {
     }
 }
 
+# errorArgv -- the command an ERROR case `name` is refused by: `zc emit` of it, as a
+# build reads it, or with `checks` the whole of it, `zc check`
+errorArgv: function {r: Runner.view name: StringView checks: bool} out List String is {
+    if checks.not then return (
+        zcArgv
+        zc: r.zc.stringView
+        ccFwd: r.ccFwd.stringView
+        :name
+        srcdirs: (oneDir d: r.errors.stringView)
+        sys: r.sys.stringView
+        outc: os.nullDevice.stringView
+    )
+    a: List String
+    a.append from: r.zc.copy
+    a.append from: "check".string
+    a.append from: "--src".string
+    a.append from: r.errors.copy
+    a.append from: name.string
+    a.append from: "--system".string
+    a.append from: r.sys.copy
+    return a
+}
+
 # runErrorCases -- the ERROR (negative) cases kind.
 runErrorCases: function {r: Runner} is {
     # ---------------- ERROR (negative) cases ----------------
     errPool: List PoolJob
     eflags: kindFlags :r files: errorFlagLists
+    checked: checkedPrograms :r
     enmNames: fixtureNames dir: r.errors.stringView suffix: ".z"
     for each enmS: enmNames loop {
         enm: enmS.stringView
         epe: "\{r.tmp}/\{enm}.pe"
         steps: List PoolStep
-        eza: (
-            zcArgv
-            zc: r.zc.stringView
-            ccFwd: r.ccFwd.stringView
-            name: enm
-            srcdirs: (oneDir d: r.errors.stringView)
-            sys: r.sys.stringView
-            outc: os.nullDevice.stringView
-        )
+        eza: errorArgv :r name: enm checks: (checked.has item: enmS)
         steps.append (
             zjobs.mkStep
             argv: (withFlags argv: eza flags: eflags name: enm)

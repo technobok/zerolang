@@ -144,7 +144,7 @@ ZLSCOPE := src/*.z $(SRC_SUBUNITS) lib/system/*.z lib/system/system/*.z lib/syst
 # gives each tree its own roots.
 ZLFULLSCOPE := src/*.z $(SRC_SUBUNITS) lib/system/*.z lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z lib/system/encoding/*.z
 # What the formatter checks; tests/fixtures/ is input and stays as written.
-FMTSCOPE := src/*.z $(SRC_SUBUNITS) lib/system/*.z lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z lib/system/encoding/*.z examples/*.z tests/unit/*.z tests/unit/matrixgen/*.z tests/unit/zfuzz/*.z $(TOOLSRC) lib/system/*.zd project.zd tests/fixtures/zdata/zd_written.zd tests/known/*.zd $(wildcard tests/known/mutants/*.zd) tests/fixtures/*_baseline.zd tests/fixtures/*_cases.zd tests/fixtures/*_flags.zd tests/fixtures/*_expect.zd tests/view_guard.zd
+FMTSCOPE := src/*.z $(SRC_SUBUNITS) lib/system/*.z lib/system/system/*.z lib/system/math/*.z lib/system/markup/*.z lib/system/encoding/*.z examples/*.z tests/unit/*.z tests/unit/matrixgen/*.z tests/unit/zfuzz/*.z $(TOOLSRC) lib/system/*.zd project.zd tests/fixtures/zdata/zd_written.zd tests/known/*.zd $(wildcard tests/known/mutants/*.zd) tests/fixtures/*_baseline.zd tests/fixtures/*_cases.zd tests/fixtures/*_flags.zd tests/fixtures/*_checked.zd tests/fixtures/*_expect.zd tests/view_guard.zd
 
 all: bin/zc bin/zl bin/zls
 
@@ -201,7 +201,7 @@ test: bin/zc bin/zl bin/zls bin/zgate $(BUILDDIR)/ztestrunner $(BUILDDIR)/tcc
 	$(BUILDDIR)/ztestrunner --zc bin/zc --cc $(CC) --root . --jobs $(NPROC)
 
 # doc-check -- the doccode kind alone: every zerolang example in docs/*.pdoc and
-# README.md emits with `zc emit --eager` (or fails as its `error` says) and is
+# README.md passes `zc check` and emits (or fails as its `error` says) and is
 # laid out as zl fmt lays it, with `check: none` and unformatted blocks ratcheted in
 # tests/fixtures/doccode_baseline.zd. `make test` runs it too.
 doc-check: bin/zc bin/zl $(BUILDDIR)/ztestrunner
@@ -219,8 +219,8 @@ arch-check: bin/zc bin/zl $(BUILDDIR)/ztestrunner
 # undeclared call under gcc, clang and mingw-w64 in each configuration the C
 # branches on, no unreachable statement under clang, no top-level C item
 # unreached from main (creach), no type both untagged and forward-declared, no
-# mono labelled by an alias, C that compiles under --eager (programs, user
-# units, lib/system, src), and the programs that declare a link library or
+# mono labelled by an alias, no error `zc check` finds in a program, a user
+# unit, lib/system or src, and the programs that declare a link library or
 # that --cc tcc refuses, per system, at their baselines. The baselines and the
 # known-bad lists are src/ztestrunner/expected.z's.
 emitted-check: bin/zc bin/zl $(BUILDDIR)/ztestrunner

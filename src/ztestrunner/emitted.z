@@ -18,9 +18,9 @@
 #               forward of an anonymous struct names nothing
 #   alias       a mono is labelled by its template's declared name, never by the
 #               alias a use reached it through
-#   eager       every program, every user-units case, and lib/system's and
-#               src's units, emit C that compiles under --eager, but for the
-#               ones expected to fail by design
+#   check       `zc check` finds no error in any program, any user-units case,
+#               and lib/system's and src's units, but for the ones that hold a
+#               mistake in code nothing uses by design
 #   zlink       how many programs declare a link library, for Linux and for
 #               Windows, whatever the host
 #   tcc         how many programs `--cc tcc` refuses, for Linux and Windows
@@ -36,9 +36,7 @@
 # emitVariant -- the flags each variant emits every program with
 emitVariant: list {
     host: ""
-    eager: "--eager"
     readable: "--readable-names"
-    readableEager: "--readable-names --eager"
     linux: "--target x86_64-linux-gnu"
     windows: "--target x86_64-w64-mingw32"
     tccLinux: "--cc tcc --target x86_64-linux-gnu"
@@ -116,10 +114,9 @@ Program: class {
 }
 
 # Emitted -- the shared emit: where its files go, the programs, whether each
-# job's emit succeeded (an eager job's: and its C compiled), and whether a job
-# was killed at the step limit instead (zjobs.timedOut). Job 0 is zc's own C;
-# then each variant of `progs` in order, then the eager emit of `users` and of
-# `libs`.
+# job succeeded, and whether a job was killed at the step limit instead
+# (zjobs.timedOut). Job 0 is zc's own C; then each variant of `progs` in order,
+# then the check of `progs`, of `users` and of `libs`.
 Emitted: class {
     dir: String
     progs: List Program
@@ -153,7 +150,7 @@ runEmittedCases: function {r: Runner} is {
     }
     checkForward :r :em
     checkAlias :r :em
-    checkEager :r :em
+    checkWhole :r :em
     checkCounts :r :em
 }
 
@@ -222,13 +219,14 @@ emitPool: function {r: Runner.view em: Emitted.view} out List PoolJob is {
         for each p: em.progs loop pool.append (variantJobOf :r :em :p :v job: pool.length)
         v = v + 1
     }
-    for each p: em.users loop pool.append (eagerJob :r :em :p job: pool.length)
-    for each p: em.libs loop pool.append (eagerJob :r :em :p job: pool.length)
+    for each p: em.progs loop pool.append (checkJob :r :em :p job: pool.length)
+    for each p: em.users loop pool.append (checkJob :r :em :p job: pool.length)
+    for each p: em.libs loop pool.append (checkJob :r :em :p job: pool.length)
     return pool
 }
 
-# variantJobOf -- job `job`: emit program `p` in variant `v`; an eager C is then
-# compiled, and a `--cc tcc` emit writes no C (its diagnostics are what counts)
+# variantJobOf -- job `job`: emit program `p` in variant `v`; a `--cc tcc` emit
+# writes no C (its diagnostics are what counts)
 variantJobOf: function {
     r: Runner.view em: Emitted.view p: Program.view v: u64 job: u64
 } out PoolJob is {
@@ -245,23 +243,26 @@ variantJobOf: function {
         cfile: cfile.stringView
         errfile: (errOf :em :job).stringView
     )
-    if v == emitVariant.slot.eager then steps.append (syntaxStep :r cfile: cfile.stringView)
     return (zjobs.mkJob name: p.name.stringView :steps)
 }
 
-# eagerJob -- job `job`: emit program `p` under --eager, then compile its C
-eagerJob: function {r: Runner.view em: Emitted.view p: Program.view job: u64} out PoolJob is {
+# checkJob -- job `job`: `zc check` of the unit in the file of `p`
+checkJob: function {r: Runner.view em: Emitted.view p: Program.view job: u64} out PoolJob is {
+    argv: List String
+    argv.append from: r.zc.copy
+    argv.append "check".string
+    argv.append from: p.path.copy
     steps: List PoolStep
-    cfile: cOf :em :job
     steps.append (
-        emitStep
-        :r
-        prog: p.path.stringView
-        flags: "--eager"
-        cfile: cfile.stringView
-        errfile: (errOf :em :job).stringView
+        zjobs.mkStep
+        argv: argv.take
+        cwd: r.root.stringView
+        outPath: os.nullDevice.stringView
+        errPath: (errOf :em :job).stringView
+        timeoutSecs: r.timeoutSecs
+        allowFail: false
+        zlinkFrom: ""
     )
-    steps.append (syntaxStep :r cfile: cfile.stringView)
     return (zjobs.mkJob name: p.name.stringView steps: steps.take)
 }
 
@@ -296,7 +297,7 @@ programsUnder: function {dirs: (List String).view} out List Program is {
 }
 
 # userUnitPrograms -- the run cases under tests/fixtures/user_units, which the
-# eager check emits too
+# whole-unit check reads too
 userUnitPrograms: function {r: Runner.view} out List Program is {
     ps: List Program
     words: zast.Vocab.create block: emittedWord
@@ -372,25 +373,6 @@ appendFlags: function {argv: List String flags: StringView} is {
     for each f: (flags.split sep: " ") loop {
         if f.length > 0 then argv.append f.string
     }
-}
-
-# syntaxStep -- the runner's C compiler reads `cfile` and refuses an undeclared
-# call
-syntaxStep: function {r: Runner.view cfile: StringView} out PoolStep is {
-    argv: List String
-    argv.append from: r.cc.copy
-    appendFlags :argv flags: "-std=c17 -w -Werror=implicit-function-declaration -fsyntax-only"
-    argv.append cfile.string
-    return (
-        zjobs.mkStep
-        argv: argv.take
-        cwd: r.root.stringView
-        outPath: os.nullDevice.stringView
-        errPath: os.nullDevice.stringView
-        timeoutSecs: r.timeoutSecs
-        allowFail: false
-        zlinkFrom: ""
-    )
 }
 
 # hasCc -- the program `name` runs on this host
@@ -1131,20 +1113,15 @@ preprocessJob: function {cfg: StringView input: StringView output: StringView} o
     return (zjobs.mkJob name: input :steps)
 }
 
-# checkForward -- the forward check, over the host and the eager C
+# checkForward -- the forward check, over the host's C
 checkForward: function {r: Runner em: Emitted.view} is {
     words: zast.Vocab.create block: emittedWord
     bad: String
-    for each v: (listOfVariants a: emitVariant.slot.host b: emitVariant.slot.eager) loop {
-        i: u64
-        for i < em.progs.length loop {
-            c: variantC :em :v :i
-            if (untaggedAndForward :words c: c.stringView) then {
-                bad.append " \{(em.progs.get :i).name}"
-                if v == emitVariant.slot.eager then bad.append "--eager"
-            }
-            i = i + 1
-        }
+    i: u64
+    for i < em.progs.length loop {
+        c: variantC :em v: emitVariant.slot.host :i
+        if (untaggedAndForward :words c: c.stringView) then bad.append " \{(em.progs.get :i).name}"
+        i = i + 1
     }
     if bad.length > 0 then {
         print "FAIL(emitted) forward: a type is emitted UNTAGGED and forward-declared:\{bad}"
@@ -1155,16 +1132,7 @@ checkForward: function {r: Runner em: Emitted.view} is {
         return
     }
     r.passN = r.passN + 1
-    print "emitted forward: no type is both emitted untagged and forward-declared (host and --eager)"
-}
-
-# listOfVariants -- the slots `a` and `b` as one list, for a check that reads
-# two variants
-listOfVariants: function {a: u64 b: u64} out ListVal u64 is {
-    l: ListVal u64
-    l.append a
-    l.append b
-    return l
+    print "emitted forward: no type is both emitted untagged and forward-declared"
 }
 
 # untaggedAndForward -- C `c` declares a struct with no tag (`typedef struct {`
@@ -1222,14 +1190,17 @@ isTypeName: function {nm: StringView} out bool is {
     return true
 }
 
-# checkAlias -- the alias check, over the readable-names C with and without
-# --eager, of every program that declares no List, Map or Set of its own
+# checkAlias -- the alias check, over the readable-names C of every program that
+# declares no List, Map or Set of its own
 checkAlias: function {r: Runner em: Emitted.view} is {
     bad: String
     i: u64
     for i < em.progs.length loop {
         p: em.progs.get :i
-        if (declaresCollection path: p.path.stringView).false then bad.append (aliasBad :em :i)
+        if (declaresCollection path: p.path.stringView).false then {
+            c: variantC :em v: emitVariant.slot.readable :i
+            if (aliasLabelled c: c.stringView) then bad.append " \{p.name}"
+        }
         i = i + 1
     }
     if bad.length > 0 then {
@@ -1241,25 +1212,7 @@ checkAlias: function {r: Runner em: Emitted.view} is {
         return
     }
     r.passN = r.passN + 1
-    print "emitted alias: no mono carries an alias head (--readable-names, with and without --eager)"
-}
-
-# aliasBad -- ` <name>` for program `i` when its readable-names C carries an
-# alias head, ` <name>--eager` when its --eager one does; "" when neither does
-aliasBad: function {em: Emitted.view i: u64} out String is {
-    bad: String
-    for each v: (
-        listOfVariants
-        a: emitVariant.slot.readable
-        b: emitVariant.slot.readableEager
-    ) loop {
-        c: variantC :em :v :i
-        if (aliasLabelled c: c.stringView) then {
-            bad.append " \{(em.progs.get :i).name}"
-            if v == emitVariant.slot.readableEager then bad.append "--eager"
-        }
-    }
-    return bad
+    print "emitted alias: no mono carries an alias head (--readable-names)"
 }
 
 # declaresCollection -- the program at `path` declares its own List, Map or
@@ -1310,39 +1263,32 @@ aliasLabelled: function {c: StringView} out bool is {
     return false
 }
 
-# checkEager -- the eager check: the programs and the user units against
-# eagerKnown, the lib/system and src units against eagerLibKnown. A job killed
-# at the step limit judged nothing, so then the check names those jobs and
-# compares no set.
-checkEager: function {r: Runner em: Emitted.view} is {
+# checkWhole -- the whole-unit check: the programs and the user units against
+# expected.checkKnown, the lib/system and src units against none. A job killed at
+# the step limit judged nothing, so then the check names those jobs and compares
+# no set.
+checkWhole: function {r: Runner em: Emitted.view} is {
     first: jobOf :em v: emitVariant.length i: 0
-    slow: timedOutOf :em from: (jobOf :em v: emitVariant.slot.eager i: 0) progs: em.progs
-    for each nm: (timedOutOf :em from: first progs: em.users) loop slow.append nm.copy
-    libSlow: timedOutOf :em from: first + em.users.length progs: em.libs
-    for each nm: libSlow loop slow.append nm.copy
+    ofUsers: first + em.progs.length
+    ofLibs: ofUsers + em.users.length
+    slow: timedOutOf :em from: first progs: em.progs
+    for each nm: (timedOutOf :em from: ofUsers progs: em.users) loop slow.append nm.copy
+    for each nm: (timedOutOf :em from: ofLibs progs: em.libs) loop slow.append nm.copy
     if slow.length > 0 then {
         names: String
         for each nm: slow loop names.append " \{nm}"
-        print "FAIL(emitted) eager: \{slow.length} jobs did not finish within the \{r.timeoutSecs} s a step may take (--timeout), so the eager set was not judged: the host was too slow, or a step hung:\{names}"
+        print "FAIL(emitted) check: \{slow.length} jobs did not finish within the \{r.timeoutSecs} s a step may take (--timeout), so the set was not judged: the host was too slow, or a step hung:\{names}"
         r.fails = r.fails + 1
         return
     }
-    bad: List String
-    i: u64
-    for i < em.progs.length loop {
-        if (emittedOk :em v: emitVariant.slot.eager :i).false then bad.append (
-            em.progs.get
-            :i
-        ).name.copy
-        i = i + 1
-    }
-    for each nm: (failedOf :em from: first progs: em.users) loop bad.append nm.copy
-    libBad: failedOf :em from: first + em.users.length progs: em.libs
-    known: namesOf block: expected.eagerKnown
-    libKnown: namesOf block: expected.eagerLibKnown
-    a: holdsKnown :r what: "examples, corpus and user units" :bad :known name: "eagerKnown"
-    b: holdsKnown :r what: "lib/system and src" bad: libBad known: libKnown name: "eagerLibKnown"
-    if a when b then print "emitted eager: every program, user unit and library unit emits and compiles under --eager (\{known.length} + \{libKnown.length} known)"
+    bad: failedOf :em from: first progs: em.progs
+    for each nm: (failedOf :em from: ofUsers progs: em.users) loop bad.append nm.copy
+    libBad: failedOf :em from: ofLibs progs: em.libs
+    known: namesOf block: expected.checkKnown
+    none: List String
+    a: holdsKnown :r what: "examples, corpus and user units" :bad :known
+    b: holdsKnown :r what: "lib/system and src" bad: libBad known: none
+    if a when b then print "emitted check: zc check finds no error in any program, user unit and library unit (\{known.length} known)"
 }
 
 # failedOf -- the names of `progs` whose jobs, from job `from` on, failed
@@ -1368,14 +1314,13 @@ timedOutOf: function {em: Emitted.view from: u64 progs: (List Program).view} out
     return names
 }
 
-# holdsKnown -- the cases in `bad` are exactly those in `known` (named `name`
-# in the expected subunit)
+# holdsKnown -- the cases in `bad` are exactly those in `known`
+# (expected.checkKnown, or none)
 holdsKnown: function {
     r: Runner
     what: StringView
     bad: (List String).view
     known: (List String).view
-    name: StringView
 } out bool is {
     fresh: String
     for each b: bad loop {
@@ -1386,15 +1331,15 @@ holdsKnown: function {
         if (bad.contains item: k).false then gone.append " \{k}"
     }
     if fresh.length > 0 then {
-        print "FAIL(emitted) eager: \{what}: bad under --eager and not known:\{fresh}"
-        print "  A definition nothing references reached the emitter and it wrote"
-        print "  C that does not compile. Fix it; do not add it to \{name}."
+        print "FAIL(emitted) check: \{what}: zc check reports an error in:\{fresh}"
+        print "  Either the program is wrong in code nothing uses, or zc check is wrong"
+        print "  about it. Fix the one that is; checkKnown is for a mistake made on purpose."
         r.fails = r.fails + 1
         return false
     }
     if gone.length > 0 then {
-        print "FAIL(emitted) eager: \{what}: known-bad now clean:\{gone}"
-        print "  Delete its line from \{name} in src/ztestrunner/expected.z in the change that fixed it."
+        print "FAIL(emitted) check: \{what}: known to hold an error, and zc check finds none:\{gone}"
+        print "  Delete its line from checkKnown in src/ztestrunner/expected.z in the change that fixed it."
         r.fails = r.fails + 1
         return false
     }
