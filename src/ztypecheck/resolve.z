@@ -2558,14 +2558,16 @@ reportMissingAliasTarget: function {
 aliasroot: record {
     # the unit it names, 0 when it names no unit
     unitDecl: ztypes.declid
-    # it is declared in the alias's own scope as neither a unit nor a type
+    # it is declared in the alias's own scope as neither a unit nor a type, or
+    # around it as a constant
     other: bool
 }
 
 # aliasRootScope -- the unit a dotted alias's root names: a subunit of the
 # alias's own scope first, as a name written there resolves, then a file unit.
 # A root the scope declares as a type is left to the type check; one it declares
-# as anything else -- a constant -- is marked `other`.
+# as anything else -- a constant -- is marked `other`, as is a constant of a unit
+# around it.
 aliasRootScope: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
@@ -2583,6 +2585,10 @@ aliasRootScope: function {
         isType = ld.kind.typeDecl
         if isType.not then return (aliasroot unitDecl: none other: true)
         return (aliasroot unitDecl: none other: false)
+    }
+    outer: memberaccess.nearestDeclOf :st scope: aParent baseId: nameId
+    if (st.typing.decls.get i: outer).kind.constDecl then {
+        return (aliasroot unitDecl: none other: true)
     }
     if (statics.nameDenotesUnit :st :scope :nameId) then {
         return (aliasroot unitDecl: (unitDeclOfNameOrOwn :st :scope :nameId) other: false)
@@ -3505,15 +3511,23 @@ unitHasObjectMethodBody: function {ast: Ast.view defId: zast.nodeid} out bool is
     return false
 }
 
-# demandChildDecls -- demand every declaration `declId` holds, as uses of each
-# would: a check of the main unit's own declarations reaching a namespace
-demandChildDecls: function {st: zenv.ZSymbolTable declId: ztypes.declid} is {
+# demandChildDecls -- demand every declaration the unit `declId` holds, as uses of
+# each would: it is checked whether or not a use reaches them. A constant over a
+# numeric parameter of a generic unit around it is left out: only an instance has
+# its value (forInstancesOnly).
+demandChildDecls: function {st: zenv.ZSymbolTable ast: Ast.view declId: ztypes.declid} is {
     n: st.typing.declChildSlots :declId
     i: u64
     for i < n loop {
         did: st.typing.declChildAt :declId index: i
         i = i + 1
-        if did.notZero then demandDecl :st declId: did
+        if did.notZero when (
+            statics.forInstancesOnly
+            :st
+            :ast
+            owner: declId
+            defnId: (statics.declOperationOf :st :ast declId: did)
+        ).not then demandDecl :st declId: did
     }
 }
 
@@ -3781,6 +3795,8 @@ resolveDemandedDecl: function {
             unitOpId: opId
         )
         st.typing.declSetResolved :declId
+        # a template checked whether or not it is applied: no use names its members
+        if (flow.eagerAt :st declId: dParent) then demandChildDecls :st :ast :declId
     } else if (isUnitOp op: (ast.nodes.get i: opId)) then {
         # an inline `unit { ... }` resolves as the namespace it is. The walk
         # reaches one when it walks the enclosing unit; a DEMAND for one has to
@@ -4587,6 +4603,7 @@ resolveNamespaceMembers: function {
         if declId.notZero when (flow.eagerAt :st declId: parentDeclId) then (
             demandChildDecls
             :st
+            :ast
             :declId
         )
     }
@@ -5552,16 +5569,10 @@ walkUnitTemplateBodies: function {
         bmId: zast.kidAt kids: ast.kids span: bodyIds i: bi
         bi = bi + 1
         bm: argRefAt :ast nid: bmId
-        if bm.nid.notZero when (
-            declare.isFunctionDefOp
-            op: (ast.nodes.getView i: bm.operation)
-        ) then {
-            fdecl: ztypes.declid
-            if tdecl.notZero then fdecl = (
-                st.typing.declFindChild
-                parentDeclId: tdecl
-                nameId: bm.name
-            )
+        if bm.nid.isZero then continue
+        fdecl: ztypes.declid
+        if tdecl.notZero then fdecl = st.typing.declFindChild parentDeclId: tdecl nameId: bm.name
+        if (declare.isFunctionDefOp op: (ast.nodes.getView i: bm.operation)) then {
             cfbFr: bodies.fnRefAt :ast nid: bm.operation
             (
                 bodies.checkFunctionBody
@@ -5575,9 +5586,37 @@ walkUnitTemplateBodies: function {
                 :ast
                 declId: fdecl
             )
+        } else if (flow.eagerAt :st declId: fdecl) then {
+            walkTemplateMember :st :ast :unitDecl :bm declId: fdecl
         }
     }
     st.mode = savedMode
+}
+
+# walkTemplateMember -- the bodies inside the member `bm` (declared by `declId`)
+# of a generic unit that is checked whether or not it is applied: the functions of
+# a nested unit, or the methods of a type that has no instance, each of which walks
+# them
+walkTemplateMember: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    bm: argref
+    declId: ztypes.declid
+} is {
+    if (zast.unitOpHasBody :ast opId: bm.operation) then {
+        walkUnitTemplateBodies :st :ast :unitDecl scope: declId unitdefId: bm.operation
+        return
+    }
+    tid: st.typing.declTypeOf :declId
+    if tid.isZero or (st.reg.hasInstance origin: tid) then return
+    if (
+        bodies.objectdefHasMethodBodies
+        :ast
+        op: (ast.nodes.getView i: bm.operation)
+    ).not then return
+    st.typing.declSetWalked :declId
+    walkOwnerMethods :st scope: declId :unitDecl :ast memId: bm.nid nameId: bm.name knownTid: tid
 }
 
 # walkGenericUnitTemplates -- stamp `match t`/`match cap` in every generic unit
@@ -5585,76 +5624,58 @@ walkUnitTemplateBodies: function {
 # body walk. Runs after the main-unit body check. Unit op ids and
 # names are lifted out of node views before program is passed on (lock-safe).
 walkGenericUnitTemplates: function {st: zenv.ZSymbolTable scope: ztypes.declid program: Ast} is {
-    {
-        n: program.units.length
-        ui: u64
-        for ui < n loop {
-            uId: program.units.get i: ui
-            ui = ui + 1
-            uop: zast.nodeid
-            un: String
-            u: program.nodes.get i: uId
-            if u.namedoperation then {
-                uop = u.operation
-                un = zast.poolTextCopy pool: program.names ref: u.name
-            }
-            if uop.notZero then {
-                if (zast.unitIsGeneric ast: program unitId: uop) then {
-                    homeUnit: (
-                        unitDeclOfNameOrOwn
-                        :st
-                        :scope
-                        nameId: (nameIdOf ast: program name: un.stringView)
-                    )
-                    (
-                        walkUnitTemplateBodies
-                        :st
-                        :scope
-                        ast: program
-                        unitDecl: homeUnit
-                        unitdefId: uop
-                    )
-                }
-                ibody: zast.unitBodyIdsAt ast: program unitId: uop
-                ibn: ibody.count.u64
-                ibi: u64
-                for ibi < ibn loop {
-                    ibmId: zast.kidAt kids: program.kids span: ibody i: ibi
-                    ibi = ibi + 1
-                    bop: zast.nodeid
-                    isU: false
-                    {
-                        bm: program.nodes.getView i: ibmId
-                        if bm.namedoperation when (
-                            isUnitOp
-                            op: (program.nodes.getView i: bm.operation)
-                        ) then {
-                            isU = true
-                            bop = bm.operation
-                        }
-                    }
-                    if isU when (zast.unitIsGeneric ast: program unitId: bop) then {
-                        # an INLINE template's members resolve in the FILE unit
-                        # it is written in -- its own name is no file unit, and
-                        # naming it only ever meant "the scope of the walk",
-                        # which is this unit
-                        hUnitDecl: (
-                            unitDeclOfNameOrOwn
-                            :st
-                            :scope
-                            nameId: (nameIdOf ast: program name: un.stringView)
-                        )
-                        (
-                            walkUnitTemplateBodies
-                            :st
-                            :scope
-                            ast: program
-                            unitDecl: hUnitDecl
-                            unitdefId: bop
-                        )
-                    }
-                }
-            }
+    n: program.units.length
+    ui: u64
+    for ui < n loop {
+        uId: program.units.get i: ui
+        ui = ui + 1
+        uop: zast.nodeid
+        un: zast.nameid
+        u: program.nodes.get i: uId
+        if u.namedoperation then {
+            uop = u.operation
+            un = u.name
+        }
+        if uop.isZero then continue
+        unitDecl: unitDeclOfNameOrOwn :st :scope nameId: un
+        if (zast.unitIsGeneric ast: program unitId: uop) then (
+            walkUnitTemplateBodies
+            :st
+            :scope
+            ast: program
+            :unitDecl
+            unitdefId: uop
+        )
+        walkTemplatesIn :st :scope ast: program :unitDecl unitdefId: uop ownerDecl: unitDecl
+    }
+}
+
+# walkTemplatesIn -- walkUnitTemplateBodies for each generic unit written directly
+# in the unit `unitdefId`, which `ownerDecl` declares, and for those in its nested
+# units when it is checked whether or not a use reaches them. An inline template's
+# members resolve in the FILE unit it is written in, `unitDecl`: its own name is no
+# file unit.
+walkTemplatesIn: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    unitdefId: zast.nodeid
+    ownerDecl: ztypes.declid
+} is {
+    deep: flow.eagerAt :st declId: ownerDecl
+    body: zast.unitBodyIdsAt :ast unitId: unitdefId
+    n: body.count.u64
+    i: u64
+    for i < n loop {
+        m: argRefAt :ast nid: (zast.kidAt kids: ast.kids span: body :i)
+        i = i + 1
+        if m.nid.isZero or (isUnitOp op: (ast.nodes.getView i: m.operation)).not then continue
+        if (zast.unitIsGeneric :ast unitId: m.operation) then {
+            walkUnitTemplateBodies :st :scope :ast :unitDecl unitdefId: m.operation
+        } else if deep then {
+            md: st.typing.declFindChild parentDeclId: ownerDecl nameId: m.name
+            walkTemplatesIn :st :scope :ast :unitDecl unitdefId: m.operation ownerDecl: md
         }
     }
 }
@@ -5804,11 +5825,11 @@ walkLateOwnerMember: function {
     isOwner: false
     hasBodies: false
     swop: ast.nodes.get i: swm.operation
-    if swop.objectdef when (
-        zast.itemsHaveGenericParam
-        :ast
-        items: swop.asItems
-    ).not then isOwner = true
+    # a generic owner's bodies are walked for each instance; one checked whether or
+    # not a use reaches it is walked as the template too, which may have none
+    if swop.objectdef then isOwner = (
+        (zast.itemsHaveGenericParam :ast items: swop.asItems).not or (flow.eagerAt :st declId: swd)
+    )
     hasBodies = bodies.objectdefHasMethodBodies :ast op: swop
     if isOwner.not then return
     if hasBodies.not then return

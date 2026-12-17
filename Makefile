@@ -1355,7 +1355,7 @@ perf: $(PERFBIN) bin/zgate
 # deletes write-only allocations; perf-elision measures that), a failed run and
 # allocs != frees. Above ALLOC_BASELINE fails; a commit raising it says why in
 # its message, and one lowering the count lowers it here.
-ALLOC_BASELINE := 2491684
+ALLOC_BASELINE := 2492484
 
 ifdef WINDOWS_HOST
 perf-strict:
