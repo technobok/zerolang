@@ -81,6 +81,8 @@
 </li>
 <li><a href="#commands">Commands</a>
 </li>
+<li><a href="#checking">Checking</a>
+</li>
 <li><a href="#testing">Testing</a>
 </li>
 <li><a href="#projects">Projects</a>
@@ -140,7 +142,8 @@
 <p><code>zc</code> is the self-hosted zerolang compiler. A <strong>command</strong> is required: it
 compiles a zerolang unit (<code>.z</code>) and links it into a native executable
 (<strong>build</strong>), builds and runs it (<strong>run</strong>), builds and runs its tests
-(<strong>test</strong>), emits C (<strong>emit</strong>), dumps the
+(<strong>test</strong>), reports every compile error in it (<strong>check</strong>), emits C
+(<strong>emit</strong>), dumps the
 compiler's internal model (<strong>dump</strong>), explains a diagnostic code
 (<strong>explain</strong>), prints resolved settings (<strong>env</strong>), or lints and formats
 source (<strong>lint</strong> / <strong>fmt</strong>, thin shims for the standalone <code>zl</code> tool).</p>
@@ -153,6 +156,7 @@ Compilation is demand-driven: <code>main</code> is the root, and what it reaches
 gets checked and emitted, so a unit without one has nothing to compile it from
 (<strong>E0039</strong>). Such a unit is a <em><strong>library</strong></em> — compile the program that opens it
 instead. <strong>test</strong> needs no <code>main</code> either: its roots are the unit's tests.
+Nor does <strong>check</strong>, which reads all that the unit holds.
 Two modes ask a different question and so need no root: <strong>dump</strong>,
 which introspects a unit rather than building it, and <code>--eager</code>, which
 resolves every definition rather than what a root reaches (which is why
@@ -177,6 +181,10 @@ an error — use <code>zc build &lt;src&gt;</code>.</p>
 <li><strong>test</strong> <code>[src]</code> — build the tests of <code>&lt;src&gt;</code> and run each one
     in a process of its own (see <a href="#testing">Testing</a>). With no <code>&lt;src&gt;</code>,
     every unit directly in each source directory is tested.</li>
+<li><strong>check</strong> <code>[src]</code> — report every compile error in <code>&lt;src&gt;</code>, in code
+    that is used and in code that is not, and build nothing (see
+    <a href="#checking">Checking</a>). With no <code>&lt;src&gt;</code>, every unit directly in each
+    source directory is checked.</li>
 <li><strong>emit</strong> <code>&lt;src&gt;</code> — emit standalone C source to <code>-o OUT</code> (or stdout).</li>
 <li><strong>dump</strong> <code>&lt;src&gt;</code> — write the typecheck model as SQL (<code>-o</code> or
     stdout); <code>--canon</code> writes the id-normalized model instead. It reads no
@@ -281,7 +289,51 @@ zc explain E0200</code></pre>
 position after a command, so <code>zc build --help</code> prints the help for
 <code>build</code>. A command line that <code>zc</code> refuses reports its error and prints no
 help.</p>
-<h2 id="testing"><a href="#testing">4. Testing</a></h2>
+<h2 id="checking"><a href="#checking">4. Checking</a></h2>
+<p>A build checks what the program uses, and passes over the rest: a function
+nothing calls must parse, and no more. <code>zc check &lt;src&gt;</code> checks all that is
+written in the unit <code>&lt;src&gt;</code>: each definition and each function body, both
+branches of an <code>if</code> whose condition is constant, the units nested in it, its
+<code>tests:</code> block, and each implementation subunit in its folder, named by the
+unit or not. The unit needs no <code>main</code>. No C is written and no executable is
+built.</p>
+<p>Of the other units, <code>zc check &lt;src&gt;</code> checks what <code>&lt;src&gt;</code> uses, as a build
+does: an error in a function of another unit is reported when <code>&lt;src&gt;</code> reaches
+that function. The rest of that unit is for its own check.</p>
+<p>With no <code>&lt;src&gt;</code>, <code>zc check</code> checks every unit directly in each source
+directory (<code>--src</code>, or the project's <code>sourceDirs</code>), in name order. An error
+that several units reach is written once. One count for them all comes last, and
+the exit code is 1. When there is no error, nothing is printed and the exit code
+is 0.</p>
+<pre><code>$ zc check
+error[E0100]: return type mismatch: function expects i64, got textliteral
+ --&gt; src/app.z:7:12
+   7 |     return "text"
+     |            ^
+error[E0023]: Unknown type 'nosuch'
+ --&gt; src/zone.z:3:11
+   3 |     edge: nosuch
+     |           ^^^^^^
+2 errors found</code></pre>
+<p>One error can stop others from being found:</p>
+<ul>
+<li>A unit that does not parse is reported, and the units that do not name it are
+    checked. A unit that names it is checked once it parses.</li>
+<li>A generic definition is checked with its parameters unknown. A member used on a
+    type parameter is checked in each instance (see "What a bound promises" in
+    <a href="./spec.html">the language specification</a>).</li>
+</ul>
+<p>Three kinds of error belong to a build, because only a build knows which code
+runs or writes C: an <code>error</code> call that the program reaches (<strong>E0601</strong>), a
+<code>native</code> function with no C row (<code>zc natives check rows</code> finds these for a
+unit of your own), and C that the chosen compiler cannot build (<code>f128</code> with
+<code>--cc tcc</code>). A unit's <code>nativec.zd</code> is itself checked as a data file, with the
+unit.</p>
+<p><code>zc check</code> takes the flags of <code>build</code> that say where units are found and what
+the generated <code>z</code> unit records (<code>--src</code>, <code>--system</code>, <code>--target</code>,
+<code>--release</code> and the rest of the first list in
+<a href="#build-flags">Build flags</a>), and not <code>-o</code>.</p>
+<h2 id="testing"><a href="#testing">5. Testing</a></h2>
 <p>A unit's tests are the functions written directly in its <code>tests:</code> block,
 and in the <code>tests:</code> block of each unit nested in it and of each
 implementation subunit in its folder, named by the unit or not (see the Tests
@@ -311,7 +363,7 @@ none anywhere it prints <code>no tests</code>. A unit whose tests do not compile
 the run, as a failing build does. <code>zc test</code> takes the flags of
 <code>build</code> but <code>--eager</code>, which would check every definition where a test
 build checks what its tests reach, and <code>-o</code>: the executable is temporary.</p>
-<h2 id="projects"><a href="#projects">5. Projects</a></h2>
+<h2 id="projects"><a href="#projects">6. Projects</a></h2>
 <p>A <strong>project</strong> is a directory holding a <code>project.zd</code>: the user's file of
 settings, and the marker of the project's root. <code>zc</code>, <code>zl</code> and <code>zls</code>
 find it by walking up from where they start -- <code>zc</code> from the directory of a
@@ -375,7 +427,7 @@ works at once. It refuses a directory that already holds a <code>project.zd</cod
 <code>src</code>, <code>lib/system</code> and its five programs (<code>zc</code>, <code>zl</code>, <code>zls</code>,
 <code>ztestrunner</code>, <code>picodoc</code>), so a plain <code>zc build</code> anywhere in the tree builds them
 all, and <code>zls</code> searches each of them for references.</p>
-<h2 id="the-source-argument"><a href="#the-source-argument">6. The source argument</a></h2>
+<h2 id="the-source-argument"><a href="#the-source-argument">7. The source argument</a></h2>
 <p><strong>build</strong>, <strong>run</strong>, <strong>emit</strong>, and <strong>dump</strong> take a <strong>&lt;src&gt;</strong> — either a
 unit name (<code>hello</code>) or a path to a <code>.z</code> file (<code>hello.z</code>,
 <code>./sub/hello.z</code>). A path — anything containing <code>/</code> or ending in <code>.z</code> —
@@ -385,8 +437,8 @@ its base name could reach another file of that name. Name the unit instead.</p>
 <p>Because the command always comes first, a unit whose name collides with a
 command is reached through the explicit form: <code>zc build run</code> or
 <code>zc build ./run.z</code> to build a unit named <code>run</code>.</p>
-<h2 id="flags"><a href="#flags">7. Flags</a></h2>
-<h3 id="global-flags"><a href="#global-flags">7.1. Global flags</a></h3>
+<h2 id="flags"><a href="#flags">8. Flags</a></h2>
+<h3 id="global-flags"><a href="#global-flags">8.1. Global flags</a></h3>
 <p>These are accepted in any position.</p>
 <ul>
 <li><code>-h</code> / <code>--help</code> — print usage; after a command, print that
@@ -394,7 +446,7 @@ command is reached through the explicit form: <code>zc build run</code> or
 <li><code>-V</code> / <code>--version</code> — print the version line (see
     <a href="#the-version-line">The version line</a>).</li>
 </ul>
-<h3 id="build-flags"><a href="#build-flags">7.2. Build flags</a></h3>
+<h3 id="build-flags"><a href="#build-flags">8.2. Build flags</a></h3>
 <p>A command takes its own flags only. An option the command does not read, an
 option with no value and a second unit are each refused with exit 2 and one
 sentence on stderr; only under <code>run</code> do the arguments after <code>--</code> go to
@@ -410,6 +462,8 @@ the program, and every other command refuses them. A value is written <code>--na
 <li>The commands that write C -- <code>build</code>, <code>run</code>, <code>emit</code> and a unit
     with <code>--emit-c</code> -- also take <code>--time</code>, <code>--mark-natives</code>,
     <code>--line-marks</code> and <code>--nativec-files</code>.</li>
+<li><code>test</code> and <code>check</code> take the first list but <code>-o</code> and <code>--eager</code>;
+    <code>test</code> also takes the second, and <code>--save-temps</code>.</li>
 <li><code>--save-temps</code> belongs to <code>build</code> and <code>run</code>, <code>--canon</code> to
     <code>dump</code>.</li>
 <li><code>env</code> takes <code>--system</code>, <code>--cc</code>, <code>--cc-mode</code>, <code>--tcc-lib</code> and
@@ -498,7 +552,7 @@ the program, and every other command refuses them. A value is written <code>--na
     <code>nativec.zd</code> files, checked, rather than from the copy <code>zc</code> carries.
     The two give the same C (<code>make nativec-agree-guard</code>).</li>
 </ul>
-<h2 id="tree-resolution"><a href="#tree-resolution">8. Tree resolution</a></h2>
+<h2 id="tree-resolution"><a href="#tree-resolution">9. Tree resolution</a></h2>
 <p><code>zc</code> locates its system library by this precedence, first match wins:</p>
 <ul>
 <li>an explicit <code>--system</code> flag;</li>
@@ -518,7 +572,7 @@ way. The C compiler is chosen as <code>--cc</code> &gt; <code>--target</code>-de
 (<code>&lt;triple&gt;-gcc</code>) &gt; <code>$CC</code> &gt; <code>cc</code> (<code>gcc</code> on Windows).</p>
 <p>tcc's runtime payload follows the same chain: <code>--tcc-lib</code> &gt; <code>$ZEROLANG_TCC</code>
 &gt; <code>$ZEROLANG_ROOT/lib/tcc</code> &gt; <code>&lt;root&gt;/lib/tcc</code> &gt; <code>out/tcc-lib</code>.</p>
-<h2 id="the-vendored-tcc"><a href="#the-vendored-tcc">9. The vendored tcc</a></h2>
+<h2 id="the-vendored-tcc"><a href="#the-vendored-tcc">10. The vendored tcc</a></h2>
 <p>The compiler vendors <strong>tinycc</strong> (<code>vendor/tinycc</code>) and <code>make install</code>
 lays it down as <code>bin/tcc</code> beside the three tools, with its runtime payload
 — <code>libtcc1.a</code>, tcc's own headers — in <code>lib/tcc</code>. <code>--cc tcc</code> finds it:
@@ -555,7 +609,7 @@ the portable C forms of the word primitives: tcc has no <code>__int128</code> an
 carry builtins, and it compiles none of <code>math</code>'s inline asm kernels. Its big-number
 arithmetic is slower for it; build with gcc or clang for speed (see
 Performance and toolchains in <a href="./stdlib_math.html">math</a>).</p>
-<h2 id="building-and-running"><a href="#building-and-running">10. Building and running</a></h2>
+<h2 id="building-and-running"><a href="#building-and-running">11. Building and running</a></h2>
 <p><strong>build</strong> type-checks the unit, emits self-contained C to a temporary
 file, and invokes the C compiler to produce an executable. Because the
 runtime is inlined at emit time, the single <code>.c</code> needs no extra include
@@ -585,7 +639,7 @@ target: a C backend row may speak for some operating systems only, so a
 program reaching <code>net</code> lists <code>ws2_32</code> when built for Windows and nothing
 for Linux, one reaching <code>os</code> lists <code>advapi32</code> and <code>shell32</code> for
 Windows, and one reaching <code>thread</code> lists <code>pthread</code> only off Windows.</p>
-<h3 id="c-sources-a-unit-builds"><a href="#c-sources-a-unit-builds">10.1. C sources a unit builds</a></h3>
+<h3 id="c-sources-a-unit-builds"><a href="#c-sources-a-unit-builds">11.1. C sources a unit builds</a></h3>
 <p>A unit may need a C library of its own built and linked -- <code>sqlite</code>
 needs SQLite. Its <code>nativec.zd</code> names the source under the vendor
 directory and the defines it is compiled with
@@ -621,7 +675,7 @@ by name.</p>
 executable with the parent's stdin / stdout / stderr (a live terminal),
 passes it the arguments written after <code>--</code>, and exits with the program's own
 exit code.</p>
-<h2 id="cross-compilation"><a href="#cross-compilation">11. Cross-compilation</a></h2>
+<h2 id="cross-compilation"><a href="#cross-compilation">12. Cross-compilation</a></h2>
 <p><code>--target TRIPLE</code> selects a cross compiler: when <code>--cc</code> is not given,
 the compiler name is <code>&lt;triple&gt;-gcc</code> (for example
 <code>x86_64-w64-mingw32-gcc</code>). The executable name gains a <code>.exe</code> suffix
@@ -665,7 +719,7 @@ runs it under wine, and <code>make test-tcc-mingw</code> with a Linux-hosted bui
 of the vendored tcc; <code>tests/known/mingw.zd</code> and
 <code>tests/known/tccmingw.zd</code> list each program that does not
 pass, and why.</p>
-<h2 id="the-version-line"><a href="#the-version-line">12. The version line</a></h2>
+<h2 id="the-version-line"><a href="#the-version-line">13. The version line</a></h2>
 <p><code>zc --version</code> (also <code>-V</code>, also the <code>version</code> command) prints one
 line: the release number, the commit the binary was built from as SemVer
 build metadata, that commit's date, and the C compiler that built it.</p>
@@ -683,7 +737,7 @@ identical.</p>
 companions read it, and <code>--cflags</code> passes the define through. See
 <code>docs/stdlib_os.pdoc</code>.</p>
 <pre><code>zc build myprog --cflags '-DZC_BUILD_COMMIT="a1b2c3d4"'</code></pre>
-<h2 id="inspecting-the-environment"><a href="#inspecting-the-environment">13. Inspecting the environment</a></h2>
+<h2 id="inspecting-the-environment"><a href="#inspecting-the-environment">14. Inspecting the environment</a></h2>
 <p><code>zc env</code> prints the resolved tool paths and settings as <code>KEY=VALUE</code>
 lines — <code>ZEROLANG_ROOT</code>, <code>ZEROLANG_SYSTEM</code>,
 <code>ZC_CC</code>, <code>ZC_CC_MODE</code>, <code>ZC_TCC</code>, <code>ZC_TCC_LIB</code>, <code>ZC_TARGET</code>,
@@ -702,7 +756,7 @@ be used.</p>
 release number alone; the full build line is what <code>--version</code> prints.</p>
 <pre><code>zc env
 zc env --target x86_64-w64-mingw32</code></pre>
-<h2 id="installation"><a href="#installation">14. Installation</a></h2>
+<h2 id="installation"><a href="#installation">15. Installation</a></h2>
 <p><code>make install</code> builds the three tools (<code>bin/zc</code>, the <code>zl</code>
 linter/formatter, and the <code>zls</code> language server) and copies a
 self-contained, GOROOT-style tree to <code>ROOT</code> (default
@@ -717,11 +771,11 @@ make install ROOT=/opt/zerolang BINDIR=/usr/local/bin</code></pre>
 resolves the symlink to the real binary, each installed tool finds its
 stdlib and runtime from any working directory. (A bare <code>make</code> builds the
 same three tools without installing.)</p>
-<h2 id="exit-codes"><a href="#exit-codes">15. Exit Codes</a></h2>
+<h2 id="exit-codes"><a href="#exit-codes">16. Exit Codes</a></h2>
 <ul>
 <li><code>0</code> — Success. For <code>build</code> the executable was produced; for
     <code>run</code> the program ran (its own exit code is propagated); for <code>emit</code>
-    and <code>dump</code> the output was written.</li>
+    and <code>dump</code> the output was written; for <code>check</code> no error was found.</li>
 <li><code>1</code> — Compilation failed. One or more errors were found during
     parsing or type checking. Error messages are written to stderr.</li>
 <li><code>2</code> — Usage error. Unknown or missing command, invalid unit name,
@@ -729,11 +783,11 @@ same three tools without installing.)</p>
 <li>other — for <code>build</code> / <code>run</code>, a non-zero exit from the C compiler
     or from the program itself is propagated unchanged.</li>
 </ul>
-<h2 id="error-format"><a href="#error-format">16. Error Format</a></h2>
+<h2 id="error-format"><a href="#error-format">17. Error Format</a></h2>
 <p>The compiler's error format is designed for readability and tool
 integration. Each error includes an error code, source location,
 and the relevant source line with a caret pointing to the error.</p>
-<h3 id="basic-error-format"><a href="#basic-error-format">16.1. Basic Error Format</a></h3>
+<h3 id="basic-error-format"><a href="#basic-error-format">17.1. Basic Error Format</a></h3>
 <pre><code>error[E0023]: Unknown reference 'x'
  --&gt; myfile.z:5:11
    5 |     print x
@@ -750,7 +804,7 @@ the component before it, and the separators are the system's own -- on Windows
 <code>lib\system\system\ranges.z</code>, whichever separator the root was given with.
 The source line is displayed with a caret marker pointing to the exact
 location of the error.</p>
-<h3 id="notes-and-hints"><a href="#notes-and-hints">16.2. Notes and Hints</a></h3>
+<h3 id="notes-and-hints"><a href="#notes-and-hints">17.2. Notes and Hints</a></h3>
 <p>Some errors include additional context as <em><strong>notes</strong></em> (explaining why the
 error occurred) or <em><strong>hints</strong></em> (suggesting how to fix it):</p>
 <pre><code>error[E0300]: unknown argument 'b'
@@ -758,7 +812,7 @@ error occurred) or <em><strong>hints</strong></em> (suggesting how to fix it):</
    3 |     f a: 1 b: 2
      |            ^
      = hint: did you mean 'a'?</code></pre>
-<h3 id="error-code-numbering"><a href="#error-code-numbering">16.3. Error Code Numbering</a></h3>
+<h3 id="error-code-numbering"><a href="#error-code-numbering">17.3. Error Code Numbering</a></h3>
 <p>Error codes are grouped by category:</p>
 <ul>
 <li><code>E0001–E0099</code>: Parser and syntax errors — malformed source code,
@@ -791,7 +845,7 @@ one run: an error in one place does not hide an error in another. Each
 mistake is reported once. It is not reported again for each instance of a
 generic definition that holds it, nor for the instance that a refused call
 asks for.</p>
-<h2 id="compiling-emitted-c"><a href="#compiling-emitted-c">17. Compiling Emitted C</a></h2>
+<h2 id="compiling-emitted-c"><a href="#compiling-emitted-c">18. Compiling Emitted C</a></h2>
 <p><code>zc build</code> and <code>zc run</code> invoke the C compiler for you. If you instead
 <code>emit</code> C, the result is a standalone file that compiles with any C17
 compiler — the runtime is inlined, so no extra include paths are needed:</p>
@@ -809,11 +863,13 @@ gcc -std=c17 -o store store.c $(zc cobj store.c --cc gcc --link) -lm</code></pre
 errors:</p>
 <pre><code>gcc -std=c17 -fsanitize=address,undefined -o hello hello.c
 ./hello</code></pre>
-<h2 id="examples"><a href="#examples">18. Examples</a></h2>
+<h2 id="examples"><a href="#examples">19. Examples</a></h2>
 <p>Build and run a program:</p>
 <pre><code>zc run hello --src examples</code></pre>
 <p>Build a release executable at a chosen path:</p>
 <pre><code>zc build myapp --src src --release -o build/myapp</code></pre>
+<p>Report every compile error in a project, in unused code too:</p>
+<pre><code>zc check</code></pre>
 <p>Build straight from a file path:</p>
 <pre><code>zc build ./examples/hello.z</code></pre>
 <p>Emit C and compile it yourself:</p>

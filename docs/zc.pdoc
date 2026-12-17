@@ -41,7 +41,8 @@
 [~ zc] is the self-hosted zerolang compiler. A [b command] is required: it
 compiles a zerolang unit ([~ .z]) and links it into a native executable
 ([b build]), builds and runs it ([b run]), builds and runs its tests
-([b test]), emits C ([b emit]), dumps the
+([b test]), reports every compile error in it ([b check]), emits C
+([b emit]), dumps the
 compiler's internal model ([b dump]), explains a diagnostic code
 ([b explain]), prints resolved settings ([b env]), or lints and formats
 source ([b lint] / [b fmt], thin shims for the standalone [~ zl] tool).
@@ -56,6 +57,7 @@ Compilation is demand-driven: [~ main] is the root, and what it reaches is what
 gets checked and emitted, so a unit without one has nothing to compile it from
 ([b E0039]). Such a unit is a [_* library] — compile the program that opens it
 instead. [b test] needs no [~ main] either: its roots are the unit's tests.
+Nor does [b check], which reads all that the unit holds.
 Two modes ask a different question and so need no root: [b dump],
 which introspects a unit rather than building it, and [~ --eager], which
 resolves every definition rather than what a root reaches (which is why
@@ -85,6 +87,10 @@ an error — use [~ zc build <src>].
   [* [b test] [~ """[src]"""] — build the tests of [~ <src>] and run each one
     in a process of its own (see [> to: testing Testing]). With no [~ <src>],
     every unit directly in each source directory is tested.]
+  [* [b check] [~ """[src]"""] — report every compile error in [~ <src>], in code
+    that is used and in code that is not, and build nothing (see
+    [> to: checking Checking]). With no [~ <src>], every unit directly in each
+    source directory is checked.]
   [* [b emit] [~ <src>] — emit standalone C source to [~ -o OUT] (or stdout).]
   [* [b dump] [~ <src>] — write the typecheck model as SQL ([~ -o] or
     stdout); [~ --canon] writes the id-normalized model instead. It reads no
@@ -197,6 +203,61 @@ In a project, where [~ run] needs no unit, [~ zc run name] runs the unit
 position after a command, so [~ zc build --help] prints the help for
 [~ build]. A command line that [~ zc] refuses reports its error and prints no
 help.
+
+
+[== Checking]
+
+A build checks what the program uses, and passes over the rest: a function
+nothing calls must parse, and no more. [~ zc check <src>] checks all that is
+written in the unit [~ <src>]: each definition and each function body, both
+branches of an [~ if] whose condition is constant, the units nested in it, its
+[~ "tests:"] block, and each implementation subunit in its folder, named by the
+unit or not. The unit needs no [~ main]. No C is written and no executable is
+built.
+
+Of the other units, [~ zc check <src>] checks what [~ <src>] uses, as a build
+does: an error in a function of another unit is reported when [~ <src>] reaches
+that function. The rest of that unit is for its own check.
+
+With no [~ <src>], [~ zc check] checks every unit directly in each source
+directory ([~ --src], or the project's [~ sourceDirs]), in name order. An error
+that several units reach is written once. One count for them all comes last, and
+the exit code is 1. When there is no error, nothing is printed and the exit code
+is 0.
+
+[code """
+  $ zc check
+  error[E0100]: return type mismatch: function expects i64, got textliteral
+   --> src/app.z:7:12
+     7 |     return "text"
+       |            ^
+  error[E0023]: Unknown type 'nosuch'
+   --> src/zone.z:3:11
+     3 |     edge: nosuch
+       |           ^^^^^^
+  2 errors found
+  """]
+
+One error can stop others from being found:
+
+[ul]:
+  [* A unit that does not parse is reported, and the units that do not name it are
+    checked. A unit that names it is checked once it parses.]
+  [* A generic definition is checked with its parameters unknown. A member used on a
+    type parameter is checked in each instance (see "What a bound promises" in
+    [> to: ./spec.html the language specification]).]
+
+Three kinds of error belong to a build, because only a build knows which code
+runs or writes C: an [~ error] call that the program reaches ([b E0601]), a
+[~ native] function with no C row ([~ zc natives check rows] finds these for a
+unit of your own), and C that the chosen compiler cannot build ([~ f128] with
+[~ --cc tcc]). A unit's [~ nativec.zd] is itself checked as a data file, with the
+unit.
+
+[~ zc check] takes the flags of [~ build] that say where units are found and what
+the generated [~ z] unit records ([~ --src], [~ --system], [~ --target],
+[~ --release] and the rest of the first list in
+[> to: build-flags Build flags]), and not [~ -o].
 
 
 [== Testing]
@@ -354,6 +415,8 @@ the program, and every other command refuses them. A value is written [~ --name 
   [* The commands that write C -- [~ build], [~ run], [~ emit] and a unit
     with [~ --emit-c] -- also take [~ --time], [~ --mark-natives],
     [~ --line-marks] and [~ --nativec-files].]
+  [* [~ test] and [~ check] take the first list but [~ -o] and [~ --eager];
+    [~ test] also takes the second, and [~ --save-temps].]
   [* [~ --save-temps] belongs to [~ build] and [~ run], [~ --canon] to
     [~ dump].]
   [* [~ env] takes [~ --system], [~ --cc], [~ --cc-mode], [~ --tcc-lib] and
@@ -728,7 +791,7 @@ same three tools without installing.)
 [ul]:
   [* [~ 0] — Success. For [~ build] the executable was produced; for
     [~ run] the program ran (its own exit code is propagated); for [~ emit]
-    and [~ dump] the output was written.]
+    and [~ dump] the output was written; for [~ check] no error was found.]
   [* [~ 1] — Compilation failed. One or more errors were found during
     parsing or type checking. Error messages are written to stderr.]
   [* [~ 2] — Usage error. Unknown or missing command, invalid unit name,
@@ -864,6 +927,12 @@ Build a release executable at a chosen path:
 
 [code """
   zc build myapp --src src --release -o build/myapp
+  """]
+
+Report every compile error in a project, in unused code too:
+
+[code """
+  zc check
   """]
 
 Build straight from a file path:

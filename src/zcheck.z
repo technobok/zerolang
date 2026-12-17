@@ -34,6 +34,8 @@ public: unit {
     :noLayer
     :addUnit
     :addSubunit
+    :loadFolder
+    :unitsInDir
     :dataRefusals
 }
 
@@ -87,6 +89,9 @@ CheckResult: class {
     parseOk: bool
     # how many diagnostics were raised
     errorCount: u64
+    # why each subunit of the main unit's folder that did not load did not: the
+    # check is of the tree without them (checkShared's `folder`)
+    unloaded: List zast.ErrorData
     # the tree, owned by the result
     prog: Ast
     # the symbol table, none when checking did not get that far
@@ -241,6 +246,108 @@ bindLayer: function {vfs: zvfs.ZVfs layer: GenLayer.view} out zvfs.fsno is {
     return (vfs.bindRoot newid: gid kind: zvfs.bindkind.before)
 }
 
+# unitsInDir -- the units whose files are directly in `dir`, in name order;
+# none when it cannot be read
+unitsInDir: function {dir: StringView} out List String is {
+    names: List String
+    ls: io.listDir path: dir
+    if ls.err then return names
+    for each e: ls loop {
+        stem: e.stringView.stripSuffix s: ".z"
+        if stem.some when stem.length > 0 then names.append from: stem.string
+    }
+    names.sort
+    return names
+}
+
+# loadFolder -- load into the parsed tree every implementation subunit the
+# folder of the unit `unitname` holds, and every subunit their folders hold in
+# turn: one the unit does not name is loaded by nothing else. Answers why each
+# one that did not load did not; the tree is without it. The tree is the
+# parser's while this runs.
+loadFolder: function {
+    p: zparser.Parser
+    vfs: zvfs.ZVfs
+    rootid: zvfs.fsno
+    unitname: StringView
+} out List zast.ErrorData is {
+    errs: List zast.ErrorData
+    unitOp: zast.nodeid
+    nameId: zast.poolFind pool: p.ast.names text: unitname
+    for each uId: p.ast.units loop {
+        u: p.ast.nodes.getView i: uId
+        if u.namedoperation when u.name == nameId then unitOp = u.operation
+    }
+    fname: "\{unitname}.z"
+    unitFile: vfs.walk parent: rootid name: fname.stringView
+    if unitOp.notZero then loadFolderSubunits :p :vfs :rootid :unitOp :unitFile :unitname :errs
+    return errs
+}
+
+# loadFolderSubunits -- load each unit file directly in the folder of the unit
+# `unitname` (its definition `unitOp`, its file `unitFile`) as a member of it,
+# those it already holds left as they are; then the same for each subunit it
+# holds. The error of each that does not load goes onto `errs`.
+loadFolderSubunits: function {
+    p: zparser.Parser
+    vfs: zvfs.ZVfs
+    rootid: zvfs.fsno
+    unitOp: zast.nodeid
+    unitFile: zvfs.fsno
+    unitname: StringView
+    errs: List zast.ErrorData
+} is {
+    dirid: vfs.siblingDir fileid: unitFile name: unitname
+    if (vfs.arm dentryid: dirid).dir.not then return
+    for each sub: (unitsInDir dir: (vfs.displayPath dentryid: dirid).stringView) loop {
+        members: ListVal zast.nodeid
+        units: ListVal zast.nodeid
+        res: (
+            p.loadSubunit
+            :vfs
+            :rootid
+            :dirid
+            ownerOp: unitOp
+            unitname: sub.stringView
+            outMembers: members
+            outUnits: units
+        )
+        match (
+            res
+        ) case error then {
+            errs.append (zast.errorDataOf ast: p.ast row: res)
+        } else null
+    }
+    subOps: ListVal zast.nodeid
+    subNames: List String
+    for each mId: (
+        zast.kidsOf
+        ast: p.ast
+        span: (zast.unitBodyIdsAt ast: p.ast unitId: unitOp)
+    ) loop {
+        m: zast.namedSiteAt ast: p.ast nid: mId
+        if (zast.unitOpKindIs ast: p.ast opId: m.operation k: zast.unitkind.subunit) then {
+            subOps.append m.operation
+            subNames.append from: (zast.poolTextAt pool: p.ast.names ref: m.name).copy
+        }
+    }
+    k: u64
+    for each subName: subNames loop {
+        subFile: vfs.walk parent: dirid name: "\{subName}.z".stringView
+        (
+            loadFolderSubunits
+            :p
+            :vfs
+            :rootid
+            unitOp: (subOps.get i: k)
+            unitFile: subFile
+            unitname: subName.stringView
+            :errs
+        )
+        k = k + 1
+    }
+}
+
 # addUnit -- add the top-level unit `name`, which the check did not load, to
 # the checked tree, with the units it names that the tree does not hold yet:
 # parsed (Parser.loadUnits, the tree lent back to the parser for it) and
@@ -335,12 +442,13 @@ check: function {
     rootid: mountCheck :vfs :systemdir :srcdirs :overlays :layer
     p: zparser.Parser.create ext: (unitExtOf :dataFile)
     prog: p.parse :vfs :rootid mainUnitName: mainUnit.string
-    return (checkTree :prog :vfs parser: p :reach :dataFile)
+    return (checkTree :prog :vfs parser: p :reach :dataFile unloaded: List zast.ErrorData)
 }
 
 # checkShared -- `check`, its parse sharing the prelude with the other parses
 # handed `prelude` (zparser.Parser.parseShared): a project file's check and the
-# program built after it read the stdlib's units once
+# program built after it read the stdlib's units once. With `folder` the main
+# unit is checked with every subunit in its folder, named or not (loadFolder).
 checkShared: function {
     srcdirs: (List String).view
     systemdir: StringView
@@ -348,6 +456,7 @@ checkShared: function {
     overlays: List (Map String V: String)
     layer: GenLayer.view
     dataFile: false
+    folder: false
     reach: ztypecheck.checkreach.everything
     prelude: zparser.PreludeStore
 } out CheckResult is {
@@ -355,7 +464,14 @@ checkShared: function {
     rootid: mountCheck :vfs :systemdir :srcdirs :overlays :layer
     p: zparser.Parser.create ext: (unitExtOf :dataFile)
     prog: p.parseShared :vfs :rootid mainUnitName: mainUnit.string store: prelude
-    return (checkTree :prog :vfs parser: p :reach :dataFile)
+    unloaded: List zast.ErrorData
+    if folder when (zast.isErrorAt ast: prog id: prog.root).not then {
+        # the parser loads into the tree it holds
+        p.ast swap prog
+        unloaded = loadFolder :p :vfs :rootid unitname: mainUnit
+        p.ast swap prog
+    }
+    return (checkTree :prog :vfs parser: p :reach :dataFile :unloaded)
 }
 
 # unitExtOf -- the extension a check's unit files carry
@@ -405,6 +521,8 @@ checkTree: function {
     parser: zparser.Parser.take
     reach: ztypecheck.checkreach
     dataFile: bool
+    # the subunits of the main unit's folder that did not load
+    unloaded: (List zast.ErrorData).take
 } out CheckResult is {
     # a failed parse names its error as the tree's root row
     isErr: zast.isErrorAt ast: prog id: prog.root
@@ -413,6 +531,7 @@ checkTree: function {
             CheckResult
             parseOk: false
             errorCount: 0
+            :unloaded
             :prog
             st: Option.none zenv.ZSymbolTable
             :vfs
@@ -431,7 +550,16 @@ checkTree: function {
     )
     if dataFile then dataRefusals :prog :vfs :st
     nerr: st.typing.errors.length
-    return (CheckResult parseOk: true errorCount: nerr :prog st: Option.some st :vfs :parser)
+    return (
+        CheckResult
+        parseOk: true
+        errorCount: nerr
+        :unloaded
+        :prog
+        st: Option.some st
+        :vfs
+        :parser
+    )
 }
 
 # dataRefusals -- what the data files of a checked tree may not hold

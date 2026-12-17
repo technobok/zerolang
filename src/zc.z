@@ -85,27 +85,26 @@ errorMessage: function {
     return buf
 }
 
-# failEmitErrors -- failures the emitter recorded: compile-time `error`
-# calls proved reachable (E0601) and constructs it cannot emit (E0500). Report
-# each as reportTypeErrors does and exit non-zero (no C is written or compiled).
-failEmitErrors: function {
+# stopOnErrors -- each error of `errs` rendered, the count last, and stop with
+# exit code 1. Returns when there is none.
+stopOnErrors: function {
     errs: (List zast.ErrorData).view
     vfs: zvfs.ZVfs
     prog: zast.Ast.view
     mainFsno: zvfs.fsno
 } is {
-    n: errs.length
-    if n == 0 then return
+    if errs.length == 0 then return
     for each e: errs loop {
         el: errorMessage :e :vfs ast: prog fallbackFsno: mainFsno
         io.eprintln el
     }
-    if n == 1 then {
-        io.eprintln "1 error found"
-    } else {
-        es: "\{n} errors found"
-        io.eprintln es
-    }
+    stopWithCount n: errs.length
+}
+
+# stopWithCount -- `n` errors are written: say how many, and stop with exit
+# code 1
+stopWithCount: function {n: u64} is {
+    if n == 1 then io.eprintln "1 error found" else io.eprintln "\{n} errors found"
     os.exit code: 1
 }
 
@@ -125,6 +124,8 @@ zcWord: list {
     vEmit: "emit"
     vDump: "dump"
     vNatives: "natives"
+    # a command, and a subcommand of `natives`
+    vCheck: "check"
     vExplain: "explain"
     vEnv: "env"
     vCobj: "cobj"
@@ -140,7 +141,6 @@ zcWord: list {
     fV: "-V"
     fVersion: "--version"
     nShow: "show"
-    nCheck: "check"
     nConversions: "conversions"
     nSource: "source"
     mSpawn: "spawn"
@@ -149,13 +149,14 @@ zcWord: list {
 } out staticlist StringView
 
 # isPipelineVerb -- the verbs that proceed to flag parsing: build/run/test/emit/
-# dump compile a unit; env prints settings. version/help/explain and init are
+# dump compile a unit, check checks one; env prints settings. version/help/explain and init are
 # handled before this and exit early, so they are absent here.
 isPipelineVerb: function {w: u64} out bool is {
     if w == zcWord.slot.vBuild then return true
     if w == zcWord.slot.vRun then return true
     if w == zcWord.slot.vTest then return true
     if w == zcWord.slot.vEmit then return true
+    if w == zcWord.slot.vCheck then return true
     if w == zcWord.slot.vCobj then return true
     return (w == zcWord.slot.vDump) or (w == zcWord.slot.vEnv)
 }
@@ -272,8 +273,9 @@ compileSpec: function out cli.Spec is {
     return sp
 }
 
-# buildableSpec -- compileSpec's members but -o and --eager: the base of a
-# command whose executable is temporary, which no -o could place
+# buildableSpec -- compileSpec's members but -o and --eager: what `zc check`
+# takes, which writes nothing, and the base of a command whose executable is
+# temporary, which no -o could place
 buildableSpec: function out cli.Spec is {
     sp: newSpec prog: "zc"
     addToolchain :sp
@@ -379,6 +381,7 @@ commandSpec: function {subW: u64} out cli.Spec is {
     if subW == zcWord.slot.vTest then return testSpec
     if subW == zcWord.slot.vEmit then return emitSpec
     if subW == zcWord.slot.vDump then return dumpSpec
+    if subW == zcWord.slot.vCheck then return buildableSpec
     if subW == zcWord.slot.vEnv then return envSpec
     if subW == zcWord.slot.vCobj then return cobjSpec
     return bareSpec
@@ -444,6 +447,8 @@ printUsage: function is {
     io.eprintln "                       build, then run it; args go to the program as written"
     io.eprintln "  test  [src]          build the tests of <src> (else of every unit in the source"
     io.eprintln "                       directories) and run each one in a process of its own"
+    io.eprintln "  check [src]          report every compile error in <src> (else in every unit in"
+    io.eprintln "                       the source directories), used or not; build nothing"
     io.eprintln "  emit  <src>          emit standalone C (-o FILE, else stdout)"
     io.eprintln ""
     io.eprintln "project:"
@@ -506,6 +511,19 @@ printCommandHelp: function {zv: zast.Vocab.view cmd: StringView} is {
         io.eprintln "code is 1 when a test failed. With no <src>, every unit directly in each"
         io.eprintln "source directory (--src, or project.zd's sourceDirs) is tested, in name"
         io.eprintln "order. It takes the flags of build but --eager and -o."
+    } else if w == zcWord.slot.vCheck then {
+        io.eprintln "usage: zc check [src] [flags]"
+        io.eprintln "Report every compile error in <src>: in each definition and each function"
+        io.eprintln "body, used or not, in its nested units, its `tests:` block, and each subunit"
+        io.eprintln "in its folder. <src> needs no `main`. Nothing is built, and no C is written."
+        io.eprintln "The units <src> uses are checked as a build checks them: what <src> reaches."
+        io.eprintln "With no <src>, every unit directly in each source directory (--src, or"
+        io.eprintln "project.zd's sourceDirs) is checked, in name order, and an error is written"
+        io.eprintln "once however many of them reach it. The exit code is 1 when there is an"
+        io.eprintln "error; with none, nothing is printed."
+        io.eprintln "Flags: --src DIR (may repeat) --system DIR --release"
+        io.eprintln "       --cc CC --cc-mode spawn|inproc --tcc-lib DIR --target TRIPLE"
+        io.eprintln "       --cflags STR --ldflags STR --fast-hash --readable-names"
     } else if w == zcWord.slot.vEmit then {
         io.eprintln "usage: zc emit <src> [flags]"
         io.eprintln "Emit standalone C17 to -o FILE (or stdout). The runtime is inlined,"
@@ -1180,7 +1198,7 @@ initCommand: function {zv: zast.Vocab.view} out i32 is {
 # for `conversions`, which takes none
 nativesOperand: function {sub: u64} out StringView is {
     if sub == zcWord.slot.nShow then return operand.what
-    if sub == zcWord.slot.nCheck then return operand.check
+    if sub == zcWord.slot.vCheck then return operand.check
     if sub == zcWord.slot.nSource then return operand.file
     return ""
 }
@@ -1193,7 +1211,7 @@ nativesSpec: function {sub: u64} out cli.Spec is {
     addValue :sp name: opt.system repeats: false
     addOperand :sp name: (nativesOperand :sub)
     if sub == zcWord.slot.nShow then addSwitch :sp name: opt.onlyC
-    if sub == zcWord.slot.nCheck then {
+    if sub == zcWord.slot.vCheck then {
         addOperand :sp name: operand.unitDir
         addValue :sp name: opt.emitter repeats: false
         addValue :sp name: opt.register repeats: false
@@ -1218,7 +1236,7 @@ nativesCommand: function {argv: (List String).view zv: zast.Vocab.view} out i32 
     }
     known: (
         (sub == zcWord.slot.nShow) or
-        (sub == zcWord.slot.nCheck) or
+        (sub == zcWord.slot.vCheck) or
         (sub == zcWord.slot.nConversions) or
         (sub == zcWord.slot.nSource)
     )
@@ -1251,7 +1269,7 @@ nativesCommand: function {argv: (List String).view zv: zast.Vocab.view} out i32 
 runNatives: function {sub: u64 p: cli.Parsed.view what: StringView} out i32 is {
     sysFlag: textOf v: (p.option name: opt.system)
     sysdir: zcheck.resolveSystemDir flagVal: sysFlag.stringView
-    if sub == zcWord.slot.nCheck then return (
+    if sub == zcWord.slot.vCheck then return (
         znativecheck.checkNatives
         :what
         systemdir: sysdir.stringView
@@ -1590,23 +1608,25 @@ ZcFlags: class {
     # generated z/build.z; the toolchain as resolved
     buildFacts: function {
         t: this.view
-        systemdir: StringView
-        cc: StringView
-        ccMode: StringView
-        tccDir: StringView
+        paths: BuildPaths.view
     } out zproject.BuildFacts is {
-        f: zproject.BuildFacts.create srcdirs: t.srcdirs :systemdir main: t.unitname.stringView
+        f: (
+            zproject.BuildFacts.create
+            srcdirs: t.srcdirs
+            systemdir: paths.systemdir.stringView
+            main: t.unitname.stringView
+        )
         f.triple = t.targetTriple.copy
         f.outputDir = t.outputDir.copy
         f.release = t.release
         f.fastHash = t.fastHash
         f.readableNames = t.readableNames
         f.eager = t.eagerCheck
-        f.cCompiler = cc.string
-        f.cCompilerMode = ccMode.string
+        f.cCompiler = paths.cc.copy
+        f.cCompilerMode = paths.ccMode.copy
         f.cFlags = t.cflags.copy
         f.linkFlags = t.ldflags.copy
-        f.tccLibDir = tccDir.string
+        f.tccLibDir = paths.tccDir.copy
         return f
     }
 
@@ -1636,7 +1656,13 @@ reportDataErrors: function {df: zdata.DataFile} is {
     )
     o: df.check.st
     if o.some then {
-        reportTypeErrors st: o prog: df.check.prog vfs: df.check.vfs mainFsno: zvfs.fsno
+        (
+            stopOnErrors
+            errs: o.typing.errors
+            prog: df.check.prog
+            vfs: df.check.vfs
+            mainFsno: zvfs.fsno
+        )
     }
 }
 
@@ -1759,44 +1785,74 @@ reportParseError: function {
     vfs: zvfs.ZVfs
     fallbackFsno: zvfs.fsno
 } is {
+    io.eprintln (parseErrorMessage :prog :vfs :fallbackFsno)
+    stopWithCount n: 1
+}
+
+# parseErrorMessage -- the error a failed parse left as the root row of `prog`,
+# rendered
+parseErrorMessage: function {
+    prog: zast.Ast.view
+    vfs: zvfs.ZVfs
+    fallbackFsno: zvfs.fsno
+} out String is {
     progRoot: prog.nodes.getView i: prog.root
     match (
         progRoot
     ) case error then {
-        emsg: (
+        return (
             errorMessage
             e: (zast.errorDataOf ast: prog row: progRoot)
             :vfs
             ast: prog
             :fallbackFsno
         )
-        io.eprintln emsg
     } else null
-    io.eprintln "1 error found"
-    os.exit code: 1
+    return String
 }
 
-# reportTypeErrors -- render every type error and stop, the count last.
-# Returns when the program typechecked.
-reportTypeErrors: function {
-    st: zenv.ZSymbolTable.view
-    prog: zast.Ast.view
-    vfs: zvfs.ZVfs
-    mainFsno: zvfs.fsno
-} is {
-    nerr: st.typing.errors.length
-    if nerr == 0 then return
-    for each er: st.typing.errors loop {
-        elx: errorMessage e: er :vfs ast: prog fallbackFsno: mainFsno
-        io.eprintln elx
+# ErrorReport -- the errors of a command that goes on past one: each is written
+# when it is found, and once, however many units open the file it is in
+ErrorReport: class {
+    # every error written
+    written: Set String
+} as {
+    # add -- write the rendered error `text`, unless it was written before
+    add: function {t: this text: String.take} is {
+        if (t.written.has item: text) then return
+        io.eprintln text
+        t.written.add item: text
     }
-    if nerr == 1 then {
-        io.eprintln "1 error found"
-    } else {
-        summ: "\{nerr} errors found"
-        io.eprintln summ
+
+    # addAll -- add each error of `errs`
+    addAll: function {
+        t: this
+        errs: (List zast.ErrorData).view
+        vfs: zvfs.ZVfs
+        prog: zast.Ast.view
+        mainFsno: zvfs.fsno
+    } is {
+        for each e: errs loop t.add text: (errorMessage :e :vfs ast: prog fallbackFsno: mainFsno)
     }
-    os.exit code: 1
+
+    # addCheck -- add every error the check `r` found: the parse error of a tree
+    # that has none other, else each subunit that did not load and each error
+    # the typecheck found
+    addCheck: function {t: this r: zcheck.CheckResult mainFsno: zvfs.fsno} is {
+        if r.parseOk.not then {
+            t.add text: (parseErrorMessage prog: r.prog vfs: r.vfs fallbackFsno: mainFsno)
+            return
+        }
+        t.addAll errs: r.unloaded vfs: r.vfs prog: r.prog :mainFsno
+        o: r.st
+        if o.some then t.addAll errs: o.typing.errors vfs: r.vfs prog: r.prog :mainFsno
+    }
+
+    # stopOnAny -- the count of the errors written, and stop with exit code 1.
+    # Returns when there is none.
+    stopOnAny: function {t: this.view} is {
+        if t.written.length > 0 then stopWithCount n: t.written.length
+    }
 }
 
 # outTarget -- where an output goes: the flag that names it, else -o, else
@@ -2173,7 +2229,9 @@ emitCSource: function {
         targetArch: (ztarget.targetOrHostArch triple: cf.targetTriple.stringView).stringView
         targetOs: (ztarget.targetOrHostOs triple: cf.targetTriple.stringView).stringView
     )
-    failEmitErrors errs: emitErrs :vfs :prog :mainFsno
+    # compile-time `error` calls proved reachable (E0601), and constructs the
+    # emitter cannot write (E0500)
+    stopOnErrors errs: emitErrs :vfs :prog :mainFsno
     if cf.timed then printPhases :t0 :t1 :t2 t3: os.monotonicMillis
     return csrc
 }
@@ -2205,23 +2263,58 @@ printEnvAndExit: function {cf: ZcFlags.view pf: zproject.ProjectFile.view} is {
     os.exit code: 0
 }
 
-# mountBuild -- bind the build's roots into `vfs`: the stdlib, the generated
-# `z` unit -- made from this build's values and written to disk for people
-# and editors -- and the src roots. Answers the roots: the one a parse starts
-# from, and the system directory's own (zcheck.VfsRoots).
-mountBuild: function {
-    vfs: zvfs.ZVfs
+# BuildPaths -- where a unit's build reads the standard library and what
+# compiles its C, as the flags, the project and the environment settle them
+BuildPaths: class {
+    # the standard library's directory
+    systemdir: String
+    # the C compiler
+    cc: String
+    # how it runs: `spawn` or `inproc`
+    ccMode: String
+    # the tcc runtime payload's directory, which belongs to the compiler choice
+    tccDir: String
+}
+
+# resolvePaths -- the source roots of `cf` settled (ZcFlags.resolveRoots), and
+# its BuildPaths. They are resolved before the parse: the generated `z` unit
+# records them, and is written before the build begins. A root that cannot be
+# read is said, and stops zc.
+resolvePaths: function {cf: ZcFlags} out BuildPaths is {
+    cf.resolveRoots
+    paths: (
+        BuildPaths
+        systemdir: (zcheck.resolveSystemDir flagVal: cf.systemFlag.stringView)
+        cc: (
+            zcheck.pickCc
+            ccFlag: cf.ccFlag.stringView
+            targetTriple: cf.targetTriple.stringView
+        )
+        ccMode: (zcheck.pickCcMode modeFlag: cf.ccModeFlag.stringView)
+        tccDir: (zcheck.resolveTccDir flagVal: cf.tccLibFlag.stringView)
+    )
+    cause: (
+        zcheck.missingRootCause
+        systemdir: paths.systemdir.stringView
+        srcdirs: cf.srcdirs
+    )
+    if cause.length > 0 then {
+        io.eprintln "zc: \{cause}"
+        os.exit code: 2
+    }
+    return paths
+}
+
+# generatedLayer -- the generated `z` unit of the unit `cf.unitname`, made from
+# this build's values and written to disk for people and editors
+generatedLayer: function {
     cf: ZcFlags.view
     pf: zproject.ProjectFile.view
-    systemdir: StringView
-    cc: StringView
-    ccMode: StringView
-    tccDir: StringView
-} out zcheck.VfsRoots is {
-    facts: cf.buildFacts :systemdir :cc :ccMode :tccDir
-    layer: zproject.zLayer :pf :facts
+    paths: BuildPaths.view
+} out zcheck.GenLayer is {
+    layer: zproject.zLayer :pf facts: (cf.buildFacts :paths)
     zproject.writeLayer :layer
-    return (zcheck.buildRoots :vfs :systemdir srcdirs: cf.srcdirs :layer)
+    return layer
 }
 
 # CLI entry point: read the verbs answered before any flag, then hand the
@@ -2327,6 +2420,10 @@ compileUnits: function {cf: ZcFlags zv: zast.Vocab.view sub: StringView subW: u6
     refuseBadTarget targetTriple: cf.targetTriple.stringView
     if subW == zcWord.slot.vEnv then printEnvAndExit :cf :pf
     if subW == zcWord.slot.vCobj then printObjectsAndExit :cf :zv
+    if subW == zcWord.slot.vCheck then {
+        checkUnits :cf :pf :prelude
+        return
+    }
     mode: (
         resolveOutMode
         :sub
@@ -2381,6 +2478,63 @@ finishTests: function {tally: TestTally.view} is {
     if tally.failed > 0 then os.exit code: 1
 }
 
+# checkUnits -- `zc check`: every compile error in the unit the command line
+# names, else in each unit of the source directories, the count last; silent
+# when there is none
+checkUnits: function {cf: ZcFlags pf: zproject.ProjectFile.view prelude: zparser.PreludeStore} is {
+    units: unitsToCompile :cf :pf subW: zcWord.slot.vCheck
+    if units.length == 0 then {
+        io.eprintln "zc: no unit to check in the source directories"
+        os.exit code: 2
+    }
+    report: ErrorReport written: Set String
+    k: u64
+    for each u: units loop {
+        k = k + 1
+        prelude.share = k < units.length
+        cf.unitname = u.copy
+        checkUnit :cf :pf :report :prelude
+    }
+    report.stopOnAny
+}
+
+# checkUnit -- check all that is written in the unit `cf.unitname` -- every
+# definition and every body, its nested units, its `tests:` block, each subunit
+# in its folder -- and the rest as it reaches it; then the C implementation
+# file beside it, when it has one. Its errors go onto `report`.
+checkUnit: function {
+    cf: ZcFlags
+    pf: zproject.ProjectFile.view
+    report: ErrorReport
+    # the prelude the project read kept, as compileUnit's
+    prelude: zparser.PreludeStore
+} is {
+    paths: resolvePaths :cf
+    r: (
+        zcheck.checkShared
+        srcdirs: cf.srcdirs
+        systemdir: paths.systemdir.stringView
+        mainUnit: cf.unitname.stringView
+        overlays: List (Map String V: String)
+        layer: (generatedLayer :cf :pf :paths)
+        folder: true
+        reach: ztypecheck.checkreach.mainUnit
+        :prelude
+    )
+    mfn: "\{cf.unitname.stringView}.z"
+    report.addCheck :r mainFsno: (r.vfs.walk parent: r.vfs.rootid name: mfn.stringView)
+    p: nativecFileOf vfs: r.vfs rootid: r.vfs.rootid unitName: cf.unitname.stringView
+    if p.length > 0 then {
+        df: (
+            zdata.open
+            file: p.stringView
+            srcdirs: cf.srcdirs
+            systemdir: paths.systemdir.stringView
+        )
+        report.addCheck r: df.check mainFsno: zvfs.fsno
+    }
+}
+
 # unitsToCompile -- the unit the command line names, else the project's
 # programs: all of them for `build`, the one listed for any other command.
 # Several programs for a command that makes one thing, or for one -o file, is
@@ -2396,7 +2550,9 @@ unitsToCompile: function {
         r.append from: cf.unitname.copy
         return r
     }
-    if subW == zcWord.slot.vTest then return (unitsInSourceDirs :cf)
+    if (subW == zcWord.slot.vTest) or (subW == zcWord.slot.vCheck) then {
+        return (unitsInSourceDirs :cf)
+    }
     if pf.programs.length == 0 then {
         io.eprintln "zc: no unit specified"
         os.exit code: 2
@@ -2421,8 +2577,8 @@ unitsToCompile: function {
 }
 
 # unitsInSourceDirs -- every unit directly in each source directory, in name
-# order, a name the first directory holds read there: what `zc test` tests when
-# no unit is named. Refused when there is no source directory to look in.
+# order, a name the first directory holds read there: what `zc test` tests, and
+# `zc check` checks, when no unit is named. Refused when there is no source directory to look in.
 unitsInSourceDirs: function {cf: ZcFlags.view} out List String is {
     r: List String
     if cf.srcdirs.length == 0 then {
@@ -2431,7 +2587,7 @@ unitsInSourceDirs: function {cf: ZcFlags.view} out List String is {
     }
     seen: Set String
     for each d: cf.srcdirs loop {
-        for each nm: (unitsInDir dir: d.stringView) loop {
+        for each nm: (zcheck.unitsInDir dir: d.stringView) loop {
             if (seen.has item: nm).not then {
                 seen.add item: nm.copy
                 r.append from: nm.copy
@@ -2439,21 +2595,6 @@ unitsInSourceDirs: function {cf: ZcFlags.view} out List String is {
         }
     }
     return r
-}
-
-# unitsInDir -- the units whose files are directly in `dir`, in name order;
-# none when it cannot be read
-unitsInDir: function {dir: StringView} out List String is {
-    names: List String
-    ls: io.listDir path: dir
-    if ls.err then return names
-    for each e: ls loop {
-        if e.endsWith ".z" when e.length > 2 then {
-            names.append from: (stripDotZ p: e.stringView)
-        }
-    }
-    names.sort
-    return names
 }
 
 # compileUnit -- the pipeline for `cf.unitname`: parse, check, then the C, the
@@ -2472,33 +2613,15 @@ compileUnit: function {
     # finds the same files
     prelude: zparser.PreludeStore
 } is {
-    cf.resolveRoots
-    systemdir: zcheck.resolveSystemDir flagVal: cf.systemFlag.stringView
-    # resolved BEFORE the parse: the generated `z` unit records the toolchain
-    # in its header, and is written before the build begins. The build branch
-    # below reuses this rather than resolving a second time.
-    ccPath: zcheck.pickCc ccFlag: cf.ccFlag.stringView targetTriple: cf.targetTriple.stringView
-    # resolved here for the same reason: the payload directory belongs to the
-    # compiler choice, and the build branch below reuses this rather than
-    # resolving a second time.
-    tccDir: zcheck.resolveTccDir flagVal: cf.tccLibFlag.stringView
-    ccMode: zcheck.pickCcMode modeFlag: cf.ccModeFlag.stringView
+    paths: resolvePaths :cf
     parseStart: os.monotonicMillis
-    rootCause: zcheck.missingRootCause systemdir: systemdir.stringView srcdirs: cf.srcdirs
-    if rootCause.length > 0 then {
-        io.eprintln "zc: \{rootCause}"
-        os.exit code: 2
-    }
     vfs: zcheck.newVfs
     roots: (
-        mountBuild
+        zcheck.buildRoots
         :vfs
-        :cf
-        :pf
-        systemdir: systemdir.stringView
-        cc: ccPath.stringView
-        ccMode: ccMode.stringView
-        tccDir: tccDir.stringView
+        systemdir: paths.systemdir.stringView
+        srcdirs: cf.srcdirs
+        layer: (generatedLayer :cf :pf :paths)
     )
     rootid: roots.root
     p: zparser.Parser.create
@@ -2518,8 +2641,11 @@ compileUnit: function {
     if after.test then {
         # the parser loads into the tree it holds
         p.ast swap prog
-        loadSubunitsForTests :p :vfs :rootid unitFile: mainFsno unitname: cf.unitname.stringView
+        unloaded: zcheck.loadFolder :p :vfs :rootid unitname: cf.unitname.stringView
         p.ast swap prog
+        report: ErrorReport written: Set String
+        report.addAll errs: unloaded :vfs :prog :mainFsno
+        report.stopOnAny
     }
     reg: ztypes.newRegistry
     reach: ztypecheck.checkreach.fromMain
@@ -2535,7 +2661,7 @@ compileUnit: function {
         filePaths: (ztypecheck.filePathsOf :vfs ast: prog)
     )
     checkStart: os.monotonicMillis
-    reportTypeErrors :st :prog :vfs :mainFsno
+    stopOnErrors errs: st.typing.errors :prog :vfs :mainFsno
     # a unit with no tests has nothing to build
     if after.test when st.typing.testRoots.length == 0 then return
     if mode.dumpcanon then {
@@ -2556,7 +2682,7 @@ compileUnit: function {
         writeOut :zv target: sqlTarget.stringView content: sql.stringView what: "SQL dump"
         return
     }
-    ccReal: ccRealPath name: ccPath.stringView
+    ccReal: ccRealPath name: paths.cc.stringView
     displacedServed: ListVal u64
     users: (
         userImplementations
@@ -2564,7 +2690,7 @@ compileUnit: function {
         :vfs
         :roots
         srcdirs: cf.srcdirs
-        systemdir: systemdir.stringView
+        systemdir: paths.systemdir.stringView
         withServed: cf.nativecFiles or cf.markNatives
         displaced: displacedServed
     )
@@ -2598,9 +2724,9 @@ compileUnit: function {
         :cf
         csrc: csrc.stringView
         libs: linkLibs
-        cc: ccPath.stringView
-        ccMode: ccMode.stringView
-        tccDir: tccDir.stringView
+        cc: paths.cc.stringView
+        ccMode: paths.ccMode.stringView
+        tccDir: paths.tccDir.stringView
         :after
         :zv
     )
@@ -2608,100 +2734,6 @@ compileUnit: function {
         runUnitTests exe: exe.stringView names: (testNames :st ast: prog) :tally
         removeTempExe exe: exe.stringView
     }
-}
-
-# loadSubunitsForTests -- a test build's unit `unitname`, whose file is
-# `unitFile`, with every implementation subunit its folder holds, and every
-# subunit their folders hold in turn: a subunit's tests are its unit's, and a
-# subunit the unit does not name is loaded by nothing else. One that does not
-# load is reported, and stops zc. The tree is the parser's while this runs.
-loadSubunitsForTests: function {
-    p: zparser.Parser
-    vfs: zvfs.ZVfs
-    rootid: zvfs.fsno
-    unitFile: zvfs.fsno
-    unitname: StringView
-} is {
-    unitOp: zast.nodeid
-    nameId: zast.poolFind pool: p.ast.names text: unitname
-    for each uId: p.ast.units loop {
-        u: p.ast.nodes.getView i: uId
-        if u.namedoperation when u.name == nameId then unitOp = u.operation
-    }
-    if unitOp.notZero then loadFolderSubunits :p :vfs :rootid :unitOp :unitFile :unitname
-}
-
-# loadFolderSubunits -- load each unit file directly in the folder of the unit
-# `unitname` (its definition `unitOp`, its file `unitFile`) as a member of it,
-# those it already holds left as they are; then the same for each subunit it
-# holds. The tree is the parser's while this runs.
-loadFolderSubunits: function {
-    p: zparser.Parser
-    vfs: zvfs.ZVfs
-    rootid: zvfs.fsno
-    unitOp: zast.nodeid
-    unitFile: zvfs.fsno
-    unitname: StringView
-} is {
-    dirid: vfs.siblingDir fileid: unitFile name: unitname
-    if (vfs.arm dentryid: dirid).dir.not then return
-    for each sub: (unitsInDir dir: (vfs.displayPath dentryid: dirid).stringView) loop {
-        members: ListVal zast.nodeid
-        units: ListVal zast.nodeid
-        res: (
-            p.loadSubunit
-            :vfs
-            :rootid
-            :dirid
-            ownerOp: unitOp
-            unitname: sub.stringView
-            outMembers: members
-            outUnits: units
-        )
-        reportLoadError :p :vfs :res fallbackFsno: unitFile
-    }
-    subOps: ListVal zast.nodeid
-    subNames: List String
-    for each mId: (
-        zast.kidsOf
-        ast: p.ast
-        span: (zast.unitBodyIdsAt ast: p.ast unitId: unitOp)
-    ) loop {
-        m: zast.namedSiteAt ast: p.ast nid: mId
-        if (zast.unitOpKindIs ast: p.ast opId: m.operation k: zast.unitkind.subunit) then {
-            subOps.append m.operation
-            subNames.append from: (zast.poolTextAt pool: p.ast.names ref: m.name).copy
-        }
-    }
-    k: u64
-    for each subName: subNames loop {
-        subFile: vfs.walk parent: dirid name: "\{subName}.z".stringView
-        (
-            loadFolderSubunits
-            :p
-            :vfs
-            :rootid
-            unitOp: (subOps.get i: k)
-            unitFile: subFile
-            unitname: subName.stringView
-        )
-        k = k + 1
-    }
-}
-
-# reportLoadError -- the error a subunit's load answered, rendered as a parse
-# error is, and stop; nothing when it answered none
-reportLoadError: function {
-    p: zparser.Parser.view vfs: zvfs.ZVfs res: zast.astnode.view fallbackFsno: zvfs.fsno
-} is {
-    match (
-        res
-    ) case error then {
-        emsg: errorMessage e: (zast.errorDataOf ast: p.ast row: res) :vfs ast: p.ast :fallbackFsno
-        io.eprintln emsg
-        io.eprintln "1 error found"
-        os.exit code: 1
-    } else null
 }
 
 # testNames -- each test of a test build as `zc test` prints it, in
