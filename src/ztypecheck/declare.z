@@ -2765,7 +2765,7 @@ refuseAsItem: function {
 # recordMarkerTyperef -- record the type-ref of a marker in the `as` section of
 # the type `parentId` (declaration `ptdecl`). The marker's type names what lies
 # outside the type (a protocol it implements), so the type is no `thisName`
-# there; a generic type's own parameters still read as parameters, as a
+# there, and only `type` and `this` name it; a generic type's own parameters still read as parameters, as a
 # generic function's do in its signature. An item that names a unit is refused
 # as the item it is (refuseAsItem).
 recordMarkerTyperef: function {
@@ -2779,9 +2779,12 @@ recordMarkerTyperef: function {
 } is {
     if (statics.qualifierUnitDecl :st :scope :ast :nid).notZero then return
     sgkPrev: st.walk.bounds.sigGenericDecl
+    mkPrev: st.walk.bounds.markerDecl
     if (st.reg.isGenericOf tid: parentId) then st.walk.bounds.sigGenericDecl = ptdecl
+    st.walk.bounds.markerDecl = ptdecl
     typeref.recordTyperef :st :scope :ast :unitDecl thisName: zast.nameid :nid
     st.walk.bounds.sigGenericDecl = sgkPrev
+    st.walk.bounds.markerDecl = mkPrev
 }
 
 # asItemMayMark -- an `as` item with the value `opId` may be an implementation: a method
@@ -2971,13 +2974,27 @@ objectTypedefBaseTid: function {
     )
     # a base named through its unit (`pr.Sh`) is the type the path reaches, not
     # the unit its root names
+    named: ztypes.tid
     if (ast.nodes.get i: bn).dottedpath then {
-        dtid: resolve.resolveDottedArgTid :st :scope :ast nid: bn
-        if dtid.notZero then return dtid
+        named = resolve.resolveDottedArgTid :st :scope :ast nid: bn
     }
-    anId: rootNameIdOf :ast n: (ast.nodes.getView i: bn)
-    if anId.isZero then return ztypes.tid.zero
-    return (resolve.resolveAtomType :st :scope :ast :unitDecl nameId: anId thisName: zast.nameid)
+    if named.isZero then {
+        anId: rootNameIdOf :ast n: (ast.nodes.getView i: bn)
+        if anId.isZero then return ztypes.tid.zero
+        named = resolve.resolveAtomType :st :scope :ast :unitDecl nameId: anId thisName: zast.nameid
+    }
+    if named.isZero then return named
+    # a generic type is its defaults' instance, as in any other type position
+    return (
+        instantiate.bareGenericType
+        :st
+        :ast
+        :unitDecl
+        tid: named
+        nid: bn
+        :scope
+        thisName: zast.nameid
+    )
 }
 
 # fnFieldFlaggableName -- an is-block FUNCTION member that should become a struct

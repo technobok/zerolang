@@ -593,7 +593,7 @@ monoRefArgTid: function {
     allOk: true
     anId: atomNameId :ast n: (ast.nodes.getView i: arg.operation)
     if anId.isZero then {
-        aid = resolveDottedArgTid :st :scope :ast nid: arg.operation
+        aid = pathTypeArgTid :st :scope :ast :unitDecl :thisName nid: arg.operation
         if aid.isZero then aid = (
             typeref.singletonPathArg
             :st
@@ -1103,20 +1103,39 @@ checkImplementations: function {ast: Ast st: zenv.ZSymbolTable} is {
     }
 }
 
+# pathTypeArgTid -- the type a path names as a type argument (resolveDottedArgTid): a
+# generic type is its defaults' instance, or refused (bareGenericType). 0 when
+# the path names none.
+pathTypeArgTid: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    thisName: zast.nameid
+    nid: zast.nodeid
+} out ztypes.tid is {
+    named: resolveDottedArgTid :st :scope :ast :nid
+    if named.isZero then return named
+    return (instantiate.bareGenericType :st :ast :unitDecl tid: named :nid :scope :thisName)
+}
+
 # dottedTyperefId -- the type id of a dotted type argument written in a body
-# (`zvfs.ProviderBox` in a `(List of: zvfs.ProviderBox)`), as resolveDottedArgTid
-# reads it and the instance being walked has it. 0 when not a dotted ref or
-# unresolved.
+# (`zvfs.ProviderBox` in a `(List of: zvfs.ProviderBox)`), as pathTypeArgTid reads
+# it and the instance being walked has it. 0 when not a dotted ref or unresolved.
 dottedTyperefId: function {ast: Ast st: zenv.ZSymbolTable op: astnode.view} out ztypes.tid is {
     if op.dottedpath.not then return ztypes.tid.zero
     memberaccess.refusePrivateUnitPath :st scope: st.curScope :ast nid: op.nodeid
-    return (
-        instantiate.instanceTypeOf
+    unitDecl: unitRootOfDecl typing: st.typing declId: st.curScope
+    named: (
+        pathTypeArgTid
         :st
+        scope: st.curScope
         :ast
-        unitDecl: (unitRootOfDecl typing: st.typing declId: st.curScope)
-        tid: (resolveDottedArgTid :st scope: st.curScope :ast nid: op.nodeid)
+        :unitDecl
+        thisName: zast.nameid
+        nid: op.nodeid
     )
+    return (instantiate.instanceTypeOf :st :ast :unitDecl tid: named)
 }
 
 # memberDeclaredName -- the name the member of the unit `ud` a path names `written` is

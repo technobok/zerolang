@@ -82,23 +82,29 @@ recordLiteralTyperef: function {
     }
 }
 
-# refuseNoDeclaredType -- `this` or `type`, written as a type where no type is being
-# declared (`f: function {r: type}` in a unit), names none. True when it reported.
-refuseNoDeclaredType: function {
-    st: zenv.ZSymbolTable
-    ast: Ast.view
-    scope: ztypes.declid
-    thisName: zast.nameid
-    nameId: zast.nameid
-    nid: zast.nodeid
-} out bool is {
-    if thisName.notZero then return false
-    # a method's own scope is inside its type's
-    cur: scope
+# declaredTypeName -- the name of the type `this` and `type` stand for in a type-ref
+# written in `scope`: the one being declared (`thisName`, when the caller knows
+# it), the one whose implementation is recorded (BoundState.markerDecl), or the
+# one `scope` is inside. 0 where no type is being declared.
+declaredTypeName: function {
+    st: zenv.ZSymbolTable.view scope: ztypes.declid thisName: zast.nameid
+} out zast.nameid is {
+    if thisName.notZero then return thisName
+    cur: st.walk.bounds.markerDecl
+    if cur.isZero then cur = scope
     for cur.notZero loop {
-        if (st.typing.decls.get i: cur).kind.typeDecl then return false
-        cur = st.typing.declParentOf declId: cur
+        d: st.typing.decls.get i: cur
+        if d.kind.typeDecl then return d.name
+        cur = d.parent
     }
+    return zast.nameid
+}
+
+# refuseNoDeclaredType -- `this` or `type`, written as a type where no type is being
+# declared (`f: function {r: type}` in a unit), names none: reported there.
+refuseNoDeclaredType: function {
+    st: zenv.ZSymbolTable ast: Ast.view nameId: zast.nameid nid: zast.nodeid
+} is {
     n: ast.nodes.getView i: nid
     spelled: zast.nameTextAt :ast ref: nameId
     (
@@ -112,7 +118,6 @@ refuseNoDeclaredType: function {
         width: spelled.length
     )
     st.typing.refusedValues.add item: nid
-    return true
 }
 
 # recordResolvedName -- record (nid -> name) for post-demand resolution; the `this` and
@@ -129,8 +134,12 @@ recordResolvedName: function {
     recScope: ztypes.declid
 } is {
     if (resolve.namesDeclaredType :nameId) then {
-        if (refuseNoDeclaredType :st :ast :scope :thisName :nameId :nid) then return
-        recordNodeNameId :st nameId: thisName :nid scope: recScope
+        own: declaredTypeName :st :scope :thisName
+        if own.isZero then {
+            refuseNoDeclaredType :st :ast :nameId :nid
+            return
+        }
+        recordNodeNameId :st nameId: own :nid scope: recScope
         return
     }
     if (isNumericLiteralNameAt :ast ref: nameId) then {
@@ -319,6 +328,7 @@ recordMarkedTyperef: function {
         :nid
         recScope: scope
     )
+    noteBareTyperef :st nameId: baseId :nid
     if baseId.isZero then (
         resolve.resolveMonoRefInline
         :st
@@ -404,7 +414,7 @@ recordUnitPathTyperef: function {
     }
     qmt: resolve.qualifiedMemberTid :st :scope :ast qualNid: parentId memberId: cnId
     if qmt.isZero then return false
-    instantiate.stampUnitMember :st :nid tid: qmt
+    instantiate.stampUnitMember :st :ast :scope :nid tid: qmt
     return true
 }
 
@@ -535,6 +545,7 @@ recordTyperef: function {
     }
     if kind.dottedpath then {
         if (refuseTyperefPath :st :ast :unitDecl :scope :thisName uk: nid) then return
+        notePathTyperef :st :ast :nid
         recordDottedTyperef :st :ast :unitDecl :scope :thisName :nid
         return
     }
@@ -554,6 +565,15 @@ recordTyperef: function {
 noteBareTyperef: function {st: zenv.ZSymbolTable nameId: zast.nameid nid: zast.nodeid} is {
     if st.mode.typerefHead or (resolve.namesDeclaredType :nameId) then return
     st.walk.bareTyperefNodes.add item: nid
+}
+
+# notePathTyperef -- the type-ref `nid` is a path, which names what its leaf does
+# written bare (noteBareTyperef); one that ends in a marker is judged by the
+# type before it
+notePathTyperef: function {st: zenv.ZSymbolTable ast: Ast.view nid: zast.nodeid} is {
+    leafId: atomNameId :ast n: (ast.nodes.getView i: (statics.dpRefAt :ast :nid).child)
+    if (isStripMarkerId nameId: leafId) then return
+    noteBareTyperef :st nameId: leafId :nid
 }
 
 # refuseAppliedTwice -- the type reference `nid` gives arguments to a head
@@ -607,15 +627,13 @@ stampTypePathAlias: function {
         }
     }
     if par.isZero then return
-    t: (
-        memberaccess.typePathAliasTid
-        :st
-        :ast
-        :scope
-        parentNid: par
-        leafId: (atomNameId :ast n: (ast.nodes.getView i: chd))
-        :nid
-    )
+    leafId: atomNameId :ast n: (ast.nodes.getView i: chd)
+    # a marker is of the path before it (`Tree.Node.take`), which a body reads
+    if (isStripMarkerId nameId: leafId) then {
+        stampTypePathAlias :st :ast :scope nid: par
+        return
+    }
+    t: memberaccess.typePathAliasTid :st :ast :scope parentNid: par :leafId :nid
     if t.isZero then return
     ztyping.nodeTypeSet tbl: st.typing.nodeType :nid tid: t
     st.walk.noStampNode.set key: nid value: true
@@ -835,12 +853,30 @@ dottedTyperefShell: function {
     # a unit INSTANCE's member type (`ic.Cell` with `ic: (cells t: i64)`) names
     # that instance's own copy
     uim: instantiate.memberThroughInstance :st :scope :ast :unitDecl :nid
-    if uim.notZero then return uim
+    if uim.notZero then return (
+        instantiate.bareGenericType
+        :st
+        :ast
+        :unitDecl
+        tid: uim
+        :nid
+        :scope
+        :thisName
+    )
     # a member of a unit the declarations name (a file unit, a nested unit, a
     # path of them, an alias of any): the member, the way a cross-unit ref is
     if (isStripMarkerId nameId: cId).not then {
         qm: resolve.pathMemberTypeTid :st :ast :scope :parentId leafId: cId :nid
-        if qm.notZero then return qm
+        if qm.notZero then return (
+            instantiate.bareGenericType
+            :st
+            :ast
+            :unitDecl
+            tid: qm
+            :nid
+            :scope
+            :thisName
+        )
     }
     if (qualifierNamesUnit :st :scope qualId: pId memberId: cId) then {
         return (unitMemberTyperef :st :ast :scope :nid unitId: pId memberId: cId)

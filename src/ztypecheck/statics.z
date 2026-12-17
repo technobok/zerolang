@@ -1069,16 +1069,10 @@ resolveStaticListInto: function {
     outFrom: st.typing.reportCount
     if outId.notZero then {
         # `out T` is a type written in the list's scope and resolved as any
-        # written type is: a user type spelled like a builtin is the user's
-        ot = (
-            typeref.resolveTyperefShell
-            :st
-            :scope
-            :ast
-            :unitDecl
-            nid: outId
-            thisName: zast.nameid
-        )
+        # written type is: a user type spelled like a builtin is the user's, and
+        # `type` in a type's `as` section is that type
+        thisName: typeref.declaredTypeName :st :scope thisName: zast.nameid
+        ot = typeref.resolveTyperefShell :st :scope :ast :unitDecl nid: outId :thisName
         if monoId.isZero then {
             # recorded as any signature's type is, so a name that resolves to
             # nothing is reported as an unknown type where it is written
@@ -3548,8 +3542,8 @@ walkOwnerMono: function {st: zenv.ZSymbolTable.view} out ztypes.tid is {
 }
 
 # bareCalleeTid -- the function a BARE callable name resolves to: the local scope
-# first, then the enclosing unit's definitions, then the prelude. 0 when the
-# name reaches nothing callable.
+# first, then the enclosing unit's definitions, then the prelude, then the generic
+# file units. 0 when the name reaches nothing callable.
 bareCalleeTid: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
@@ -3558,33 +3552,43 @@ bareCalleeTid: function {
     cnId: zast.nameid
 } out ztypes.tid is {
     funcId: ztypes.tid
-    if cnId.notZero then {
-        # A local variable of FUNCTION type (a spec-typed param or a
-        # function reference) is callable; locals shadow unit names.
-        lvo: st.lookup nameId: cnId
-        if lvo.some when (st.reg.typetypeOf typeId: lvo) == ztypes.ztypetype.functionType then {
-            funcId = lvo
-            st.typing.callKind.set key: call.nid value: zast.callkind.callable
-            # callee-use variable id: calling through a fn-typed
-            # variable reads it, so it stamps like a value atom
-            cvo: st.lookupVarId nameId: cnId
-            if cvo.some then {
-                setcv: cvo
-                valuechecks.recordLocalRead :st nid: call.callable nameId: cnId vid: setcv
-            }
-        }
-        if funcId.isZero then {
-            fo: valuechecks.bareNameTypeLookup :st :unitDecl :ast nameId: cnId nid: call.callable
-            if fo.some then {
-                funcId = fo
-            }
-            # a type parameter called constructs the type its instance gives it
-            if (st.reg.typetypeOf typeId: funcId) == ztypes.ztypetype.genericParam then {
-                funcId = instantiate.monoSubstTid :st tid: funcId
-            }
+    if cnId.isZero then return funcId
+    # A local variable of FUNCTION type (a spec-typed param or a
+    # function reference) is callable; locals shadow unit names.
+    lvo: st.lookup nameId: cnId
+    if lvo.some when (st.reg.typetypeOf typeId: lvo) == ztypes.ztypetype.functionType then {
+        funcId = lvo
+        st.typing.callKind.set key: call.nid value: zast.callkind.callable
+        # callee-use variable id: calling through a fn-typed
+        # variable reads it, so it stamps like a value atom
+        cvo: st.lookupVarId nameId: cnId
+        if cvo.some then {
+            setcv: cvo
+            valuechecks.recordLocalRead :st nid: call.callable nameId: cnId vid: setcv
         }
     }
+    if funcId.isZero then {
+        fo: valuechecks.bareNameTypeLookup :st :unitDecl :ast nameId: cnId nid: call.callable
+        if fo.some then {
+            funcId = fo
+        }
+        # a type parameter called constructs the type its instance gives it
+        if (st.reg.typetypeOf typeId: funcId) == ztypes.ztypetype.genericParam then {
+            funcId = instantiate.monoSubstTid :st tid: funcId
+        }
+    }
+    if funcId.isZero then funcId = genericFileUnitTid :st :ast nameId: cnId
     return funcId
+}
+
+# genericFileUnitTid -- the generic file unit `nameId` names (`(cells t: u8).mk`),
+# which no scope declares; 0 for any other name
+genericFileUnitTid: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view nameId: zast.nameid
+} out ztypes.tid is {
+    fu: resolve.fileUnitNamedAt :st scope: st.curScope :nameId
+    if (instantiate.declIsUnitTemplate :st :ast declId: fu).not then return ztypes.tid
+    return (st.typing.declTypeOf declId: fu)
 }
 
 # calleekind -- what a bare callee's resolved id turns out to be, and which of
