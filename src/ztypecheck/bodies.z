@@ -324,122 +324,41 @@ isFunctionDefWithBody: function {o: astnode.view} out bool is {
     }
 }
 
-# resolveInstArgSubs -- resolve one request's generic arguments into the type and
-# value substitution maps. The arguments resolve where the instantiation is
-# WRITTEN, so a request that carries its own scope binds there rather than in
-# the scope the pass is walking.
-resolveInstArgSubs: function {
-    st: zenv.ZSymbolTable
-    scope: ztypes.declid
-    program: Ast
-    r: InstReq.view
-    subs: (IdMapV zast.nameid v: ztypes.tid)
-    valSubs: (IdMapV zast.nameid v: u64)
-} is {
-    ru: r.declUnit
-    rscope: r.scopeDeclId
-    naR: r.argLabels.length
-    aiR: u64
-    # the arguments resolve where the instantiation is written
-    rf: scope
-    if rscope.notZero then rf = rscope
-    for aiR < naR loop {
-        lblR: r.argLabels.get i: aiR
-        anmR: r.argNames.get i: aiR
-        aidR: r.argAtomIds.get i: aiR
-        if (instNumericParam :st :r label: lblR) then {
-            numericArg: instNumericArg :st scope: rf ast: program :r i: aiR
-            if numericArg.state.value then valSubs.set key: lblR value: numericArg.bits
-        } else {
-            aoR: optionval.none ztypes.tid
-            {
-                if anmR.length > 0 then {
-                    aoR = (
-                        walkLookupTyperef
-                        :st
-                        scope: rf
-                        ast: program
-                        unitDecl: ru
-                        base: anmR.stringView
-                    )
-                } else {
-                    # a call-shaped argument: the specialisation it names
-                    atR: instArgTypeOf :st scope: rf ast: program :r i: aiR
-                    if atR.notZero then aoR = optionval.some atR
-                }
-            }
-            if aoR.some then {
-                subs.set key: lblR value: aoR
-                if aidR.notZero then {
-                    ztyping.nodeTypeSet tbl: st.typing.nodeType nid: aidR tid: aoR
-                }
-            }
-        }
-        aiR = aiR + 1
-    }
-}
-
-# completeOneInstance -- finish one instantiation whose mono the mint pass already
-# laid on the trie. The binding's own Decl carries the instantiated unit's type
-# wherever the binding is written, a binding inside a namespace is also a member
-# of it, and the template settles here -- the trie join needs it as its root.
+# completeOneInstance -- finish one instantiation whose instance the mint pass made
+# (mintUnitMonoOf). The binding's own Decl carries the instantiated unit's type
+# wherever the binding is written, and a binding inside a namespace is also a
+# member of it.
 completeOneInstance: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
     program: Ast
     r: InstReq.view
-    mgo: ztypes.tid
-    subs: (IdMapV zast.nameid v: ztypes.tid).view
-    valSubs: (IdMapV zast.nameid v: u64).view
+    mono: ztypes.tid
 } is {
-    rbId: r.bindId
-    rc: r.callId
-    rl: r.calId
-    rtu: r.tmplUnit
-    rtop: r.tmplOpId
-    rtid: r.tmplTid
-    rtdecl: r.tmplDeclId
-    rscope: r.scopeDeclId
-    memberIdAt: mgo
-    # the binding's own Decl carries the instantiated unit's type
-    # WHEREVER the binding is written: that is what makes `intmath` a
-    # unit to a reader, without asking a bare-name index.
-    bDecl: st.typing.declFindChild parentDeclId: rscope nameId: rbId
-    if bDecl.notZero then {
-        st.typing.declSetType declId: bDecl typeId: memberIdAt
-    }
+    bDecl: st.typing.declFindChild parentDeclId: r.scopeDeclId nameId: r.bindId
+    if bDecl.notZero then st.typing.declSetType declId: bDecl typeId: mono
     # A binding written inside a NAMESPACE is ALSO a member of that
     # namespace -- `outer.intmath` -- and a qualified read finds it on
     # the namespace's own type id. A top-level binding has no such
     # owner: the file unit's members are not indexed that way.
-    rsp: st.typing.declParentOf declId: rscope
+    rsp: st.typing.declParentOf declId: r.scopeDeclId
     if (resolve.declAtProgramTop typing: st.typing parentDeclId: rsp).not then {
-        sTid: st.typing.declTypeOf declId: rscope
+        sTid: st.typing.declTypeOf declId: r.scopeDeclId
         if sTid.notZero then {
-            st.typing.setMemberType parentTypeId: sTid nameId: rbId childTypeId: memberIdAt
+            st.typing.setMemberType parentTypeId: sTid nameId: r.bindId childTypeId: mono
         }
     }
-    # the template the request resolved at COLLECTION, through the scope the
-    # instantiation is written in. A name probed anywhere else finds a file
-    # unit, or another scope's template, of the same spelling.
-    tplId: st.typing.declTypeOf declId: rtdecl
-    if tplId.isZero then tplId = rtid
-    tplDecl: rtdecl
-    instantiate.recordInstanceGenericArgs :st :tplDecl :memberIdAt :subs :valSubs
-    instantiate.buildInstanceMono :st :scope :program :rtu :rtop :tplId :memberIdAt :subs
-    if rc.notZero then {
-        cv: memberIdAt
-        ztyping.nodeTypeSet tbl: st.typing.nodeType nid: rc tid: cv
-    }
-    if rl.notZero when tplId.notZero then {
-        ztyping.nodeTypeSet tbl: st.typing.nodeType nid: rl tid: tplId
+    instantiate.ensureUnitMonoBuilt :st :scope ast: program monoId: mono
+    tplId: st.reg.genericOriginOf tid: mono
+    ztyping.nodeTypeSet tbl: st.typing.nodeType nid: r.callId tid: mono
+    if r.calId.notZero when tplId.notZero then {
+        ztyping.nodeTypeSet tbl: st.typing.nodeType nid: r.calId tid: tplId
     }
 }
 
-# completeUnitInstantiations -- post-demand pass: with system types
-# resolved, finish each generic-unit instantiation (substituted children +
-# clone stash), register the binding name, and stamp the instantiation's
-# expression/call/callable/arg nodes.
+# completeUnitInstantiations -- post-demand pass: with system types resolved,
+# finish each generic-unit instantiation: register the binding name and stamp
+# the instantiation's nodes.
 completeUnitInstantiations: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
@@ -447,108 +366,36 @@ completeUnitInstantiations: function {
 } is {
     reqs: List InstReq
     resolve.scanMainForInstantiations :st :scope :program :reqs
-    i: u64
-    for i < reqs.length loop {
-        r: reqs.get :i
-        rtdecl: r.tmplDeclId
-        # the collector gathers every call-shaped unit definition; only one
-        # whose callable names a generic UNIT is an instantiation, as the mint
-        # pass decides (resolveMainUnitInstantiations). Resolving another's
-        # arguments here demanded them eagerly -- `foo: bar foo`, `foo: 1 + foo`
-        # (the infix form is a call) -- whether anything used the definition
-        if rtdecl.isZero or r.tmplOpId.isZero then {
-            i = i + 1
-            continue
-        }
-        subs: IdMapV zast.nameid v: ztypes.tid
-        valSubs: IdMapV zast.nameid v: u64
-        resolveInstArgSubs :st :scope :program :r :subs :valSubs
-        # the mono is the one on the trie under the template, keyed on the
-        # resolved arguments -- the identity the mint pass laid; the label is
-        # not consulted
-        mgo: optionval.none ztypes.tid
-        {
-            if rtdecl.notZero when r.tmplOpId.notZero then {
-                argsC: ListVal ztypes.genericarg
-                if (instMonoKeys :st :scope ast: program :r tdecl: rtdecl args: argsC) then {
-                    mgo = (
-                        unitMonoOnTrie
-                        :st
-                        tplTid: (st.typing.declTypeOf declId: rtdecl)
-                        args: argsC
-                    )
-                }
-            }
-        }
-        if mgo.some then {
-            completeOneInstance :st :scope :program :r :mgo :subs :valSubs
-        }
-        i = i + 1
+    for each r: reqs loop {
+        mono: st.walk.resolve.unitRequests.get key: r.callId
+        if mono.some then completeOneInstance :st :scope :program :r :mono
     }
 }
 
-# demandInstArgs -- demand every definition an instantiation's arguments
-# name, from the scope the instantiation is written in (a bare type name, a
-# dotted one, a nested specialisation's parts), so the mint pass -- which runs
-# before the demand drain -- can key the mono on resolved arguments. The
-# caller drains.
-demandInstArgs: function {
-    st: zenv.ZSymbolTable
-    scope: ztypes.declid
-    ast: Ast.view
-    r: InstReq.view
-} is {
-    rf: scope
-    if r.scopeDeclId.notZero then rf = r.scopeDeclId
-    for each nid: r.argNodeIds loop {
-        if nid.notZero then {
-            resolve.scanCallsInNode :st scope: rf :ast node: (ast.nodes.getView i: nid)
-        }
-    }
-}
-
-# instMonoKeys -- an instantiation's arguments in the template's PARAMETER
-# order. False when a parameter has no resolvable argument (it stays a type
-# argument of no type).
-instMonoKeys: function {
+# mintUnitMonoOf -- the instance one unit-level instantiation names (`n: (num t:
+# i64)`), made as the one any type reference to it names is: its arguments are
+# demanded and drained first, as this pass precedes the drain.
+mintUnitMonoOf: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
     ast: Ast
     r: InstReq.view
-    tdecl: ztypes.declid
-    args: ListVal ztypes.genericarg
-} out bool is {
-    ok: true
-    pn: st.reg.genericParamNamesOf :tdecl
-    if pn.length == 0 then return false
-    for each pnm: pn loop {
-        k: ztypes.genericarg.typeArg ztypes.tid.zero
-        found: false
-        ai: u64
-        for ai < r.argLabels.length loop {
-            lbl: r.argLabels.get i: ai
-            if lbl == pnm then {
-                if (instNumericParam :st :r label: lbl) then {
-                    rfK: scope
-                    if r.scopeDeclId.notZero then rfK = r.scopeDeclId
-                    naK: instNumericArg :st scope: rfK :ast :r i: ai
-                    if naK.state.value then {
-                        # a value key may be 0 (`sized cap: 0`)
-                        k = ztypes.genericarg.valueArg naK.bits
-                        found = true
-                    }
-                } else {
-                    at: instArgTypeOf :st :scope :ast :r i: ai
-                    k = ztypes.genericarg.typeArg at
-                    if at.notZero then found = true
-                }
-            }
-            ai = ai + 1
-        }
-        if found.not then ok = false
-        args.append k
-    }
-    return ok
+} is {
+    rf: scope
+    if r.scopeDeclId.notZero then rf = r.scopeDeclId
+    resolve.scanCallsInNode :st scope: rf :ast node: (ast.nodes.getView i: r.callId)
+    resolve.resolveDemandedDefs :st :ast
+    mono: (
+        typeref.resolveTyperefShell
+        :st
+        scope: rf
+        :ast
+        unitDecl: r.declUnit
+        nid: r.callId
+        thisName: zast.nameid
+    )
+    if (st.reg.typetypeOf typeId: mono) != ztypes.ztypetype.unitType then return
+    st.walk.resolve.unitRequests.set key: r.callId value: mono
 }
 
 # unitMonoOnTrie -- the unit mono already minted for `args` under the
@@ -612,249 +459,6 @@ unitMonoJoinTrie: function {
         }
         cur = step
         i = i + 1
-    }
-}
-
-# instArgTypeOf -- the type an instantiation argument names, resolved where
-# the instantiation is written: a bare atom by name, a call-shaped argument
-# (a specialisation of its own, `(Box t: i64)`) through the type-ref
-# resolver, which mints or finds it on the trie. 0 for a numeric value
-# argument or an unresolvable one.
-instArgTypeOf: function {
-    st: zenv.ZSymbolTable
-    scope: ztypes.declid
-    ast: Ast
-    r: InstReq.view
-    i: u64
-} out ztypes.tid is {
-    anm: r.argNames.get :i
-    if (statics.isNumericLiteralName name: anm.stringView) then return ztypes.tid.zero
-    if (instNumericParam :st :r label: (r.argLabels.get :i)) then return ztypes.tid.zero
-    rf: scope
-    if r.scopeDeclId.notZero then rf = r.scopeDeclId
-    result: ztypes.tid
-    if anm.length > 0 then {
-        ao: walkLookupTyperef :st scope: rf :ast unitDecl: r.declUnit base: anm.stringView
-        if ao.some then {
-            result = ao
-        }
-    } else {
-        nid: r.argNodeIds.get :i
-        if nid.notZero then {
-            result = (
-                typeref.resolveTyperefShell
-                :st
-                scope: rf
-                :ast
-                unitDecl: r.declUnit
-                :nid
-                thisName: zast.nameid
-            )
-        }
-    }
-    return result
-}
-
-
-# mintUnitMonoOf -- one instantiation's mono: its arguments demanded and
-# drained (the mint pass precedes the drain), keyed in the template's
-# parameter order, found on the trie under the template or minted and
-# joined there. An argument nothing resolves is reported here, where the
-# request is.
-mintUnitMonoOf: function {
-    st: zenv.ZSymbolTable
-    scope: ztypes.declid
-    ast: Ast
-    r: InstReq.view
-} is {
-    demandInstArgs :st :scope :ast :r
-    resolve.resolveDemandedDefs :st :ast
-    written: ListVal zast.nodeid
-    {
-        n: ast.nodes.getView i: r.callId
-        if n.call then {
-            for each a: (zast.kidsOf :ast span: n.arguments) loop written.append from: a
-        }
-    }
-    typeargs.refuseRepeatedLeadingArg :st :ast arguments: written tdecl: r.tmplDeclId
-    templateTid: st.typing.declTypeOf declId: r.tmplDeclId
-    noFields: ListVal zast.nameid
-    tmplName: zast.nameTextCopy :ast ref: r.tmplId
-    for each w: written loop {
-        arg: argRefAt :ast nid: w
-        if (
-            arg.name.isZero or
-            (
-                st.reg.isGenericParamOf
-                tdecl: r.tmplDeclId
-                name: arg.name
-            )
-        ) then continue
-        (
-            typeargs.reportBadGenericArgLabel
-            :st
-            :ast
-            :arg
-            tplId: templateTid
-            pk: arg.name
-            childNames: noFields
-            tname: tmplName.stringView
-            tk: r.tmplDeclId
-        )
-    }
-    args: ListVal ztypes.genericarg
-    ok: instMonoKeys :st :scope :ast :r tdecl: r.tmplDeclId :args
-    if ok.not then {
-        reportUnresolvedInstArgs :st :scope :ast :r
-        return
-    }
-    checkInstBounds :st :ast :r :args
-    got: unitMonoOnTrie :st tplTid: templateTid :args
-    if got.some then {
-        return
-    }
-    mono: (
-        instantiate.createUnitMono
-        :st
-        :ast
-        tmplDeclId: r.tmplDeclId
-        tplTid: templateTid
-        templateOpId: r.tmplOpId
-    )
-    templateName: zast.poolTextAt pool: ast.names ref: r.tmplId
-    unitMonoJoinTrie :st tplTid: templateTid tplName: templateName.stringView :args monoId: mono
-    templateName.drop
-    # sited at the instantiation, which an error in its walk names
-    if r.callId.notZero then {
-        n: ast.nodes.getView i: r.callId
-        ms: ztyping.monosite lineno: (nodeLine :n) colno: (nodeCol :n) unitDecl: r.declUnit
-        st.walk.fn.monoSite.set key: mono value: ms
-    }
-    # the numeric arguments are recorded where they are keyed: a constant of the
-    # instance may be read before its completion pass records the rest
-    for each a: args loop st.reg.appendGenericArg specId: mono arg: a
-    instantiate.recordNumericArgConsts :ast :st :scope monoId: mono tdecl: r.tmplDeclId
-    instantiate.mintNumericSingletons :ast :st :scope monoId: mono tdecl: r.tmplDeclId
-}
-
-# checkInstBounds -- each type argument of the instantiation `r`, in the template's
-# parameter order, meets its parameter's bound, reported where the instance is
-# written, as a generic function's arguments are where it is called.
-checkInstBounds: function {
-    st: zenv.ZSymbolTable
-    ast: Ast
-    r: InstReq.view
-    args: (ListVal ztypes.genericarg).view
-} is {
-    pn: st.reg.genericParamNamesOf tdecl: r.tmplDeclId
-    ln: u32
-    co: u32
-    {
-        n: ast.nodes.getView i: r.callId
-        ln = nodeLine :n
-        co = nodeCol :n
-    }
-    i: u64
-    for i < args.length loop {
-        a: args.get :i
-        match (
-            a
-        ) case typeArg then {
-            (
-                conform.checkConstraintSat
-                :ast
-                :st
-                tdecl: r.tmplDeclId
-                paramName: (pn.get :i)
-                at: r.callId
-                lineno: ln
-                colno: co
-                argTid: a
-            )
-        } case valueArg then null
-        i = i + 1
-    }
-}
-
-# instNumericParam -- whether an instantiation argument's label names a
-# numeric generic parameter of its template.
-instNumericParam: function {
-    st: zenv.ZSymbolTable.view
-    r: InstReq.view
-    label: zast.nameid
-} out bool is {
-    if label.isZero then return false
-    return (st.reg.genericParamConstraintOf tdecl: r.tmplDeclId paramName: label).numKind.has
-}
-
-# instNumericArg -- an instantiation's numeric argument read to its value where
-# the instantiation is written.
-instNumericArg: function {
-    st: zenv.ZSymbolTable
-    scope: ztypes.declid
-    ast: Ast
-    r: InstReq.view
-    i: u64
-} out numarg is {
-    return (
-        typeargs.numericGenericArg
-        :ast
-        :st
-        unitDecl: r.declUnit
-        :scope
-        tdecl: r.tmplDeclId
-        param: (r.argLabels.get :i)
-        argOp: (r.argNodeIds.get :i)
-        inBody: false
-    )
-}
-
-# reportUnresolvedInstArgs -- E0023 at every instantiation argument that names
-# nothing (a numeric value always resolves).
-reportUnresolvedInstArgs: function {
-    st: zenv.ZSymbolTable
-    scope: ztypes.declid
-    ast: Ast.view
-    r: InstReq.view
-} is {
-    n: r.argLabels.length
-    i: u64
-    for i < n loop {
-        an: r.argNames.get :i
-        nid: r.argNodeIds.get :i
-        i = i + 1
-        # a numeric argument is read, and refused, by its own reader
-        if (instNumericParam :st :r label: (r.argLabels.get i: i - 1)) then continue
-        if (statics.isNumericLiteralName name: an.stringView) then continue
-        if nid.isZero then continue
-        rt: ztypes.tid
-        {
-            rf: scope
-            if r.scopeDeclId.notZero then rf = r.scopeDeclId
-            if an.length > 0 then {
-                eh: (
-                    envLookup
-                    typing: st.typing
-                    scope: rf
-                    nameId: (nameIdOf :ast name: an.stringView)
-                )
-                rt = st.typing.declTypeOf declId: eh.declId
-            }
-        }
-        if rt.notZero then continue
-        an8: an.copy
-        if an8.length == 0 then an8 = "the argument".string
-        n8: ast.nodes.getView i: nid
-        (
-            declare.addResolveErrorAt
-            :st
-            nodeid: (zast.nodeIdOf n: n8)
-            lineno: (nodeLine n: n8)
-            colno: (nodeCol n: n8)
-            e: zast.err.badReference
-            msg: "Unknown reference '\{an8}'"
-            width: an8.length
-        )
     }
 }
 

@@ -963,6 +963,66 @@ unitInstanceKeys: function {
     return true
 }
 
+# unitInstanceAt -- the instance the application `call` of the unit template `tplId`
+# names where a body writes it (ensureUnitInstanceMono), stamped on the call. 0
+# for one refused, as its bound is not met: the head is recorded as refused, and
+# a read off the application says no more (reportUnboundUnitRead).
+unitInstanceAt: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    call: callref
+    tplId: ztypes.tid
+    tdecl: ztypes.declid
+    subs: (IdMapV zast.nameid v: ztypes.tid).view
+    valSubs: (IdMapV zast.nameid v: u64).view
+} out ztypes.tid is {
+    reports: st.typing.reportCount
+    um: ensureUnitInstanceMono :st scope: st.curScope :ast :tplId :tdecl :subs :valSubs
+    if um.notZero then {
+        stampGate :st nid: call.nid tid: um
+    } else if st.typing.reportCount != reports then {
+        st.walk.refusedHeads.add item: call.callable
+    }
+    return um
+}
+
+# unitBoundUnmet -- a type argument of an instance of the unit template `tdecl`
+# (`args`, in the template's parameter order) does not meet its parameter's
+# bound: reported at the application that asks for the instance, as a generic
+# type's is (buildSpecTrieKeys), and the application is refused
+# (WalkState.refusedHeads), so nothing is made or judged with the argument.
+unitBoundUnmet: function {
+    st: zenv.ZSymbolTable ast: Ast tdecl: ztypes.declid args: (ListVal ztypes.genericarg).view
+} out bool is {
+    pn: st.reg.genericParamNamesOf :tdecl
+    unmet: false
+    i: u64
+    for i < args.length loop {
+        paramName: pn.get :i
+        a: args.get :i
+        i = i + 1
+        match (
+            a
+        ) case typeArg then {
+            if (conform.constraintAdmits :ast :st :tdecl :paramName argTid: a) then continue
+            unmet = true
+            (
+                conform.checkConstraintSat
+                :ast
+                :st
+                :tdecl
+                :paramName
+                at: zast.nodeid
+                lineno: 0
+                colno: 0
+                argTid: a
+            )
+        } case valueArg then null
+    }
+    if unmet then st.walk.refusedHeads.add item: st.walk.bounds.siteNid
+    return unmet
+}
+
 # ensureUnitInstanceMono -- the instance of the unit template `tplId` for these
 # arguments, built: found on the trie, where a unit-level binding with the same
 # arguments put it, or minted and joined there as that binding's is. 0 when an
@@ -983,6 +1043,7 @@ ensureUnitInstanceMono: function {
     if tdecl.isZero then return ztypes.tid
     args: ListVal ztypes.genericarg
     if (unitInstanceKeys :st :tdecl :subs :valSubs :args).not then return ztypes.tid
+    if (unitBoundUnmet :st :ast :tdecl :args) then return ztypes.tid
     mono: ztypes.tid
     got: bodies.unitMonoOnTrie :st tplTid: tplId :args
     match (
@@ -1011,10 +1072,25 @@ ensureUnitInstanceMono: function {
         for each a: args loop st.reg.appendGenericArg specId: mono arg: a
         recordNumericArgConsts :ast :st :scope monoId: mono :tdecl
         joinUnitInstance :st :tdecl encl: own monoId: mono
+        siteUnitInstance :st :scope :mono
         mintNumericSingletons :ast :st :scope monoId: mono :tdecl
     }
     ensureUnitMonoBuilt :st :scope :ast monoId: mono
     return mono
+}
+
+# siteUnitInstance -- the unit instance `mono` is made for the reference being
+# resolved (WalkState.bounds), and is sited there before its members are built:
+# an error in one says where the unit was applied.
+siteUnitInstance: function {st: zenv.ZSymbolTable scope: ztypes.declid mono: ztypes.tid} is {
+    if st.walk.bounds.siteNid.isZero or (st.walk.fn.monoSite.has key: mono) then return
+    ms: (
+        ztyping.monosite
+        lineno: st.walk.bounds.siteLine
+        colno: st.walk.bounds.siteCol
+        unitDecl: (unitRootOfDecl typing: st.typing declId: scope)
+    )
+    st.walk.fn.monoSite.set key: mono value: ms
 }
 
 # enclosingInstanceOf -- the instance an instance of the template `tdecl` belongs
@@ -1257,38 +1333,6 @@ instFillCallable: function {r: InstReq op: astnode.view} is {
     } else null
 }
 
-# the atom id of an instantiation-call argument.
-instArgAtomId: function {op: astnode.view} out zast.nodeid is {
-    match (
-        op
-    ) case atomid then {
-        return op.nodeid
-    } else {
-        return zast.nodeid
-    }
-}
-
-# fillUnitArgs -- capture every instantiation argument (param label + type/value
-# name + atom id) in declaration order, so a unit monomorphises over ALL its
-# generic parameters, not just the first.
-fillUnitArgs: function {ast: Ast.view r: InstReq op: astnode.view} is {
-    match (
-        op
-    ) case call then {
-        for each argId: (zast.kidsOf :ast span: op.arguments) loop {
-            a: ast.nodes.getView i: argId
-            if a.namedoperation then {
-                anm: typeargs.atomName :ast n: (ast.nodes.getView i: a.operation)
-                aid: instArgAtomId op: (ast.nodes.getView i: a.operation)
-                r.argLabels.append a.name
-                r.argNames.append anm
-                r.argAtomIds.append aid
-                r.argNodeIds.append a.operation
-            }
-        }
-    } else null
-}
-
 # collectMainInstantiations -- scan a unit body for generic-unit instantiation bindings
 # and append the mono name ({template}_{arg}) + template name to the parallel lists.
 collectMainInstantiations: function {
@@ -1348,19 +1392,13 @@ collectMainInstantiations: function {
                             declUnit: unitDecl
                             bindId: bmNode.name
                             tmplId: tnId
-                            tmplTid: (st.typing.declTypeOf declId: tdecl)
                             tmplDeclId: tdecl
                             tmplOpId: topId
                             tmplUnit: tuN
                             :scopeDeclId
-                            argLabels: ListVal zast.nameid
-                            argNames: List String
-                            argAtomIds: ListVal zast.nodeid
-                            argNodeIds: ListVal zast.nodeid
                             callId: zast.nodeid
                             calId: zast.nodeid
                         )
-                        fillUnitArgs :ast :r op: mop
                         instFillIds :ast :r op: mop
                         reqs.append r
                     }
@@ -1744,58 +1782,6 @@ buildUnitMono: function {
             :tplId
             fmNode: (argRefAt :ast nid: f)
             subs: allSubs
-        )
-    }
-}
-
-# buildInstanceMono -- build the monomorphised unit for one instantiation request,
-# from the template collection resolved: its id, the declaring node and the unit
-# whose AST holds it.
-buildInstanceMono: function {
-    st: zenv.ZSymbolTable
-    scope: ztypes.declid
-    program: Ast
-    rtu: ztypes.declid
-    rtop: zast.nodeid
-    tplId: ztypes.tid
-    memberIdAt: ztypes.tid
-    subs: (IdMapV zast.nameid v: ztypes.tid).view
-} is {
-    # the request resolved its template at COLLECTION: its id, the node that
-    # declares it, and the unit whose AST holds that node
-    if rtop.isZero or tplId.isZero then return
-    (
-        buildUnitMono
-        :st
-        :scope
-        ast: program
-        tmplUnitName: rtu
-        monoId: memberIdAt
-        :tplId
-        :subs
-        templateOpId: rtop
-    )
-}
-
-# recordInstanceGenericArgs -- record a mono's arguments in DECLARATION order, the
-# order the generic_arg rows keep and the order that keys its level of the id
-# trie. A parameter with no substitution keys as 0 rather than being skipped, so
-# the arity of the key always matches the template's.
-recordInstanceGenericArgs: function {
-    st: zenv.ZSymbolTable
-    tplDecl: ztypes.declid
-    memberIdAt: ztypes.tid
-    subs: (IdMapV zast.nameid v: ztypes.tid).view
-    valSubs: (IdMapV zast.nameid v: u64).view
-} is {
-    mono: memberIdAt
-    if (st.reg.genericArgCount specId: mono) > 0 then return
-    for each pnm: (st.reg.genericParamNamesOf tdecl: tplDecl) loop {
-        a: paramArgOf :st tdecl: tplDecl :pnm :subs :valSubs
-        (
-            st.reg.appendGenericArg
-            specId: mono
-            arg: (a.or d: ztypes.genericarg.typeArg ztypes.tid.zero)
         )
     }
 }
@@ -4153,18 +4139,7 @@ genericTypeConstruction: function {
     # a UNIT applied in place is that unit's instance -- the same one a
     # unit-level binding with these arguments names -- not a value to construct
     if (st.reg.typetypeOf typeId: tplId) == ztypes.ztypetype.unitType then {
-        um: (
-            ensureUnitInstanceMono
-            :st
-            scope: st.curScope
-            :ast
-            :tplId
-            tdecl: tk0
-            :subs
-            valSubs: valueSubs
-        )
-        if um.notZero then stampGate :st nid: call.nid tid: um
-        return um
+        return (unitInstanceAt :st :ast :call :tplId tdecl: tk0 :subs valSubs: valueSubs)
     }
     mid: (
         getOrMintSpec
@@ -4590,8 +4565,11 @@ refuseGenericUnitMemberRead: function {
 }
 
 # reportUnboundUnitRead -- the E0400 for a member read through the generic unit `bt`
-# itself.
+# itself; one read off a refused application of it (WalkState.refusedHeads) was
+# reported there.
 reportUnboundUnitRead: function {st: zenv.ZSymbolTable ast: Ast.view dp: dpref bt: ztypes.tid} is {
+    applied: statics.callRefAt :ast nid: dp.parent
+    if applied.nid.notZero when (st.walk.refusedHeads.has item: applied.callable) then return
     un: st.reg.nameOf tid: bt
     mn: zast.nameTextAt :ast ref: (atomNameId :ast n: (ast.nodes.getView i: dp.child))
     (
