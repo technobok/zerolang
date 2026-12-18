@@ -3302,15 +3302,22 @@ emitCtorDeclCall: function {
 }
 
 # emitAliasCall -- a callee reached through another name: a re-export
-# (`math.BigInt v: 3`, a name a unit's `public:` block re-exports) or a unit
-# constant naming a type instance (`F2: (fx n: 2)`). The call is stamped with
-# the TARGET, so a function is called as one and a type constructed.
+# (`math.BigInt v: 3`, a name a unit's `public:` block re-exports), a unit's
+# own name for a function (`found: io.exists`) or a unit constant naming a type
+# instance (`F2: (fx n: 2)`). `target` is what the name stands for, and the
+# call is stamped with it: a native function is called by its unit's symbol,
+# any other as one, and a type constructed.
 emitAliasCall: function {
     prog: Program.view
     ctx: Ctx
     call: zast.callrow.view
+    target: ztypes.tid
     facts: exprfacts.borrow
 } out String is {
+    if (prog.reg.typetypeOf typeId: target) == ztypes.ztypetype.functionType when (
+        prog.reg.isNativeOf
+        tid: target
+    ) then return (emitNativeFreeFnCall :prog :ctx :call fid: target :facts)
     rxT: dottedMemberTidOf :prog callableId: call.callable
     if (prog.reg.typetypeOf typeId: rxT) == ztypes.ztypetype.functionType then {
         return (emitCrossUnitFnCall :prog :ctx :call :facts)
@@ -3371,6 +3378,7 @@ emitCallByDecl: function {
         :prog
         :ctx
         :call
+        target: rtid
         :facts
     )
     # a function-pointer FIELD, called through the record that holds it
@@ -4531,14 +4539,6 @@ emitNativeFreeFnCall: function {
     fid: ztypes.tid
     facts: exprfacts.borrow
 } out String is {
-    calr: prog.ast.nodes.getView i: call.callable
-    mn: ""
-    if (dottedBaseAtom :prog n: calr).length > 0 then {
-        mn = aliasChildName :prog n: calr
-    } else {
-        mn = narrowfacts.atomTextOf :prog n: calr
-    }
-    if mn.length == 0 then return "".string
     if (prog.reg.typetypeOf typeId: fid) != ztypes.ztypetype.functionType then return "".string
     if (prog.reg.isNativeOf tid: fid).not then return "".string
     duo: types.definedInUnitName :prog tid: fid
@@ -4548,6 +4548,8 @@ emitNativeFreeFnCall: function {
     if row == 0 then return (noRowCall :prog :ctx :fid :facts)
     r: ctx.pieces.rows.rows.get i: row
     un: duo.string
+    # the name it is declared by, whatever name the call reaches it through
+    mn: zast.nameTextAt ast: prog.ast ref: rowKey.name
     # a function a templated class implements is the template function of the
     # instance it answers
     callee: "z_\{un}_\{mn}"
@@ -4569,7 +4571,7 @@ emitNativeFreeFnCall: function {
         ctx.pieces.rt.ready id: body
     }
     nativepieces.needsAddM :ctx uname: un.stringView memb: "@unit"
-    if body.isZero then nativepieces.needsAddM :ctx uname: un.stringView memb: mn
+    if body.isZero then nativepieces.needsAddM :ctx uname: un.stringView memb: mn.stringView
     nativepieces.rowNeedsAdd :ctx :row cond: nativepieces.condAlways
     pidl: ListVal ztypes.tid
     pidlNm: ListVal zast.nameid
