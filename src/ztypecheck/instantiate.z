@@ -2810,8 +2810,32 @@ copyReturnMarkers: function {st: zenv.ZSymbolTable fromFn: ztypes.tid toFn: ztyp
     if (st.typing.funcPins.has item: fromFn) then st.typing.funcPins.add item: toFn
 }
 
-# mintMono -- populate one generic-instance type: the template's typetype and
-# valtype flag, genericOriginId linking back, and the instance's children -- the template's children with generic-param targets
+# mintMonoHead -- what a generic-instance type is before it has members: the
+# template's typetype and valtype flag, and genericOriginId linking back.
+mintMonoHead: function {st: zenv.ZSymbolTable templateId: ztypes.tid mid: ztypes.tid} is {
+    tt: ztypes.ztypetype.recordType
+    vto: optionval.none bool
+    tplNative: false
+    if templateId < st.reg.nextTid then {
+        tpl: st.reg.typeById.get i: templateId
+        tt = tpl.typetype
+        vto = tpl.isValtype
+        tplNative = tpl.isNative
+    }
+    if vto.some then {
+        st.reg.setValtype typeId: mid value: vto
+    }
+    st.reg.setGenericOrigin typeId: mid value: templateId
+    # an instance of a generic method takes its receiver where the template
+    # does, under the name the template gives it
+    st.reg.setThisParamName typeId: mid nameId: (st.reg.thisParamNameIdOf tid: templateId)
+    declMonoType :st monoTid: mid :templateId
+    st.reg.setNative typeId: mid value: tplNative
+    if tt == ztypes.ztypetype.classType then st.reg.setIsHeapAllocated typeId: mid
+}
+
+# mintMono -- populate one generic-instance type that has its head
+# (mintMonoHead) with its children -- the template's children with generic-param targets
 # substituted (matched by arg name; fallbackArg substitutes every child, the
 # single-type-param call-site inference) -- plus the synthesized members: a
 # per-instance tag data type (variants and unions) and the autogen ==/!=
@@ -2835,31 +2859,14 @@ mintMono: function {
     td: templateDeclOf reg: st.reg typing: st.typing tid: templateId
     if td.notZero then rf = td
     tt: ztypes.ztypetype.recordType
-    vto: optionval.none bool
-    tplNative: false
-    if templateId < st.reg.nextTid then {
-        tpl: st.reg.typeById.get i: templateId
-        tt = tpl.typetype
-        vto = tpl.isValtype
-        tplNative = tpl.isNative
-    }
+    if templateId < st.reg.nextTid then tt = st.reg.typetypeOf typeId: templateId
     mid: monoTid
-    if vto.some then {
-        st.reg.setValtype typeId: mid value: vto
-    }
-    st.reg.setGenericOrigin typeId: mid value: templateId
-    # an instance of a generic method takes its receiver where the template
-    # does, under the name the template gives it
-    st.reg.setThisParamName typeId: mid nameId: (st.reg.thisParamNameIdOf tid: templateId)
-    declMonoType :st monoTid: mid :templateId
     mintMonoTypedefBase :ast :st :unitDecl :rf :templateId :mid :subs :idSubs
     # a function's instance returns what its template says it returns, a
     # reference or not, as a method's clone does
     if tt == ztypes.ztypetype.functionType then {
         copyReturnMarkers :st fromFn: templateId toFn: mid
     }
-    st.reg.setNative typeId: mid value: tplNative
-    if tt == ztypes.ztypetype.classType then st.reg.setIsHeapAllocated typeId: mid
     # A heap-owning generic instance carries a destructor (so a holder/local
     # frees it; the emitter builds the cname). Collections own native heap;
     # Option/Result own a heap box. A user generic whose template already has a
@@ -3029,7 +3036,7 @@ mintSpecUnderTemplate: function {
     subs: (IdMapV zast.nameid v: ztypes.tid)
     idSubs: (IdMapV ztypes.tid v: ztypes.genericarg)
     fallbackArg: ztypes.tid
-} out ztypes.tid is {
+} is {
     {
         (
             mintMono
@@ -3054,7 +3061,6 @@ mintSpecUnderTemplate: function {
             st.reg.setNeedsDestructor typeId: mid8
         }
     }
-    return mid8
 }
 
 # bindSpecDefaults -- getOrMintSpec's arguments completed for a template with
@@ -3616,7 +3622,22 @@ getOrMintSpec: function {
     # instantiation; before the edge existed that re-entry found nothing and
     # minted a SECOND spec under the same name, which the emitter then emitted
     # beside the first.
-    if hasParamKey.not then mid8 = (
+    if hasParamKey or mid8.isZero then return mid8
+    mintMonoHead :st :templateId mid: mid8
+    if trieOk when (st.typing.declIsResolving declId: tk8) then {
+        st.walk.resolve.lateInstances.append (
+            zenv.LateInstance
+            :unitDecl
+            :scope
+            :templateId
+            monoTid: mid8
+            subs: subs.copy
+            idSubs: idSubs.copy
+            :fallbackArg
+        )
+        return mid8
+    }
+    (
         mintSpecUnderTemplate
         :ast
         :st
@@ -3628,14 +3649,42 @@ getOrMintSpec: function {
         :idSubs
         :fallbackArg
     )
-    completes: trieOk
-    if hasParamKey then completes = false
-    if mid8.isZero then completes = false
-    if completes then {
-        stdtypes.completeSpecChildren :ast :st :templateId :mid8
-        memberaccess.recordNumericDefaults :st ownerTid: mid8 :templateId
-    }
+    if trieOk then completeSpec :ast :st :templateId :mid8
     return mid8
+}
+
+# completeSpec -- what the instance `mid8` has beside its template's children
+completeSpec: function {ast: Ast st: zenv.ZSymbolTable templateId: ztypes.tid mid8: ztypes.tid} is {
+    stdtypes.completeSpecChildren :ast :st :templateId :mid8
+    memberaccess.recordNumericDefaults :st ownerTid: mid8 :templateId
+}
+
+# finishLateInstances -- the generic type `tdecl` has resolved: give the
+# instances made while it was resolving their members
+finishLateInstances: function {ast: Ast st: zenv.ZSymbolTable tdecl: ztypes.declid} is {
+    if st.walk.resolve.lateInstances.length == 0 then return
+    waiting: List zenv.LateInstance
+    waiting swap st.walk.resolve.lateInstances
+    for waiting.length > 0 loop {
+        w: waiting.pop
+        if (templateDeclOf reg: st.reg typing: st.typing tid: w.templateId) != tdecl then {
+            st.walk.resolve.lateInstances.append w.take
+            continue
+        }
+        (
+            mintSpecUnderTemplate
+            :ast
+            :st
+            unitDecl: w.unitDecl
+            scope: w.scope
+            templateId: w.templateId
+            mid8: w.monoTid
+            subs: w.subs
+            idSubs: w.idSubs
+            fallbackArg: w.fallbackArg
+        )
+        completeSpec :ast :st templateId: w.templateId mid8: w.monoTid
+    }
 }
 
 # firstGenericParamId -- the primary (first-declared) generic parameter name
