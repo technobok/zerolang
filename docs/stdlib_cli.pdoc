@@ -81,9 +81,9 @@ Accessed via qualified names only -- [~ cli.Spec.create],
   [* [b Help is a property of the Spec.] [~ cli.helpText]
     takes the same spec that parsed the args, so the rendered
     usage never drifts from the registered behaviour]
-  [* [b One wording for an error.] [~ cli.errorText] gives the
-    sentence for a [~ CliError], so every program that uses the
-    unit refuses a command line in the same words]
+  [* [b One wording for an error.] A [~ CliError] carries its
+    sentence, [~ text], so every program that uses the unit
+    refuses a command line in the same words]
 
 [b Not shipped yet.]
 
@@ -111,7 +111,8 @@ Accessed via qualified names only -- [~ cli.Spec.create],
 [p [b Errors]]
 
 [ul]:
-  [* [> to: clierror [b CliError]] -- [~ union { unknownFlag: String ... unexpectedArg: String }]]
+  [* [> to: clierror [b CliError]] -- [~ class { kind: clierrorkind  token: String  text: String }]]
+  [* [> to: clierrorkind [b clierrorkind]] -- [~ variant { unknownFlag: null ... unexpectedArg: null }]]
 
 [p [b Registration]]
 
@@ -125,7 +126,6 @@ Accessed via qualified names only -- [~ cli.Spec.create],
 [ul]:
   [* [> to: parse [b cli.parse]] -- [~ function {spec: Spec.view args: (List String).take first: 1.u64} out (Result Parsed E: CliError)]]
   [* [> to: help-text [b cli.helpText]] -- [~ function {spec: Spec.view} out String]]
-  [* [> to: error-text [b cli.errorText]] -- [~ function {spec: Spec.view e: CliError.view} out String]]
 
 
 [== flagdef]
@@ -191,7 +191,7 @@ it always does.
           print "verbose \{pr.hasFlag name: "--verbose"}"
           for each x: pr.extraArgs loop print "extra \{x}"
       } case err then {
-          print (cli.errorText spec: sp e: pr)
+          print pr.text
       }
   }
   """ expect: """
@@ -254,7 +254,7 @@ two parts apart:
               i = i + 1
           }
       } case err then {
-          print (cli.errorText spec: sp e: pr)
+          print pr.text
       }
   }
   """ expect: """
@@ -279,26 +279,68 @@ written; read them through [~ optionAll].
 [== clierror]
 
 
-Parse-time failures. Each arm carries a descriptive [~ String]
-so callers can compose diagnostics or print the offending token
-directly. Union (not variant) because every arm carries a
-reftype payload.
+Why a command line was refused.
 
-[b Arms.]
+[b Fields.]
+
+[ul]:
+  [* [~ kind] -- what kind of mistake it is, a
+    [> to: clierrorkind [~ clierrorkind]]]
+  [* [~ token] -- the word the mistake is about: the token as it
+    was written, or the name of the member that is missing]
+  [* [~ text] -- the mistake in words, on one line, with no newline
+    at its end]
+
+[table cols: "2 5"]:
+  Kind                 |Text
+  [~ unknownFlag]      |[~ "unknown option '--quiet'"]
+  [~ missingValue]     |[~ "--output needs a value"]
+  [~ missingRequired]  |[~ "missing --level"] for an option, [~ "missing <file>"] for a positional
+  [~ unexpectedArg]    |[~ "--verbose takes no value"]
+
+The text does not name the program. Put the name in front of it,
+as of any other error the program reports:
+
+[code language: zerolang body: """
+  main: function is {
+      sp: cli.Spec.create programName: "tool".string summary: "".string
+      cli.addPositional spec: sp name: "file".string help: "".string required: true
+      args: List String
+      args.append "tool".string
+      pr: cli.parse spec: sp :args
+      match (
+          pr
+      ) case ok then {
+          print "ok"
+      } case err then {
+          print "\{sp.programName}: \{pr.text}; `tool help` lists the options"
+      }
+  }
+  """ expect: """
+  tool: missing <file>; `tool help` lists the options
+  """]
+
+For a mistake your own code finds, make one with
+[~ "CliError spec: sp kind: cli.clierrorkind.missingRequired token: name"]\:
+its text is made the same way.
+
+
+[== clierrorkind]
+
 
 [ul]:
   [* [~ unknownFlag] -- an argv token starts with [~ -] or
     [~ --] but no registered flag / option matches, or a bundle
-    such as [~ -vq] holds a letter that none does. Payload is
-    the offending token]
+    such as [~ -vq] holds a letter that none does. The token is
+    as given]
   [* [~ missingValue] -- an option's expected value was
     absent (e.g. [~ --output], or a bundle ending in one such as
-    [~ -vo], with no following token). Payload is the token as
-    given ([~ --output], [~ -o] or [~ -vo])]
+    [~ -vo], with no following token). The token is as given
+    ([~ --output], [~ -o] or [~ -vo])]
   [* [~ missingRequired] -- an option or positional marked
-    [~ "required: true"] had no value. Payload is the name]
+    [~ "required: true"] had no value. The token is its name]
   [* [~ unexpectedArg] -- a flag given an embedded value
-    ([~ --verbose=1]); flags take none. Payload is the token]
+    ([~ --verbose=1]); flags take none. The token is as given]
 
 
 [== add_flag]
@@ -412,7 +454,7 @@ itself, picks that command's spec, and gives [~ "first: 2"] so that
           for each d: (pr.optionAll name: "--src") loop print "src \{d}"
           for each x: pr.extraArgs loop print "extra \{x}"
       } case err then {
-          print (cli.errorText spec: sp e: pr)
+          print pr.text
       }
   }
   """ expect: """
@@ -451,40 +493,3 @@ freshly-allocated [~ String].
 
 Layout is deterministic: registration order is preserved.
 
-
-[== error_text]
-
-
-The sentence that says a [~ CliError] to the person who wrote the
-command line. It starts with the spec's [~ programName], is one line,
-and has no newline at its end.
-
-[table cols: "2 5"]:
-  Error                |Sentence
-  [~ unknownFlag]      |[~ "tool: unknown option '--quiet'"]
-  [~ missingValue]     |[~ "tool: --output needs a value"]
-  [~ missingRequired]  |[~ "tool: missing --level"] for an option, [~ "tool: missing <file>"] for a positional
-  [~ unexpectedArg]    |[~ "tool: --verbose takes no value"]
-
-A program that has a help command appends its own pointer to it;
-[~ errorText] does not know that one exists.
-
-[code language: zerolang body: """
-  main: function is {
-      sp: cli.Spec.create programName: "tool".string summary: "".string
-      cli.addPositional spec: sp name: "file".string help: "".string required: true
-      args: List String
-      args.append "tool".string
-      pr: cli.parse spec: sp :args
-      match (
-          pr
-      ) case ok then {
-          print "ok"
-      } case err then {
-          io.eprintln "\{cli.errorText spec: sp e: pr}; `tool help` lists the options"
-          print (cli.errorText spec: sp e: pr)
-      }
-  }
-  """ expect: """
-  tool: missing <file>
-  """]

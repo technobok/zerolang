@@ -89,8 +89,6 @@
 </li>
 <li><a href="#jsonerror">jsonerror</a>
 </li>
-<li><a href="#parseresult">parseresult</a>
-</li>
 <li><a href="#foundkind">foundkind</a>
 </li>
 <li><a href="#found">found</a>
@@ -170,14 +168,13 @@ matching on the tree at the use site.</p>
 <li><a href="#value"><strong>Value</strong></a> -- <code>union { nul: null  boolean: (Box bool)  intval: (Box i64)  floatval: (Box f64)  text: String  array: Arr  object: Obj }</code></li>
 <li><a href="#arr"><strong>Arr</strong></a> -- <code>class { items: (List Value) }</code></li>
 <li><a href="#obj"><strong>Obj</strong></a> -- <code>class { entries: (Map String V: Value)  keys: (List String) } as { set  has }</code></li>
-<li><a href="#jsonerror"><strong>JsonError</strong></a> -- <code>class { at: u64  msg: String }</code></li>
-<li><a href="#parseresult"><strong>ParseResult</strong></a> -- <code>union { err: JsonError  ok: Value }</code></li>
+<li><a href="#jsonerror"><strong>JsonError</strong></a> -- <code>class { at: u64  msg: String  text: String }</code></li>
 <li><a href="#foundkind"><strong>foundkind</strong></a> -- <code>variant { missing / nul / boolean / intval / floatval / text / array / object: null }</code></li>
 <li><a href="#found"><strong>Found</strong></a> -- <code>class { kind: foundkind  b: bool  i: i64  f: f64  s: String  n: u64 }</code></li>
 </ul>
 <p><strong>Parse and serialize</strong></p>
 <ul>
-<li><a href="#parse"><strong>json.parse</strong></a> -- <code>function {source: StringView} out ParseResult</code></li>
+<li><a href="#parse"><strong>json.parse</strong></a> -- <code>function {source: StringView} out (Result Value E: JsonError)</code></li>
 <li><a href="#serialize"><strong>json.serialize</strong></a> -- <code>function {v: Value.view} out String</code></li>
 </ul>
 <p><strong>Path accessors</strong></p>
@@ -263,19 +260,15 @@ emits.</p>
 the parser stopped; <code>msg</code> is a short description
 (<code>unexpected character</code>, <code>expected ',' or '}'</code>,
 <code>unterminated string</code>, <code>bad escape</code>, <code>unpaired surrogate</code>,
-<code>bad number</code>, <code>nesting too deep</code>, <code>trailing data</code>, ...).
-Only the first failure is recorded.</p>
-<h2 id="parseresult"><a href="#parseresult">7. parseresult</a></h2>
-<p>The outcome of parsing JSON text: <code>ok</code> carries the root
-<code>Value</code>, <code>err</code> a <a href="#jsonerror"><code>JsonError</code></a>. A dedicated
-union rather than a <code>Result</code> instantiation, matched the same
-way (falsy arm first).</p>
-<h2 id="foundkind"><a href="#foundkind">8. foundkind</a></h2>
+<code>bad number</code>, <code>nesting too deep</code>, <code>trailing data</code>, ...);
+<code>text</code> is the two as a report says them,
+<code>byte 12: trailing data</code>. Only the first failure is recorded.</p>
+<h2 id="foundkind"><a href="#foundkind">7. foundkind</a></h2>
 <p>Which value kind a path lookup landed on, or <code>missing</code> when
 the path does not resolve. One arm per <code>Value</code> arm plus
 <code>missing</code>; all payloads are <code>null</code>, so a <code>foundkind</code> is a
 plain inline discriminator.</p>
-<h2 id="found"><a href="#found">9. found</a></h2>
+<h2 id="found"><a href="#found">8. found</a></h2>
 <p>A scalar path-lookup result: the <code>kind</code> plus the matching
 payload slot. Only the slot named by <code>kind</code> is meaningful --
 <code>b</code> for <code>boolean</code>, <code>i</code> for <code>intval</code>, <code>f</code> for
@@ -287,7 +280,7 @@ cannot leave the call chain; copying the terminal scalar out
 gives the caller an unencumbered value. Structure is reported by
 kind and length only -- navigate an array or object in place by
 matching on the tree.</p>
-<h2 id="parse"><a href="#parse">10. parse</a></h2>
+<h2 id="parse"><a href="#parse">9. parse</a></h2>
 <p>Whole-input parse of <code>source</code>; trailing non-whitespace after
 the root value is an error. Any JSON value may be the root -- an
 object, array, string, number, boolean, or <code>null</code>.</p>
@@ -315,9 +308,9 @@ object, array, string, number, boolean, or <code>null</code>.</p>
       n: json.arrayLength v: pr
       print "\{n} elements"
   } case err then {
-      print "parse error at byte \{pr.at}: \{pr.msg}"
+      print "not JSON: \{pr.text}"
   }</code></pre>
-<h2 id="serialize"><a href="#serialize">11. serialize</a></h2>
+<h2 id="serialize"><a href="#serialize">10. serialize</a></h2>
 <p>Serialize <code>v</code> to compact JSON text: no whitespace, object keys
 in insertion order, strings escaped per RFC 8259 (<code>"</code>,
 <code>\</code>, backspace, form feed, newline, carriage return and tab
@@ -327,7 +320,7 @@ UTF-8 passed through verbatim). Returns a fresh owned
 <p>Because objects keep insertion order, <code>parse</code> --&gt;
 <code>serialize</code> round-trips a document key-for-key, and building
 the same tree twice serializes to identical text.</p>
-<h2 id="at"><a href="#at">12. at</a></h2>
+<h2 id="at"><a href="#at">11. at</a></h2>
 <p>Walk <code>path</code> from <code>v</code> and describe the terminal: a
 <code>/</code>-separated sequence of segments, where a segment names an
 object key and a numeric segment indexes an array
@@ -349,11 +342,11 @@ structure was expected).</p>
 <p>The typed wrappers below cover the common cases; reach for
 <code>at</code> itself when you need the kind, or a length without
 matching on the tree.</p>
-<h2 id="describe-value"><a href="#describe-value">13. describe_value</a></h2>
+<h2 id="describe-value"><a href="#describe-value">12. describe_value</a></h2>
 <p>One <code>Value</code> as a <a href="#found"><code>Found</code></a>, with no path step:
 the kind arm plus the matching payload slot (string copied out;
 array / object reported as kind plus length in <code>n</code>).</p>
-<h2 id="text-at"><a href="#text-at">14. text_at</a></h2>
+<h2 id="text-at"><a href="#text-at">13. text_at</a></h2>
 <p>The terminal string at <code>path</code>, as an owned copy. <code>none</code> when
 the path does not resolve or the terminal is not a string.</p>
 <pre><code class="language-zerolang">  nm: json.textAt v: root path: "name"
@@ -364,26 +357,26 @@ the path does not resolve or the terminal is not a string.</p>
   } case none then {
       print "name missing"
   }</code></pre>
-<h2 id="int-at"><a href="#int-at">15. int_at</a></h2>
+<h2 id="int-at"><a href="#int-at">14. int_at</a></h2>
 <p>The terminal integer at <code>path</code>. <code>none</code> when the path does
 not resolve or the terminal is not an <code>intval</code> (a float is not
 silently truncated).</p>
-<h2 id="bool-at"><a href="#bool-at">16. bool_at</a></h2>
+<h2 id="bool-at"><a href="#bool-at">15. bool_at</a></h2>
 <p>The terminal boolean at <code>path</code>. <code>none</code> when the path does
 not resolve or the terminal is not a <code>boolean</code>.</p>
-<h2 id="has-at"><a href="#has-at">17. has_at</a></h2>
+<h2 id="has-at"><a href="#has-at">16. has_at</a></h2>
 <p>Whether <code>path</code> resolves to any value at all -- of any kind,
 including <code>null</code>.</p>
-<h2 id="array-length"><a href="#array-length">18. array_length</a></h2>
+<h2 id="array-length"><a href="#array-length">17. array_length</a></h2>
 <p>Element count of <code>v</code>, or <code>0</code> when <code>v</code> is not an array.
 Takes the value itself, not a path -- combine with a <code>match</code>
 on an <code>array</code> arm, or use <a href="#at"><code>at</code></a> and read <code>n</code>.</p>
-<h2 id="found-missing"><a href="#found-missing">19. found_missing</a></h2>
+<h2 id="found-missing"><a href="#found-missing">18. found_missing</a></h2>
 <p>A <code>Found</code> marking "no such path": kind <code>missing</code>, every
 payload slot at its zero value. This is what <code>at</code> returns for
 an unresolved path; useful as a default when building your own
 lookups over a tree.</p>
-<h2 id="a-worked-example"><a href="#a-worked-example">20. A worked example</a></h2>
+<h2 id="a-worked-example"><a href="#a-worked-example">19. A worked example</a></h2>
 <p>Parse a small document, walk it with the path accessors, and
 serialize it back:</p>
 <pre><code class="language-zerolang">  json: encoding.json
@@ -423,7 +416,7 @@ serialize it back:</p>
       serialized: json.serialize v: pr
       print serialized    # {"name":"ada","port":8080,"tags":["x","y"]}
   } case err then {
-      print "parse error at byte \{pr.at}: \{pr.msg}"
+      print "not JSON: \{pr.text}"
   }</code></pre>
 <p>Inside the <code>case ok</code> arm the bound name <code>pr</code> narrows to the
 root <code>Value</code>; inside <code>case some</code> each bound option narrows

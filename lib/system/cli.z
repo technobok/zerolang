@@ -21,6 +21,7 @@ public: unit {
     :OptionDef
     :PositionalDef
     :CliError
+    :clierrorkind
     :Spec
     :OptionValue
     :Parsed
@@ -29,7 +30,6 @@ public: unit {
     :addPositional
     :parse
     :helpText
-    :errorText
 }
 
 # FlagDef -- one registered long flag (plus optional short alias).
@@ -69,18 +69,55 @@ PositionalDef: class {
     required: bool
 }
 
-# CliError -- parse-time failures. Reftype arms carry a descriptive
-# message so callers can compose diagnostics or print the offending
-# token directly.
-CliError: union {
-    # a flag the spec does not declare, carrying what was given
-    unknownFlag: String
+# CliError -- why a command line was refused: what kind of mistake it is, the
+# word it is about, and the two in a sentence. Write `e.text` after the
+# program's name to tell the person who wrote the line
+CliError: class {
+    # what kind of mistake it is
+    kind: clierrorkind
+    # the word the mistake is about: the token as it was written, or the name of
+    # the member that is missing
+    token: String
+    # the mistake in words, on one line: `unknown option '--quiet'`. It does not
+    # name the program
+    text: String
+} as {
+    stringViewable: StringViewable.implement
+    # the refusal of a command line that `spec` describes, for a mistake your
+    # own code finds. A missing positional is written `<name>`
+    create: function {spec: Spec.view kind: clierrorkind token: StringView} out this is {
+        t: String
+        match (
+            kind
+        ) case unknownFlag then {
+            t = "unknown option '\{token}'"
+        } case missingValue then {
+            t = "\{token} needs a value"
+        } case missingRequired then {
+            t = if (slotNamed :spec name: token) then "missing <\{token}>" else "missing \{token}"
+        } case unexpectedArg then {
+            eq: token.indexOf needle: "="
+            name: token.substring from: 0 to: (eq.or d: token.length)
+            t = "\{name} takes no value"
+        }
+        return (meta.create :kind token: token.string text: t)
+    }
+    # the mistake in words (`text`)
+    stringView: function {e: this.view} outx StringView is {
+        return e.text.stringView
+    }
+}
+
+# clierrorkind -- the mistakes a command line can hold
+clierrorkind: variant {
+    # a flag the spec does not declare; the token is as given
+    unknownFlag: null
     # an option given with no value after it
-    missingValue: String
-    # a required option or positional that never appeared
-    missingRequired: String
-    # an argument that fits no rule at all
-    unexpectedArg: String
+    missingValue: null
+    # a required option or positional that never appeared; the token is its name
+    missingRequired: null
+    # a value given to a flag, which takes none; the token is as given
+    unexpectedArg: null
 }
 
 # Spec -- parser registration state. Built incrementally by
@@ -439,6 +476,13 @@ readToken: function {
     return step.placed
 }
 
+# refusal -- the CliError of kind `kind` about the token at `at` in `args`
+refusal: function {
+    spec: Spec.view kind: clierrorkind args: (List String).view at: u64
+} out CliError is {
+    return (CliError :spec :kind token: (args.get i: at).stringView)
+}
+
 # walk -- reads every token of `args` from position `first` on into `p`.
 # Answers the error of the first token it refuses, which carries that token.
 walk: function {
@@ -460,11 +504,11 @@ walk: function {
         } case rest then {
             break
         } case unknown then {
-            return (Option.some (CliError.unknownFlag (args.get :i).copy))
+            return (Option.some (refusal :spec kind: clierrorkind.unknownFlag :args at: i))
         } case noValue then {
-            return (Option.some (CliError.missingValue (args.get :i).copy))
+            return (Option.some (refusal :spec kind: clierrorkind.missingValue :args at: i))
         } case flagValue then {
-            return (Option.some (CliError.unexpectedArg (args.get :i).copy))
+            return (Option.some (refusal :spec kind: clierrorkind.unexpectedArg :args at: i))
         }
     }
     return (Option.none CliError)
@@ -514,7 +558,8 @@ parse: function {
     match (
         missing
     ) case some then {
-        return ((Result Parsed E: CliError).err (CliError.missingRequired missing.take))
+        e: CliError :spec kind: clierrorkind.missingRequired token: missing.stringView
+        return ((Result Parsed E: CliError).err e.take)
     } case none then null
     return ((Result Parsed E: CliError).ok p.take)
 }
@@ -575,31 +620,4 @@ slotNamed: function {spec: Spec.view name: StringView} out bool is {
         if s.name == name then return true
     }
     return false
-}
-
-# The sentence that says `e` to the person who wrote the command line:
-# `prog: unknown option '-q'`. One line, with no newline at its end. A program
-# that has a help command appends its own pointer to it.
-errorText: function {
-    # the spec `e` came from: it gives the program name, and says whether a
-    # missing name is a positional, which is written `<name>`
-    spec: Spec.view
-    e: CliError.view
-} out String is {
-    prog: spec.programName.stringView
-    match (
-        e
-    ) case unknownFlag then {
-        return "\{prog}: unknown option '\{e}'"
-    } case missingValue then {
-        return "\{prog}: \{e} needs a value"
-    } case missingRequired then {
-        if (slotNamed :spec name: e.stringView) then return "\{prog}: missing <\{e}>"
-        return "\{prog}: missing \{e}"
-    } case unexpectedArg then {
-        tok: e.stringView
-        eq: tok.indexOf needle: "="
-        name: tok.substring from: 0 to: (eq.or d: tok.length)
-        return "\{prog}: \{name} takes no value"
-    }
 }

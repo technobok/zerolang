@@ -13,7 +13,6 @@ public: unit {
     :Arr
     :Obj
     :JsonError
-    :ParseResult
     :foundkind
     :Found
     :foundMissing
@@ -76,21 +75,21 @@ Obj: class {
     }
 }
 
-# Parse failure: byte offset into the input plus a message.
+# JsonError -- why a text is not JSON, and where the parse stopped
 JsonError: class {
     # the BYTE offset the parse stopped at, not a line and column -- the caller
     # has the source and can convert
     at: u64
-    # what was expected there
+    # what is wrong there: `trailing data`, `expected ',' or '}'`
     msg: String
-}
-
-# the outcome of parsing JSON text: `ok` a Value, or `err` a JsonError.
-ParseResult: union {
-    # why the parse stopped, and where
-    err: JsonError
-    # the parsed document
-    ok: Value
+    # the two together, as a report says them: `byte 12: trailing data`
+    text: String
+} as {
+    stringViewable: StringViewable.implement
+    # where and why, as a report says it (`text`)
+    stringView: function {e: this.view} outx StringView is {
+        return e.text.stringView
+    }
 }
 
 # ---- accessors ----------------------------------------------------
@@ -773,14 +772,15 @@ Cursor: class {
 }
 
 # parse -- whole-input parse; trailing non-whitespace is an error.
-parse: function {source: StringView} out ParseResult is {
+parse: function {source: StringView} out (Result Value E: JsonError) is {
     c: Cursor src: source.string pos: 0 depth: 0 failed: false errPos: 0 errMsg: "".string
     v: c.parseValue
     c.skipWs
     if c.failed.not when c.pos < c.src.length then c.fail msg: "trailing data"
     if c.failed then {
-        e: JsonError at: c.errPos msg: c.errMsg.copy
-        return (ParseResult.err e)
+        text: "byte \{c.errPos}: \{c.errMsg}"
+        e: JsonError at: c.errPos msg: c.errMsg.copy :text
+        return ((Result Value E: JsonError).err e)
     }
-    return (ParseResult.ok v)
+    return ((Result Value E: JsonError).ok v)
 }

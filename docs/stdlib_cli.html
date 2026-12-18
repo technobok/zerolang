@@ -95,6 +95,8 @@
 </li>
 <li><a href="#clierror">clierror</a>
 </li>
+<li><a href="#clierrorkind">clierrorkind</a>
+</li>
 <li><a href="#add-flag">add_flag</a>
 </li>
 <li><a href="#add-option">add_option</a>
@@ -104,8 +106,6 @@
 <li><a href="#parse">parse</a>
 </li>
 <li><a href="#help-text">help_text</a>
-</li>
-<li><a href="#error-text">error_text</a>
 </li>
 </ul>
 </li>
@@ -153,9 +153,9 @@ auto-generated from the spec.</p>
 <li><strong>Help is a property of the Spec.</strong> <code>cli.helpText</code>
     takes the same spec that parsed the args, so the rendered
     usage never drifts from the registered behaviour</li>
-<li><strong>One wording for an error.</strong> <code>cli.errorText</code> gives the
-    sentence for a <code>CliError</code>, so every program that uses the
-    unit refuses a command line in the same words</li>
+<li><strong>One wording for an error.</strong> A <code>CliError</code> carries its
+    sentence, <code>text</code>, so every program that uses the unit
+    refuses a command line in the same words</li>
 </ul>
 <p><strong>Not shipped yet.</strong></p>
 <ul>
@@ -177,7 +177,8 @@ auto-generated from the spec.</p>
 </ul>
 <p><strong>Errors</strong></p>
 <ul>
-<li><a href="#clierror"><strong>CliError</strong></a> -- <code>union { unknownFlag: String ... unexpectedArg: String }</code></li>
+<li><a href="#clierror"><strong>CliError</strong></a> -- <code>class { kind: clierrorkind  token: String  text: String }</code></li>
+<li><a href="#clierrorkind"><strong>clierrorkind</strong></a> -- <code>variant { unknownFlag: null ... unexpectedArg: null }</code></li>
 </ul>
 <p><strong>Registration</strong></p>
 <ul>
@@ -189,7 +190,6 @@ auto-generated from the spec.</p>
 <ul>
 <li><a href="#parse"><strong>cli.parse</strong></a> -- <code>function {spec: Spec.view args: (List String).take first: 1.u64} out (Result Parsed E: CliError)</code></li>
 <li><a href="#help-text"><strong>cli.helpText</strong></a> -- <code>function {spec: Spec.view} out String</code></li>
-<li><a href="#error-text"><strong>cli.errorText</strong></a> -- <code>function {spec: Spec.view e: CliError.view} out String</code></li>
 </ul>
 <h2 id="flagdef"><a href="#flagdef">3. flagdef</a></h2>
 <p>One registered long flag plus optional short alias. Class
@@ -232,7 +232,7 @@ it always does.</p>
         print "verbose \{pr.hasFlag name: "--verbose"}"
         for each x: pr.extraArgs loop print "extra \{x}"
     } case err then {
-        print (cli.errorText spec: sp e: pr)
+        print pr.text
     }
 }</code></pre>
 <pre class="expect"><code>verbose true
@@ -284,7 +284,7 @@ two parts apart:</p>
             i = i + 1
         }
     } case err then {
-        print (cli.errorText spec: sp e: pr)
+        print pr.text
     }
 }</code></pre>
 <pre class="expect"><code>operand stray
@@ -298,26 +298,82 @@ fresh <code>Option String</code> -- scope-exit frees the boxed string.
 name and the value. <code>Parsed.repeatValues</code> holds them in the order
 written; read them through <code>optionAll</code>.</p>
 <h2 id="clierror"><a href="#clierror">9. clierror</a></h2>
-<p>Parse-time failures. Each arm carries a descriptive <code>String</code>
-so callers can compose diagnostics or print the offending token
-directly. Union (not variant) because every arm carries a
-reftype payload.</p>
-<p><strong>Arms.</strong></p>
+<p>Why a command line was refused.</p>
+<p><strong>Fields.</strong></p>
+<ul>
+<li><code>kind</code> -- what kind of mistake it is, a
+    <a href="#clierrorkind"><code>clierrorkind</code></a></li>
+<li><code>token</code> -- the word the mistake is about: the token as it
+    was written, or the name of the member that is missing</li>
+<li><code>text</code> -- the mistake in words, on one line, with no newline
+    at its end</li>
+</ul>
+<table>
+<colgroup>
+<col style="width: 28%">
+<col style="width: 71%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Kind</th>
+<th style="text-align: left">Text</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>unknownFlag</code></td>
+<td><code>unknown option '--quiet'</code></td>
+</tr>
+<tr>
+<td><code>missingValue</code></td>
+<td><code>--output needs a value</code></td>
+</tr>
+<tr>
+<td><code>missingRequired</code></td>
+<td><code>missing --level</code> for an option, <code>missing &lt;file&gt;</code> for a positional</td>
+</tr>
+<tr>
+<td><code>unexpectedArg</code></td>
+<td><code>--verbose takes no value</code></td>
+</tr>
+</tbody>
+</table>
+<p>The text does not name the program. Put the name in front of it,
+as of any other error the program reports:</p>
+<pre><code class="language-zerolang">main: function is {
+    sp: cli.Spec.create programName: "tool".string summary: "".string
+    cli.addPositional spec: sp name: "file".string help: "".string required: true
+    args: List String
+    args.append "tool".string
+    pr: cli.parse spec: sp :args
+    match (
+        pr
+    ) case ok then {
+        print "ok"
+    } case err then {
+        print "\{sp.programName}: \{pr.text}; `tool help` lists the options"
+    }
+}</code></pre>
+<pre class="expect"><code>tool: missing &lt;file&gt;; `tool help` lists the options</code></pre>
+<p>For a mistake your own code finds, make one with
+<code>CliError spec: sp kind: cli.clierrorkind.missingRequired token: name</code>:
+its text is made the same way.</p>
+<h2 id="clierrorkind"><a href="#clierrorkind">10. clierrorkind</a></h2>
 <ul>
 <li><code>unknownFlag</code> -- an argv token starts with <code>-</code> or
     <code>--</code> but no registered flag / option matches, or a bundle
-    such as <code>-vq</code> holds a letter that none does. Payload is
-    the offending token</li>
+    such as <code>-vq</code> holds a letter that none does. The token is
+    as given</li>
 <li><code>missingValue</code> -- an option's expected value was
     absent (e.g. <code>--output</code>, or a bundle ending in one such as
-    <code>-vo</code>, with no following token). Payload is the token as
-    given (<code>--output</code>, <code>-o</code> or <code>-vo</code>)</li>
+    <code>-vo</code>, with no following token). The token is as given
+    (<code>--output</code>, <code>-o</code> or <code>-vo</code>)</li>
 <li><code>missingRequired</code> -- an option or positional marked
-    <code>required: true</code> had no value. Payload is the name</li>
+    <code>required: true</code> had no value. The token is its name</li>
 <li><code>unexpectedArg</code> -- a flag given an embedded value
-    (<code>--verbose=1</code>); flags take none. Payload is the token</li>
+    (<code>--verbose=1</code>); flags take none. The token is as given</li>
 </ul>
-<h2 id="add-flag"><a href="#add-flag">10. add_flag</a></h2>
+<h2 id="add-flag"><a href="#add-flag">11. add_flag</a></h2>
 <p>Register a flag on <code>Spec</code>. The spec is borrowed so mutations
 propagate to the caller's spec. Name conventions: pass the full
 long form (<code>--verbose</code>) and optional short alias
@@ -329,7 +385,7 @@ long form (<code>--verbose</code>) and optional short alias
       shortName: "-v".string
       help: "verbose output".string
   )</code></pre>
-<h2 id="add-option"><a href="#add-option">11. add_option</a></h2>
+<h2 id="add-option"><a href="#add-option">12. add_option</a></h2>
 <p>Register a value-carrying option on <code>Spec</code>. <code>required: true</code>
 causes a <code>missingRequired</code> error from <code>parse</code> when the
 option is absent. <code>repeats: true</code> keeps every value the command
@@ -352,12 +408,12 @@ line gives, for <code>optionAll</code>; it is <code>false</code> when not given,
       required: false
       repeats: true
   )</code></pre>
-<h2 id="add-positional"><a href="#add-positional">12. add_positional</a></h2>
+<h2 id="add-positional"><a href="#add-positional">13. add_positional</a></h2>
 <p>Register a positional slot on <code>Spec</code>. Positionals are
 consumed in registration order as argv tokens arrive.</p>
 <pre><code class="language-zerolang">  cli.addPositional spec: sp name: "pattern".string help: "regex".string required: true
   cli.addPositional spec: sp name: "file".string help: "input".string required: true</code></pre>
-<h2 id="parse"><a href="#parse">13. parse</a></h2>
+<h2 id="parse"><a href="#parse">14. parse</a></h2>
 <p>Parse <code>args</code> against the registered <code>Spec</code>. <code>args</code> is the
 whole argument vector as <code>os.args</code> returns it; position 0, the
 program name, is skipped. Typical call site:</p>
@@ -398,7 +454,7 @@ itself, picks that command's spec, and gives <code>first: 2</code> so that
         for each d: (pr.optionAll name: "--src") loop print "src \{d}"
         for each x: pr.extraArgs loop print "extra \{x}"
     } case err then {
-        print (cli.errorText spec: sp e: pr)
+        print pr.text
     }
 }</code></pre>
 <pre class="expect"><code>src a
@@ -408,7 +464,7 @@ extra main</code></pre>
 may be freed during parsing). Callers who need to retain the
 argv vector should pass a copy. <code>Spec</code> is only read -- the
 same spec can parse multiple argv vectors.</p>
-<h2 id="help-text"><a href="#help-text">14. help_text</a></h2>
+<h2 id="help-text"><a href="#help-text">15. help_text</a></h2>
 <p>Render the usage + help block from the spec. Returns a
 freshly-allocated <code>String</code>.</p>
 <pre><code class="language-text">  usage: zgrep [options] &lt;pattern&gt; &lt;file&gt;
@@ -425,58 +481,6 @@ freshly-allocated <code>String</code>.</p>
     pattern    regex
     file    input</code></pre>
 <p>Layout is deterministic: registration order is preserved.</p>
-<h2 id="error-text"><a href="#error-text">15. error_text</a></h2>
-<p>The sentence that says a <code>CliError</code> to the person who wrote the
-command line. It starts with the spec's <code>programName</code>, is one line,
-and has no newline at its end.</p>
-<table>
-<colgroup>
-<col style="width: 28%">
-<col style="width: 71%">
-</colgroup>
-<thead>
-<tr>
-<th style="text-align: left">Error</th>
-<th style="text-align: left">Sentence</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>unknownFlag</code></td>
-<td><code>tool: unknown option '--quiet'</code></td>
-</tr>
-<tr>
-<td><code>missingValue</code></td>
-<td><code>tool: --output needs a value</code></td>
-</tr>
-<tr>
-<td><code>missingRequired</code></td>
-<td><code>tool: missing --level</code> for an option, <code>tool: missing &lt;file&gt;</code> for a positional</td>
-</tr>
-<tr>
-<td><code>unexpectedArg</code></td>
-<td><code>tool: --verbose takes no value</code></td>
-</tr>
-</tbody>
-</table>
-<p>A program that has a help command appends its own pointer to it;
-<code>errorText</code> does not know that one exists.</p>
-<pre><code class="language-zerolang">main: function is {
-    sp: cli.Spec.create programName: "tool".string summary: "".string
-    cli.addPositional spec: sp name: "file".string help: "".string required: true
-    args: List String
-    args.append "tool".string
-    pr: cli.parse spec: sp :args
-    match (
-        pr
-    ) case ok then {
-        print "ok"
-    } case err then {
-        io.eprintln "\{cli.errorText spec: sp e: pr}; `tool help` lists the options"
-        print (cli.errorText spec: sp e: pr)
-    }
-}</code></pre>
-<pre class="expect"><code>tool: missing &lt;file&gt;</code></pre>
 </main>
 </body>
 </html>
