@@ -111,6 +111,8 @@
 </li>
 <li><a href="#result">result</a>
 </li>
+<li><a href="#stringable">stringable</a>
+</li>
 <li><a href="#parseerror">parseerror</a>
 </li>
 <li><a href="#utf8error">utf8error</a>
@@ -213,6 +215,7 @@ operation can fail for reasons the caller needs to handle
 <li><a href="#result"><strong>ResultRV</strong></a> -- <code>union { err: e  ok: T } as { T: AnyRef.generic  e: anyval.generic }</code></li>
 <li><a href="#result"><strong>ResultView</strong></a> -- <code>union { err: E  ok: T.view } as { T: AnyRef.generic  E: AnyRef.generic }</code></li>
 <li><a href="#result"><strong>resultval</strong></a> -- <code>variant { err: e  ok: t } as { t: anyval.generic  e: anyval.generic }</code></li>
+<li><a href="#stringable"><strong>stringable</strong></a> -- <code>facet { string: function {t: this.view} out String }</code></li>
 <li><a href="#parseerror"><strong>parseerror</strong></a> -- <code>variant { empty: null  invalidDigit: null  overflow: null }</code></li>
 <li><a href="#utf8error"><strong>utf8error</strong></a> -- <code>record { validUpTo: u64 }</code></li>
 </ul>
@@ -1004,16 +1007,16 @@ call that answered it (<code>outx</code>), which it cannot outlive. A
 function that finds something in what it was given answers one,
 the <code>ok</code> arm built with <code>from:</code> from a named source:
 <code>(ResultView String E: Fault).ok from: w</code>.</p>
-<p><strong>orPanic.</strong> <code>Result</code>, <code>ResultVR</code> and <code>ResultView</code> answer
-their success through <code>r.orPanic</code> -- the <code>ok</code> payload (a view
-of it for the reference forms, the value for <code>ResultVR</code>), or a
-panic whose message is the error's own text, at the place of the
-<code>orPanic</code> in the source. It is for an
-<code>err</code> that means a bug, not a case worth handling. Because it
-prints the error, it exists only on the instances whose error type
-is <code>StringViewable</code> (a <a href="./spec.html#function">method
-bound</a>): <code>(io.readText path: p).orPanic</code> is refused, as
-<code>IoError</code> has no text, while the same result is matched as before.</p>
+<p><strong>orPanic.</strong> Every result form answers its success through
+<code>r.orPanic</code>: the <code>ok</code> payload (a view of it when it is a
+reftype), or a panic whose message is the error's own text, at the
+place of the <code>orPanic</code> in the source. It is for an <code>err</code> that
+means a bug, not a case worth handling. Because it prints the
+error, it exists only on the instances whose error type has text (a
+<a href="./spec.html#function">method bound</a>): a reftype error
+implements <code>StringViewable</code>, and a valtype error implements
+<a href="#stringable"><code>stringable</code></a>. <code>orPanic</code> on any other
+instance is refused, while the same result can still be matched.</p>
 <p><strong>Canonical uses.</strong></p>
 <ul>
 <li><code>(Result T: File E: IoError)</code> -- <code>io.open</code> return</li>
@@ -1037,7 +1040,43 @@ narrow the subject.</p>
   } case err then {
       io.eprintln "failed"
   }</code></pre>
-<h2 id="parseerror"><a href="#parseerror">18. parseerror</a></h2>
+<h2 id="stringable"><a href="#stringable">18. stringable</a></h2>
+<p>The facet of a valtype that says itself in text, as
+<code>StringViewable</code> is the protocol of a reftype that does. A value
+holds no text to view, so <code>string</code> composes it. <code>converror</code>,
+<code>parseerror</code>, <code>math.decerror</code> and <code>sqlite.columnerror</code>
+implement it, and so can an error of your own:</p>
+<pre><code class="language-zerolang"># sizeerror -- why a size is refused
+sizeerror: variant {
+    zero: null
+    tooLarge: u32
+} as {
+    inText: stringable.implement
+    # the reason, for a person to read
+    string: function {t: this.view} out String is {
+        match (
+            t
+        ) case zero then {
+            return "the size is 0".string
+        } case tooLarge then {
+            return "the size \{t} is above 100"
+        }
+    }
+}
+
+# checked -- `n` as a size, 1 to 100
+checked: function {n: u32} out (resultval u32 e: sizeerror) is {
+    if n == 0 then return ((resultval u32 e: sizeerror).err sizeerror.zero)
+    if n &gt; 100 then return ((resultval u32 e: sizeerror).err (sizeerror.tooLarge n))
+    return ((resultval u32 e: sizeerror).ok n)
+}
+
+main: function is {
+    r: checked n: 0
+    if r.err then print "small: \{r.string}"
+}</code></pre>
+<pre class="expect"><code>small: the size is 0</code></pre>
+<h2 id="parseerror"><a href="#parseerror">19. parseerror</a></h2>
 <p>Error variants for the numeric-parse methods on <code>StringView</code>
 (<code>parseI64</code> / <code>parseU64</code> / <code>parseF64</code>). All arms are
 <code>null</code> payloads, so the error fits inline with no heap
@@ -1050,11 +1089,11 @@ allocation:</p>
     <code>parseF64</code>)</li>
 <li><code>overflow</code> -- magnitude exceeds the target type's range</li>
 </ul>
-<h2 id="utf8error"><a href="#utf8error">19. utf8error</a></h2>
+<h2 id="utf8error"><a href="#utf8error">20. utf8error</a></h2>
 <p>The error <code>ByteView.stringView</code> gives for bytes that are not UTF-8:
 <code>utf8error { validUpTo: u64 }</code>. The first <code>validUpTo</code> bytes are
 valid UTF-8, and the first invalid sequence starts there.</p>
-<h2 id="bytes-and-byteview"><a href="#bytes-and-byteview">20. bytes and byteView</a></h2>
+<h2 id="bytes-and-byteview"><a href="#bytes-and-byteview">21. bytes and byteView</a></h2>
 <p>Two typedef classes for binary data: <code>Bytes</code> is an owned,
 growable buffer; <code>ByteView</code> is a readonly borrowed view into
 one. The underlying storage is <code>(ListVal u8)</code> / <code>(ListViewVal
@@ -1086,7 +1125,7 @@ first invalid sequence starts.</p>
   for each b: s.byteView loop print "\{b}"
   r: s.byteView.stringView
   match r case ok then print "text \{r}" case err then print "not UTF-8 from byte \{r.validUpTo}"</code></pre>
-<h2 id="path-and-pathview"><a href="#path-and-pathview">21. path and pathview</a></h2>
+<h2 id="path-and-pathview"><a href="#path-and-pathview">22. path and pathview</a></h2>
 <p>Typedef classes over <code>String</code> / <code>StringView</code> for filesystem
 paths. The wrapping gives I/O signatures a distinct path name and
 a place for path-specific methods (join / parent / basename /
@@ -1094,7 +1133,7 @@ extension / normalize) as they land. Until then, string
 operations flow through via the typedef rule.</p>
 <p><strong>View lifetime.</strong> Same as <code>StringView</code> / <code>ByteView</code> -- a
 <code>PathView</code> locks its source <code>Path</code>.</p>
-<h2 id="box"><a href="#box">22. box</a></h2>
+<h2 id="box"><a href="#box">23. box</a></h2>
 <p>Generic reftype wrapper over a <strong>valtype</strong> (the bound rejects
 reftypes -- they are already references). Converts a valtype
 into a heap-allocated reftype; its C representation is a bare
@@ -1112,7 +1151,7 @@ argument (<code>(Result (Box filestat) E: IoError)</code>).</p>
 <p>Construction is routed through the unified call dispatch; see
 <a href="./compiler.html">compiler</a>. Destruction frees the heap copy
 on scope exit.</p>
-<h2 id="typedef"><a href="#typedef">23. typedef</a></h2>
+<h2 id="typedef"><a href="#typedef">24. typedef</a></h2>
 <p>Zero-overhead wrapper type. <code>typedef</code> is a declarator, not a type
 of the system unit: a definition names its one base type, and the
 wrapper takes the base's family:</p>
@@ -1120,14 +1159,14 @@ wrapper takes the base's family:</p>
 <p>This declares <code>Path</code> as a typedef over <code>String</code>: a distinct
 type in signatures but with full backward compatibility to
 <code>String</code>'s operations. See <a href="./spec.html#typedef">spec</a>.</p>
-<h2 id="tag"><a href="#tag">24. tag</a></h2>
+<h2 id="tag"><a href="#tag">25. tag</a></h2>
 <p>Generic record that carries a variant / union discriminator's
 storage type. The <code>tag: tag</code> field in numeric records and user
 variants tells the compiler how wide the discriminator is.
 Parameterised by <code>t</code>: <code>tag of: u8</code> / <code>tag of: u16</code> / etc.
 Rarely referenced by user code directly -- the compiler emits
 the tag field and accesses it internally.</p>
-<h2 id="error"><a href="#error">25. error</a></h2>
+<h2 id="error"><a href="#error">26. error</a></h2>
 <p>Compile-time error. Invoking <code>error msg: ...</code> at type-check
 time emits the message as a compile error and aborts
 compilation. Used in generic bodies and conditional code paths
@@ -1141,7 +1180,7 @@ that must be statically dead; the <code>never</code> return type lets
       if limit &gt; 8 then error msg: "limit must be at most 8"
       print "limit is \{limit}"
   }</code></pre>
-<h2 id="panic"><a href="#panic">26. panic</a></h2>
+<h2 id="panic"><a href="#panic">27. panic</a></h2>
 <p>Runtime terminal error. <code>panic msg: ...</code> prints
 <code>zpanic: &lt;path&gt;:&lt;line&gt;:&lt;col&gt;: &lt;msg&gt;</code> to stderr and exits the
 process with status <code>1</code>. The place is where the <code>panic</code> is in the
@@ -1173,7 +1212,7 @@ branch aborts compilation. <code>panic</code> is the runtime counterpart.</p>
 <p>Panics are terminal: there is no <code>recover</code> mechanism. The
 <code>never</code> return type ensures any code after a <code>panic</code> is
 statically unreachable.</p>
-<h2 id="place"><a href="#place">27. place</a></h2>
+<h2 id="place"><a href="#place">28. place</a></h2>
 <p>A place in the source: a file, a line and a column, as zc's
 diagnostics name them. A program names the type <code>z.place</code>. A
 parameter declared <code>at: z.callerPlace</code> takes the place of each
@@ -1185,7 +1224,7 @@ call of its function (see Default values in
 <li><code>at.line</code>, <code>at.column</code> -- counted from 1; 0 for no place.</li>
 <li><code>at.string</code> -- the place as <code>&lt;path&gt;:&lt;line&gt;:&lt;col&gt;</code>.</li>
 </ul>
-<h2 id="return"><a href="#return">28. return</a></h2>
+<h2 id="return"><a href="#return">29. return</a></h2>
 <p>Return from the enclosing function. Spelled as a function for
 uniformity with the control-flow dispatch model -- <code>return x</code>
 is a call with a single positional argument.</p>
@@ -1199,7 +1238,7 @@ applies.</p>
 return-ownership annotation; see <a href="./ownership.html">ownership</a>
 for <code>.borrow</code> / <code>.view</code> interactions and the
 lock-escape rules for view returns.</p>
-<h2 id="break"><a href="#break">29. break</a></h2>
+<h2 id="break"><a href="#break">30. break</a></h2>
 <p>Leaves the enclosing loop. Takes no argument. The <code>never</code> return
 type propagates through the enclosing block. Declared in
 <code>system.z</code> as a native statement and re-exported by <code>core</code>, like
@@ -1209,7 +1248,7 @@ type propagates through the enclosing block. Declared in
       if i == 50 then break
       i = i + 1
   }</code></pre>
-<h2 id="continue"><a href="#continue">30. continue</a></h2>
+<h2 id="continue"><a href="#continue">31. continue</a></h2>
 <p>Goes on to the enclosing loop's next iteration. Takes no argument.
 Declared and re-exported as <code>break</code> is.</p>
 <pre><code class="language-zerolang">  i: 0

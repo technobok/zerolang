@@ -35,6 +35,7 @@ public: unit {
     :textsplitter
     :textlinesiter
     :StringViewable
+    :stringable
     :StringLike
     :valhashable
     :RefHashable
@@ -2756,6 +2757,14 @@ StringViewable: protocol {
 # (compile-time vs runtime semantics, declaration-order precedence).
 StringLike: union { :StringView :StringViewable }
 
+# stringable -- a valtype that says itself in text, as StringViewable is for a
+# reftype. A value holds no text to view, so `string` composes it. An error
+# held by value implements it, and `orPanic` then panics with that text
+stringable: facet {
+    # the value in text, for a person to read
+    string: function {t: this.view} out String
+}
+
 # valhashable -- a valtype usable as a Map key or Set element. The compiler
 # generates `==` and `hash` for every valtype from its parts -- each part's
 # own, never its bytes -- and implementation is implicit and needs no declaration.
@@ -3087,6 +3096,20 @@ ResultRV: union {
     T: AnyRef.generic
     # the VALUE error type -- parseerror for a parse
     e: anyval.generic
+    # the ok payload, viewed, or a panic with the error's text, as Result's:
+    # only where `e` is stringable
+    orPanic: function as { e: stringable.generic } in {
+        r: this.view
+        at: callerPlace
+    } outx T.view is {
+        match (
+            r
+        ) case ok then {
+            return r
+        } case err then {
+            panic msg: r.string :at
+        }
+    }
 }
 
 # Inline-storage variant counterpart of `result`. Use when both arms
@@ -3102,12 +3125,23 @@ resultval: variant {
     t: anyval.generic
     # the value error type -- converror for a conversion, parseerror for a parse
     e: anyval.generic
-    # the ok payload, or a panic naming the error. For an err that means a bug
-    # rather than a case worth handling
-    orPanic: function {v: this.view} out t is native
+    # the ok payload, or a panic with the error's text, as Result's: only where
+    # `e` is stringable
+    orPanic: function as { e: stringable.generic } in {
+        r: this.view
+        at: callerPlace
+    } out t is {
+        match (
+            r
+        ) case ok then {
+            return r
+        } case err then {
+            panic msg: r.string :at
+        }
+    }
     # the ok payload, or `d` when this is an err -- the whole of a match that
     # only ever wanted the value
-    or: function {v: this.view d: t} out t is native
+    or: function {r: this.view d: t} out t is native
 }
 
 # utf8error -- bytes that are not UTF-8 (ByteView.stringView): the first
@@ -3130,6 +3164,20 @@ parseerror: variant {
     invalidDigit: null
     # the digits are a number, but not one the target type can hold
     overflow: null
+} as {
+    inText: stringable.implement
+    # why the text was refused
+    string: function {t: this.view} out String is {
+        match (
+            t
+        ) case empty then {
+            return "the text holds no digits".string
+        } case invalidDigit then {
+            return "the text is not a number".string
+        } case overflow then {
+            return "the number does not fit the type".string
+        }
+    }
 }
 
 # wide -- a two-word unsigned number, high word first: the product
@@ -3172,6 +3220,18 @@ converror: variant {
     # the target could hold a value of that size but not THIS one exactly, which
     # is what makes the float conversions strict
     precisionLoss: null
+} as {
+    inText: stringable.implement
+    # why the value was refused
+    string: function {t: this.view} out String is {
+        match (
+            t
+        ) case outOfRange then {
+            return "the value does not fit the type".string
+        } case precisionLoss then {
+            return "the type cannot hold the value exactly".string
+        }
+    }
 }
 
 # Path -- filesystem path. A typedef over `String` so paths are

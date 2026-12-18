@@ -113,6 +113,7 @@ operation can fail for reasons the caller needs to handle
   [* [> to: result [b ResultRV]] -- [~ union { err: e  ok: T } as { T: AnyRef.generic  e: anyval.generic }]]
   [* [> to: result [b ResultView]] -- [~ union { err: E  ok: T.view } as { T: AnyRef.generic  E: AnyRef.generic }]]
   [* [> to: result [b resultval]] -- [~ variant { err: e  ok: t } as { t: anyval.generic  e: anyval.generic }]]
+  [* [> to: stringable [b stringable]] -- [~ facet { string: function {t: this.view} out String }]]
   [* [> to: parseerror [b parseerror]] -- [~ variant { empty: null  invalidDigit: null  overflow: null }]]
   [* [> to: utf8error [b utf8error]] -- [~ record { validUpTo: u64 }]]
 
@@ -1101,16 +1102,16 @@ function that finds something in what it was given answers one,
 the [~ ok] arm built with [~ "from:"] from a named source:
 [~ (ResultView String E: Fault).ok from: w].
 
-[b orPanic.] [~ Result], [~ ResultVR] and [~ ResultView] answer
-their success through [~ r.orPanic] -- the [~ ok] payload (a view
-of it for the reference forms, the value for [~ ResultVR]), or a
-panic whose message is the error's own text, at the place of the
-[~ orPanic] in the source. It is for an
-[~ err] that means a bug, not a case worth handling. Because it
-prints the error, it exists only on the instances whose error type
-is [~ StringViewable] (a [> to: ./spec.html#function method
-bound]): [~ (io.readText path: p).orPanic] is refused, as
-[~ IoError] has no text, while the same result is matched as before.
+[b orPanic.] Every result form answers its success through
+[~ r.orPanic]: the [~ ok] payload (a view of it when it is a
+reftype), or a panic whose message is the error's own text, at the
+place of the [~ orPanic] in the source. It is for an [~ err] that
+means a bug, not a case worth handling. Because it prints the
+error, it exists only on the instances whose error type has text (a
+[> to: ./spec.html#function method bound]): a reftype error
+implements [~ StringViewable], and a valtype error implements
+[> to: stringable [~ stringable]]. [~ orPanic] on any other
+instance is refused, while the same result can still be matched.
 
 [b Canonical uses.]
 
@@ -1139,6 +1140,50 @@ narrow the subject.
       io.eprintln "failed"
   }
 """]
+
+
+[== stringable]
+
+
+The facet of a valtype that says itself in text, as
+[~ StringViewable] is the protocol of a reftype that does. A value
+holds no text to view, so [~ string] composes it. [~ converror],
+[~ parseerror], [~ math.decerror] and [~ sqlite.columnerror]
+implement it, and so can an error of your own:
+
+[code language: zerolang body: """
+  # sizeerror -- why a size is refused
+  sizeerror: variant {
+      zero: null
+      tooLarge: u32
+  } as {
+      inText: stringable.implement
+      # the reason, for a person to read
+      string: function {t: this.view} out String is {
+          match (
+              t
+          ) case zero then {
+              return "the size is 0".string
+          } case tooLarge then {
+              return "the size \{t} is above 100"
+          }
+      }
+  }
+
+  # checked -- `n` as a size, 1 to 100
+  checked: function {n: u32} out (resultval u32 e: sizeerror) is {
+      if n == 0 then return ((resultval u32 e: sizeerror).err sizeerror.zero)
+      if n > 100 then return ((resultval u32 e: sizeerror).err (sizeerror.tooLarge n))
+      return ((resultval u32 e: sizeerror).ok n)
+  }
+
+  main: function is {
+      r: checked n: 0
+      if r.err then print "small: \{r.string}"
+  }
+  """ expect: """
+  small: the size is 0
+  """]
 
 
 [== parseerror]

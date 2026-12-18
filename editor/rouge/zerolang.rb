@@ -103,7 +103,7 @@ module Rouge
           never
           null openmode optionval panic parseerror print staticindex staticlist staticmember utf8error
           public resultval return seekorigin stderr
-          stdin stdout str stringJoin tag text textliteral
+          stdin stdout str stringable stringJoin tag text textliteral
           this true u128 u16
           u32 u64 u8 valhashable yield
         )

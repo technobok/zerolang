@@ -530,6 +530,28 @@ isNan: function {b: u64 t: u8} out bool is {
 convresult: record {
     v: zv
     ok: false
+    # it failed on a value in the target's range that the target cannot hold
+    # exactly; any other failure is a value out of range
+    inexact: false
+}
+
+# roundsPast -- whether the number `x` is so large that it rounds past the
+# largest finite value of float type `t`: that value and half a step more, all
+# ones in the first `mant` + 1 bits, at the largest exponent
+roundsPast: function {x: fbits t: u8} out bool is {
+    info: prog.tys.get i: t.u64
+    span: bitLen m: x.m
+    top: x.e + (span.i32.or d: 0) - 1
+    largest: info.maxExp.i32.or d: 0
+    if top != largest then return top > largest
+    lead: (info.mant.u64.or d: 0) + 1
+    if span < lead then return false
+    return (x.m >> (span - lead)) == ((1.u64 << lead) - 1)
+}
+
+# notHeld -- the failure of the number `x`, which float type `t` does not hold
+notHeld: function {x: fbits t: u8} out convresult is {
+    return (convresult v: zv ok: false inexact: (roundsPast :x :t).not)
 }
 
 # convert -- `v` of type `s` converted to type `t`
@@ -570,9 +592,13 @@ intToFloat: function {v: zv s: u8 t: u8} out convresult is {
             e = e + 1
         }
     }
-    if mag.hi != 0 then return (convresult v: zv ok: false)
+    exact: mag.hi == 0
+    for mag.hi != 0 loop {
+        mag = lshr128 a: mag n: 1
+        e = e + 1
+    }
     x: fbits kind: 0 :neg m: mag.lo :e
-    if (exactIn :x :t).not then return (convresult v: zv ok: false)
+    if exact.not or (exactIn :x :t).not then return (notHeld :x :t)
     return (convresult v: (zv lo: (pack :x :t) hi: 0) ok: true)
 }
 
@@ -580,7 +606,7 @@ intToFloat: function {v: zv s: u8 t: u8} out convresult is {
 # an infinity convert as they are, a number when it is exact in `t`
 floatToFloat: function {b: u64 s: u8 t: u8} out convresult is {
     x: unpack :b t: s
-    if (exactIn :x :t).not then return (convresult v: zv ok: false)
+    if (exactIn :x :t).not then return (notHeld :x :t)
     return (convresult v: (zv lo: (pack :x :t) hi: 0) ok: true)
 }
 
@@ -590,7 +616,7 @@ floatToInt: function {b: u64 s: u8 t: u8} out convresult is {
     x: trimmed x: (unpack :b t: s)
     if x.kind != 0 then return (convresult v: zv ok: false)
     if x.m == 0 then return (convresult v: zv ok: true)
-    if x.e < 0 then return (convresult v: zv ok: false)
+    if x.e < 0 then return (convresult v: zv ok: false inexact: (insideInt :x :t))
     if ((bitLen m: x.m) + (x.e.u64.or d: 0)) > 128 then return (convresult v: zv ok: false)
     signed: (prog.tys.get i: t.u64).signed
     if x.neg and signed.not then return (convresult v: zv ok: false)
@@ -599,6 +625,15 @@ floatToInt: function {b: u64 s: u8 t: u8} out convresult is {
     if signed when (isNeg :v) != x.neg then return (convresult v: zv ok: false)
     w: wrapTo :v :t
     return (convresult v: w ok: (w.lo == v.lo) and (w.hi == v.hi))
+}
+
+# insideInt -- whether the number `x`, which has a fraction, is between the
+# lowest value of integer type `t` and one past its highest
+insideInt: function {x: fbits t: u8} out bool is {
+    info: prog.tys.get i: t.u64
+    bits: info.bits
+    if info.signed then bits = bits - 1 else if x.neg then return false
+    return (x.e + ((bitLen m: x.m).i32.or d: 0)) <= (bits.i32.or d: 0)
 }
 
 # ---------------- running a program ----------------
@@ -1152,6 +1187,12 @@ boolOf: function {b: bool} out zv is {
     return zv
 }
 
+# convErrText -- what a conversion's error says: converror's text
+convErrText: function {inexact: bool} out StringView is {
+    if inexact then return "the type cannot hold the value exactly"
+    return "the value does not fit the type"
+}
+
 # evalConv -- the value of the conversion `e`
 evalConv: function {r: Run p: prog.Prog.view frame: (ListVal zv).borrow e: prog.expr} out zv is {
     v: evalExpr :r :p :frame id: e.a
@@ -1159,7 +1200,7 @@ evalConv: function {r: Run p: prog.Prog.view frame: (ListVal zv).borrow e: prog.
     c: convert :v s: (p.scOf t: (p.exprAt id: e.a).ty) t: (p.scOf t: e.ty)
     if c.ok then return c.v
     if e.c == 1 then {
-        r.fail m: "orPanic: result is err"
+        r.fail m: (convErrText inexact: c.inexact)
         return zv
     }
     return (evalExpr :r :p :frame id: e.b)
