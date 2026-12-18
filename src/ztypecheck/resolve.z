@@ -1704,6 +1704,14 @@ resolveAliasKey: function {
         reportAliasCycle :st :ast :declId dnode: (st.typing.decls.get i: declId).node
         return ztypes.tid.zero
     }
+    # a value that leads into a ring the definition is not on has no value or
+    # type either: the ring is reported where it is, and the definition says
+    # nothing more
+    ring: ringAhead :st :ast :declId
+    if ring.notZero then {
+        reportAliasCycle :st :ast declId: ring dnode: (st.typing.decls.get i: ring).node
+        return ztypes.tid.zero
+    }
     # an alias resolves in the scope it is written in
     ascope: st.typing.declParentOf :declId
     # and its path is written there: it passes each unit on it as a reference
@@ -6015,7 +6023,10 @@ resolveInstantiatedAlias: function {
 }
 
 # reportAliasCycle -- a unit-level definition whose value names the definition
-# itself, directly or through another: no value or type can come out of it.
+# itself, directly or through another: no value or type can come out of it. A
+# ring is one mistake, said once: each definition the chain of heads from
+# `declId` reaches (headChainOf) leads into the same ring, so a report of one is
+# the report of all of them.
 reportAliasCycle: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
@@ -6024,6 +6035,12 @@ reportAliasCycle: function {
 } is {
     if (st.walk.resolve.aliasCyclesReported.has item: declId) then return
     st.walk.resolve.aliasCyclesReported.add item: declId
+    said: false
+    for each cd: (headChainOf :st :ast :declId) loop {
+        if (st.walk.resolve.aliasCyclesReported.has item: cd) then said = true
+        st.walk.resolve.aliasCyclesReported.add item: cd
+    }
+    if said then return
     dn: ast.nodes.getView i: dnode
     nm: zast.nameTextAt :ast ref: (st.typing.declNameOf :declId)
     mc: "'\{nm}' is defined in terms of itself"
@@ -6041,6 +6058,40 @@ reportAliasCycle: function {
         hint: hc
         width: nm.length
     )
+}
+
+# headChainOf -- the definitions the chain of heads from `declId` reaches
+# (valueHeadDecl), each once, without `declId` itself.
+headChainOf: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view declId: ztypes.declid
+} out ListVal ztypes.declid is {
+    chain: ListVal ztypes.declid
+    at: valueHeadDecl :st :ast :declId
+    for at.notZero and (at != declId) loop {
+        for each cd: chain loop {
+            if cd == at then return chain
+        }
+        chain.append at
+        at = valueHeadDecl :st :ast declId: at
+    }
+    return chain
+}
+
+# ringAhead -- the first definition of a ring that the chain of heads from
+# `declId` leads into, when `declId` is not on that ring; 0 when the chain ends
+# or comes back to `declId` (valueHeadIsSelf).
+ringAhead: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view declId: ztypes.declid
+} out ztypes.declid is {
+    # most chains end within two steps, with no ring and no list built
+    first: valueHeadDecl :st :ast :declId
+    if first.isZero then return ztypes.declid.zero
+    if (valueHeadDecl :st :ast declId: first).isZero then return ztypes.declid.zero
+    chain: headChainOf :st :ast :declId
+    if chain.length == 0 then return ztypes.declid.zero
+    next: valueHeadDecl :st :ast declId: (chain.get i: chain.length - 1)
+    if next == declId then return ztypes.declid.zero
+    return next
 }
 
 # resolve a unit's compile-time constant definitions.
