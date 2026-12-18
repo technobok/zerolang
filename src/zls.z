@@ -355,17 +355,21 @@ transportWrite: function {tp: Transport bv: ByteView} out (ResultVR u64 E: IoErr
 }
 
 # transportReadable -- whether the transport's input has a message (or its
-# end) within `millis`: the socket's own poll, else standard input's, read
+# end) within `wait`: the socket's own poll, else standard input's, read
 # through a File over fd 0 that does not own it. Replay never asks (a file is
 # always readable).
-transportReadable: function {tp: Transport.view millis: i32} out (ResultVR bool E: IoError) is {
+transportReadable: function {tp: Transport.view wait: time.duration} out (
+    ResultVR
+    bool
+    E: IoError
+) is {
     match (
         tp
     ) case tcp then {
-        return (tp.pollReadable timeoutMillis: millis)
+        return (tp.pollReadable timeout: wait)
     } else {
         stdinFile: io.File fd: 0 open: false
-        return (stdinFile.pollReadable timeoutMillis: millis)
+        return (stdinFile.pollReadable timeout: wait)
     }
 }
 
@@ -1170,10 +1174,10 @@ Server: class {
     }
 
     # inputQuiet -- true when no message is buffered and the input fd stays
-    # unreadable for `millis`. A buffered burst reports not-quiet at once.
-    inputQuiet: function {t: this.view millis: i32} out bool is {
+    # unreadable for `wait`. A buffered burst reports not-quiet at once.
+    inputQuiet: function {t: this.view wait: time.duration} out bool is {
         if t.inpos < t.inbuf.length then return false
-        pr: transportReadable tp: t.transport :millis
+        pr: transportReadable tp: t.transport :wait
         match (
             pr
         ) case ok then {
@@ -9661,7 +9665,7 @@ cpColOfByte: function {s: StringView.view i: u64} out u32 is {
 # DEBOUNCE_MS -- interactive recheck coalescing window. A burst of edits
 # within this window collapses to one recheck; ~100 ms clears typical
 # inter-keystroke gaps while staying under the perception threshold.
-DEBOUNCE_MS: 100.i32
+DEBOUNCE_MS: 100
 
 # the server loop: read framed requests and dispatch each until shutdown.
 serve: function {srv: Server} is {
@@ -9681,7 +9685,7 @@ serve: function {srv: Server} is {
             }
             if srv.debounce when srv.hasDirty when (
                 srv.inputQuiet
-                millis: DEBOUNCE_MS
+                wait: time.milliseconds DEBOUNCE_MS
             ) then srv.flushDirty
         } case none then {
             if srv.debounce when srv.hasDirty then srv.flushDirty

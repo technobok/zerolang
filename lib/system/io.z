@@ -230,8 +230,7 @@ filekind: variant {
 }
 
 # filestat -- metadata returned by `io.stat` / `io.lstat`.
-# `*_seconds` fields are Unix epoch seconds; when a `time` type lands
-# they will be migrated to a typed field in a follow-up. `mode` is the
+# The three times are as exact as the filesystem keeps them. `mode` is the
 # raw POSIX mode bits (file type + permission bits, as from `stat(2)`);
 # callers test it with bit operations (the common permission bits are
 # 0o400 / 0o200 / 0o100 for owner r/w/x, shifted for group / other).
@@ -246,15 +245,15 @@ filestat: record {
     # the byte length for a file. For a directory it is the filesystem's own
     # bookkeeping and not a count of anything
     size: u64
-    # last MODIFICATION, in whole seconds since the Unix epoch -- the one to
-    # compare when asking whether contents changed
-    mtimeSeconds: u64
-    # last ACCESS, in seconds since the epoch. Many filesystems are mounted so
-    # this barely moves, so it is weak evidence
-    atimeSeconds: u64
-    # last INODE change in seconds -- metadata, not contents, so a permission
-    # change moves this and not mtime
-    ctimeSeconds: u64
+    # when the contents last changed -- the one to compare when asking whether
+    # they did
+    modified: time.timestamp
+    # when the contents were last read. Many filesystems are mounted so this
+    # barely moves, so it is weak evidence
+    accessed: time.timestamp
+    # when the entry itself last changed: its contents, or its permissions, name
+    # or links. It is not when the entry was made
+    changed: time.timestamp
     # the POSIX permission and type bits, raw
     mode: u32
     # the device the entry lives on; with `inode` it identifies a file uniquely,
@@ -277,7 +276,7 @@ stat: function as { T: StringLike.generic } in {path: T.view} out (
 ) is native
 
 # lstat -- like `stat`, but does not follow symlinks. On a symbolic
-# link, `kind` is `symlink` and `size` / `mtimeSeconds` / `mode`
+# link, `kind` is `symlink` and `size` / `modified` / `mode`
 # describe the link itself rather than its target.
 lstat: function as { T: StringLike.generic } in {path: T.view} out (
     Result
@@ -424,11 +423,11 @@ File: class {
     # interpreted relative to `from` (start / current / end). Returns
     # the new absolute position measured from the start.
     seek: function {t: this to: i64 from: seekorigin} out (ResultVR u64 E: IoError) is native
-    # whether a read would find data (or the end, to drain) within
-    # `timeoutMillis`; 0 asks without waiting. A file is always ready; a pipe or
-    # terminal -- standard input, say -- is waited on. An interrupted wait
+    # whether a read would find data (or the end, to drain) within `timeout`;
+    # one of zero or below asks without waiting. A file is always ready; a pipe
+    # or terminal -- standard input, say -- is waited on. An interrupted wait
     # reports not-ready
-    pollReadable: function {t: this.view timeoutMillis: i32} out (
+    pollReadable: function {t: this.view timeout: time.duration} out (
         ResultVR
         bool
         E: IoError

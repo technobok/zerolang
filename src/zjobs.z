@@ -219,7 +219,7 @@ mkJob: function {name: StringView steps: (List PoolStep).take} out PoolJob is {
     return (PoolJob name: name.string :steps)
 }
 
-# JobPool -- the pool's state: per job, the step it is on, its deadline (0 when
+# JobPool -- the pool's state: per job, the step it is on, its deadline (none when
 # the step has none) and whether its child was killed; the children in flight
 # with the job each runs for; how many jobs have ended; and which job's step
 # starts next. The scans that read and write it take the pool; the caller's
@@ -227,8 +227,8 @@ mkJob: function {name: StringView steps: (List PoolStep).take} out PoolJob is {
 JobPool: class {
     # the step each job is on
     stepIdxs: ListVal u64
-    # each job's deadline in monotonic millis, 0 when its step has none
-    deadlines: ListVal i64
+    # when each job's step is killed, none when it has no deadline
+    deadlines: ListVal (optionval time.instant)
     # whether each job's running child was already killed
     killeds: ListVal bool
     # the children in flight, in no order
@@ -280,10 +280,10 @@ launchReady: function {
                 pool.childJobs.append ji
                 pool.killeds.set i: ji val: false
                 if st.timeoutSecs > 0 then {
-                    dl: os.monotonicMillis + (st.timeoutSecs.i64 * 1000)
-                    pool.deadlines.set i: ji val: dl
+                    dl: time.instant.now + (time.seconds st.timeoutSecs)
+                    pool.deadlines.set i: ji val: optionval.some dl
                 } else {
-                    pool.deadlines.set i: ji val: 0
+                    pool.deadlines.set i: ji val: optionval.none time.instant
                 }
             } case err then {
                 noteStartFailure step: st why: started.text.stringView
@@ -391,12 +391,12 @@ reapOne: function {
 # killOverdue -- kill every running child past its job's deadline, once each;
 # reapOne records it as killedStatus when the child is collected.
 killOverdue: function {pool: JobPool} is {
-    now: os.monotonicMillis
+    now: time.instant.now
     k: u64
     for k < pool.children.length loop {
         jm: pool.childJobs.get i: k
         mdl: pool.deadlines.get i: jm
-        if mdl > 0 when now > mdl when (pool.killeds.get i: jm).false then {
+        if mdl.some when now > mdl when (pool.killeds.get i: jm).false then {
             (pool.children.getMut i: k).kill
             pool.killeds.set i: jm val: true
         }
@@ -420,7 +420,7 @@ runJobs: function {
     if cap == 0 then cap = 1
     total: jobs.length
     stepIdxsL: ListVal u64
-    deadlinesL: ListVal i64
+    deadlinesL: ListVal (optionval time.instant)
     killedsL: ListVal bool
     childrenL: List os.Child
     childJobsL: ListVal u64
@@ -439,7 +439,7 @@ runJobs: function {
     pi: u64
     for pi < total loop {
         pool.stepIdxs.append 0.u64
-        pool.deadlines.append 0.i64
+        pool.deadlines.append (optionval.none time.instant)
         pool.killeds.append false
         statuses.append 0
         failSteps.append -1
@@ -455,7 +455,7 @@ runJobs: function {
             reapOne :jobs :pool :statuses :failSteps pid: r.pid status: r.status
         } else {
             killOverdue :pool
-            os.sleepMillis ms: 5
+            time.sleep (time.milliseconds 5)
         }
     }
 }

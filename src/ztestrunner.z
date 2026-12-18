@@ -742,8 +742,8 @@ Runner: class {
     saveTemps: bool
     # print the milliseconds each kind took, once the run is over
     times: bool
-    # when the kind running now began (os.monotonicMillis), for --times
-    lapFrom: i64
+    # when the kind running now began, for --times
+    lapFrom: time.instant
     # each kind that finished and its milliseconds, in the order they ran, for --times
     laps: List String
     # rewrite the LSP goldens from this run's answers instead of comparing
@@ -2736,7 +2736,7 @@ lspListenCase: function {r: Runner zlsB: StringView} is {
         r.fails = r.fails + 1
         return
     }
-    deadline: os.monotonicMillis + (r.timeoutSecs.i64 * 1000)
+    deadline: time.instant.now + (time.seconds r.timeoutSecs)
     port: awaitListenPort path: outP.stringView :deadline
     want: frameLsp src: "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":null}"
     lg: ListenGot bytes: String failed: false
@@ -2764,11 +2764,11 @@ ListenGot: class {
 
 # awaitListenPort -- the port `zls --listen` announces in its stdout file at
 # `path`, read again every 10 ms until `deadline`: 0 if it never comes
-awaitListenPort: function {path: StringView deadline: i64} out u16 is {
+awaitListenPort: function {path: StringView deadline: time.instant} out u16 is {
     port: listenPort :path
     for port == 0 loop {
-        if os.monotonicMillis > deadline then return 0
-        os.sleepMillis ms: 10
+        if time.instant.now > deadline then return 0
+        time.sleep (time.milliseconds 10)
         port = listenPort :path
     }
     return port
@@ -2791,7 +2791,7 @@ listenPort: function {path: StringView} out u16 is {
 
 # listenExchange -- connect to `port`, send `initialize`, `shutdown` and
 # `exit`, and read what the server answers until it closes, or `deadline`
-listenExchange: function {port: u16 deadline: i64} out ListenGot is {
+listenExchange: function {port: u16 deadline: time.instant} out ListenGot is {
     got: ListenGot bytes: String failed: false
     cr: net.connect :port
     match cr case ok then null case err then return got
@@ -2802,8 +2802,8 @@ listenExchange: function {port: u16 deadline: i64} out ListenGot is {
     wr: cr.write from: req.byteView
     if wr.err then return got
     buf: Bytes
-    for os.monotonicMillis <= deadline loop {
-        pr: cr.pollReadable timeoutMillis: 100
+    for time.instant.now <= deadline loop {
+        pr: cr.pollReadable timeout: time.milliseconds 100
         if pr.err then {
             got.failed = true
             break
@@ -2823,12 +2823,12 @@ listenExchange: function {port: u16 deadline: i64} out ListenGot is {
 
 # reapWithin -- the exit status of the one child in `children`, killing it
 # once `deadline` has passed (a killed child's status is 137)
-reapWithin: function {children: List os.Child deadline: i64} out i32 is {
+reapWithin: function {children: List os.Child deadline: time.instant} out i32 is {
     for true loop {
         w: os.waitAny :children
         if w.pid != 0 then return w.status
-        if os.monotonicMillis > deadline then (children.getMut i: 0).kill
-        os.sleepMillis ms: 10
+        if time.instant.now > deadline then (children.getMut i: 0).kill
+        time.sleep (time.milliseconds 10)
     }
     return -1
 }
@@ -5132,7 +5132,7 @@ runnerFrom: function {p: cli.Parsed.view} out Runner is {
         report: (p.hasFlag name: opt.report)
         saveTemps: (p.hasFlag name: opt.saveTemps)
         times: (p.hasFlag name: opt.times)
-        lapFrom: os.monotonicMillis
+        lapFrom: time.instant.now
         laps: List String
         regenLsp: (p.hasFlag name: opt.regenLsp)
         regenUsage: (p.hasFlag name: opt.regenUsage)
@@ -5244,7 +5244,7 @@ runKinds: function {r: Runner} is {
     io.mkdirp path: (tempFilesDir :r)
     useRunTemp :r
 
-    r.lapFrom = os.monotonicMillis
+    r.lapFrom = time.instant.now
     if r.only < kindWord.length then {
         runOneKind :r
         lap :r kind: (kindWord.get i: r.only)
@@ -5261,10 +5261,9 @@ runKinds: function {r: Runner} is {
 # lap -- with --times, the milliseconds `kind` took: the time since the last lap
 lap: function {r: Runner kind: StringView} is {
     if r.times.not then return
-    now: os.monotonicMillis
-    ms: now - r.lapFrom
+    now: time.instant.now
+    r.laps.append "\{kind} \{(now - r.lapFrom).milliseconds} ms"
     r.lapFrom = now
-    r.laps.append "\{kind} \{ms} ms"
 }
 
 # stopsEarly -- with --stop-early, a case has failed: the full run ends here

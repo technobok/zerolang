@@ -625,34 +625,6 @@ implementation: (
         )
         (
             c.row
-            key: "monotonicMillis"
-            needs: list { "prelude.zwin32" }
-            fragments: list {
-                """
-                /* os.monotonicMillis -- milliseconds on the monotonic clock. Only
-                   differences are meaningful (the epoch is arbitrary, typically boot).
-                   Infallible: CLOCK_MONOTONIC cannot fail on a supported platform, nor
-                   QueryPerformanceCounter on Windows. */
-                #include <time.h>
-                static int64_t z_os_monotonicMillis(void);
-                static int64_t z_os_monotonicMillis(void) {
-                #if defined(_WIN32)
-                    LARGE_INTEGER f;
-                    LARGE_INTEGER c;
-                    QueryPerformanceFrequency(&f);
-                    QueryPerformanceCounter(&c);
-                    return (int64_t)(c.QuadPart / f.QuadPart) * 1000 + (int64_t)((c.QuadPart % f.QuadPart) * 1000 / f.QuadPart);
-                #else
-                    struct timespec ts;
-                    clock_gettime(CLOCK_MONOTONIC, &ts);
-                    return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
-                #endif
-                }
-                """
-            }
-        )
-        (
-            c.row
             key: "cpuCount"
             needs: list { "prelude.zwin32" }
             fragments: list {
@@ -862,36 +834,6 @@ implementation: (
                 }
 
 
-                """
-            }
-        )
-        (
-            c.row
-            key: "sleepMillis"
-            needs: list { "prelude.zwin32" }
-            fragments: list {
-                """
-                /* os.sleepMillis -- suspend the calling thread for ms milliseconds.
-                   Restarts after EINTR so the full duration always elapses; Windows'
-                   Sleep is not interrupted. */
-                #include <time.h>
-                static void z_os_sleepMillis(int64_t ms);
-                static void z_os_sleepMillis(int64_t ms) {
-                    if (ms <= 0) return;
-                #if defined(_WIN32)
-                    while (ms > 0) {
-                        DWORD part = ms > 0x7fffffff ? 0x7fffffff : (DWORD)ms;
-                        Sleep(part);
-                        ms -= (int64_t)part;
-                    }
-                #else
-                    struct timespec req;
-                    req.tv_sec = (time_t)(ms / 1000);
-                    req.tv_nsec = (long)(ms % 1000) * 1000000L;
-                    while (nanosleep(&req, &req) != 0 && errno == EINTR) {
-                    }
-                #endif
-                }
                 """
             }
         )
@@ -1453,7 +1395,7 @@ implementation: (
                    resolution, redirection and cwd rules) but return immediately with the
                    Child: its pid and the OS's handle on it. The error says why the start
                    failed. No timeout: the caller reaps with waitAny and enforces deadlines
-                   with monotonicMillis and Child.kill. */
+                   with time.instant and Child.kill. */
                 static z_@Result_Child_IoError@_t z_os_spawnAsync(
                     const z_@List_String@_t* argv, z_@StringView@_t cwd, z_@StringView@_t outPath,
                     z_@StringView@_t errPath, z_@StringView@_t inPath

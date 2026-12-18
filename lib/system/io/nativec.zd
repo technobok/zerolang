@@ -333,6 +333,7 @@ implementation: (
             key: "@stat_fill"
             demand: list { "stat" "lstat" }
             needs: list { "prelude.zwin32" "prelude.@win_open" }
+            pulls: list { "time.@moment?posix" "time.@filetime?win32" }
             fragments: list {
                 """
                 /* Populate fs for z_io_stat / z_io_lstat: on POSIX from a struct stat -- the
@@ -340,12 +341,6 @@ implementation: (
                    follows symlinks, lstat(2) does not) -- and on Windows from the file's handle
                    (z_io_win_stat). */
                 #if defined(_WIN32)
-                /* seconds since 1970 from a FILETIME's 100ns ticks since 1601 */
-                static uint64_t z_io_win_unix_seconds(uint64_t ticks) {
-                    const uint64_t epoch = 116444736000000000ULL;
-                    return ticks > epoch ? (ticks - epoch) / 10000000ULL : 0;
-                }
-
                 static uint64_t z_io_win_ft(FILETIME ft) {
                     return ((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
                 }
@@ -374,7 +369,7 @@ implementation: (
                    error. kind: a symbolic link or junction is `symlink` under lstat. mode is
                    synthesised as POSIX spells it: the type bits; 0444 for a read-only file,
                    else 0666; plus 0111 for a directory and for .exe, .com, .bat and .cmd.
-                   device is the volume serial number, inode the file index, ctime the change
+                   device is the volume serial number, inode the file index, changed the change
                    time. */
                 static int z_io_win_stat(z_@StringView@_t path, int follow, z_@filestat@_t* fs) {
                     DWORD flags = FILE_FLAG_BACKUP_SEMANTICS | (follow ? 0 : FILE_FLAG_OPEN_REPARSE_POINT);
@@ -411,11 +406,11 @@ implementation: (
                     mode |= (bi.dwFileAttributes & FILE_ATTRIBUTE_READONLY) ? 0444 : 0666;
                     if (is_dir || z_io_win_runnable(path.data, path.size)) mode |= 0111;
                     fs->@MEMBER_filestat.size@ = is_dir ? 0 : (((uint64_t)bi.nFileSizeHigh << 32) | bi.nFileSizeLow);
-                    fs->@MEMBER_filestat.mtimeSeconds@ = z_io_win_unix_seconds(z_io_win_ft(bi.ftLastWriteTime));
-                    fs->@MEMBER_filestat.atimeSeconds@ = z_io_win_unix_seconds(z_io_win_ft(bi.ftLastAccessTime));
-                    fs->@MEMBER_filestat.ctimeSeconds@ = has_basic
-                        ? z_io_win_unix_seconds((uint64_t)basic.ChangeTime.QuadPart)
-                        : z_io_win_unix_seconds(z_io_win_ft(bi.ftLastWriteTime));
+                    fs->@MEMBER_filestat.modified@ = z_time_filetime(z_io_win_ft(bi.ftLastWriteTime));
+                    fs->@MEMBER_filestat.accessed@ = z_time_filetime(z_io_win_ft(bi.ftLastAccessTime));
+                    fs->@MEMBER_filestat.changed@ = has_basic
+                        ? z_time_filetime((uint64_t)basic.ChangeTime.QuadPart)
+                        : z_time_filetime(z_io_win_ft(bi.ftLastWriteTime));
                     fs->@MEMBER_filestat.mode@ = mode;
                     fs->@MEMBER_filestat.device@ = (uint64_t)bi.dwVolumeSerialNumber;
                     fs->@MEMBER_filestat.inode@ = ((uint64_t)bi.nFileIndexHigh << 32) | bi.nFileIndexLow;
@@ -430,9 +425,18 @@ implementation: (
                     else if (S_ISLNK(sb->st_mode))  fs->@MEMBER_filestat.kind@@TAG_filekind@ = @ARM_filekind.symlink@;
                     else                            fs->@MEMBER_filestat.kind@@TAG_filekind@ = @ARM_filekind.other@;
                     fs->@MEMBER_filestat.size@ = (uint64_t)sb->st_size;
-                    fs->@MEMBER_filestat.mtimeSeconds@ = (uint64_t)sb->st_mtime;
-                    fs->@MEMBER_filestat.atimeSeconds@ = (uint64_t)sb->st_atime;
-                    fs->@MEMBER_filestat.ctimeSeconds@ = (uint64_t)sb->st_ctime;
+                #if defined(__APPLE__)
+                    const struct timespec m = sb->st_mtimespec;
+                    const struct timespec a = sb->st_atimespec;
+                    const struct timespec c = sb->st_ctimespec;
+                #else
+                    const struct timespec m = sb->st_mtim;
+                    const struct timespec a = sb->st_atim;
+                    const struct timespec c = sb->st_ctim;
+                #endif
+                    fs->@MEMBER_filestat.modified@ = z_time_moment((int64_t)m.tv_sec, (int64_t)m.tv_nsec);
+                    fs->@MEMBER_filestat.accessed@ = z_time_moment((int64_t)a.tv_sec, (int64_t)a.tv_nsec);
+                    fs->@MEMBER_filestat.changed@ = z_time_moment((int64_t)c.tv_sec, (int64_t)c.tv_nsec);
                     fs->@MEMBER_filestat.mode@ = (uint32_t)sb->st_mode;
                     fs->@MEMBER_filestat.device@ = (uint64_t)sb->st_dev;
                     fs->@MEMBER_filestat.inode@ = (uint64_t)sb->st_ino;
@@ -1434,20 +1438,21 @@ implementation: (
             key: "File.pollReadable"
             demand: list { "file_pollReadable" }
             needs: list { "prelude.zwin32" }
-            pulls: list { "io.@errno" }
+            pulls: list { "io.@errno" "time.@wait_millis" }
             fragments: list {
                 """
                 /* file.pollReadable — whether a read would find data, or the end to drain,
-                   within timeoutMillis. POSIX polls the fd (POLLIN|POLLHUP); an interrupted
+                   within `timeout`. POSIX polls the fd (POLLIN|POLLHUP); an interrupted
                    wait reports not-readable. Windows asks the handle by its kind: a disk
                    file is always ready; a pipe answers PeekNamedPipe (bytes waiting, or its
                    writer gone), asked every millisecond or so until the time is up; a
                    console is waited on (WaitForSingleObject). */
-                static z_@ResultVR_bool_IoError@_t z_@File@_pollReadable(const z_@File@_t* f, int32_t timeoutMillis);
-                static z_@ResultVR_bool_IoError@_t z_@File@_pollReadable(const z_@File@_t* f, int32_t timeoutMillis) {
+                static z_@ResultVR_bool_IoError@_t z_@File@_pollReadable(const z_@File@_t* f, z_@duration@_t timeout);
+                static z_@ResultVR_bool_IoError@_t z_@File@_pollReadable(const z_@File@_t* f, z_@duration@_t timeout) {
                     z_@ResultVR_bool_IoError@_t result = {0};
                     int ready = 0;
                     int e = 0;
+                    int64_t ms = z_time_wait_millis(timeout);
                 #if defined(_WIN32)
                     HANDLE h = (HANDLE)_get_osfhandle(f->@MEMBER_File.fd@);
                     DWORD kind = GetFileType(h);
@@ -1464,11 +1469,11 @@ implementation: (
                                 ready = 1;
                                 break;
                             }
-                            if (timeoutMillis >= 0 && GetTickCount64() - start >= (ULONGLONG)timeoutMillis) break;
+                            if (GetTickCount64() - start >= (ULONGLONG)ms) break;
                             Sleep(1);
                         }
                     } else if (kind == FILE_TYPE_CHAR) {
-                        DWORD w = WaitForSingleObject(h, timeoutMillis < 0 ? INFINITE : (DWORD)timeoutMillis);
+                        DWORD w = WaitForSingleObject(h, ms >= (int64_t)INFINITE ? INFINITE - 1 : (DWORD)ms);
                         if (w == WAIT_OBJECT_0) ready = 1;
                         else if (w == WAIT_FAILED) e = (int)GetLastError();
                     } else {
@@ -1476,7 +1481,12 @@ implementation: (
                     }
                 #else
                     struct pollfd p = { f->@MEMBER_File.fd@, POLLIN, 0 };
-                    int rc = poll(&p, 1, timeoutMillis);
+                    int rc;
+                    do {
+                        int part = ms > 0x7fffffff ? 0x7fffffff : (int)ms;
+                        rc = poll(&p, 1, part);
+                        ms -= part;
+                    } while (rc == 0 && ms > 0);
                     if (rc < 0 && errno != EINTR) e = errno;
                     ready = rc > 0 && (p.revents & (POLLIN | POLLHUP));
                 #endif
