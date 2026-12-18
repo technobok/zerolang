@@ -1,0 +1,257 @@
+[doc.lang en]
+
+[# Zerolang Standard Library: time]
+
+[doc.title Zerolang Standard Library -- time]
+[doc.content type: main id: content]
+[doc.heading.number level: 4]
+[doc.heading.anchor level: 4]
+[doc.link rel: stylesheet href: style/zerolang.css]
+[doc.link rel: icon type: image/png sizes: 192x192 href: style/favicon-192x192.png]
+[doc.link rel: icon type: image/x-icon href: style/favicon-48x48.ico]
+[doc.link rel: icon type: image/png sizes: 32x32 href: style/favicon-32x32.png]
+[doc.link rel: icon type: image/png sizes: 16x16 href: style/favicon-16x16.png]
+
+[doc.script src: style/tocbot.min.js]
+[doc.script src: style/init.js]
+[doc.script src: style/prism.min.js]
+[doc.script src: style/prism-zerolang.js]
+[doc.author pw <p@zerolang.org>]
+[doc.datecreated 2026-12-19]
+[doc.version v0.1]
+
+[doc.body class: toc-sidebar]
+[nav id: nav [include literal: true style/nav.html]]
+[header]:
+  [= time]
+
+[nav id: toc class: toc-sidebar]:
+  [div id: tocfile Table of Contents]
+  [doc.toc]
+
+
+[== Overview]
+
+The declarations themselves live in [~ lib/system/time.z], which is the one
+place they are written, each with its doc comment. This page is the prose.
+
+The [~ time] unit measures how long things take, waits, and tells the date.
+It keeps four kinds of value apart, so that one is never used for another:
+
+[table cols: "2 5"]:
+  Type            |What it is
+  [~ duration]    |An amount of time: five seconds
+  [~ instant]     |A moment on a clock that only goes forward. It measures how long something takes and sets deadlines. It has no date
+  [~ timestamp]   |A moment in the world's time. It can be stored, compared and printed
+  [~ datetime]    |A date and a time of day, as a clock on the wall shows them. It is a moment only together with an [~ offset], which says how far the clock is ahead of UTC
+
+All are value types: they are copied, they compare with [~ ==] and the order
+operators, and each but a [~ datetime] is one or two machine words. Every
+amount and moment is exact to the nanosecond.
+
+[code language: zerolang """
+  start: time.instant.now
+  time.sleep (time.milliseconds 20)
+  print "that took \{start.elapsed.milliseconds} ms"
+
+  now: time.timestamp.now
+  print now.string                                  # 2026-12-18T04:05:06.25Z
+  print (now.stringAt offset: (time.localOffset at: now))
+"""]
+
+
+[== Index]
+
+[ul]:
+  [* [> to: duration [b duration]] -- an amount of time, made with [~ time.seconds], [~ time.milliseconds], [~ time.microseconds] or [~ time.nanoseconds]]
+  [* [> to: instant [b instant]] -- [~ instant.now], [~ elapsed], and arithmetic with durations]
+  [* [> to: sleep [b sleep]] -- [~ function {length: duration}]]
+  [* [> to: timestamp [b timestamp]] -- [~ timestamp.now], [~ timestamp.parse], [~ string], [~ stringAt], [~ datetime]]
+  [* [> to: datetime [b datetime]] -- year to nanosecond, [~ weekday], [~ timestamp], [~ string], [~ datetime.parse]]
+  [* [> to: offset [b offset]] -- seconds ahead of UTC, [~ offset.utc], [~ string], [~ offset.parse]]
+  [* [> to: local-offset [b localOffset]] -- [~ function {at: timestamp} out offset]]
+  [* [> to: parse-errors [b parseerror]] / [b parseproblem] -- why a text names no date, time or offset]
+
+
+[== duration]
+
+
+An amount of time. Make one from a whole number of one unit, or from seconds
+and nanoseconds together:
+
+[code language: zerolang body: """
+  main: function is {
+      d: (time.seconds 2) + (time.milliseconds 500)
+      print "\{d.seconds} s, \{d.milliseconds} ms, \{d.subsecond} ns over"
+      print "\{(d * 3).milliseconds} \{(d / 4).milliseconds} \{(d - (time.seconds 3)).milliseconds}"
+      same: time.duration seconds: 2 nanoseconds: 500000000
+      print "\{d == same} \{d < (time.seconds 3)}"
+  }
+  """ expect: """
+  2 s, 2500 ms, 500000000 ns over
+  7500 625 -500
+  true true
+  """]
+
+[~ seconds], [~ milliseconds], [~ microseconds] and [~ nanoseconds] read the
+[b whole] amount in that unit, rounded toward zero. [~ subsecond] is the
+nanoseconds past the whole seconds.
+
+[b Sign.] A duration may be negative: the time from a moment to an earlier one
+is. A negative duration is below every other. As a length to wait, zero and
+every negative duration mean "no wait". [~ neg] gives the same amount with the other
+sign, and [~ abs] the amount without one.
+
+[b Range.] A duration holds its seconds as an [~ i64], which is 292 billion
+years either way. A result past that, and a division by 0, panic at the place
+in your code that asked for it. So does a read that does not fit an [~ i64],
+which in [~ nanoseconds] is one past 292 years.
+
+
+[== instant]
+
+
+A moment on the monotonic clock: a clock that only goes forward, at a steady
+rate. When somebody sets the system's date, this clock does not move, so the
+time between two instants is the time that really passed.
+
+[ul]:
+  [* [~ time.instant.now] -- this moment]
+  [* [~ i.elapsed] -- the time since [~ i]]
+  [* [~ b - a] -- the time from [~ a] to [~ b]]
+  [* [~ i + d] -- the moment [~ d] later, for a deadline]
+  [* the order operators -- which moment comes first]
+
+[code language: zerolang """
+  deadline: time.instant.now + (time.seconds 30)
+  tries: 0
+  for time.instant.now < deadline while tries < 3 loop {
+      tries = tries + 1
+      time.sleep (time.milliseconds 10)
+  }
+"""]
+
+An instant has meaning only beside another one from the same run of the
+program. It has no date and no text, and the number in it is private. Use a
+[> to: timestamp [~ timestamp]] for a moment to store or print.
+
+
+[== sleep]
+
+
+[~ "time.sleep length"] stops the calling thread for [~ length], or a little
+longer. A length of zero or below returns at once. Windows counts whole
+milliseconds, and a part of one is rounded up.
+
+
+[== timestamp]
+
+
+A moment in the world's time: the time from the start of 1970 in UTC, leap
+seconds not counted. [~ time.timestamp.now] reads the system's clock, and
+[~ "time.timestamp seconds: s"] makes one from a number of seconds since 1970, which is
+how many files and protocols store one. [~ seconds], [~ milliseconds] and
+[~ subsecond] read it back.
+
+[~ b - a] is the duration from [~ a] to [~ b], and [~ t + d] the moment [~ d] later.
+A timestamp reaches from the year -9999 to 9999-12-30; a result past that
+panics.
+
+[b Text.] [~ t.string] writes the moment in UTC as RFC 3339 defines, with as
+many fraction digits as it needs. [~ "t.stringAt offset: o"] writes the same
+moment with the date and time a clock at that offset shows, and the offset.
+Both take [~ precision], a number of fraction digits from 0 to 9. Digits past
+it are cut off, not rounded. Texts of one precision in UTC sort in the order of their
+moments, which makes a fixed precision right for log lines and file names.
+
+[~ "time.timestamp.parse text"] reads RFC 3339 text. The offset is required,
+because without one the text does not say which moment it means. The date and
+time may be separated by [~ T], [~ t] or a space.
+
+[code language: zerolang body: """
+  main: function is {
+      p: time.timestamp.parse "2026-12-18T14:05:06.5+10:00"
+      match (
+          p
+      ) case ok then {
+          print p.string
+          print (p.string precision: 3)
+          print (p.stringAt offset: (time.offset seconds: -12600))
+      } case err then print p.string
+      bad: time.timestamp.parse "2026-13-18T14:05:06Z"
+      if bad.err then print bad.string
+  }
+  """ expect: """
+  2026-12-18T04:05:06.5Z
+  2026-12-18T04:05:06.500Z
+  2026-12-18T00:35:06.5-03:30
+  byte 5: the month is not 01 to 12
+  """]
+
+
+[== datetime]
+
+
+A date and a time of day: [~ year], [~ month], [~ day], [~ hour],
+[~ minute], [~ second] and [~ nanosecond]. The time of day may be left out, which
+is midnight. [~ weekday] is the day of the week, and prints with [~ string].
+Dates follow the Gregorian calendar in every year, also before it was
+introduced.
+
+A datetime does not say where its clock is. [~ "t.datetime offset: o"] gives the one a
+clock at [~ o] shows at the moment [~ t], and [~ "d.timestamp offset: o"] goes back.
+
+[code language: zerolang body: """
+  main: function is {
+      d: time.datetime year: 2026 month: 12 day: 18 hour: 9 minute: 30
+      print "\{d.string} is a \{d.weekday.string}"
+      t: d.timestamp offset: (time.offset seconds: 36000)
+      print t.string
+      next: (t + (time.seconds 86400)).datetime offset: time.offset.utc
+      print "\{next.day} \{next.month} \{next.year}"
+  }
+  """ expect: """
+  2026-12-18T09:30:00 is a Friday
+  2026-12-17T23:30:00Z
+  18 12 2026
+  """]
+
+[b A date that does not exist panics.] [~ "time.datetime year: 2026 month: 2 day: 30"]
+ends the program at that place with "there is no 2026-02-30". That is right
+for a date the program writes itself. For one that comes from outside, read its
+text with [~ "time.datetime.parse text"], which answers an error instead. It reads
+[~ "2026-12-18T14:05:06.25"] and a date alone.
+
+
+[== offset]
+
+
+How far a clock is ahead of UTC, in seconds, and behind it when negative.
+[~ time.offset.utc] is 0. [~ string] writes [~ "+10:00"], with seconds when
+there are any, and [~ "time.offset.parse text"] reads that and [~ Z]. An offset is
+less than 26 hours.
+
+
+[== local_offset]
+
+
+[~ "time.localOffset at: t"] is the offset of this system's clock at the
+moment [~ t], by the time zone the system is set to. When the zone has summer
+time, the answer is the one in force at that moment, not today's.
+
+[b From a local date to a moment.] A datetime becomes a timestamp only with an
+offset, and the offset depends on the moment. For a local date near today, use
+today's offset: [~ "d.timestamp offset: (time.localOffset at: time.timestamp.now)"].
+When the clocks change between the two, that answer is wrong by the size of the change. The
+unit has no time zones by name ([~ Europe/Paris]).
+
+
+[== parse_errors]
+
+
+[~ timestamp.parse], [~ datetime.parse] and [~ offset.parse] answer a
+[~ resultval] whose error is a [~ time.parseerror]: [~ at], the byte of the
+text the problem is at, and [~ problem], a [~ parseproblem] such as
+[~ badMonth] or [~ missingOffset]. [~ string] says both,
+[~ "byte 5: the month is not 01 to 12"]. Reading allocates nothing, whether it
+succeeds or fails.

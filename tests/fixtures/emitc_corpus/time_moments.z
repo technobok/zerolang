@@ -1,0 +1,110 @@
+# time_moments -- timestamps, dates and offsets: text both ways, and the calendar
+# at its edges
+public: unit {
+    :main
+}
+
+# moment -- what reading `t` as a timestamp gives
+moment: function {t: StringView} is {
+    p: time.timestamp.parse t
+    match p case ok then print "\{t} => \{p.string}" case err then print "\{t} => \{p.string}"
+}
+
+# civil -- what reading `t` as a date and time gives
+civil: function {t: StringView} is {
+    p: time.datetime.parse t
+    match p case ok then print "\{t} => \{p.string}" case err then print "\{t} => \{p.string}"
+}
+
+# shift -- what reading `t` as an offset gives
+shift: function {t: StringView} is {
+    p: time.offset.parse t
+    match (
+        p
+    ) case ok then print "\{t} => \{p.string} \{p.seconds}" case err then print "\{t} => \{p.string}"
+}
+
+# inTurn -- `f` of each text in `texts`, which `|` separates
+inTurn: function {texts: StringView f: moment} is {
+    for each t: (texts.split sep: "|") loop f :t
+}
+
+main: function is {
+    print "-- what RFC 3339 allows"
+    (
+        inTurn
+        texts: "2026-12-18T14:05:06Z|2026-12-18t14:05:06z|2026-12-18 14:05:06+10:00"
+        f: moment.copy
+    )
+    inTurn texts: "2026-12-18T14:05:06.5-03:30|2026-12-18T14:05:06.123456789Z" f: moment.copy
+    (
+        inTurn
+        texts: "2016-12-31T23:59:60Z|2026-12-18T14:05:06-00:00|0000-01-01T00:00:00Z"
+        f: moment.copy
+    )
+    print "-- what it does not"
+    inTurn texts: "|2026|2026-|2026-12-18|2026-12-18T|2026-12-18T14|2026-12-18T14:05" f: moment.copy
+    (
+        inTurn
+        texts: "2026-12-18T14:05:06|2026-12-18T14:05:06.Z|2026-12-18T14:05:06.1234567890Z"
+        f: moment.copy
+    )
+    inTurn texts: "2016-12-31T23:59:61Z|2026-01-01T24:00:00Z|2026-01-01T00:60:00Z" f: moment.copy
+    inTurn texts: "2026-00-10T00:00:00Z|2026-13-10T00:00:00Z|2026-01-00T00:00:00Z" f: moment.copy
+    inTurn texts: "2026-04-31T00:00:00Z|12026-01-01T00:00:00Z|-001-01-01T00:00:00Z" f: moment.copy
+    (
+        inTurn
+        texts: "2026-12-18T14:05:06+10|2026-12-18T14:05:06+1000|2026-12-18T14:05:06+26:00"
+        f: moment.copy
+    )
+    (
+        inTurn
+        texts: "2026-12-18T14:05:06Zx|2026-12-18T14:05:06Z[UTC]|2026-12-18T14:05:06[UTC]"
+        f: moment.copy
+    )
+    print "-- leap years"
+    inTurn texts: "2024-02-29T00:00:00Z|2026-02-29T00:00:00Z" f: moment.copy
+    inTurn texts: "2000-02-29T00:00:00Z|1900-02-29T00:00:00Z" f: moment.copy
+    print "-- the ends of the range"
+    inTurn texts: "9999-12-30T22:00:00.999999999Z|9999-12-30T22:00:01Z" f: moment.copy
+    first: time.timestamp seconds: -377705023201
+    print first.string
+    print (first.stringAt offset: (time.offset seconds: -93599))
+    print "-- dates with no offset"
+    inTurn texts: "2026-12-18T14:05:06.5|2026-12-18|2026-12-18T14:05:06Z|2026-12-18x|" f: civil.copy
+    print "-- offsets"
+    inTurn texts: "Z|z|+10:00|-03:30|+10:12:08|-00:00|+25:59:59" f: shift.copy
+    inTurn texts: "|+10|+10:60|10:00|+10:00:60|+10:00x|+26:00" f: shift.copy
+
+    print "-- one moment, written three ways"
+    t: time.timestamp seconds: 1797567906 nanoseconds: 250000000
+    print t.string
+    print (t.stringAt offset: (time.offset seconds: 36000))
+    # RFC 3339 writes whole minutes: the seconds of the offset go, the moment stays
+    print (t.stringAt offset: (time.offset seconds: -17762))
+    print "\{t.string precision: 0} \{t.string precision: 3} \{t.string precision: 9}"
+    print (t.stringAt offset: (time.offset seconds: 3600) precision: 1)
+
+    print "-- before 1970"
+    e: time.timestamp seconds: 0 nanoseconds: -1
+    print "\{e.string} \{e.seconds} \{e.subsecond}"
+    print (e.string precision: 3)
+    print "\{e < (time.timestamp seconds: 0)} \{((time.timestamp seconds: 0) - e).nanoseconds}"
+    print (e + (time.nanoseconds 1)).string
+    print (e + (time.seconds -1)).string
+
+    print "-- dates and days"
+    d: t.datetime offset: time.offset.utc
+    print "\{d.year} \{d.month} \{d.day} \{d.hour} \{d.minute} \{d.second} \{d.nanosecond}"
+    print "\{(d.timestamp offset: time.offset.utc) == t}"
+    for each y: ("1970 2000 2026 2028".split sep: " ") loop {
+        m: time.datetime year: y.parseI64.orPanic.i32.orPanic month: 3 day: 1
+        f: (m.timestamp offset: time.offset.utc) + (time.seconds -1)
+        eve: f.datetime offset: time.offset.utc
+        print "\{(
+            m.string
+            precision: 0
+        )} is a \{m.weekday.string}, the day after \{eve.month}-\{eve.day}"
+    }
+    print (time.datetime year: -44 month: 3 day: 15).string
+}

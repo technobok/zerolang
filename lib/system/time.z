@@ -1,0 +1,989 @@
+# time -- amounts of time, the clocks, and dates.
+#
+# Three kinds of value keep apart what is easily mixed up. A `duration` is an
+# amount of time. An `instant` is a moment on a clock that only goes forward,
+# for measuring how long something takes and for deadlines. A `timestamp` is a
+# moment in the world's time, to store, compare and print; a `datetime` is
+# what a clock on the wall shows at one, for an `offset` from UTC.
+
+# Public interface -- the definitions other units may reference; all other
+# top-level definitions are private to this unit.
+public: unit {
+    :duration
+    :seconds
+    :milliseconds
+    :microseconds
+    :nanoseconds
+    :instant
+    :sleep
+    :timestamp
+    :datetime
+    :weekday
+    :offset
+    :localOffset
+    :parseerror
+    :parseproblem
+}
+
+# ---- amounts of time ----
+
+# An amount is worked out as one count of nanoseconds in an i128, which holds any
+# sum, difference or quotient of two durations.
+
+# perSecond -- the nanoseconds in a second
+perSecond: 1000000000
+
+# duration -- an amount of time, exact to the nanosecond. It has a sign: the
+# time from a moment to an earlier one is negative, and below every other. It
+# holds whole seconds as an i64, so it reaches 292 billion years either way; a
+# result past that panics at the place that asked for it.
+duration: record {
+    # the whole seconds, rounded toward zero
+    whole: i64
+    # the nanoseconds left over, of the same sign as `whole`: -999999999 to
+    # 999999999
+    nanos: i32
+} as {
+    public: unit {
+        :create
+        :seconds
+        :milliseconds
+        :microseconds
+        :nanoseconds
+        :subsecond
+        :+
+        :-
+        :*
+        :/
+        :==
+        :hash
+        :<
+        :<=
+        :>
+        :>=
+        :neg
+        :abs
+    }
+
+    # `seconds` and `nanoseconds` added together. Either may have any value and
+    # any sign
+    create: function {seconds: i64 nanoseconds: 0.i64 at: system.callerPlace} out this is {
+        return (duration.ofNanos total: seconds.i128 * perSecond + nanoseconds :at)
+    }
+
+    # ofNanos -- the duration of `total` nanoseconds
+    ofNanos: function {total: i128 at: system.callerPlace} out type is {
+        w: (total / perSecond).i64
+        match (
+            w
+        ) case err then panic msg: "a duration past 2^63 seconds" :at case ok then {
+            return (meta.create whole: w nanos: (total % perSecond).i32.orPanic)
+        }
+    }
+
+    # inNanos -- the whole amount in nanoseconds
+    inNanos: function {t: this.view} out i128 is {
+        return t.whole.i128 * perSecond + t.nanos
+    }
+
+    # the amount in whole seconds, rounded toward zero
+    seconds: function {t: this.view} out i64 is {
+        return t.whole
+    }
+    # the amount in whole milliseconds, rounded toward zero. Panics past an i64,
+    # 292 million years
+    milliseconds: function {t: this.view at: system.callerPlace} out i64 is {
+        return (counted n: t.inNanos / 1000000 what: "milliseconds" :at)
+    }
+    # the amount in whole microseconds, rounded toward zero. Panics past an i64,
+    # 292 thousand years
+    microseconds: function {t: this.view at: system.callerPlace} out i64 is {
+        return (counted n: t.inNanos / 1000 what: "microseconds" :at)
+    }
+    # the amount in nanoseconds. Panics past an i64, 292 years
+    nanoseconds: function {t: this.view at: system.callerPlace} out i64 is {
+        return (counted n: t.inNanos what: "nanoseconds" :at)
+    }
+    # the nanoseconds past the whole seconds, of the same sign: 500000000 for
+    # 2.5 seconds, -500000000 for -2.5
+    subsecond: function {t: this.view} out i32 is {
+        return t.nanos
+    }
+
+    # the two amounts together
+    +: function {t: this.view rhs: type at: system.callerPlace} out type is {
+        return (duration.ofNanos total: t.inNanos + rhs.inNanos :at)
+    }
+    # the amount less `rhs`
+    -: function {t: this.view rhs: type at: system.callerPlace} out type is {
+        return (duration.ofNanos total: t.inNanos - rhs.inNanos :at)
+    }
+    # the amount `rhs` times over
+    *: function {t: this.view rhs: i64 at: system.callerPlace} out type is {
+        n: t.inNanos.mulChecked :rhs
+        match (
+            n
+        ) case none then panic msg: "a duration past 2^63 seconds" :at case some then {
+            return (duration.ofNanos total: n :at)
+        }
+    }
+    # one of `rhs` equal parts, rounded toward zero to a nanosecond. Panics when
+    # `rhs` is 0
+    /: function {t: this.view rhs: i64 at: system.callerPlace} out type is {
+        if rhs == 0 then panic msg: "a duration divided by zero" :at
+        return (duration.ofNanos total: t.inNanos / rhs :at)
+    }
+
+    # whether the amount is less than `rhs`
+    <: function {t: this.view rhs: type} out bool is {
+        if t.whole != rhs.whole then return t.whole < rhs.whole
+        return t.nanos < rhs.nanos
+    }
+    # whether the amount is `rhs` or less
+    <=: function {t: this.view rhs: type} out bool is {
+        return (rhs < t).not
+    }
+    # whether the amount is more than `rhs`
+    >: function {t: this.view rhs: type} out bool is {
+        return rhs < t
+    }
+    # whether the amount is `rhs` or more
+    >=: function {t: this.view rhs: type} out bool is {
+        return (t < rhs).not
+    }
+
+    # the same amount the other way
+    neg: function {t: this.view at: system.callerPlace} out type is {
+        return (duration.ofNanos total: 0 - t.inNanos :at)
+    }
+    # the amount without its sign
+    abs: function {t: this.view at: system.callerPlace} out type is {
+        if (t.whole < 0) or (t.nanos < 0) then return (t.neg :at)
+        return t
+    }
+}
+
+# counted -- the count `n` of `what` as an i64, which must hold it
+counted: function {n: i128 what: StringView at: system.callerPlace} out i64 is {
+    c: n.i64
+    match (
+        c
+    ) case ok then return c case err then panic msg: "a duration past 2^63 \{what}" :at
+}
+
+# seconds -- an amount of time in seconds: `time.seconds 5`
+seconds: function {count: i64} out duration is {
+    return (duration seconds: count)
+}
+
+# milliseconds -- an amount in thousandths of a second
+milliseconds: function {count: i64} out duration is {
+    return (duration seconds: count / 1000 nanoseconds: count % 1000 * 1000000)
+}
+
+# microseconds -- an amount in millionths of a second
+microseconds: function {count: i64} out duration is {
+    return (duration seconds: count / 1000000 nanoseconds: count % 1000000 * 1000)
+}
+
+# nanoseconds -- an amount in billionths of a second
+nanoseconds: function {count: i64} out duration is {
+    return (duration seconds: 0 nanoseconds: count)
+}
+
+# ---- the monotonic clock ----
+
+# instant -- a moment on the monotonic clock, which only goes forward: setting
+# the system's date does not move it. Take one before the work and read
+# `elapsed` after it, or add a duration to one for a deadline. An instant has
+# meaning only beside another of the same run of the program, so it has no date
+# and no text; `timestamp` is the moment to store or print.
+instant: record {
+    # nanoseconds from the clock's own zero, which is arbitrary
+    ticks: i64
+} as {
+    public: unit { :now :elapsed :+ :- :== :hash :< :<= :> :>= }
+
+    # this moment
+    now: function out type is {
+        return (meta.create ticks: monotonicNanos)
+    }
+
+    # the time since this moment
+    elapsed: function {t: this.view} out duration is {
+        return instant.now - t
+    }
+
+    # the moment `rhs` later, or earlier when it is negative. Panics past the
+    # clock's range, 292 years from its zero
+    +: function {t: this.view rhs: duration at: system.callerPlace} out type is {
+        sum: t.ticks.addChecked rhs: (rhs.nanoseconds :at)
+        match (
+            sum
+        ) case none then panic msg: "an instant past the clock's range" :at case some then {
+            return (meta.create ticks: sum)
+        }
+    }
+    # the time from `rhs` to this moment, negative when `rhs` is the later
+    -: function {t: this.view rhs: type} out duration is {
+        return (duration seconds: 0 nanoseconds: t.ticks - rhs.ticks)
+    }
+
+    # whether this moment comes before `rhs`
+    <: function {t: this.view rhs: type} out bool is {
+        return t.ticks < rhs.ticks
+    }
+    # whether this moment is `rhs` or comes before it
+    <=: function {t: this.view rhs: type} out bool is {
+        return t.ticks <= rhs.ticks
+    }
+    # whether this moment comes after `rhs`
+    >: function {t: this.view rhs: type} out bool is {
+        return t.ticks > rhs.ticks
+    }
+    # whether this moment is `rhs` or comes after it
+    >=: function {t: this.view rhs: type} out bool is {
+        return t.ticks >= rhs.ticks
+    }
+}
+
+# monotonicNanos -- the monotonic clock, in nanoseconds from its own zero
+monotonicNanos: function out i64 is native
+
+# sleep -- stop this thread for `length`, or a little longer. A length of zero or
+# below returns at once
+sleep: function {length: duration} is native
+
+# ---- moments and dates ----
+
+# Dates are those of the Gregorian calendar, used for every year, before it was
+# introduced as after.
+
+# timestamp -- a moment in the world's time, exact to the nanosecond: the time
+# from the start of 1970 in UTC, leap seconds not counted. It has no time zone;
+# `datetime` gives the date and time a clock at some offset shows at that
+# moment. It reaches from -9999-01-02 to 9999-12-30, so that its date at any
+# offset is inside the years a datetime has; a result past that panics at the
+# place that asked for it.
+timestamp: record {
+    # the time from 1970-01-01T00:00:00Z, negative for an earlier moment
+    since: duration
+} as {
+    public: unit {
+        :create
+        :now
+        :seconds
+        :milliseconds
+        :subsecond
+        :+
+        :-
+        :==
+        :hash
+        :<
+        :<=
+        :>
+        :>=
+        :datetime
+        :string
+        :stringAt
+        :parse
+    }
+
+    # the moment `seconds` and `nanoseconds` after the start of 1970 in UTC, or
+    # before it when negative
+    create: function {seconds: i64 nanoseconds: 0.i64 at: system.callerPlace} out this is {
+        return (timestamp.after since: (duration :seconds :nanoseconds :at) :at)
+    }
+
+    # after -- the moment `since` after the start of 1970
+    after: function {since: duration at: system.callerPlace} out type is {
+        if (inRange :since).not then panic msg: "a timestamp outside -9999-01-02 to 9999-12-30" :at
+        return (meta.create :since)
+    }
+
+    # this moment, by the system's clock
+    now: function out type is {
+        return wallClock
+    }
+
+    # the whole seconds from the start of 1970, rounded toward zero
+    seconds: function {t: this.view} out i64 is {
+        return t.since.seconds
+    }
+    # the whole milliseconds from the start of 1970, rounded toward zero
+    milliseconds: function {t: this.view} out i64 is {
+        return t.since.milliseconds
+    }
+    # the nanoseconds past the whole seconds, of the same sign as they are
+    subsecond: function {t: this.view} out i32 is {
+        return t.since.subsecond
+    }
+
+    # the moment `rhs` later, or earlier when it is negative
+    +: function {t: this.view rhs: duration at: system.callerPlace} out type is {
+        return (timestamp.after since: t.since + rhs :at)
+    }
+    # the time from `rhs` to this moment, negative when `rhs` is the later
+    -: function {t: this.view rhs: type} out duration is {
+        return t.since - rhs.since
+    }
+
+    # whether this is an earlier moment than `rhs`
+    <: function {t: this.view rhs: type} out bool is {
+        return t.since < rhs.since
+    }
+    # whether this moment is no later than `rhs`
+    <=: function {t: this.view rhs: type} out bool is {
+        return t.since <= rhs.since
+    }
+    # whether this is a later moment than `rhs`
+    >: function {t: this.view rhs: type} out bool is {
+        return t.since > rhs.since
+    }
+    # whether this moment is no earlier than `rhs`
+    >=: function {t: this.view rhs: type} out bool is {
+        return t.since >= rhs.since
+    }
+
+    # the date and time of day a clock at `offset` shows at this moment
+    datetime: function {t: this.view offset: time.offset} out time.datetime is {
+        secs: t.since.seconds + offset.seconds
+        nanos: t.since.subsecond.i64
+        if nanos < 0 then {
+            secs = secs - 1
+            nanos = nanos + perSecond
+        }
+        days: floorDiv a: secs b: daySeconds
+        rest: secs - (days * daySeconds)
+        d: dateOf :days
+        return (
+            time.datetime
+            year: d.year
+            month: d.month
+            day: d.day
+            hour: (rest / 3600).u8.orPanic
+            minute: (rest / 60 % 60).u8.orPanic
+            second: (rest % 60).u8.orPanic
+            nanosecond: nanos.u32.orPanic
+        )
+    }
+
+    # the moment in text, in UTC, as RFC 3339 writes one:
+    # `2026-12-18T04:05:06.25Z`. `precision` is the number of fraction digits, 0
+    # to 9, the rest cut off; left out, it is as many as the moment needs. Texts
+    # of one precision sort as their moments do
+    string: function {t: this.view precision: -1 at: system.callerPlace} out String is {
+        return (t.stringAt offset: time.offset.utc :precision :at)
+    }
+
+    # the moment in text as `string` writes it, with the date and time a clock at
+    # `offset` shows, and the offset: `2026-12-18T14:05:06.25+10:00`, or `Z` for
+    # an offset of 0. RFC 3339 writes an offset in whole minutes, so the seconds
+    # of `offset` are dropped first, and the text still names this moment
+    stringAt: function {
+        t: this.view offset: time.offset precision: -1 at: system.callerPlace
+    } out String is {
+        o: offset.inMinutes
+        r: (t.datetime offset: o).string :precision :at
+        if o.seconds == 0 then r.append "Z" else r.append o.string
+        return r
+    }
+
+    # the moment RFC 3339 text names. The offset is required, as `Z` or `+10:00`:
+    # without one the text names no moment. A space or a small `t` may stand for
+    # the `T`, the fraction has 1 to 9 digits, and a second of 60 is read as 59
+    parse: function {text: StringView.view} out (resultval type e: parseerror) is {
+        p: cursor
+        d: readDatetime :text :p needsTime: true
+        match (
+            d
+        ) case err then return ((resultval type e: parseerror).err d) case ok then {
+            from: p.at
+            o: readOffset :text :p withSeconds: false
+            match (
+                o
+            ) case err then return ((resultval type e: parseerror).err o) case ok then {
+                if p.at < text.length then {
+                    zone: ((text.byteAt i: p.at).or d: 0) == ascii.bracketOpen
+                    why: if zone then parseproblem.zoneName else parseproblem.trailing
+                    return ((resultval type e: parseerror).err (failed at: p.at problem: why))
+                }
+                since: d.sinceEpoch offset: o
+                if (inRange :since).not then return (
+                    (resultval type e: parseerror).err
+                    (failed at: from problem: parseproblem.outOfRange)
+                )
+                return ((resultval type e: parseerror).ok (meta.create :since))
+            }
+        }
+    }
+}
+
+# inRange -- whether a timestamp reaches the moment `since` after the start of
+# 1970: from -9999-01-02T01:59:59Z to the last nanosecond of
+# 9999-12-30T22:00:00Z, the furthest offset away from the years a datetime has
+inRange: function {since: duration} out bool is {
+    if since < (duration seconds: -377705023201) then return false
+    return since < (duration seconds: 253402207201)
+}
+
+# wallClock -- this moment, by the system's clock
+wallClock: function out timestamp is native
+
+# offset -- how far a clock is ahead of UTC, in seconds; behind it when
+# negative. It is less than 26 hours
+offset: record {
+    seconds: i32
+} as {
+    public: unit { :create :utc :seconds :== :hash :string :parse :inMinutes }
+
+    # the offset of a clock `seconds` ahead of UTC. Panics at 26 hours or more
+    create: function {seconds: i32 at: system.callerPlace} out this is {
+        if (seconds > furthestOffset) or (seconds < (0 - furthestOffset)) then {
+            panic msg: "an offset of 26 hours or more" :at
+        }
+        return (meta.create :seconds)
+    }
+
+    # UTC itself, 0
+    utc: function out type is {
+        return (meta.create seconds: 0)
+    }
+
+    # the offset with its seconds dropped, as the text of a moment has it
+    inMinutes: function {o: this.view} out type is {
+        return (meta.create seconds: o.seconds - (o.seconds % 60))
+    }
+
+    # the offset in text: `+10:00`, `-03:30`, and `+10:12:08` when it has seconds
+    string: function {o: this.view} out String is {
+        n: if o.seconds < 0 then 0 - o.seconds else o.seconds
+        r: if o.seconds < 0 then "-".string else "+".string
+        pad :r n: n / 3600 width: 2
+        r.append ":"
+        pad :r n: n / 60 % 60 width: 2
+        if (n % 60) != 0 then {
+            r.append ":"
+            pad :r n: n % 60 width: 2
+        }
+        return r
+    }
+
+    # the offset a text as `string` writes names; `Z` is 0
+    parse: function {text: StringView.view} out (resultval type e: parseerror) is {
+        p: cursor
+        if text.length == 0 then return (
+            (resultval type e: parseerror).err
+            (failed at: 0 problem: parseproblem.empty)
+        )
+        o: readOffset :text :p withSeconds: true
+        match (
+            o
+        ) case err then return ((resultval type e: parseerror).err o) case ok then {
+            if p.at < text.length then return (
+                (resultval type e: parseerror).err
+                (failed at: p.at problem: parseproblem.trailing)
+            )
+            return ((resultval type e: parseerror).ok o)
+        }
+    }
+}
+
+# furthestOffset -- 25 hours, 59 minutes and 59 seconds, the largest offset
+furthestOffset: 93599.i32
+
+# localOffset -- how far this system's clock is ahead of UTC at the moment
+# `at`, by the time zone the system is set to and the summer time its rules give
+# for that moment. 0 when the system cannot say
+localOffset: function {at: timestamp} out offset is {
+    return (offset seconds: (localOffsetSeconds seconds: at.seconds))
+}
+
+# localOffsetSeconds -- localOffset's number, for the moment `seconds` after the
+# start of 1970
+localOffsetSeconds: function {seconds: i64} out i32 is native
+
+# weekday -- a day of the week
+weekday: variant {
+    monday: null
+    tuesday: null
+    wednesday: null
+    thursday: null
+    friday: null
+    saturday: null
+    sunday: null
+} as {
+    inText: stringable.implement
+    # the day's name in English: `Monday`
+    string: function {d: this.view} out String is {
+        match (
+            d
+        ) case monday then return "Monday".string case tuesday then {
+            return "Tuesday".string
+        } case wednesday then {
+            return "Wednesday".string
+        } case thursday then {
+            return "Thursday".string
+        } case friday then {
+            return "Friday".string
+        } case saturday then {
+            return "Saturday".string
+        } case sunday then {
+            return "Sunday".string
+        }
+    }
+}
+
+# datetime -- a date and a time of day, as a clock on the wall shows them: a
+# month from 1 to 12, a day from 1, an hour from 0 to 23, a minute and a second
+# from 0 to 59. It does not say where the clock is: `timestamp` gives the
+# moment, for an offset
+datetime: record {
+    # -9999 to 9999; 0 is the year before 1
+    year: i32
+    month: u8
+    day: u8
+    hour: u8
+    minute: u8
+    second: u8
+    # how far past the second, 0 to 999999999
+    nanosecond: u32
+} as {
+    # a date, at midnight unless the time of day is given. Panics when there is
+    # no such date or time; `parse` reads a date from outside the program
+    create: function {
+        year: i32
+        month: u8
+        day: u8
+        hour: 0.u8
+        minute: 0.u8
+        second: 0.u8
+        nanosecond: 0.u32
+        at: system.callerPlace
+    } out this is {
+        d: meta.create :year :month :day :hour :minute :second :nanosecond
+        d.check :at
+        return d
+    }
+
+    # check -- panic when there is no such date or time
+    check: function {d: this.view at: system.callerPlace} is {
+        if (dateExists year: d.year month: d.month day: d.day).not then {
+            panic msg: "there is no \{dateText :d}" :at
+        }
+        ok: (d.hour < 24) and (d.minute < 60) and (d.second < 60) and (d.nanosecond < 1000000000)
+        if ok then return
+        bad: "there is no hour \{d.hour}, minute \{d.minute}, second \{d.second}"
+        panic msg: "\{bad}, nanosecond \{d.nanosecond}" :at
+    }
+
+    # the day of the week
+    weekday: function {d: this.view at: system.callerPlace} out time.weekday is {
+        d.check :at
+        # 1970-01-01 was a Thursday
+        n: daysTo :d
+        k: n + 3 - ((floorDiv a: n + 3 b: 7) * 7)
+        if k == 0 then return time.weekday.monday
+        if k == 1 then return time.weekday.tuesday
+        if k == 2 then return time.weekday.wednesday
+        if k == 3 then return time.weekday.thursday
+        if k == 4 then return time.weekday.friday
+        if k == 5 then return time.weekday.saturday
+        return time.weekday.sunday
+    }
+
+    # the moment a clock at `offset` shows this date and time. Panics when that is
+    # past what a timestamp reaches
+    timestamp: function {
+        d: this.view offset: time.offset at: system.callerPlace
+    } out time.timestamp is {
+        d.check :at
+        since: d.sinceEpoch :offset
+        return (
+            time.timestamp
+            seconds: since.seconds
+            nanoseconds: since.subsecond.i64
+            :at
+        )
+    }
+
+    # sinceEpoch -- the time from the start of 1970 to this date and time at
+    # `offset`
+    sinceEpoch: function {d: this.view offset: time.offset} out duration is {
+        ofDay: d.hour.i64 * 3600 + (d.minute.i64 * 60) + d.second
+        secs: (daysTo :d) * daySeconds + ofDay
+        return (duration seconds: secs - offset.seconds nanoseconds: d.nanosecond.i64)
+    }
+
+    # the date and time in text: `2026-12-18T14:05:06.25`. `precision` is the
+    # number of fraction digits, as timestamp's `string` takes it
+    string: function {d: this.view precision: -1 at: system.callerPlace} out String is {
+        if (precision < -1) or (precision > 9) then panic msg: "a precision is 0 to 9 digits" :at
+        r: dateText :d
+        r.append "T"
+        pad :r n: d.hour width: 2
+        r.append ":"
+        pad :r n: d.minute width: 2
+        r.append ":"
+        pad :r n: d.second width: 2
+        fraction :r nanos: d.nanosecond :precision
+        return r
+    }
+
+    # the date and time a text as `string` writes names, or a date alone, at
+    # midnight. It has no offset: `timestamp.parse` reads a text that has one
+    parse: function {text: StringView.view} out (resultval type e: parseerror) is {
+        p: cursor
+        d: readDatetime :text :p needsTime: false
+        match (
+            d
+        ) case err then return ((resultval type e: parseerror).err d) case ok then {
+            if p.at < text.length then return (
+                (resultval type e: parseerror).err
+                (failed at: p.at problem: parseproblem.trailing)
+            )
+            return ((resultval type e: parseerror).ok d)
+        }
+    }
+}
+
+# ---- the calendar ----
+
+# daySeconds -- the seconds in a day
+daySeconds: 86400
+
+# floorDiv -- a / b rounded down, for a `b` above 0
+floorDiv: function {a: i64 b: i64} out i64 is {
+    q: a / b
+    if (a % b) < 0 then return q - 1
+    return q
+}
+
+# isLeap -- whether `year` has a February 29
+isLeap: function {year: i64} out bool is {
+    if (year % 4) != 0 then return false
+    if (year % 100) != 0 then return true
+    return (year % 400) == 0
+}
+
+# daysIn -- the days in the month `month`, 1 to 12, of `year`
+daysIn: function {year: i64 month: u8} out u8 is {
+    if month == 2 then return (if (isLeap :year) then 29.u8 else 28.u8)
+    if (month == 4) or (month == 6) or (month == 9) or (month == 11) then return 30
+    return 31
+}
+
+# dateExists -- whether the calendar has the date, in a year a datetime has
+dateExists: function {year: i32 month: u8 day: u8} out bool is {
+    if (year < -9999) or (year > 9999) then return false
+    if (month < 1) or (month > 12) then return false
+    return (day >= 1) and (day <= (daysIn :year :month))
+}
+
+# The two conversions below count days in eras of 400 years, after which the
+# calendar repeats, and start each year in March, so that the leap day is its
+# last.
+
+# eraDays -- the days in 400 years
+eraDays: 146097
+
+# toEpoch -- the days from 0000-03-01 to 1970-01-01
+toEpoch: 719468
+
+# daysTo -- the days from 1970-01-01 to the date of `d`
+daysTo: function {d: datetime} out i64 is {
+    m: d.month.i64
+    y: if m <= 2 then d.year.i64 - 1 else d.year.i64
+    era: floorDiv a: y b: 400
+    inEra: y - (era * 400)
+    months: if m > 2 then m - 3 else m + 9
+    ofYear: 153 * months + 2 / 5 + (d.day.i64 - 1)
+    ofEra: inEra * 365 + (inEra / 4) - (inEra / 100) + ofYear
+    return era * eraDays + ofEra - toEpoch
+}
+
+# civildate -- a year, a month and a day
+civildate: record {
+    year: i32
+    month: u8
+    day: u8
+}
+
+# dateOf -- the date `days` after 1970-01-01
+dateOf: function {days: i64} out civildate is {
+    z: days + toEpoch
+    era: floorDiv a: z b: eraDays
+    ofEra: z - (era * eraDays)
+    inEra: ofEra - (ofEra / 1460) + (ofEra / 36524) - (ofEra / 146096) / 365
+    ofYear: ofEra - (365 * inEra + (inEra / 4) - (inEra / 100))
+    months: 5 * ofYear + 2 / 153
+    day: ofYear - (153 * months + 2 / 5) + 1
+    month: if months < 10 then months + 3 else months - 9
+    y: inEra + (era * 400)
+    if month <= 2 then y = y + 1
+    return (civildate year: y.i32.orPanic month: month.u8.orPanic day: day.u8.orPanic)
+}
+
+# ---- text ----
+
+# pad -- append `n`, 0 or above, in at least `width` digits
+pad: function {r: String.borrow n: i64 width: u64} is {
+    t: "\{n}"
+    short: width.subSaturating rhs: t.length
+    for short > 0 loop {
+        r.append "0"
+        short = short - 1
+    }
+    r.append t
+}
+
+# dateText -- `2026-12-18`. A year below 0 has a sign and six digits, as ISO 8601
+# writes one outside 0 to 9999
+dateText: function {d: datetime} out String is {
+    r: String
+    y: d.year.i64
+    if y < 0 then {
+        r.append "-"
+        pad :r n: 0 - y width: 6
+    } else pad :r n: y width: 4
+    r.append "-"
+    pad :r n: d.month width: 2
+    r.append "-"
+    pad :r n: d.day width: 2
+    return r
+}
+
+# fraction -- append the point and the fraction digits of `nanos`: `precision`
+# of them, or with -1 as many as are needed, and nothing for none
+fraction: function {r: String.borrow nanos: u32 precision: i64} is {
+    digits: String
+    pad r: digits n: nanos width: 9
+    keep: precision.u64.or d: 9
+    if precision < 0 then for keep > 0 while (
+        ((digits.stringView.byteAt i: keep - 1).or d: 0) == 0c0
+    ) loop keep = keep - 1
+    if keep == 0 then return
+    r.append "."
+    r.append (digits.stringView.substring from: 0 to: keep)
+}
+
+# parseproblem -- what a text has wrong that names no date, time or offset. Each
+# part of a date and time has the digits RFC 3339 gives it, four for the year
+# and two for the others, after its separator and inside its range
+parseproblem: variant {
+    empty: null
+    badYear: null
+    badMonth: null
+    # among them a day the month does not have
+    badDay: null
+    badHour: null
+    badMinute: null
+    # 60, a leap second, is none
+    badSecond: null
+    # a point with no digit after it, or more than nine
+    badFraction: null
+    # a timestamp's text ends before its offset
+    missingOffset: null
+    badOffset: null
+    # a time zone's name follows the offset, which is not read
+    zoneName: null
+    # more text follows
+    trailing: null
+    # the moment is past what a timestamp reaches
+    outOfRange: null
+}
+
+# parseerror -- why a text names no date, time or offset, and where
+parseerror: record {
+    # the byte of the text the problem is at
+    at: u32
+    problem: parseproblem
+} as {
+    inText: stringable.implement
+    # where and why: `byte 5: the month is not 01 to 12`
+    string: function {e: this.view} out String is {
+        return "byte \{e.at}: \{problemText p: e.problem}"
+    }
+}
+
+# problemText -- what `p` says
+problemText: function {p: parseproblem} out StringView is {
+    match (
+        p
+    ) case empty then return "there is no text" case badYear then {
+        return "the year is not four digits"
+    } case badMonth then {
+        return "the month is not 01 to 12"
+    } case badDay then {
+        return "the month has no such day"
+    } case badHour then {
+        return "the hour is not 00 to 23"
+    } case badMinute then {
+        return "the minute is not 00 to 59"
+    } case badSecond then {
+        return "the second is not 00 to 60"
+    } case badFraction then {
+        return "the fraction is not 1 to 9 digits"
+    } case missingOffset then {
+        return "the offset is missing: Z, or as +10:00"
+    } case badOffset then {
+        return "the offset is not Z, or as +10:00"
+    } case zoneName then {
+        return "a time zone's name is not read"
+    } case trailing then {
+        return "more text follows"
+    } case outOfRange then {
+        return "the moment is outside -9999-01-02 to 9999-12-30"
+    }
+}
+
+# failed -- the parseerror for `problem` at the byte `at`
+failed: function {at: u64 problem: parseproblem} out parseerror is {
+    return (parseerror at: (at.u32.or d: 0xffffffff) :problem)
+}
+
+# cursor -- how far a text has been read
+cursor: record {
+    at: 0.u64
+}
+
+# takes -- whether the byte `b` is next in `text`, read past when it is
+takes: function {text: StringView.view p: cursor.borrow b: u8} out bool is {
+    if p.at >= text.length then return false
+    if ((text.byteAt i: p.at).or d: 0) != b then return false
+    p.at = p.at + 1
+    return true
+}
+
+# number -- the `count` digits next in `text`, read past; none when they are not
+# all there
+number: function {text: StringView.view p: cursor.borrow count: u64} out optionval i64 is {
+    v: 0
+    for each i: count.times loop {
+        b: (text.byteAt i: p.at + i).or d: 0
+        if (ascii.isDigit :b).not then return (optionval.none i64)
+        v = v * 10 + (b - 0c0)
+    }
+    p.at = p.at + count
+    return (optionval.some v)
+}
+
+# part -- the two digits next in `text`, from `least` to `most`, after the byte
+# `lead` when it is not 0; -1 when they are not there, `p` then at what is not
+part: function {text: StringView.view p: cursor.borrow lead: u8 least: i64 most: i64} out i64 is {
+    if lead != 0 when (takes :text :p b: lead).not then return -1
+    start: p.at
+    n: (number :text :p count: 2).or d: -1
+    if (n >= least) and (n <= most) then return n
+    p.at = start
+    return -1
+}
+
+# readDatetime -- the date and time of day next in `text`; a date alone is
+# midnight, unless `needsTime`
+readDatetime: function {text: StringView.view p: cursor.borrow needsTime: bool} out (
+    resultval
+    datetime
+    e: parseerror
+) is {
+    if text.length == 0 then return (badDatetime at: 0 problem: parseproblem.empty)
+    y: (number :text :p count: 4).or d: -1
+    if y < 0 then return (badDatetime at: p.at problem: parseproblem.badYear)
+    mo: part :text :p lead: 0c- least: 1 most: 12
+    if mo < 0 then return (badDatetime at: p.at problem: parseproblem.badMonth)
+    month: mo.u8.or d: 0
+    da: part :text :p lead: 0c- least: 1 most: (daysIn year: y :month)
+    if da < 0 then return (badDatetime at: p.at problem: parseproblem.badDay)
+    date: datetime year: (y.i32.or d: 0) :month day: (da.u8.or d: 0)
+    if p.at == text.length when needsTime.not then return (
+        (resultval datetime e: parseerror).ok
+        date
+    )
+    if (takes :text :p b: 0cT).not when (takes :text :p b: 0ct).not when (
+        takes
+        :text
+        :p
+        b: ascii.space
+    ).not then return (badDatetime at: p.at problem: parseproblem.badHour)
+    h: part :text :p lead: 0 least: 0 most: 23
+    if h < 0 then return (badDatetime at: p.at problem: parseproblem.badHour)
+    mi: part :text :p lead: ascii.colon least: 0 most: 59
+    if mi < 0 then return (badDatetime at: p.at problem: parseproblem.badMinute)
+    se: part :text :p lead: ascii.colon least: 0 most: 60
+    if se < 0 then return (badDatetime at: p.at problem: parseproblem.badSecond)
+    if se == 60 then se = 59
+    point: p.at
+    nanos: readFraction :text :p
+    if nanos < 0 then return (badDatetime at: point problem: parseproblem.badFraction)
+    date.hour = h.u8.or d: 0
+    date.minute = mi.u8.or d: 0
+    date.second = se.u8.or d: 0
+    date.nanosecond = nanos.u32.or d: 0
+    return ((resultval datetime e: parseerror).ok date)
+}
+
+# badDatetime -- readDatetime's answer for `problem` at the byte `at`
+badDatetime: function {at: u64 problem: parseproblem} out (resultval datetime e: parseerror) is {
+    return ((resultval datetime e: parseerror).err (failed :at :problem))
+}
+
+# readFraction -- the nanoseconds of the point and digits next in `text`, 0 when
+# there is no point; -1 when 1 to 9 digits do not follow it
+readFraction: function {text: StringView.view p: cursor.borrow} out i64 is {
+    if (takes :text :p b: ascii.dot).not then return 0
+    v: 0
+    n: 0
+    for (ascii.isDigit b: ((text.byteAt i: p.at).or d: 0)) loop {
+        v = v * 10 + ((number :text :p count: 1).or d: 0)
+        n = n + 1
+        if n > 9 then return -1
+    }
+    if n == 0 then return -1
+    for n < 9 loop {
+        v = v * 10
+        n = n + 1
+    }
+    return v
+}
+
+# readOffset -- the offset next in `text`: `Z`, or a sign, hours and minutes, and
+# seconds too when it is `withSeconds`
+readOffset: function {text: StringView.view p: cursor.borrow withSeconds: bool} out (
+    resultval
+    offset
+    e: parseerror
+) is {
+    start: p.at
+    if start >= text.length then return (badOffset at: start problem: parseproblem.missingOffset)
+    if (takes :text :p b: 0cZ) or (takes :text :p b: 0cz) then return (
+        (resultval offset e: parseerror).ok
+        offset.utc
+    )
+    behind: takes :text :p b: 0c-
+    if behind.not when (takes :text :p b: 0c+).not then {
+        why: if (
+            takes
+            :text
+            :p
+            b: ascii.bracketOpen
+        ) then parseproblem.missingOffset else parseproblem.badOffset
+        return (badOffset at: start problem: why)
+    }
+    h: part :text :p lead: 0 least: 0 most: 25
+    if h < 0 then return (badOffset at: start problem: parseproblem.badOffset)
+    m: part :text :p lead: ascii.colon least: 0 most: 59
+    if m < 0 then return (badOffset at: start problem: parseproblem.badOffset)
+    n: h * 3600 + (m * 60)
+    if withSeconds when p.at < text.length then {
+        s: part :text :p lead: ascii.colon least: 0 most: 59
+        if s < 0 then return (badOffset at: start problem: parseproblem.badOffset)
+        n = n + s
+    }
+    if behind then n = 0 - n
+    return ((resultval offset e: parseerror).ok (offset seconds: (n.i32.or d: 0)))
+}
+
+# badOffset -- readOffset's answer for `problem` at the byte `at`
+badOffset: function {at: u64 problem: parseproblem} out (resultval offset e: parseerror) is {
+    return ((resultval offset e: parseerror).err (failed :at :problem))
+}

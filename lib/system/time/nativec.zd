@@ -1,0 +1,201 @@
+# nativec -- time's C implementation, a runtime.nativec file
+c: runtime.nativec
+
+# implementation -- the C behind time's native declarations
+implementation: (
+    c.implementation
+    rows: list {
+        # time -- the helpers io, net, os, sync and sqlite use first, then the natives
+        (
+            c.row
+            key: "@moment"
+            demand: list { "@moment" }
+            fragments: list {
+                """
+                /* the timestamp `seconds` and `nanos` (0 to 999999999) after the start of 1970,
+                   as an OS clock or a file's times give it: seconds rounded down. A time past
+                   what a timestamp reaches, which a damaged file can have, is the nearest it
+                   does reach. */
+                static z_@timestamp@_t z_time_moment(int64_t seconds, int64_t nanos) {
+                    if (seconds < -INT64_C(377705023201)) {
+                        seconds = -INT64_C(377705023201);
+                        nanos = 0;
+                    } else if (seconds > INT64_C(253402207200)) {
+                        seconds = INT64_C(253402207200);
+                        nanos = 999999999;
+                    }
+                    if (seconds < 0 && nanos > 0) {
+                        seconds += 1;
+                        nanos -= 1000000000;
+                    }
+                    z_@timestamp@_t t = {0};
+                    t.@MEMBER_timestamp.since@.@MEMBER_duration.whole@ = seconds;
+                    t.@MEMBER_timestamp.since@.@MEMBER_duration.nanos@ = (int32_t)nanos;
+                    return t;
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "@filetime"
+            demand: list { "@filetime" }
+            needs: list { "@moment" }
+            fragments: list {
+                """
+                /* the timestamp of a Windows file time: 100 ns units from 1601 */
+                static z_@timestamp@_t z_time_filetime(uint64_t units) {
+                    return z_time_moment((int64_t)(units / 10000000) - INT64_C(11644473600), (int64_t)(units % 10000000) * 100);
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "@wait_millis"
+            demand: list { "@wait_millis" }
+            fragments: list {
+                """
+                /* a duration as the milliseconds a wait takes: 0 for none or a negative one, a
+                   part of a millisecond counted whole, so that a wait is never short of what was
+                   asked; at most 10^15, 31 thousand years */
+                static int64_t z_time_wait_millis(z_@duration@_t d) {
+                    if (d.@MEMBER_duration.whole@ < 0 || d.@MEMBER_duration.nanos@ < 0) return 0;
+                    if (d.@MEMBER_duration.whole@ >= INT64_C(1000000000000)) return INT64_C(1000000000000000);
+                    return d.@MEMBER_duration.whole@ * 1000 + (d.@MEMBER_duration.nanos@ + 999999) / 1000000;
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "monotonicNanos"
+            needs: list { "prelude.zwin32" }
+            fragments: list {
+                """
+                /* time.instant's clock, in nanoseconds from an arbitrary zero, typically the
+                   start of the system. Infallible: CLOCK_MONOTONIC cannot fail on a supported
+                   platform, nor QueryPerformanceCounter on Windows. */
+                #include <time.h>
+                static int64_t z_time_monotonicNanos(void) {
+                #if defined(_WIN32)
+                    LARGE_INTEGER f;
+                    LARGE_INTEGER c;
+                    QueryPerformanceFrequency(&f);
+                    QueryPerformanceCounter(&c);
+                    return (int64_t)(c.QuadPart / f.QuadPart) * 1000000000 + (int64_t)((c.QuadPart % f.QuadPart) * 1000000000 / f.QuadPart);
+                #else
+                    struct timespec ts;
+                    clock_gettime(CLOCK_MONOTONIC, &ts);
+                    return (int64_t)ts.tv_sec * 1000000000 + (int64_t)ts.tv_nsec;
+                #endif
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "wallClock"
+            needs: list { "prelude.zwin32" "@moment?posix" "@filetime?win32" }
+            fragments: list {
+                """
+                /* time.timestamp.now -- the system's clock, to the precision it has */
+                #include <time.h>
+                static z_@timestamp@_t z_time_wallClock(void) {
+                #if defined(_WIN32)
+                    FILETIME ft;
+                    GetSystemTimePreciseAsFileTime(&ft);
+                    return z_time_filetime(((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime);
+                #else
+                    struct timespec ts;
+                    clock_gettime(CLOCK_REALTIME, &ts);
+                    return z_time_moment((int64_t)ts.tv_sec, (int64_t)ts.tv_nsec);
+                #endif
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "sleep"
+            needs: list { "prelude.zwin32" "@wait_millis?win32" }
+            fragments: list {
+                """
+                /* time.sleep -- suspend the calling thread. Restarts after EINTR so the full
+                   length always elapses; Windows' Sleep is not interrupted, and counts whole
+                   milliseconds. */
+                #include <time.h>
+                static void z_time_sleep(z_@duration@_t length) {
+                #if defined(_WIN32)
+                    int64_t ms = z_time_wait_millis(length);
+                    while (ms > 0) {
+                        DWORD part = ms > 0x7fffffff ? 0x7fffffff : (DWORD)ms;
+                        Sleep(part);
+                        ms -= (int64_t)part;
+                    }
+                #else
+                    if (length.@MEMBER_duration.whole@ < 0 || length.@MEMBER_duration.nanos@ < 0) return;
+                    struct timespec req;
+                    req.tv_sec = (time_t)length.@MEMBER_duration.whole@;
+                    req.tv_nsec = (long)length.@MEMBER_duration.nanos@;
+                    while (nanosleep(&req, &req) != 0 && errno == EINTR) {
+                    }
+                #endif
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "localOffsetSeconds"
+            needs: list { "prelude.zwin32" }
+            fragments: list {
+                """
+                /* time.localOffset -- the local clock's lead on UTC, in seconds, at `seconds`
+                   after the start of 1970: the local date and time the OS gives for that moment,
+                   read back as if it were UTC, less the moment. 0 when the OS gives none. POSIX
+                   reads $TZ, or the system's setting without it; Windows the system's setting,
+                   whose rules start in 1601. */
+                #include <time.h>
+                static int32_t z_time_localOffsetSeconds(int64_t seconds) {
+                #if defined(_WIN32)
+                    if (seconds < -INT64_C(11644473600)) seconds = -INT64_C(11644473600);
+                    uint64_t units = (uint64_t)(seconds + INT64_C(11644473600)) * 10000000;
+                    FILETIME utc = { (DWORD)(units & 0xffffffffu), (DWORD)(units >> 32) };
+                    SYSTEMTIME su;
+                    SYSTEMTIME sl;
+                    FILETIME local;
+                    if (!FileTimeToSystemTime(&utc, &su)) return 0;
+                    /* the zone's rules are those of a local year, which is not UTC's year for
+                       some hours at each end of it */
+                    USHORT year = su.wYear;
+                    for (int i = 0; i < 2; i++) {
+                        TIME_ZONE_INFORMATION tz;
+                        if (!GetTimeZoneInformationForYear(year, NULL, &tz)) return 0;
+                        if (!SystemTimeToTzSpecificLocalTime(&tz, &su, &sl)) return 0;
+                        if (sl.wYear == year) break;
+                        year = sl.wYear;
+                    }
+                    if (!SystemTimeToFileTime(&sl, &local)) return 0;
+                    uint64_t there = ((uint64_t)local.dwHighDateTime << 32) | local.dwLowDateTime;
+                    return (int32_t)((int64_t)(there / 10000000) - (int64_t)(units / 10000000));
+                #else
+                    time_t t = (time_t)seconds;
+                    struct tm tm;
+                    tzset();
+                    if (localtime_r(&t, &tm) == NULL) return 0;
+                    /* the days from 1970-01-01, counted in years that start in March */
+                    int64_t y = (int64_t)tm.tm_year + 1900 - (tm.tm_mon < 2);
+                    int64_t m = (tm.tm_mon + 10) % 12;
+                    int64_t era = (y >= 0 ? y : y - 399) / 400;
+                    int64_t yoe = y - era * 400;
+                    int64_t days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + (153 * m + 2) / 5 + tm.tm_mday - 1 - 719468;
+                    int64_t sec = tm.tm_sec > 59 ? 59 : tm.tm_sec;
+                    return (int32_t)(days * 86400 + (int64_t)tm.tm_hour * 3600 + (int64_t)tm.tm_min * 60 + sec - seconds);
+                #endif
+                }
+                """
+            }
+        )
+    }
+)
