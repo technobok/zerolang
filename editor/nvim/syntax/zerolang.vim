@@ -78,7 +78,7 @@ syn match zerolangBuiltinType /\<\%(String\|StringView\|StringViewable\|StringLi
 syn match zerolangBuiltinType /\<\%(Option\|optionval\|OptionView\|OptionViewVal\|OptionMut\|OptionMutVal\|Result\|ResultVR\|ResultRV\|ResultView\|resultval\|converror\|Box\|intrange\)\>/
 syn match zerolangBuiltinType /\<\%(array\|str\|text\|List\|ListRef\|ListVal\|ListView\|ListViewVal\|ListIter\|ListIterVal\|ListIterMut\|ListIterMutVal\|StaticIter\|StaticView\|SpanVal\|SpanPair\|Set\|SetRef\|SetVal\|SetIter\|SetIterVal\|Bytes\|ByteView\)\>/
 syn match zerolangBuiltinType /\<\%(Map\|MapRR\|MapRV\|MapVR\|MapVV\|MapKeyIter\|MapItemIter\|MapEntry\|MapKeyIterRV\|MapKeyIterVR\|MapKeyIterVV\|MapItemIterRV\|MapItemIterVR\|MapItemIterVV\|MapEntryRV\|MapEntryVR\|MapEntryVV\)\>/
-syn match zerolangBuiltinType /\<\%(Path\|PathView\|IoError\|Reader\|Writer\|Closer\|Seeker\|seekorigin\|File\|openmode\)\>/
+syn match zerolangBuiltinType /\<\%(Path\|PathView\|IoError\|ioerrorkind\|Reader\|Writer\|Closer\|Seeker\|seekorigin\|File\|openmode\)\>/
 syn match zerolangBuiltinType /\<\%(IdMapR\|IdMapV\|IdMapEntryR\|IdMapEntryV\|IdMapItemIterR\|IdMapItemIterV\|IdSet\|IdSetIter\)\>/
 syn match zerolangBuiltinType /\<\%(CpIter\|LinesIter\|Splitter\|TextReader\|intliteral\|floatliteral\|textliteral\|idkey\|anyint\|anyfloat\|anynumber\|staticindex\|staticmember\|staticlist\|parseerror\|utf8error\)\>/
 " Constants / literal values

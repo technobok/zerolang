@@ -99,7 +99,7 @@ module Rouge
           converror copy error f128 f16
           f32 f64 false floatliteral
           i128 i16 i32 i64 i8
-          idkey intliteral intrange iterator meta
+          idkey intliteral intrange ioerrorkind iterator meta
           never
           null openmode optionval panic parseerror print staticindex staticlist staticmember utf8error
           public resultval return seekorigin stderr

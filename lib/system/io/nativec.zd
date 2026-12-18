@@ -27,20 +27,158 @@ implementation: (
         )
         (
             c.row
-            key: "@errno_map"
-            demand: list { "@errno" }
-            needs: list {
-                "prelude.zwin32" "prelude.@String_new" "prelude.@xmalloc" "prelude.@win_error_text"
-            }
+            key: "@error"
+            demand: list { "@error" }
+            needs: list { "prelude.@String_append" "prelude.@String_create" }
             fragments: list {
                 """
-                /* an OS error code -> IoError: errno on POSIX, a Win32 error code (GetLastError,
-                   WSAGetLastError) on Windows. A code no arm names becomes `other`, carrying
-                   "<the OS's message> (os error N)" so nothing is lost in translation; so does
-                   a malformed path, under `invalidpath`. POSIX's message comes from the
-                   reentrant strerror_r -- the XSI form, as the prelude asks for POSIX without
-                   _GNU_SOURCE -- and Windows' from FormatMessageW. */
-                static z_@String@_t* z_io_os_error_text(int code) {
+                /* what each kind of IoError says when the failure gives no reason of its own.
+                   `other` has no words: its maker gives the reason. */
+                static const char* z_io_kind_text(z_@ioerrorkind@_t kind) {
+                    switch (kind@TAG_ioerrorkind@) {
+                        case @ARM_ioerrorkind.notfound@:         return "not found";
+                        case @ARM_ioerrorkind.permissiondenied@: return "permission denied";
+                        case @ARM_ioerrorkind.interrupted@:      return "interrupted";
+                        case @ARM_ioerrorkind.invalidpath@:      return "not a valid path";
+                        case @ARM_ioerrorkind.eof@:              return "end of file";
+                        case @ARM_ioerrorkind.badencoding@:      return "not valid UTF-8";
+                        case @ARM_ioerrorkind.exists@:           return "already exists";
+                        case @ARM_ioerrorkind.isdir@:            return "is a directory";
+                        case @ARM_ioerrorkind.notdir@:           return "not a directory";
+                        case @ARM_ioerrorkind.nospace@:          return "no space left";
+                        default:                                 return "failed";
+                    }
+                }
+
+                /* the IoError of `kind` about `path`, "" for none. Its text is `path: reason`,
+                   `path -> to: reason` when the call was given a second path, or the reason
+                   alone; an empty `reason` is the kind's own words. Every IoError is made
+                   here. */
+                static z_@IoError@_t z_io_error(
+                    z_@ioerrorkind@_t kind, z_@StringView@_t path, z_@StringView@_t to, z_@StringView@_t reason
+                ) {
+                    z_@IoError@_t e = {0};
+                    const char* words = reason.data;
+                    uint64_t n = reason.size;
+                    if (n == 0) {
+                        words = z_io_kind_text(kind);
+                        n = (uint64_t)strlen(words);
+                    }
+                    e.@MEMBER_IoError.kind@ = kind;
+                    e.@MEMBER_IoError.path@ = z_@String@_create(path.size);
+                    if (path.size > 0) z_@String@_append(&e.@MEMBER_IoError.path@, path.data, path.size);
+                    e.@MEMBER_IoError.text@ = z_@String@_create(path.size + to.size + n + 6);
+                    z_@String@_t* t = &e.@MEMBER_IoError.text@;
+                    if (path.size > 0) z_@String@_append(t, path.data, path.size);
+                    if (to.size > 0) {
+                        z_@String@_append(t, " -> ", 4);
+                        z_@String@_append(t, to.data, to.size);
+                    }
+                    if (t->size > 0) z_@String@_append(t, ": ", 2);
+                    z_@String@_append(t, words, n);
+                    return e;
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "@error_boxed"
+            demand: list { "@error_boxed" }
+            needs: list { "prelude.@xmalloc" "@error" }
+            fragments: list {
+                """
+                /* z_io_error in a box, for a Result's err arm: `reason` is a C string, NULL for
+                   the kind's own words */
+                static z_@IoError@_t* z_io_error_boxed(
+                    z_@ioerrorkind@_t kind, z_@StringView@_t path, z_@StringView@_t to, const char* reason
+                ) {
+                    z_@StringView@_t r = {0};
+                    if (reason != NULL) {
+                        r.data = (char*)reason;
+                        r.size = (uint64_t)strlen(reason);
+                    }
+                    z_@IoError@_t* e = (z_@IoError@_t*)z_xmalloc(sizeof(z_@IoError@_t));
+                    *e = z_io_error(kind, path, to, r);
+                    return e;
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "@error_other"
+            demand: list { "@error_other" }
+            needs: list { "@error_boxed" }
+            fragments: list {
+                """
+                /* a failure that is no OS error, about no path: `reason` says it all */
+                static z_@IoError@_t* z_io_error_other(const char* reason) {
+                    z_@ioerrorkind@_t kind = {0};
+                    kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.other@;
+                    return z_io_error_boxed(kind, (z_@StringView@_t){0}, (z_@StringView@_t){0}, reason);
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "@errno_map"
+            demand: list { "@errno_two" }
+            needs: list { "prelude.zwin32" "prelude.@win_error_text" "@error_boxed" }
+            fragments: list {
+                """
+                /* the IoError of an OS error code, about the path the call was given ("" for
+                   none) and a second one, `to`: errno on POSIX, a Win32 error code
+                   (GetLastError, WSAGetLastError) on Windows. A code no kind names becomes
+                   `other`, whose reason is "<the OS's message> (os error N)" so nothing is lost
+                   in translation; so does a malformed path, under `invalidpath`. POSIX's
+                   message comes from the reentrant strerror_r -- the XSI form, as the prelude
+                   asks for POSIX without _GNU_SOURCE -- and Windows' from FormatMessageW. */
+                static z_@IoError@_t* z_io_os_error_two(int code, z_@StringView@_t path, z_@StringView@_t to) {
+                    z_@ioerrorkind@_t kind = {0};
+                    int told = 0;
+                    switch (code) {
+                #if defined(_WIN32)
+                        case ERROR_FILE_NOT_FOUND:
+                        case ERROR_PATH_NOT_FOUND:
+                        case ERROR_INVALID_DRIVE:
+                        case ERROR_BAD_NETPATH:
+                        case ERROR_BAD_NET_NAME:          kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.notfound@; break;
+                        case ERROR_ACCESS_DENIED:
+                        case ERROR_SHARING_VIOLATION:
+                        case ERROR_LOCK_VIOLATION:
+                        case ERROR_PRIVILEGE_NOT_HELD:    kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.permissiondenied@; break;
+                        case WSAEINTR:                    kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.interrupted@; break;
+                        case ERROR_ALREADY_EXISTS:
+                        case ERROR_FILE_EXISTS:           kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.exists@; break;
+                        case ERROR_DIRECTORY_NOT_SUPPORTED: kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.isdir@; break;
+                        case ERROR_DIRECTORY:             kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.notdir@; break;
+                        case ERROR_DISK_FULL:
+                        case ERROR_HANDLE_DISK_FULL:      kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.nospace@; break;
+                        case ERROR_INVALID_NAME:
+                        case ERROR_BAD_PATHNAME:
+                        case ERROR_FILENAME_EXCED_RANGE:
+                        case ERROR_NO_UNICODE_TRANSLATION:
+                            kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.invalidpath@;
+                            told = 1;
+                            break;
+                #else
+                        case ENOENT:  kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.notfound@; break;
+                        case EACCES:
+                        case EPERM:   kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.permissiondenied@; break;
+                        case EINTR:   kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.interrupted@; break;
+                        case EEXIST:  kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.exists@; break;
+                        case EISDIR:  kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.isdir@; break;
+                        case ENOTDIR: kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.notdir@; break;
+                        case ENOSPC:  kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.nospace@; break;
+                #endif
+                        default:
+                            kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.other@;
+                            told = 1;
+                            break;
+                    }
+                    if (!told) return z_io_error_boxed(kind, path, to, NULL);
                     char text[640];
                 #if defined(_WIN32)
                     char* msg = z_win_error_text((DWORD)code);
@@ -51,55 +189,21 @@ implementation: (
                     int failed = strerror_r(code, msg, sizeof msg);
                     snprintf(text, sizeof text, "%s (os error %d)", failed ? "unknown error" : msg, code);
                 #endif
-                    z_@String@_t* sp = (z_@String@_t*)z_xmalloc(sizeof(z_@String@_t));
-                    *sp = z_@String@_new(text);
-                    return sp;
+                    return z_io_error_boxed(kind, path, to, text);
                 }
-
-                static z_@IoError@_t z_io_os_error(int code) {
-                    z_@IoError@_t r = {0};
-                    r.data = NULL;
-                    switch (code) {
-                #if defined(_WIN32)
-                        case ERROR_FILE_NOT_FOUND:
-                        case ERROR_PATH_NOT_FOUND:
-                        case ERROR_INVALID_DRIVE:
-                        case ERROR_BAD_NETPATH:
-                        case ERROR_BAD_NET_NAME:          r.tag = @ARM_IoError.notfound@; break;
-                        case ERROR_ACCESS_DENIED:
-                        case ERROR_SHARING_VIOLATION:
-                        case ERROR_LOCK_VIOLATION:
-                        case ERROR_PRIVILEGE_NOT_HELD:    r.tag = @ARM_IoError.permissiondenied@; break;
-                        case WSAEINTR:                    r.tag = @ARM_IoError.interrupted@; break;
-                        case ERROR_ALREADY_EXISTS:
-                        case ERROR_FILE_EXISTS:           r.tag = @ARM_IoError.exists@; break;
-                        case ERROR_DIRECTORY_NOT_SUPPORTED: r.tag = @ARM_IoError.isdir@; break;
-                        case ERROR_DIRECTORY:             r.tag = @ARM_IoError.notdir@; break;
-                        case ERROR_DISK_FULL:
-                        case ERROR_HANDLE_DISK_FULL:      r.tag = @ARM_IoError.nospace@; break;
-                        case ERROR_INVALID_NAME:
-                        case ERROR_BAD_PATHNAME:
-                        case ERROR_FILENAME_EXCED_RANGE:
-                        case ERROR_NO_UNICODE_TRANSLATION:
-                            r.tag = @ARM_IoError.invalidpath@;
-                            r.data = z_io_os_error_text(code);
-                            break;
-                #else
-                        case ENOENT:  r.tag = @ARM_IoError.notfound@; break;
-                        case EACCES:
-                        case EPERM:   r.tag = @ARM_IoError.permissiondenied@; break;
-                        case EINTR:   r.tag = @ARM_IoError.interrupted@; break;
-                        case EEXIST:  r.tag = @ARM_IoError.exists@; break;
-                        case EISDIR:  r.tag = @ARM_IoError.isdir@; break;
-                        case ENOTDIR: r.tag = @ARM_IoError.notdir@; break;
-                        case ENOSPC:  r.tag = @ARM_IoError.nospace@; break;
-                #endif
-                        default:
-                            r.tag = @ARM_IoError.other@;
-                            r.data = z_io_os_error_text(code);
-                            break;
-                    }
-                    return r;
+                """
+            }
+        )
+        (
+            c.row
+            key: "@errno_one"
+            demand: list { "@errno" }
+            needs: list { "@errno_two" }
+            fragments: list {
+                """
+                /* z_io_os_error_two for a call given one path, or none */
+                static z_@IoError@_t* z_io_os_error(int code, z_@StringView@_t path) {
+                    return z_io_os_error_two(code, path, (z_@StringView@_t){0});
                 }
                 """
             }
@@ -109,7 +213,7 @@ implementation: (
             key: "@write_common"
             demand: list { "writeText" "appendText" }
             needs: list {
-                "prelude.zwin32" "prelude.@xmalloc" "prelude.@win_open_fd" "prelude.@win_write"
+                "prelude.zwin32" "prelude.@win_open_fd" "prelude.@win_write"
                 "@errno" "@sv_cstr?posix"
             }
             fragments: list {
@@ -152,10 +256,8 @@ implementation: (
                     free(path_cstr);
                 #endif
                     if (fd < 0) {
-                        z_@IoError@_t* boxed = (z_@IoError@_t*)z_xmalloc(sizeof(z_@IoError@_t));
-                        *boxed = z_io_os_error(e);
                         result.tag = @ARM_Result_null_IoError.err@;
-                        result.data = boxed;
+                        result.data = z_io_os_error(e, path);
                         return result;
                     }
                     int werr = z_io_write_all(fd, content.data, content.size);
@@ -165,10 +267,8 @@ implementation: (
                     close(fd);
                 #endif
                     if (werr != 0) {
-                        z_@IoError@_t* boxed = (z_@IoError@_t*)z_xmalloc(sizeof(z_@IoError@_t));
-                        *boxed = z_io_os_error(werr);
                         result.tag = @ARM_Result_null_IoError.err@;
-                        result.data = boxed;
+                        result.data = z_io_os_error(werr, path);
                         return result;
                     }
                     result.tag = @ARM_Result_null_IoError.ok@;
@@ -182,7 +282,7 @@ implementation: (
             c.row
             key: "@wrap_u64_result"
             demand: list { "file_read" "file_write" "file_seek" "@wrap_u64" }
-            needs: list { "@errno" "prelude.@xmalloc" }
+            needs: list { "@errno" }
             fragments: list {
                 """
                 static z_@ResultVR_u64_IoError@_t z_io_u64_ok(uint64_t v);
@@ -196,10 +296,8 @@ implementation: (
                 static z_@ResultVR_u64_IoError@_t z_io_u64_err(int saved_errno);
                 static z_@ResultVR_u64_IoError@_t z_io_u64_err(int saved_errno) {
                     z_@ResultVR_u64_IoError@_t result = {0};
-                    z_@IoError@_t* boxed = (z_@IoError@_t*)z_xmalloc(sizeof(z_@IoError@_t));
-                    *boxed = z_io_os_error(saved_errno);
                     result.tag = @ARM_ResultVR_u64_IoError.err@;
-                    result.data = boxed;
+                    result.data = z_io_os_error(saved_errno, (z_@StringView@_t){0});
                     return result;
                 }
 
@@ -211,20 +309,18 @@ implementation: (
             c.row
             key: "@wrap_null_result"
             demand: list { "@wrap_null" }
-            needs: list { "prelude.@xmalloc" "@errno" }
+            needs: list { "@errno" }
             fragments: list {
                 """
-                static z_@Result_null_IoError@_t z_io_wrap_null_Result(int rc, int saved_errno) {
+                static z_@Result_null_IoError@_t z_io_wrap_null_Result(int rc, int saved_errno, z_@StringView@_t path) {
                     z_@Result_null_IoError@_t result = {0};
                     if (rc == 0) {
                         result.tag = @ARM_Result_null_IoError.ok@;
                         result.data = NULL;
                         return result;
                     }
-                    z_@IoError@_t* boxed = (z_@IoError@_t*)z_xmalloc(sizeof(z_@IoError@_t));
-                    *boxed = z_io_os_error(saved_errno);
                     result.tag = @ARM_Result_null_IoError.err@;
-                    result.data = boxed;
+                    result.data = z_io_os_error(saved_errno, path);
                     return result;
                 }
 
@@ -460,10 +556,8 @@ implementation: (
                     free(path_cstr);
                     if (!d) {
                 #endif
-                        z_@IoError@_t* boxed = (z_@IoError@_t*)z_xmalloc(sizeof(z_@IoError@_t));
-                        *boxed = z_io_os_error(e);
                         result.tag = @ARM_Result_List_String_IoError.err@;
-                        result.data = boxed;
+                        result.data = z_io_os_error(e, path);
                         return result;
                     }
                     z_@List_String@_t list = z_@List_String@_create((uint64_t)0);
@@ -525,10 +619,8 @@ implementation: (
                     if (rc == 0) z_io_fill_filestat(&fs, &sb);
                 #endif
                     if (rc != 0) {
-                        z_@IoError@_t* boxed = (z_@IoError@_t*)z_xmalloc(sizeof(z_@IoError@_t));
-                        *boxed = z_io_os_error(e);
                         result.tag = @ARM_Result_filestat_IoError.err@;
-                        result.data = boxed;
+                        result.data = z_io_os_error(e, path);
                         return result;
                     }
                     z_@filestat@_t* boxed = (z_@filestat@_t*)z_xmalloc(sizeof(z_@filestat@_t));
@@ -562,7 +654,7 @@ implementation: (
                     int e = errno;
                     free(path_cstr);
                 #endif
-                    return z_io_wrap_null_Result(rc, e);
+                    return z_io_wrap_null_Result(rc, e, path);
                 }
                 """
             }
@@ -617,14 +709,14 @@ implementation: (
                                 free(w);
                                 if (!made && e != ERROR_ALREADY_EXISTS) {
                                     free(buf);
-                                    return z_io_wrap_null_Result(-1, (int)e);
+                                    return z_io_wrap_null_Result(-1, (int)e, path);
                                 }
                 #else
                                 int rc = mkdir(buf, 0755);
                                 if (rc != 0 && errno != EEXIST) {
                                     int e = errno;
                                     free(buf);
-                                    return z_io_wrap_null_Result(-1, e);
+                                    return z_io_wrap_null_Result(-1, e, path);
                                 }
                 #endif
                             }
@@ -637,14 +729,14 @@ implementation: (
                     DWORD a = w != NULL ? GetFileAttributesW(w) : INVALID_FILE_ATTRIBUTES;
                     free(w);
                     free(buf);
-                    if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) return z_io_wrap_null_Result(-1, ERROR_ALREADY_EXISTS);
+                    if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) return z_io_wrap_null_Result(-1, ERROR_ALREADY_EXISTS, path);
                 #else
                     struct stat sb;
                     int there = n > 0 && stat(buf, &sb) == 0;
                     free(buf);
-                    if (there && !S_ISDIR(sb.st_mode)) return z_io_wrap_null_Result(-1, EEXIST);
+                    if (there && !S_ISDIR(sb.st_mode)) return z_io_wrap_null_Result(-1, EEXIST, path);
                 #endif
-                    return z_io_wrap_null_Result(0, 0);
+                    return z_io_wrap_null_Result(0, 0, path);
                 }
                 """
             }
@@ -687,10 +779,8 @@ implementation: (
                     free(path_cstr);
                 #endif
                     if (fd < 0) {
-                        z_@IoError@_t* boxed = (z_@IoError@_t*)z_xmalloc(sizeof(z_@IoError@_t));
-                        *boxed = z_io_os_error(e);
                         result.tag = @ARM_Result_File_IoError.err@;
-                        result.data = boxed;
+                        result.data = z_io_os_error(e, path);
                         return result;
                     }
                     z_@File@_t* boxed = (z_@File@_t*)z_xmalloc(sizeof(z_@File@_t));
@@ -728,10 +818,8 @@ implementation: (
                     free(path_cstr);
                 #endif
                     if (fd < 0) {
-                        z_@IoError@_t* boxed = (z_@IoError@_t*)z_xmalloc(sizeof(z_@IoError@_t));
-                        *boxed = z_io_os_error(e);
                         result.tag = @ARM_Result_String_IoError.err@;
-                        result.data = boxed;
+                        result.data = z_io_os_error(e, path);
                         return result;
                     }
                     z_@String@_t content = z_@String@_create((uint64_t)4096);
@@ -755,10 +843,8 @@ implementation: (
                             close(fd);
                 #endif
                             z_@String@_free(&content);
-                            z_@IoError@_t* boxed = (z_@IoError@_t*)z_xmalloc(sizeof(z_@IoError@_t));
-                            *boxed = z_io_os_error(e);
                             result.tag = @ARM_Result_String_IoError.err@;
-                            result.data = boxed;
+                            result.data = z_io_os_error(e, path);
                             return result;
                         }
                         z_@String@_append(&content, buf, (uint64_t)n);
@@ -783,7 +869,9 @@ implementation: (
             c.row
             key: "readlink"
             needs: list {
-                "prelude.@String_new" "prelude.zwin32" "prelude.@xmalloc" "prelude.@xrealloc"
+                "@error_boxed"
+                "prelude.@String_new?win32" "prelude.zwin32" "prelude.@xmalloc"
+                "prelude.@xrealloc?posix"
                 "prelude.@win_open" "prelude.@win_utf8" "@errno" "@sv_cstr?posix"
             }
             fragments: list {
@@ -792,8 +880,8 @@ implementation: (
                    does not NUL-terminate, and we don't know the exact target size
                    up front; loop with a growing buffer until the kernel says the
                    full target fit. EINVAL from readlink means the path exists but
-                   isn't a symbolic link -- surfaced as invalidpath with a
-                   caller-readable message. On Windows the target is the reparse
+                   isn't a symbolic link -- surfaced as invalidpath, whose text
+                   says so. On Windows the target is the reparse
                    point's substitute name as stored (z_io_win_readlink), a junction's
                    included. The success path breaks out so the body ends
                    in its return -- c2mir miscompiles a struct return otherwise. */
@@ -882,19 +970,14 @@ implementation: (
                     int e = 0;
                     char* t = z_io_win_readlink(path, &tn, &e);
                     if (t == NULL) {
-                        z_@IoError@_t* boxed = (z_@IoError@_t*)z_xmalloc(sizeof(z_@IoError@_t));
-                        if (e == ERROR_NOT_A_REPARSE_POINT) {
-                            z_@IoError@_t v = {0};
-                            v.tag = @ARM_IoError.invalidpath@;
-                            z_@String@_t* sp = (z_@String@_t*)z_xmalloc(sizeof(z_@String@_t));
-                            *sp = z_@String@_new("not a symbolic link");
-                            v.data = sp;
-                            *boxed = v;
-                        } else {
-                            *boxed = z_io_os_error(e);
-                        }
                         result.tag = @ARM_Result_String_IoError.err@;
-                        result.data = boxed;
+                        if (e == ERROR_NOT_A_REPARSE_POINT) {
+                            z_@ioerrorkind@_t kind = {0};
+                            kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.invalidpath@;
+                            result.data = z_io_error_boxed(kind, path, (z_@StringView@_t){0}, "not a symbolic link");
+                        } else {
+                            result.data = z_io_os_error(e, path);
+                        }
                         return result;
                     }
                     z_@String@_t* tb = (z_@String@_t*)z_xmalloc(sizeof(z_@String@_t));
@@ -914,19 +997,14 @@ implementation: (
                             int e = errno;
                             free(buf);
                             free(path_cstr);
-                            z_@IoError@_t* boxed = (z_@IoError@_t*)z_xmalloc(sizeof(z_@IoError@_t));
-                            if (e == EINVAL) {
-                                z_@IoError@_t v = {0};
-                                v.tag = @ARM_IoError.invalidpath@;
-                                z_@String@_t* sp = (z_@String@_t*)z_xmalloc(sizeof(z_@String@_t));
-                                *sp = z_@String@_new("not a symbolic link");
-                                v.data = sp;
-                                *boxed = v;
-                            } else {
-                                *boxed = z_io_os_error(e);
-                            }
                             result.tag = @ARM_Result_String_IoError.err@;
-                            result.data = boxed;
+                            if (e == EINVAL) {
+                                z_@ioerrorkind@_t kind = {0};
+                                kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.invalidpath@;
+                                result.data = z_io_error_boxed(kind, path, (z_@StringView@_t){0}, "not a symbolic link");
+                            } else {
+                                result.data = z_io_os_error(e, path);
+                            }
                             return result;
                         }
                         if ((uint64_t)n < cap) break;
@@ -985,7 +1063,7 @@ implementation: (
                     }
                     free(path_cstr);
                 #endif
-                    return z_io_wrap_null_Result(rc, e);
+                    return z_io_wrap_null_Result(rc, e, path);
                 }
                 """
             }
@@ -993,7 +1071,7 @@ implementation: (
         (
             c.row
             key: "rename"
-            needs: list { "prelude.zwin32" "prelude.@win_path" "@sv_cstr?posix" "@wrap_null" }
+            needs: list { "prelude.zwin32" "prelude.@win_path" "@sv_cstr?posix" "@errno_two" }
             fragments: list {
                 """
                 /* rename -- atomically replaces an existing `to` (MoveFileExW's
@@ -1016,7 +1094,14 @@ implementation: (
                     free(from_cstr);
                     free(to_cstr);
                 #endif
-                    return z_io_wrap_null_Result(rc, e);
+                    z_@Result_null_IoError@_t result = {0};
+                    if (rc == 0) {
+                        result.tag = @ARM_Result_null_IoError.ok@;
+                        return result;
+                    }
+                    result.tag = @ARM_Result_null_IoError.err@;
+                    result.data = z_io_os_error_two(e, from, to);
+                    return result;
                 }
                 """
             }
@@ -1047,10 +1132,8 @@ implementation: (
                     if (rc == 0) z_io_fill_filestat(&fs, &sb);
                 #endif
                     if (rc != 0) {
-                        z_@IoError@_t* boxed = (z_@IoError@_t*)z_xmalloc(sizeof(z_@IoError@_t));
-                        *boxed = z_io_os_error(e);
                         result.tag = @ARM_Result_filestat_IoError.err@;
-                        result.data = boxed;
+                        result.data = z_io_os_error(e, path);
                         return result;
                     }
                     z_@filestat@_t* boxed = (z_@filestat@_t*)z_xmalloc(sizeof(z_@filestat@_t));
@@ -1068,7 +1151,7 @@ implementation: (
             c.row
             key: "symlink"
             needs: list {
-                "prelude.zwin32" "prelude.@xmalloc" "io.@wrap_null" "prelude.@win_path"
+                "prelude.zwin32" "prelude.@xmalloc?win32" "io.@wrap_null" "prelude.@win_path"
                 "prelude.@win_root_len" "prelude.@win_wide" "@sv_cstr?posix"
             }
             fragments: list {
@@ -1138,7 +1221,7 @@ implementation: (
                     free(target_cstr);
                     free(link_cstr);
                 #endif
-                    return z_io_wrap_null_Result(rc, e);
+                    return z_io_wrap_null_Result(rc, e, link);
                 }
                 """
             }
@@ -1183,7 +1266,7 @@ implementation: (
                     int e = errno;
                 #endif
                     p->@MEMBER_File.open@ = false;
-                    return z_io_wrap_null_Result(rc, e);
+                    return z_io_wrap_null_Result(rc, e, (z_@StringView@_t){0});
                 }
 
 
@@ -1333,9 +1416,24 @@ implementation: (
         )
         (
             c.row
+            key: "IoError.create"
+            needs: list { "@error" }
+            fragments: list {
+                """
+                /* IoError.create -- z_io_error for a program's own failure */
+                static z_@IoError@_t z_@IoError@_create(
+                    z_@ioerrorkind@_t kind, z_@StringView@_t path, z_@StringView@_t reason
+                ) {
+                    return z_io_error(kind, path, (z_@StringView@_t){0}, reason);
+                }
+                """
+            }
+        )
+        (
+            c.row
             key: "File.pollReadable"
             demand: list { "file_pollReadable" }
-            needs: list { "prelude.zwin32" "prelude.@xmalloc" }
+            needs: list { "prelude.zwin32" }
             pulls: list { "io.@errno" }
             fragments: list {
                 """
@@ -1383,10 +1481,8 @@ implementation: (
                     ready = rc > 0 && (p.revents & (POLLIN | POLLHUP));
                 #endif
                     if (e != 0) {
-                        z_@IoError@_t* boxed = (z_@IoError@_t*)z_xmalloc(sizeof(z_@IoError@_t));
-                        *boxed = z_io_os_error(e);
                         result.tag = @ARM_ResultVR_bool_IoError.err@;
-                        result.data = boxed;
+                        result.data = z_io_os_error(e, (z_@StringView@_t){0});
                         return result;
                     }
                     result.tag = @ARM_ResultVR_bool_IoError.ok@;
@@ -1684,7 +1780,7 @@ implementation: (
             c.row
             key: "@utf8_validate"
             demand: list { "@utf8_validate" }
-            needs: list { "prelude.@xmalloc" }
+            needs: list { "prelude.@xmalloc" "@error_boxed" }
             fragments: list {
                 """
                 /* 1 when [data, data+len) is valid UTF-8, else 0: the count itself is the
@@ -1695,16 +1791,15 @@ implementation: (
                     return z_utf8_valid_upto(data, len) == len;
                 }
 
-                /* Box a null-payload ioerror arm into result(string, ioerror). */
-                static z_@Result_String_IoError@_t z_io_String_err_arm(z_@IoError@_tag_t tag);
-                static z_@Result_String_IoError@_t z_io_String_err_arm(z_@IoError@_tag_t tag) {
+                /* why a line could not be read: at the end of the input, or not UTF-8 */
+                static z_@Result_String_IoError@_t z_io_line_failed(int at_end);
+                static z_@Result_String_IoError@_t z_io_line_failed(int at_end) {
                     z_@Result_String_IoError@_t result = {0};
-                    z_@IoError@_t* boxed = (z_@IoError@_t*)z_xmalloc(sizeof(z_@IoError@_t));
-                    z_@IoError@_t e = {0};
-                    e.tag = tag;
-                    *boxed = e;
+                    z_@ioerrorkind@_t kind = {0};
+                    if (at_end) kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.eof@;
+                    else kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.badencoding@;
                     result.tag = @ARM_Result_String_IoError.err@;
-                    result.data = boxed;
+                    result.data = z_io_error_boxed(kind, (z_@StringView@_t){0}, (z_@StringView@_t){0}, NULL);
                     return result;
                 }
 
@@ -1757,9 +1852,9 @@ implementation: (
                 /* textreader.read_line -- scan `buf` for LF; if none present pull
                    another chunk from the underlying bufreader. On finding LF split
                    at that offset, validate the line (without its LF) as UTF-8,
-                   emit `ioerror.badencoding` on failure or `result.ok(line)` on
+                   answer a badencoding IoError on failure or `result.ok(line)` on
                    success. On a zero-byte read with buf non-empty, surface the
-                   unterminated tail once; with buf empty, surface `ioerror.eof`. Both
+                   unterminated tail once; with buf empty, answer an eof IoError. Both
                    success paths break out with `line` set so the body ends in its
                    return -- c2mir miscompiles a struct return otherwise. */
                 static z_@Result_String_IoError@_t z_@TextReader@_readLine(
@@ -1775,7 +1870,7 @@ implementation: (
                         for (uint64_t i = scan_start; i < self->@MEMBER_TextReader.buf@.length; i++) {
                             if (self->@MEMBER_TextReader.buf@.data[i] == (uint8_t)'\n') {
                                 if (!z_io_utf8_is_valid(self->@MEMBER_TextReader.buf@.data, i)) {
-                                    return z_io_String_err_arm(@ARM_IoError.badencoding@);
+                                    return z_io_line_failed(0);
                                 }
                                 line.size = i;
                                 line.capacity = i + 1;
@@ -1807,11 +1902,11 @@ implementation: (
                         uint64_t n = rr.@MEMBER_ResultVR_u64_IoError.ok@;
                         if (n == 0) {
                             if (self->@MEMBER_TextReader.buf@.length == 0) {
-                                return z_io_String_err_arm(@ARM_IoError.eof@);
+                                return z_io_line_failed(1);
                             }
                             uint64_t size = self->@MEMBER_TextReader.buf@.length;
                             if (!z_io_utf8_is_valid(self->@MEMBER_TextReader.buf@.data, size)) {
-                                return z_io_String_err_arm(@ARM_IoError.badencoding@);
+                                return z_io_line_failed(0);
                             }
                             line.size = size;
                             line.capacity = size + 1;
@@ -1910,7 +2005,10 @@ implementation: (
         (c.canon stem: "Result_null_IoError" spec: list { "Result" "null" "IoError" })
         (c.canon stem: "ResultVR_u64_IoError" spec: list { "ResultVR" "u64" "IoError" })
         (c.canon stem: "ResultVR_bool_IoError" spec: list { "ResultVR" "bool" "IoError" })
-        (c.canon stem: "Result_List_String_IoError" spec: list { "Result" "@List_String" "IoError" }
+        (
+            c.canon
+            stem: "Result_List_String_IoError"
+            spec: list { "Result" "@List_String" "IoError" }
         )
     }
 )

@@ -1,0 +1,69 @@
+# io_error_text -- an IoError says what failed, on which path and why: `kind` to
+# test, `path` as the call was given it, and `text` to print. Each call here
+# fails the same way on every system.
+public: unit {
+    :main
+}
+
+# told -- the parts of `e`
+told: function {what: StringView e: IoError.view} is {
+    print "\{what}: [\{e.path}] \{e.text}"
+}
+
+# failed -- what a call that answers nothing says when it fails
+failed: function {what: StringView r: (Result null E: IoError).view} is {
+    match (
+        r
+    ) case ok then print "\{what}: ok" case err then told :what e: r
+}
+
+# started -- what starting `program` says when it cannot
+started: function {what: StringView program: StringView cwd: StringView outPath: StringView} is {
+    argv: List String
+    argv.append program.string
+    c: os.spawnAsync :argv :cwd :outPath errPath: ""
+    match (
+        c
+    ) case ok then print "\{what}: started" case err then told :what e: c
+}
+
+main: function is {
+    io.removeTree path: "z_ioerr"
+    failed what: "mkdir" r: (io.mkdir path: "z_ioerr")
+    failed what: "mkdir again" r: (io.mkdir path: "z_ioerr")
+    failed what: "writeText" r: (io.writeText path: "z_ioerr/file" content: "x")
+    failed what: "mkdirp on a file" r: (io.mkdirp path: "z_ioerr/file")
+    failed what: "mkdirp under a file" r: (io.mkdirp path: "z_ioerr/file/inner/most")
+    failed what: "rename" r: (io.rename from: "z_ioerr/none" to: "z_ioerr/other")
+    failed what: "remove" r: (io.remove path: "z_ioerr/none")
+    r: io.readText path: "z_ioerr/none"
+    match (
+        r
+    ) case ok then print "read" case err then {
+        told what: "readText" e: r
+        # an error prints as its text does, and its kind is tested by name
+        print r
+        match (
+            r.kind
+        ) case notfound then print "a kind to match" else print "another kind"
+        print "\{r.kind == ioerrorkind.notfound} \{r.kind == ioerrorkind.exists}"
+    }
+    l: io.readlink path: "z_ioerr/file"
+    match l case ok then print "a link" case err then told what: "readlink" e: l
+    s: io.stat path: "z_ioerr/none"
+    match s case ok then print "a file" case err then told what: "stat" e: s
+    d: io.listDir path: "z_ioerr/file"
+    match d case ok then print "a directory" case err then told what: "listDir" e: d
+    # the text of a spawn's failure names what could not be used
+    started what: "no program" program: "z_ioerr/none/program" cwd: "" outPath: ""
+    started what: "no directory" program: "echo" cwd: "z_ioerr/none" outPath: ""
+    started what: "no output" program: "echo" cwd: "" outPath: "z_ioerr/none/out"
+    # errors a program makes itself
+    own: IoError kind: ioerrorkind.badencoding path: "notes.txt"
+    told what: "its kind's words" e: own
+    why: IoError kind: ioerrorkind.other path: "notes.txt" reason: "line 3 is too long"
+    told what: "its own reason" e: why
+    bare: IoError kind: ioerrorkind.eof
+    told what: "no path" e: bare
+    io.removeTree path: "z_ioerr"
+}

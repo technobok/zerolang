@@ -4,6 +4,7 @@
 # top-level definitions are private to this unit.
 public: unit {
     :IoError
+    :ioerrorkind
     :print
     :eprintln
     :readText
@@ -39,16 +40,31 @@ public: unit {
     :TextReader
 }
 
-# IoError -- union covering the failure cases an I/O operation may
-# return. Returned via `result.create from: T, e: IoError` from any
-# fallible io function. Constructed by the compiler runtime from the
-# underlying syscall errno; user code typically pattern-matches the
-# specific variant it cares about and treats the rest as `other`.
-#
-# Defined as a union (not variant) because two arms (`invalidpath`,
-# `other`) carry a `string` payload, which is a reftype and so cannot
-# appear in a variant.
-IoError: union {
+# IoError -- why an I/O call failed: what kind of failure it was, the path the
+# call was given, and the two in words. Every fallible call of io, os and net
+# answers one. Test `e.kind` to handle a failure; write `e.text` to report it.
+IoError: class {
+    # what kind of failure it was
+    kind: ioerrorkind
+    # the path the failed call was given, as it was given; "" when the call has
+    # none, as a read of an open file or a socket has none
+    path: String
+    # the failure as a report says it: `data.txt: not found`, or the reason alone
+    # when there is no path
+    text: String
+} as {
+    stringViewable: StringViewable.implement
+    # an IoError for a failure your own code finds. The text is made from `path`
+    # and `reason`; an empty reason stands for the words of `kind`
+    create: function {kind: ioerrorkind path: "" reason: ""} out type is native
+    # the failure as a report says it (`text`)
+    stringView: function {e: this.view} outx StringView is {
+        return e.text.stringView
+    }
+}
+
+# ioerrorkind -- the kinds of failure an I/O call can meet
+ioerrorkind: variant {
     # the path does not exist
     notfound: null
     # the path exists but the process may not use it this way
@@ -56,9 +72,9 @@ IoError: union {
     # a signal cut the call short; the operation is worth retrying, which is the
     # one arm here that usually means retry
     interrupted: null
-    # the path itself is malformed -- it carries the text so the caller can say
-    # which
-    invalidpath: String
+    # the path itself is malformed, or names something the call cannot use; the
+    # error's text says why
+    invalidpath: null
     # the end of the stream was reached where more was required. A short READ
     # reports 0 bytes instead; this is for the callers that cannot accept one
     eof: null
@@ -74,9 +90,9 @@ IoError: union {
     notdir: null
     # the filesystem is full
     nospace: null
-    # anything the arms above do not name, carrying the underlying message so
-    # nothing is lost in translation: "<the OS's message> (os error N)"
-    other: String
+    # anything the arms above do not name. The error's text carries the
+    # operating system's own message: "<message> (os error N)"
+    other: null
 }
 
 # print -- write `msg` to stdout followed by a newline, handed to the

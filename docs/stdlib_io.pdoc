@@ -122,7 +122,8 @@ calls (UTF-16 Win32, never the C runtime's ANSI ones). Where Windows differs:
 [p [b Error and status types]]
 
 [ul]:
-  [* [> to: ioerror [b IoError]] -- [~ union { notfound: null ... other: String }]]
+  [* [> to: ioerror [b IoError]] -- [~ class { kind: ioerrorkind  path: String  text: String }]]
+  [* [> to: ioerrorkind [b ioerrorkind]] -- [~ variant { notfound: null ... other: null }]]
   [* [> to: filekind [b filekind]] -- [~ variant { file: null  dir: null  symlink: null  other: null }]]
   [* [> to: filestat [b filestat]] -- [~ record { kind: filekind  size: u64  ... mode: u32 ... }]]
   [* [> to: seekorigin [b seekorigin]] -- [~ variant { start: null  current: null  end: null }]]
@@ -197,41 +198,67 @@ calls (UTF-16 Win32, never the C runtime's ANSI ones). Where Windows differs:
 [== ioerror]
 
 
-The failure arm of every fallible I/O operation. A union (not a
-variant) because two arms -- [~ invalidpath] and [~ other] --
-carry a [~ String] payload, and variants cannot hold reftypes.
+Why an I/O call failed. Every fallible call of [~ io], [~ os] and
+[~ net] answers one in its result's [~ err] arm.
 
-The runtime constructs the appropriate variant from the
-underlying [~ errno]; user code pattern-matches the specific
-arms it cares about and treats the rest as [~ other]\:
-
-[code language: zerolang """
-  r: io.readText path: "notes.txt"
-  match (
-      r
-  ) case ok then {
-      print r
-  } case err then {
-      match (
-          r
-      ) case notfound then {
-          print "no such file"
-      } case permissiondenied then {
-          print "permission denied"
-      } case other then {
-          print r    # the error text
-      } else null
-  }
-"""]
-
-[b Arms summary.]
+[b Fields.]
 
 [ul]:
-  [* [~ notfound] -- file / path does not exist (ENOENT)]
+  [* [~ kind] -- which failure it was, an [> to: ioerrorkind
+    [~ ioerrorkind]]: test it to handle the failure]
+  [* [~ path] -- the path the failed call was given, as it was
+    given; [~ ""] when the call has none, as a read of an open
+    file or a socket has none]
+  [* [~ text] -- the failure as a report says it: the path, then
+    the reason, as in [~ "notes.txt: not found"], or the reason
+    alone when there is no path]
+
+Write [~ e.text] to report a failure, and match [~ e.kind] when
+the program can do something about it:
+
+[code language: zerolang body: """
+  main: function is {
+      r: io.readText path: "no/such/notes.txt"
+      match (
+          r
+      ) case ok then {
+          print r
+      } case err then {
+          if r.kind == ioerrorkind.notfound then print "starting with no notes"
+          print r.text
+      }
+  }
+  """ expect: """
+  starting with no notes
+  no/such/notes.txt: not found
+  """]
+
+An IoError is [~ StringViewable], so [~ print r] writes its text
+too, and [~ (io.readText path: p).orPanic] ends the program with
+it when the read fails (see [> to:
+./stdlib_system.html#result [~ orPanic]]).
+
+[~ io.rename] is given two paths. Its error's [~ path] is
+[~ from], and the text names both:
+[~ "a.txt -> b.txt: permission denied"]. [~ io.symlink]'s names
+the link. [~ os.spawnAsync]'s names what could not be used: the
+program, the working directory, or a file the child's streams
+go to.
+
+Make an IoError for a failure your own code finds with
+[~ "IoError kind: ioerrorkind.notfound path: p"]. Its text is
+made the same way; [~ reason] replaces the words of the kind.
+
+
+[== ioerrorkind]
+
+
+[ul]:
+  [* [~ notfound] -- the path does not exist (ENOENT)]
   [* [~ permissiondenied] -- EACCES / EPERM]
   [* [~ interrupted] -- EINTR; caller may retry]
-  [* [~ invalidpath] -- the path itself is malformed;
-    payload is a descriptive string]
+  [* [~ invalidpath] -- the path is malformed, or names something
+    the call cannot use; the text says why]
   [* [~ eof] -- end of file reached before the requested
     bytes were available]
   [* [~ badencoding] -- bytes are not valid UTF-8 when a text
@@ -239,8 +266,8 @@ arms it cares about and treats the rest as [~ other]\:
   [* [~ exists] -- EEXIST; target already present]
   [* [~ isdir] / [~ notdir] -- type mismatch on the path]
   [* [~ nospace] -- ENOSPC]
-  [* [~ other] -- every errno not matched above; payload is
-    the C library's message and the error number, as in
+  [* [~ other] -- every errno not matched above; the text has
+    the operating system's message and the error number, as in
     [~ File name too long (os error 36)]]
 
 
@@ -414,12 +441,12 @@ The returned file owns its fd.
       print "parse it"
   } case err then {
       match (
-          fr
+          fr.kind
       ) case notfound then {
           print "using the default config"
-      } case permissiondenied then {
-          io.eprintln "config.toml is not readable"
-      } else null
+      } else {
+          io.eprintln fr.text
+      }
   }
 """]
 
@@ -561,8 +588,8 @@ the process can't read it.
 
 
 Create a directory at [~ Path] with default permissions
-([~ 0755] on POSIX). Fails with [~ IoError.exists] if the target already
-exists, and with [~ IoError.notfound] if the parent directory
+([~ 0755] on POSIX). Fails with kind [~ exists] if the target already
+exists, and with [~ notfound] if the parent directory
 is missing. Use [~ io.mkdirp] to create intermediate parents.
 
 
@@ -572,15 +599,15 @@ is missing. Use [~ io.mkdirp] to create intermediate parents.
 Create [~ Path] and every missing parent directory along the
 way (like [~ mkdir -p]). Permissions [~ 0755] on each new
 directory. Succeeds silently if [~ Path] already exists as a
-directory; fails with [~ IoError.exists] if it exists as a
-file, and with [~ IoError.notdir] if a parent does.
+directory; fails with kind [~ exists] if it exists as a
+file, and with [~ notdir] if a parent does.
 
 
 [== remove]
 
 
 Delete a file or an empty directory. Non-empty directories
-fail with [~ IoError.other] (ENOTEMPTY).
+fail with kind [~ other] (ENOTEMPTY).
 
 
 [== remove_tree]
@@ -687,8 +714,8 @@ String-oriented adapter over a [~ BufReader]. Reads flow
 through the buffered source; line boundaries are found by
 scanning the accumulated [~ buf] for LF ([~ """\n"""]). UTF-8
 validation runs on each complete line before it is surfaced as
-a [~ String]; invalid sequences surface as
-[~ IoError.badencoding].
+a [~ String]; invalid sequences are an [~ IoError] of kind
+[~ badencoding].
 
 [b [~ .read_line] semantics.]
 
