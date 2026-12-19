@@ -505,13 +505,14 @@ implementation: (
                 "prelude.@String_new" "prelude.zwin32" "prelude.@xmalloc" "prelude.@win_path"
                 "prelude.@win_utf8" "@errno" "@sv_cstr?posix"
             }
-            members: list { "List_String.create" "List_String.append" }
+            members: list { "List_String.create" "List_String.append" "List_String.destroy" }
             fragments: list {
                 """
                 /* Enumerate directory entries via opendir/readdir/closedir, or on
                    Windows FindFirstFileExW/FindNextFileW over `path\*`.
                    Returns bare entry names (not full paths), skipping `.` and
-                   `..`, in filesystem order. The list is constructed on stack and
+                   `..`, in filesystem order. A listing the OS cuts short is an error,
+                   never the names it had reached. The list is constructed on stack and
                    then boxed heap-side so the result union's void* data can
                    carry it; the compiler-generated result destructor calls
                    z_@List_String@_destroy on the ok payload, which in turn frees
@@ -575,19 +576,31 @@ implementation: (
                             z_@List_String@_append(&list, z_@String@_new(u));
                             free(u);
                         } while (FindNextFileW(d, &fd));
+                        e = (int)GetLastError();
+                        if (e == ERROR_NO_MORE_FILES) e = 0;
                         FindClose(d);
+                    } else {
+                        e = 0;
                     }
                 #else
-                    struct dirent* entry;
-                    errno = 0;
-                    while ((entry = readdir(d)) != NULL) {
+                    for (;;) {
+                        errno = 0;
+                        struct dirent* entry = readdir(d);
+                        if (entry == NULL) break;
                         const char* name = entry->d_name;
                         if (name[0] == '.' && (name[1] == '\0' ||
                             (name[1] == '.' && name[2] == '\0'))) continue;
                         z_@List_String@_append(&list, z_@String@_new(name));
                     }
+                    e = errno;
                     closedir(d);
                 #endif
+                    if (e != 0) {
+                        z_@List_String@_destroy(&list);
+                        result.tag = @ARM_Result_List_String_IoError.err@;
+                        result.data = z_io_os_error(e, path);
+                        return result;
+                    }
                     z_@List_String@_t* boxed = (z_@List_String@_t*)z_xmalloc(sizeof(z_@List_String@_t));
                     *boxed = list;
                     result.tag = @ARM_Result_List_String_IoError.ok@;
