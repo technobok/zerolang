@@ -1,0 +1,353 @@
+# random -- numbers drawn by chance.
+#
+# Two kinds of source answer the same calls. A `Source` is fast, and a seed
+# decides every number it draws, so a run can be repeated; whoever sees a few
+# of its numbers can work out the rest. A `SecureSource` takes every number
+# from the operating system: slower, never the same twice, and nobody can
+# guess it, so passwords and tokens come from one. `fill` is the operating
+# system's bytes as they are, for a key.
+
+# Public interface -- the definitions other units may reference; all other
+# top-level definitions are private to this unit.
+public: unit {
+    :Source
+    :SecureSource
+    :fill
+}
+
+# AnySource -- either source: each way to draw is written once for both, over
+# the 64 bits that `u64` gives
+AnySource: union { :Source :SecureSource }
+
+# Source -- numbers decided by a seed: the same seed draws the same numbers, on
+# every system. Not for secrets. Its numbers are those of xoshiro256**, by
+# David Blackman and Sebastiano Vigna
+Source: class {
+    # the generator's state, never all zero
+    a: system.u64
+    b: system.u64
+    c: system.u64
+    d: system.u64
+} as {
+    public: unit { :create :fromSystem :u64 :f64 :bool :below :between :shuffle :shuffleVal }
+
+    # a source that draws the numbers of `seed`. Any seed is as good as another
+    create: function {seed: system.u64} out this is {
+        return (
+            meta.create
+            a: (mixed :seed step: 1)
+            b: (mixed :seed step: 2)
+            c: (mixed :seed step: 3)
+            d: (mixed :seed step: 4)
+        )
+    }
+
+    # a source whose numbers differ on every run: the operating system gives
+    # its state. Panics when the system has no randomness to give
+    fromSystem: function {at: system.callerPlace} out type is {
+        state: array system.u64 to: 4
+        fillWords into: state.span :at
+        return (
+            meta.create
+            a: (state.get i: 0)
+            b: (state.get i: 1)
+            c: (state.get i: 2)
+            # never all zero
+            d: (state.get i: 3) | 1
+        )
+    }
+
+    # 64 bits drawn at once, every value as likely as any other
+    u64: function {s: this at: system.callerPlace} out system.u64 is {
+        # a Source always has a number to give
+        at.drop
+        # xoshiro256**'s step
+        r: (rotated w: s.b * 5 by: 7) * 9
+        t: s.b << 17
+        s.c = s.c ^ s.a
+        s.d = s.d ^ s.b
+        s.b = s.b ^ s.c
+        s.a = s.a ^ s.d
+        s.c = s.c ^ t
+        s.d = rotated w: s.d by: 45
+        return r
+    }
+
+    # a number from 0 up to 1, which it never is: a multiple of 2^-53
+    f64: function {s: this at: system.callerPlace} out system.f64 is {
+        return (fraction source: s :at)
+    }
+    # true or false, as a coin falls
+    bool: function {s: this at: system.callerPlace} out system.bool is {
+        return (coin source: s :at)
+    }
+    # a number from 0 up to `limit`, which it never is. `limit` is of any integer
+    # type, but no typedef. Panics when it is 0 or less
+    below: function as { n: anyint.generic } in {s: this limit: n at: system.callerPlace} out n is {
+        return (numberBelow source: s :limit :at)
+    }
+    # a number from `low` to `high`, either of them included, of any integer
+    # type, but no typedef. Panics when `low` is past `high`
+    between: function as { n: anyint.generic } in {
+        s: this low: n high: n at: system.callerPlace
+    } out n is {
+        return (numberBetween source: s :low :high :at)
+    }
+    # put the elements of `items` in an order drawn by chance
+    shuffle: function as { T: AnyRef.generic } in {
+        s: this items: List T at: system.callerPlace
+    } is {
+        reorder source: s :items :at
+    }
+    # `shuffle` for a list of values
+    shuffleVal: function as { t: anyval.generic } in {
+        s: this items: ListVal t at: system.callerPlace
+    } is {
+        reorderVal source: s :items :at
+    }
+}
+
+# heldWords -- how many words a SecureSource asks the operating system for at once
+heldWords: 32
+
+# SecureSource -- numbers from the operating system, which nobody can guess or
+# repeat. Every draw panics when the system has no randomness to give
+SecureSource: class {
+    # words not drawn yet, the first `left` of them; 0 past those
+    held: (array system.u64 to: heldWords)
+    left: system.u64
+} as {
+    public: unit { :create :u64 :f64 :bool :below :between :shuffle :shuffleVal }
+
+    # a source that has asked for nothing yet
+    create: function out this is {
+        return (meta.create held: (array system.u64 to: heldWords) left: 0)
+    }
+
+    # 64 bits drawn at once, as Source's are
+    u64: function {s: this at: system.callerPlace} out system.u64 is {
+        if s.left == 0 then {
+            fillWords into: s.held.span :at
+            s.left = heldWords
+        }
+        s.left = s.left - 1
+        # a word that was given out is not kept
+        return (s.held.set i: s.left item: 0)
+    }
+
+    # a number from 0 up to 1, which it never is: a multiple of 2^-53
+    f64: function {s: this at: system.callerPlace} out system.f64 is {
+        return (fraction source: s :at)
+    }
+    # true or false, as a coin falls
+    bool: function {s: this at: system.callerPlace} out system.bool is {
+        return (coin source: s :at)
+    }
+    # a number from 0 up to `limit`, as Source's `below`
+    below: function as { n: anyint.generic } in {s: this limit: n at: system.callerPlace} out n is {
+        return (numberBelow source: s :limit :at)
+    }
+    # a number from `low` to `high`, as Source's `between`
+    between: function as { n: anyint.generic } in {
+        s: this low: n high: n at: system.callerPlace
+    } out n is {
+        return (numberBetween source: s :low :high :at)
+    }
+    # put the elements of `items` in an order drawn by chance
+    shuffle: function as { T: AnyRef.generic } in {
+        s: this items: List T at: system.callerPlace
+    } is {
+        reorder source: s :items :at
+    }
+    # `shuffle` for a list of values
+    shuffleVal: function as { t: anyval.generic } in {
+        s: this items: ListVal t at: system.callerPlace
+    } is {
+        reorderVal source: s :items :at
+    }
+}
+
+# fill -- set every byte of `into` to one from the operating system, which nobody
+# can guess. Panics when the system has no randomness to give
+fill: function {into: (SpanVal u8).borrow at: system.callerPlace} is {
+    if (systemBytes :into).not then panic msg: noRandomness :at
+}
+
+# fillWords -- as `fill` does, eight bytes to an element
+fillWords: function {into: (SpanVal u64).borrow at: system.place} is {
+    if (systemWords :into).not then panic msg: noRandomness :at
+}
+
+# systemBytes -- set every byte of `into` to one from the operating system's
+# source for keys; false when it gives none, and `into` is then not to be used
+systemBytes: function {into: (SpanVal u8).borrow} out bool is native
+
+# systemWords -- `systemBytes` for words
+systemWords: function {into: (SpanVal u64).borrow} out bool is native
+
+# noRandomness -- what a panic says when the operating system gives none
+noRandomness: "the operating system has no randomness to give"
+
+# ---- a seed's state ----
+
+# mixed -- the number SplitMix64 gives for `seed` at its `step`-th step: a
+# Source's words are its first four
+mixed: function {seed: u64 step: u64} out u64 is {
+    # a step is 2^64 over the golden ratio
+    z: step * 0x9E3779B97F4A7C15 + seed
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+    return z ^ (z >> 31)
+}
+
+# rotated -- `w` turned left by `by` bits, 1 to 63
+rotated: function {w: u64 by: u64} out u64 is {
+    return (w << by) | (w >> (64 - by))
+}
+
+# ---- numbers from words ----
+
+# fraction -- a word's top 53 bits, all an f64 holds, as a part of 1
+fraction: function as { S: AnySource.generic } in {source: S at: system.place} out f64 is {
+    return ((source.u64 :at) >> 11).f64.orPanic / 9007199254740992.0
+}
+
+# coin -- a word's top bit
+coin: function as { S: AnySource.generic } in {source: S at: system.place} out bool is {
+    return ((source.u64 :at) >> 63) == 1
+}
+
+# numberBelow -- `below`, for either source
+numberBelow: function as { S: AnySource.generic n: anyint.generic } in {
+    source: S limit: n at: system.place
+} out n is {
+    if limit <= 0 then panic msg: "there is no number from 0 up to \{limit}" :at
+    return (numberBetween :source low: limit - limit high: limit - 1 :at)
+}
+
+# numberBetween -- `between`, for either source
+numberBetween: function as { S: AnySource.generic n: anyint.generic } in {
+    source: S low: n high: n at: system.place
+} out n is {
+    if low > high then panic msg: "there is no number from \{low} to \{high}" :at
+    return (past :low by: (offset :source most: (distance :low :high) :at))
+}
+
+# distance -- how far `high` is above `low`
+distance: function as { n: anyint.generic } in {low: n high: n} out u128 is {
+    match (
+        n
+    ) case u128 then {
+        return high - low
+    } else {
+        return (high.i128 - low.i128).bits
+    }
+}
+
+# past -- the number `by` above `low`, which its type holds
+past: function as { n: anyint.generic } in {low: n by: u128} out n is {
+    match (
+        n
+    ) case u128 then {
+        return low + by
+    } case i128 then {
+        # by may be past an i128: the halves of it are not
+        half: (by >> 1).i128.orPanic
+        return low + half + half + (by & 1).i128.orPanic
+    } case i64 then {
+        return (low.i128 + by.i128.orPanic).i64.orPanic
+    } case i32 then {
+        return (low.i128 + by.i128.orPanic).i32.orPanic
+    } case i16 then {
+        return (low.i128 + by.i128.orPanic).i16.orPanic
+    } case i8 then {
+        return (low.i128 + by.i128.orPanic).i8.orPanic
+    } case u64 then {
+        return low + by.u64.orPanic
+    } case u32 then {
+        return low + by.u32.orPanic
+    } case u16 then {
+        return low + by.u16.orPanic
+    } case u8 then {
+        return low + by.u8.orPanic
+    } case c8 then {
+        return low + by.c8.orPanic
+    } case c32 then {
+        return low + by.c32.orPanic
+    }
+}
+
+# offset -- a number from 0 to `most`, each as likely as any other
+offset: function as { S: AnySource.generic } in {
+    source: S most: u128 at: system.place
+} out u128 is {
+    if most < 18446744073709551615 then return (
+        wordBelow
+        :source
+        limit: most.u64.orPanic + 1
+        :at
+    )
+    # the bits that `most` has, drawn again until they are not past it
+    mask: most
+    shift: 1.u128
+    for shift < 128 loop {
+        mask = mask | (mask >> shift)
+        shift = shift * 2
+    }
+    for loop {
+        drawn: ((source.u64 :at).u128 << 64) | (source.u64 :at).u128 & mask
+        if drawn <= most then return drawn
+    }
+}
+
+# wordBelow -- a number below `limit`, which is not 0: the high half of a word
+# times `limit`, drawn again where the low half shows that the product is one of
+# those that would favour some numbers (Daniel Lemire's method)
+wordBelow: function as { S: AnySource.generic } in {
+    source: S limit: u64 at: system.place
+} out u64 is {
+    for loop {
+        p: (source.u64 :at).mulWide rhs: limit
+        if p.lo >= limit then return p.hi
+        if p.lo >= (0 - limit % limit) then return p.hi
+    }
+}
+
+# ---- orders ----
+
+# reorder -- `shuffle`, for either source: each element from the last down
+# changes places with one at or before it (Fisher and Yates). The last is held
+# out of the list meanwhile, so that there is an element to put where one is
+# taken
+reorder: function as { S: AnySource.generic T: AnyRef.generic } in {
+    source: S items: List T at: system.place
+} is {
+    if items.length < 2 then return
+    last: items.length - 1
+    held: items.pop
+    k: last
+    for k > 0 loop {
+        j: wordBelow :source limit: k + 1 :at
+        if k == last then {
+            if j < last then held = items.set i: j val: held.take
+        } else if j < k then {
+            up: items.set i: k val: held.take
+            down: items.set i: j val: up.take
+            held = items.set i: k val: down.take
+        }
+        k = k - 1
+    }
+    items.append held.take
+}
+
+# reorderVal -- `shuffleVal`, for either source, in the order `reorder` gives
+reorderVal: function as { S: AnySource.generic t: anyval.generic } in {
+    source: S items: ListVal t at: system.place
+} is {
+    k: items.length
+    for k > 1 loop {
+        k = k - 1
+        j: wordBelow :source limit: k + 1 :at
+        items.set i: k val: (items.set i: j val: (items.get i: k))
+    }
+}
