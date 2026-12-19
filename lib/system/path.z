@@ -18,6 +18,10 @@ public: unit {
     :join
     :dirname
     :baseName
+    :extension
+    :stem
+    :withExtension
+    :relativeTo
     :toSlash
 }
 
@@ -203,9 +207,7 @@ clean: function {p: StringView} out String is {
     rl: rootLength :p
     acc: String
     appendNative :acc t: (p.substring from: 0 to: rl)
-    rooted: false
-    if rl > 0 then rooted = isSeparator b: (byteOf :p i: rl - 1)
-    parts: cleanParts :p from: rl :rooted
+    parts: cleanParts :p from: rl rooted: (endsRooted :p length: rl)
     sep: separator
     k: u64
     for k < parts.length loop {
@@ -245,9 +247,20 @@ join: function {a: StringView b: StringView} out String is {
     if (isAbsolute p: b) then return (clean p: b)
     # built in one piece, so a clean result is its only allocation
     t: String
-    if windows then t = "\{a}\{separator}\{b}" else t = "\{a}/\{b}"
+    if (joinsBare p: a) then {
+        t = "\{a}\{b}"
+    } else if windows then t = "\{a}\{separator}\{b}" else t = "\{a}/\{b}"
     if (alreadyClean p: t.stringView) then return t
     return (clean p: t.stringView)
+}
+
+# joinsBare -- a name goes after `p`, which is not empty, with no separator
+# between: `p` ends in one, or it is a Windows drive alone, whose own directory
+# "C:x" is in. A second one after a root of one separator would make it a share's
+joinsBare: function {p: StringView} out bool is {
+    if (isSeparator b: (byteOf :p i: p.length - 1)) then return true
+    if windows.not or (p.length != 2) then return false
+    return (byteOf :p i: 1) == ascii.colon
 }
 
 # dirname -- `p` without its last component, cleaned: the root for a path in
@@ -266,18 +279,141 @@ dirname: function {p: StringView} out String is {
 # baseName -- the last component of `p`, trailing separators ignored: "" when
 # it has none (an empty path, or a root alone)
 baseName: function {p: StringView} out String is {
+    e: baseEnd :p
+    s: baseStart :p end: e
+    return (p.substring from: s to: e).string
+}
+
+# extension -- the extension of `p`'s last component, with its dot: ".gz" for
+# "a/b.tar.gz", "." for "b.", and "" when there is none. Dots at the start of a
+# name begin no extension, so ".bashrc" has none. stem and extension together
+# are always baseName
+extension: function {p: StringView} out String is {
+    e: baseEnd :p
+    x: stemEnd :p end: e
+    return (p.substring from: x to: e).string
+}
+
+# stem -- `p`'s last component without its extension: "b.tar" for "a/b.tar.gz"
+stem: function {p: StringView} out String is {
+    e: baseEnd :p
+    s: baseStart :p end: e
+    x: stemEnd :p end: e
+    return (p.substring from: s to: x).string
+}
+
+# withExtension -- `p` with the extension of its last component replaced by
+# `ext`, which starts with its dot, or added when it has none; "" takes the
+# extension off. Trailing separators go. A path whose last component is no
+# name (a root, "." or "..") is answered as written. Panics when `ext` is text
+# without a dot in front
+withExtension: function {p: StringView ext: StringView at: system.callerPlace} out String is {
+    if ext.length > 0 when (byteOf p: ext i: 0) != ascii.dot then {
+        panic msg: "withExtension: the extension '\{ext}' does not start with a dot" :at
+    }
+    e: baseEnd :p
+    s: baseStart :p end: e
+    if (s == e) or ((dots c: (p.substring from: s to: e)) > 0) then return p.string
+    x: stemEnd :p end: e
+    return "\{p.substring from: 0 to: x}\{ext}"
+}
+
+# baseEnd -- the index past `p`'s last component: its trailing separators left
+# out, and never inside the root
+baseEnd: function {p: StringView} out u64 is {
     rl: rootLength :p
     e: p.length
     for e > rl loop {
         if (isSeparator b: (byteOf :p i: e - 1)).not then break
         e = e - 1
     }
-    s: e
+    return e
+}
+
+# baseStart -- the index where the component of `p` that ends at `end` starts,
+# never inside the root
+baseStart: function {p: StringView end: u64} out u64 is {
+    rl: rootLength :p
+    s: end
     for s > rl loop {
         if (isSeparator b: (byteOf :p i: s - 1)) then break
         s = s - 1
     }
-    return (p.substring from: s to: e).string
+    return s
+}
+
+# stemEnd -- the index of the dot that begins the extension of the component of
+# `p` that ends at `end`, or `end` when it has none: the last dot with
+# something other than dots ahead of it in the component
+stemEnd: function {p: StringView end: u64} out u64 is {
+    first: baseStart :p :end
+    for first < end loop {
+        if (byteOf :p i: first) != ascii.dot then break
+        first = first + 1
+    }
+    i: end
+    for i > first loop {
+        i = i - 1
+        if (byteOf :p :i) == ascii.dot then return i
+    }
+    return end
+}
+
+# relativeTo -- the path that leads from the directory `base` to `p`, by text
+# alone: "../lib/x" from "a/src" to "a/lib/x", and "." when they are the same.
+# `none` when the text cannot say: one is absolute and the other is not, they
+# have different roots, or `base` climbs above where `p` starts. On Windows
+# letters compare without regard to case, as its file names do
+relativeTo: function {p: StringView base: StringView} out Option String is {
+    pr: rootLength :p
+    br: rootLength p: base
+    a: root :p
+    b: root p: base
+    if (sameName a: a.stringView b: b.stringView).not then return (Option.none String)
+    to: cleanParts :p from: pr rooted: (endsRooted :p length: pr)
+    start: cleanParts p: base from: br rooted: (endsRooted p: base length: br)
+    n: u64
+    for (n < to.length) and (n < start.length) loop {
+        if (sameName a: (to.get i: n).stringView b: (start.get i: n).stringView).not then break
+        n = n + 1
+    }
+    sep: separator
+    acc: String
+    k: n
+    for k < start.length loop {
+        # out of a directory whose name is not known
+        if (dots c: (start.get i: k).stringView) == 2 then return (Option.none String)
+        if acc.length > 0 then acc.append sep
+        acc.append ".."
+        k = k + 1
+    }
+    for n < to.length loop {
+        if acc.length > 0 then acc.append sep
+        acc.append (to.get i: n)
+        n = n + 1
+    }
+    if acc.length == 0 then acc.append "."
+    return (Option.some acc)
+}
+
+# endsRooted -- whether the root that is the first `length` bytes of `p` ends
+# in a separator, so that ".." cannot climb out of it
+endsRooted: function {p: StringView length: u64} out bool is {
+    if length == 0 then return false
+    return (isSeparator b: (byteOf :p i: length - 1))
+}
+
+# sameName -- `a` and `b` name the same entry of a directory: the same bytes,
+# and on Windows the same but for the case of ASCII letters
+sameName: function {a: StringView b: StringView} out bool is {
+    if windows.not then return a == b
+    if a.length != b.length then return false
+    i: u64
+    for i < a.length loop {
+        if (ascii.lower b: (byteOf p: a :i)) != (ascii.lower b: (byteOf p: b :i)) then return false
+        i = i + 1
+    }
+    return true
 }
 
 # toSlash -- `p` with "/" for each separator: on Windows each "\" becomes "/",

@@ -319,6 +319,72 @@ implementation: (
         )
         (
             c.row
+            key: "fromCwd"
+            needs: list {
+                "prelude.zwin32" "prelude.@String_new" "prelude.@xmalloc" "prelude.@win_utf8?win32"
+                "prelude.@win_wide?win32" "prelude.@String_append?posix"
+                "prelude.@String_create?posix"
+            }
+            pulls: list { "io.@errno" }
+            fragments: list {
+                """
+                /* os.fromCwd -- the path after getcwd's unless it is absolute. On Windows
+                   GetFullPathNameW reads it, which knows each drive's own directory. */
+                static z_@Result_String_IoError@_t z_os_fromCwd(z_@StringView@_t path) {
+                    z_@Result_String_IoError@_t out = {0};
+                    int e = 0;
+                    z_@String@_t full = {0};
+                #if defined(_WIN32)
+                    wchar_t* w = z_win_wide(path.data, path.size);
+                    DWORD need = w != NULL ? GetFullPathNameW(w, 0, NULL, NULL) : 0;
+                    char* u = NULL;
+                    if (need > 0) {
+                        wchar_t* f = (wchar_t*)z_xmalloc((size_t)need * sizeof(wchar_t));
+                        DWORD got = GetFullPathNameW(w, need, f, NULL);
+                        if (got > 0 && got < need) u = z_win_utf8(f, (int)got, NULL);
+                        if (u == NULL) e = (int)GetLastError();
+                        free(f);
+                    } else {
+                        e = (int)GetLastError();
+                    }
+                    free(w);
+                    if (u != NULL) {
+                        full = z_@String@_new(u);
+                        free(u);
+                    }
+                #else
+                    if (path.size > 0 && path.data[0] == '/') {
+                        full = z_@String@_create(path.size);
+                        z_@String@_append(&full, path.data, path.size);
+                    } else {
+                        char* here = getcwd(NULL, 0);
+                        if (here == NULL) {
+                            e = errno;
+                        } else {
+                            full = z_@String@_create((uint64_t)strlen(here) + path.size + 1);
+                            z_@String@_append(&full, here, (uint64_t)strlen(here));
+                            z_@String@_append(&full, "/", 1);
+                            if (path.size > 0) z_@String@_append(&full, path.data, path.size);
+                            free(here);
+                        }
+                    }
+                #endif
+                    if (e != 0) {
+                        out.tag = @ARM_Result_String_IoError.err@;
+                        out.data = z_io_os_error(e, path);
+                        return out;
+                    }
+                    z_@String@_t* boxed = (z_@String@_t*)z_xmalloc(sizeof(z_@String@_t));
+                    *boxed = full;
+                    out.tag = @ARM_Result_String_IoError.ok@;
+                    out.data = boxed;
+                    return out;
+                }
+                """
+            }
+        )
+        (
+            c.row
             key: "envNames"
             needs: list {
                 "prelude.zwin32" "prelude.@String_append" "prelude.@String_create"

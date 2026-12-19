@@ -58,6 +58,9 @@ Windows composes Windows paths.
   [* [~ clean] -- [~ function {p: StringView} out String]]
   [* [~ join] -- [~ function {a: StringView b: StringView} out String]]
   [* [~ dirname] / [~ baseName] -- [~ function {p: StringView} out String]]
+  [* [~ stem] / [~ extension] -- [~ function {p: StringView} out String]]
+  [* [~ withExtension] -- [~ function {p: StringView ext: StringView} out String]]
+  [* [~ relativeTo] -- [~ function {p: StringView base: StringView} out Option String]]
   [* [~ toSlash] -- [~ function {p: StringView} out String]: [~ p] with [~ /] for each separator -- on Windows each [~ """\"""] becomes [~ /], elsewhere [~ p] as written. For text spelled with [~ /] whatever the system: a URI, a key, a golden.]
 
 
@@ -83,7 +86,9 @@ trailing separator, and [~ .] for an empty result.
 
 [~ join] puts one native separator between its two parts and cleans the
 result; an absolute second part stands alone, and an empty part
-contributes nothing.
+contributes nothing. A first part that ends in a separator gets no second
+one, and on Windows neither does a drive alone: [~ "C:"] joined with
+[~ x] is [~ "C:x"], in that drive's own directory.
 
 [~ dirname] is the path without its last component, cleaned: the root for
 a path directly in it, [~ .] for a relative path of one component.
@@ -96,3 +101,43 @@ a path directly in it, [~ .] for a relative path of one component.
   print (path.dirname p: p.stringView)   # build/out
   print (path.baseName p: p.stringView)  # zc
 """]
+
+
+[== Stem and extension]
+
+[~ extension] is the end of the last component from its last dot on, the dot
+included, and [~ "\"\""] when there is none. [~ stem] is the rest, so the two
+together are always [~ baseName]. Dots at the start of a name begin no
+extension: [~ .bashrc] is all stem.
+
+[~ withExtension] answers the path with the extension replaced, or added when
+there was none; [~ "\"\""] takes it off. The extension is given with its dot:
+text without one is a mistake in the program, and panics at the call. A path
+whose last component is no name (a root, [~ .] or [~ ..]) is answered as
+written.
+
+[code language: zerolang """
+  p: "notes/todo.tar.gz"
+  print (path.stem :p)                       # todo.tar
+  print (path.extension :p)                  # .gz
+  print (path.withExtension :p ext: ".xz")   # notes/todo.tar.xz
+  if (path.extension :p) == ".gz" then print "compressed"
+"""]
+
+
+[== The way from one path to another]
+
+[~ relativeTo] answers the path that leads from the directory [~ base] to
+[~ p], and [~ .] when they are the same. Joined to [~ base] it names [~ p]
+again. It reads the text alone, so it answers [~ none] where the text cannot
+say: when one path is absolute and the other is not, when they have different
+roots (two Windows drives), or when [~ base] climbs above where [~ p] starts.
+On Windows names match whatever the case of their ASCII letters.
+
+[code language: zerolang """
+  r: path.relativeTo p: "/srv/lib/x.z" base: "/srv/src"
+  if r.some then print r   # ../lib/x.z
+"""]
+
+A path the filesystem has a say in is another unit's: [~ os.absolute] puts a
+path after the working directory, and [~ io.canonical] follows its symlinks.
