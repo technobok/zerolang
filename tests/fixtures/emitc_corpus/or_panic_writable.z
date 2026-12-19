@@ -1,0 +1,54 @@
+# or_panic_writable.z -- what orPanic answers may be changed as well as read: a
+# list is sorted, a file written, a TempDir kept, a boxed record's field set. It
+# is lent: the Result owns it still, so a Result with a name shows the change,
+# and everything is freed once.
+
+Size: record { wide: i64 high: i64 deep: i64 }
+
+sizeOf: function {name: StringView} out (Result (Box Size) E: IoError) is {
+    if name == "cube" then return ((Result (Box Size) E: IoError).ok (Size wide: 3 high: 3 deep: 3))
+    return (
+        (Result (Box Size) E: IoError).err
+        (IoError kind: io.ioerrorkind.notfound path: name)
+    )
+}
+
+words: function {text: StringView} out (Result (List String) E: IoError) is {
+    l: List String
+    for each w: (text.split sep: " ") loop l.append w.string
+    return ((Result (List String) E: IoError).ok l)
+}
+
+main: function is {
+    # a list, sorted where it is
+    l: (words text: "pear apple fig").orPanic
+    l.sort
+    l.append "quince".string
+    for each w: l loop print w
+    # through a Result with a name: the change is the Result's
+    r: words text: "b a"
+    (r.orPanic).sort
+    with held: r.orPanic do held.append "c".string
+    if r.ok then print "\{r.length} \{r.get i: 0}"
+    # a Result with a value error
+    big: (math.BigInt.parse text: "99999999999999999999" base: 10).orPanic
+    one: (math.BigInt.parse text: "1" base: 10).orPanic
+    big.add x: one
+    print big.string
+    # an open file and a temporary directory
+    d: (io.makeTempDir prefix: "z-panic-").orPanic
+    place: path.join a: d.path.stringView b: "f"
+    {
+        f: (io.open path: place mode: io.openmode.write).orPanic
+        w: f.write from: "hello".byteView
+        print "wrote \{w.ok}"
+    }
+    print (io.readText path: place).orPanic
+    kept: d.keep
+    print "kept \{kept == d.path}"
+    print "gone \{(io.removeTree path: kept).ok}"
+    # a boxed payload
+    s: (sizeOf name: "cube").orPanic
+    s.high = 9
+    print "\{s.wide} \{s.high} \{s.deep}"
+}
