@@ -1,0 +1,53 @@
+# boxed_union_methods.z -- in a union over a `(Box T)` the arm holds the element,
+# and its methods' types name the element too: one answers the payload to read,
+# or to change where it lies, and takes a bare value beside it. So is
+# `orPanic` of a library Result over a boxed record.
+
+Size: record { wide: i64 high: i64 deep: i64 }
+
+# Slot -- a place for one value, whose methods name its type
+Slot: union { full: T empty: null } as {
+    T: AnyRef.generic
+    # what it holds, or `spare`, to change
+    edit: function {s: this.borrow spare: T.borrow} outx T.borrow is {
+        match (
+            s
+        ) case full then return s case empty then return spare
+    }
+    # what it holds, or `spare`, to read
+    or: function {s: this.view spare: T.view} outx T.view is {
+        match (
+            s
+        ) case full then return s case empty then return spare
+    }
+}
+
+sizeOf: function {name: StringView} out (Result (Box Size) E: IoError) is {
+    if name == "cube" then return ((Result (Box Size) E: IoError).ok (Size wide: 3 high: 3 deep: 3))
+    return (
+        (Result (Box Size) E: IoError).err
+        (IoError kind: io.ioerrorkind.notfound path: name)
+    )
+}
+
+main: function is {
+    spare: Size wide: 1 high: 1 deep: 1
+    a: (Slot (Box Size)).full (Size wide: 7 high: 8 deep: 9)
+    b: (Slot (Box Size)).empty
+    with e: (a.edit :spare) do e.wide = 70
+    with e: (b.edit :spare) do e.high = 10
+    print "\{(a.or :spare).wide} \{(a.or :spare).deep} \{(b.or :spare).high} \{spare.high}"
+    match (
+        a
+    ) case full then print "\{a.wide}" case empty then print "empty"
+    # a reference type is as it was
+    t: (Slot String).empty
+    u: (Slot String).full "held".string
+    nothing: "nothing".string
+    print "\{t.or spare: nothing} \{u.or spare: nothing}"
+    s: (sizeOf name: "cube").orPanic
+    print "\{s.wide} \{s.high} \{s.deep}"
+    copied: s.copy
+    print "\{copied == s}"
+    print "a directory \{(io.stat path: ".").orPanic.kind.dir}"
+}

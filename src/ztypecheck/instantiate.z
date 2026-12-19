@@ -2424,6 +2424,32 @@ collapseBoxArm: function {
     return target
 }
 
+# elementSubs -- the substitutions `idSubs` as a union's METHODS read them: its
+# arms over a Box hold the element (collapseBoxArm), so the parameter names the
+# element in its methods too, and a method that answers the arm's payload by
+# `T.view` or `T.borrow` answers what the arm holds. Empty when no argument is a
+# Box, as for every type but a union: the methods then read `idSubs` itself.
+elementSubs: function {
+    st: zenv.ZSymbolTable.view
+    tt: ztypes.ztypetype
+    idSubs: (IdMapV ztypes.tid v: ztypes.genericarg).view
+} out (IdMapV ztypes.tid v: ztypes.genericarg) is {
+    r: IdMapV ztypes.tid v: ztypes.genericarg
+    if tt != ztypes.ztypetype.unionType then return r
+    k: u64
+    for k < idSubs.length loop {
+        key: idSubs.keyAt i: k
+        arg: idTypeSubOf :idSubs :key
+        k = k + 1
+        if arg.none then continue
+        elem: collapseBoxArm :st :tt argTid: arg
+        if elem == arg then continue
+        if r.length == 0 then r = idSubs.copy
+        r.set :key value: ztypes.genericarg.typeArg elem
+    }
+    return r
+}
+
 # elidedArgFallbackTid -- with the leading type argument elided, a member whose
 # own type is one of the template's parameters and was left unsubstituted takes
 # the single argument that was given. Answers the type the member should carry;
@@ -2524,6 +2550,8 @@ mintMonoMember: function {
     fallbackArg: ztypes.tid
     subs: (IdMapV zast.nameid v: ztypes.tid).view
     idSubs: (IdMapV ztypes.tid v: ztypes.genericarg)
+    # what a method's types are given instead, when that differs (elementSubs)
+    inMethods: (IdMapV ztypes.tid v: ztypes.genericarg)
     chName: StringView
     # the member's name, interned: the key the instance's member is set under
     chNameId: zast.nameid
@@ -2566,19 +2594,37 @@ mintMonoMember: function {
     }
     target = elidedArgFallbackTid :st :templateId :fallbackArg :chId argTid: target
     deep: false
-    if target == chId when childIsGeneric when (
-        cloneGenericMemberInto
-        :ast
-        :st
-        :unitDecl
-        :rf
-        :templateId
-        :mid
-        :chName
-        :chNameId
-        :chId
-        :idSubs
-    ) then deep = true
+    if target == chId when childIsGeneric then {
+        if inMethods.length > 0 then {
+            deep = (
+                cloneGenericMemberInto
+                :ast
+                :st
+                :unitDecl
+                :rf
+                :templateId
+                :mid
+                :chName
+                :chNameId
+                :chId
+                idSubs: inMethods
+            )
+        } else {
+            deep = (
+                cloneGenericMemberInto
+                :ast
+                :st
+                :unitDecl
+                :rf
+                :templateId
+                :mid
+                :chName
+                :chNameId
+                :chId
+                :idSubs
+            )
+        }
+    }
     # a field of a function type declared elsewhere (`f: op`): each instance has
     # the field
     isFnField: (
@@ -2742,6 +2788,7 @@ mintMonoMembers: function {
             }
         }
     }
+    inMethods: elementSubs :st :tt :idSubs
     monoNeedsDtor: false
     ci: u64
     cn3: cNames.length
@@ -2759,6 +2806,7 @@ mintMonoMembers: function {
             :fallbackArg
             :subs
             :idSubs
+            :inMethods
             chName: chNameC.stringView
             chNameId: (cNameIds.get i: ci)
             chId: (cIds.get i: ci)
