@@ -1,0 +1,41 @@
+# io_removetree_posix.z -- what only POSIX has: an entry that may not be removed
+# stays, with the directories above it, everything else goes, and the error is
+# that entry's. A link at the path itself goes as a link. A tree far deeper than
+# one path may be long is removed, as each step goes by an open directory.
+
+run: function {words: StringView} is {
+    argv: List String
+    for each w: (words.split sep: " ") loop argv.append w.string
+    if (os.spawn :argv cwd: "" outPath: "" errPath: "" timeoutSecs: 10) != 0 then print "failed: \{words}"
+}
+
+main: function is {
+    io.mkdirp path: "z_io_rmx/t/locked/in"
+    io.mkdirp path: "z_io_rmx/t/open/in"
+    io.writeText path: "z_io_rmx/t/locked/f" content: "x"
+    io.writeText path: "z_io_rmx/t/open/in/f" content: "x"
+    run words: "chmod 555 z_io_rmx/t/locked"
+    # root may remove anything: the fixture then has nothing to show
+    r: io.removeTree path: "z_io_rmx/t"
+    match (
+        r
+    ) case ok then print "run as root" case err then {
+        print "left: \{r.kind.permissiondenied} \{r.path.startsWith "z_io_rmx/t/locked/"}"
+        print "kept \{io.exists path: "z_io_rmx/t/locked/f"}, the rest gone \{(io.exists path: "z_io_rmx/t/open").not}"
+    }
+    run words: "chmod 755 z_io_rmx/t/locked"
+    io.symlink target: "t" link: "z_io_rmx/link"
+    print "a link \{(io.removeTree path: "z_io_rmx/link").ok} \{io.exists path: "z_io_rmx/t/locked/f"}"
+    # 30 times 200 bytes: past the 4096 a path may have
+    part: "d".repeated n: 200
+    home: os.cwd.orPanic
+    io.mkdir path: "z_io_rmx/deep"
+    os.setCwd path: "z_io_rmx/deep"
+    for each i: 30.times loop {
+        io.mkdir path: part
+        os.setCwd path: part
+    }
+    os.setCwd path: home.stringView
+    print "deep \{(io.removeTree path: "z_io_rmx/deep").ok} \{(io.exists path: "z_io_rmx/deep").not}"
+    print "all \{(io.removeTree path: "z_io_rmx").ok} \{(io.exists path: "z_io_rmx").not}"
+}

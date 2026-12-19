@@ -10,19 +10,28 @@ public: unit {
     :readText
     :writeText
     :appendText
+    :readBytes
+    :writeBytes
+    :copyFile
     :exists
     :mkdir
     :mkdirp
     :remove
     :removeTree
+    :makeTempDir
+    :TempDir
     :rename
     :filekind
     :filestat
     :stat
     :lstat
     :readlink
+    :canonical
     :symlink
     :listDir
+    :walk
+    :Walk
+    :WalkEntry
     :seekorigin
     :Reader
     :Writer
@@ -142,6 +151,35 @@ appendText: function as { T: StringLike.generic U: StringLike.generic } in {
     content: U.view
 } out (Result null E: IoError) is native
 
+# readBytes -- the whole file at `path` as it is, whatever its bytes mean
+readBytes: function as { T: StringLike.generic } in {path: T.view} out (
+    Result
+    Bytes
+    E: IoError
+) is native
+
+# writeBytes -- create (or truncate) the file at `path` and write `content`, as
+# writeText does with text. The parent directory must already exist.
+writeBytes: function as { T: StringLike.generic } in {
+    # the file written, created when absent and TRUNCATED when present
+    path: T.view
+    # the bytes written; they replace whatever the file held
+    content: ByteView
+} out (Result null E: IoError) is native
+
+# copyFile -- copy the file at `from` to `to`, contents and permissions. A
+# file already at `to` is replaced; a directory at either end is an error
+# (`isdir`), and so is a copy of a file onto itself, by whatever path
+# (`invalidpath`). The error names the path that failed. A copy that fails
+# part way leaves what it had written. Whether `to` takes the times of
+# `from` too is the system's own rule: on Windows it does.
+copyFile: function as { T: StringLike.generic U: StringLike.generic } in {
+    # the file copied; a symlink is followed, so its target is copied
+    from: T.view
+    # the copy, created when absent and REPLACED when present
+    to: U.view
+} out (Result null E: IoError) is native
+
 # exists -- returns true if something exists at `path` (file, directory,
 # anything the OS can `stat`). No IoError: a permission-denied on the
 # parent also surfaces as false. If you need to distinguish missing
@@ -176,31 +214,47 @@ remove: function as { T: StringLike.generic } in {path: T.view} out (
     E: IoError
 ) is native
 
-# removeTree -- best-effort recursive delete of the tree at `path`.
-# Entries are lstat-ed so symlinks are removed as links, never
-# followed; directories recurse and the root is removed last. Errors
-# (missing path, permissions) are skipped -- a partially-deleted tree
-# is possible; check `exists` afterwards when it matters.
-removeTree: function {path: StringView} is {
-    st: lstat :path
-    match (
-        st
-    ) case ok then {
-        if st.kind.dir then {
-            ls: listDir :path
-            match (
-                ls
-            ) case ok then {
-                for each e: ls loop {
-                    child: "\{path}/\{e}"
-                    removeTree path: child.stringView
-                }
-            } case err then null
-        }
-    } case err then {
-        return
+# removeTree -- delete what is at `path`: a file, or a directory with
+# everything in it. A symlink is removed as a link, never followed, and neither
+# is one put in a directory's place while the tree is being removed. It removes
+# all it can: an entry that cannot go is left, with the directories above it,
+# and the error is the first such entry's, by its own path. Fails with
+# `notfound` when nothing is at `path`.
+removeTree: function as { T: StringLike.generic } in {path: T.view} out (
+    Result
+    null
+    E: IoError
+) is native
+
+# makeTempDir -- make a new, empty directory in os.tempDir that only this user
+# may enter, and answer the TempDir that owns it
+makeTempDir: function {
+    # what the directory's name starts with, ahead of letters drawn by chance;
+    # it holds no separator
+    prefix: ""
+} out (Result TempDir E: IoError) is native
+
+# TempDir -- a directory of the program's own for as long as it needs one,
+# made by `makeTempDir`. The directory and everything in it is removed when the
+# TempDir ends: however its block is left, though not when the program ends by a
+# panic or os.exit, which end no values. An error then goes unreported; call
+# `remove` to see it.
+TempDir: class {
+    # the directory, an absolute path. A copy of it outlives the TempDir, the
+    # directory does not
+    path: String
+    # whether the directory is still the TempDir's to remove
+    held: bool
+} as {
+    public: unit { :path :remove :keep }
+    # remove the directory and everything in it now, as removeTree does. Once
+    # it is gone, or kept, a call answers ok and removes nothing
+    remove: function {d: this} out (Result null E: IoError) is native
+    # leave the directory where it is when the TempDir ends, and answer its path
+    keep: function {d: this} out String is {
+        d.held = false
+        return d.path.copy
     }
-    remove :path
 }
 
 # rename -- move the entity at `from` to `to`. If `to` already exists,
@@ -223,7 +277,8 @@ filekind: variant {
     file: null
     # a directory
     dir: null
-    # a symbolic link, reported only by the call that does NOT follow links
+    # a symbolic link, reported only by the calls that do NOT follow links:
+    # lstat and walk
     symlink: null
     # a socket, device, fifo or anything else the kind arms do not name
     other: null
@@ -294,6 +349,16 @@ readlink: function as { T: StringLike.generic } in {path: T.view} out (
     E: IoError
 ) is native
 
+# canonical -- the one absolute path of what exists at `path`: every symlink
+# in it followed, no "." or "..". Two paths that reach the same directory by
+# different links have the same one. Errors with `notfound` when nothing is
+# there; os.absolute makes a path absolute without asking.
+canonical: function as { T: StringLike.generic } in {path: T.view} out (
+    Result
+    String
+    E: IoError
+) is native
+
 # symlink -- create a symbolic link at `link` whose target is
 # `target`. The target is stored verbatim; it is not resolved,
 # validated, or made absolute. Fails with `exists` if `link` already
@@ -316,6 +381,81 @@ symlink: function as { T: StringLike.generic U: StringLike.generic } in {
 listDir: function as { T: StringLike.generic } in {path: T.view} out (
     Result
     (List String)
+    E: IoError
+) is native
+
+# walk -- every entry of the directory `path` and of the directories in it, one
+# at a time, each directory ahead of what it holds:
+#
+#     for each e: (io.walk path: "src") loop { ... }
+#
+# Each step is a Result. A directory that cannot be read is an error naming it,
+# and the walk goes on after it. A symlink is an entry of its own and never
+# followed, so a walk always ends; `path` itself may be one. Entries come in the
+# order the filesystem keeps them, which differs from one machine to the next.
+walk: function as { T: StringLike.generic } in {
+    # the directory walked. It is no entry of the walk, but an error when it
+    # cannot be read
+    path: T.view
+    # give the names of each directory in order, by their bytes, at the cost of
+    # sorting them
+    sorted: false
+} out Walk is {
+    return (Walk todo: List WalkEntry inside: "\{path}" entering: true :sorted)
+}
+
+# WalkEntry -- one entry a walk came to
+WalkEntry: class {
+    # the path walked, then the way from it to the entry
+    path: String
+    # what the entry is, a symlink being `symlink`
+    kind: filekind
+}
+
+# Walk -- a walk under way. A loop that names it can skip a directory:
+#
+#     with w: (io.walk path: "src") do for e: w loop { ... w.skip ... }
+Walk: class {
+    # the entries read and not given yet, the next one last
+    todo: List WalkEntry
+    # the directory given last
+    inside: String
+    # whether what `inside` holds comes next
+    entering: bool
+    # whether each directory's names are put in order
+    sorted: bool
+} as {
+    public: unit { :call :skip }
+    # the next entry, or the error that kept a directory from being read; none
+    # at the end
+    call: function {w: this} out Option (Result WalkEntry E: IoError) is {
+        if w.entering then {
+            w.entering = false
+            found: pushEntries dir: w.inside.stringView sorted: w.sorted onto: w.todo
+            if found.err then {
+                return (Option.some ((Result WalkEntry E: IoError).err found.take))
+            }
+        }
+        if w.todo.length == 0 then return (Option.none (Result WalkEntry E: IoError))
+        e: w.todo.pop
+        if e.kind.dir then {
+            w.inside = e.path.copy
+            w.entering = true
+        }
+        return (Option.some ((Result WalkEntry E: IoError).ok e))
+    }
+    # leave out what the directory given last holds; nothing when the entry given
+    # last is no directory
+    skip: function {w: this} is {
+        w.entering = false
+    }
+}
+
+# pushEntries -- append an entry for everything in the directory `dir` to
+# `onto`, the first one last
+pushEntries: function {dir: StringView sorted: bool onto: List WalkEntry} out (
+    Result
+    null
     E: IoError
 ) is native
 

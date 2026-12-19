@@ -119,6 +119,12 @@
 </li>
 <li><a href="#append-text">append_text</a>
 </li>
+<li><a href="#read-bytes">read_bytes</a>
+</li>
+<li><a href="#write-bytes">write_bytes</a>
+</li>
+<li><a href="#copy-file">copy_file</a>
+</li>
 <li><a href="#exists">exists</a>
 </li>
 <li><a href="#stat">stat</a>
@@ -127,7 +133,11 @@
 </li>
 <li><a href="#readlink">readlink</a>
 </li>
+<li><a href="#canonical">canonical</a>
+</li>
 <li><a href="#list-dir">list_dir</a>
+</li>
+<li><a href="#walk">walk</a>
 </li>
 <li><a href="#mkdir">mkdir</a>
 </li>
@@ -136,6 +146,8 @@
 <li><a href="#remove">remove</a>
 </li>
 <li><a href="#remove-tree">remove_tree</a>
+</li>
+<li><a href="#temp-dir">temp_dir</a>
 </li>
 <li><a href="#rename">rename</a>
 </li>
@@ -227,6 +239,11 @@ calls (UTF-16 Win32, never the C runtime's ANSI ones). Where Windows differs:</p
 <li><strong>mkdir</strong> ignores the mode: a new directory takes its parent's
     access control</li>
 <li><strong>rename</strong> replaces an existing file, but never a directory</li>
+<li><strong>copyFile</strong> copies the file's attributes and times too, and any
+    alternate data streams (<code>CopyFileW</code>)</li>
+<li><strong>removeTree</strong> removes read-only files too, as POSIX does</li>
+<li><strong>makeTempDir</strong>'s directory is private because the user's own
+    temporary folder is: it takes its parent's access control</li>
 <li><strong>symlink</strong> makes a directory link when the target -- relative to
     the link's folder when relative -- is a directory when it is made, and
     stores the target with native separators. Windows lets a process make
@@ -270,6 +287,8 @@ calls (UTF-16 Win32, never the C runtime's ANSI ones). Where Windows differs:</p
 <ul>
 <li><a href="#read-text"><strong>io.readText</strong></a> -- <code>function as { T: StringLike.generic } in {path: T} out (Result T: String E: IoError)</code></li>
 <li><a href="#write-text"><strong>io.writeText</strong></a> -- <code>function as { T: StringLike.generic U: StringLike.generic } in {path: T content: U} out (Result T: null E: IoError)</code></li>
+<li><a href="#read-bytes"><strong>io.readBytes</strong></a> -- <code>function as { T: StringLike.generic } in {path: T} out (Result T: Bytes E: IoError)</code></li>
+<li><a href="#write-bytes"><strong>io.writeBytes</strong></a> -- <code>function as { T: StringLike.generic } in {path: T content: ByteView} out (Result T: null E: IoError)</code></li>
 <li><a href="#append-text"><strong>io.appendText</strong></a> -- <code>function as { T: StringLike.generic U: StringLike.generic } in {path: T content: U} out (Result T: null E: IoError)</code></li>
 </ul>
 <p><strong>Filesystem queries</strong></p>
@@ -278,6 +297,8 @@ calls (UTF-16 Win32, never the C runtime's ANSI ones). Where Windows differs:</p
 <li><a href="#stat"><strong>io.stat</strong></a> -- <code>function as { T: StringLike.generic } in {path: T} out (Result (Box filestat) E: IoError)</code></li>
 <li><a href="#lstat"><strong>io.lstat</strong></a> -- <code>function as { T: StringLike.generic } in {path: T} out (Result (Box filestat) E: IoError)</code></li>
 <li><a href="#readlink"><strong>io.readlink</strong></a> -- <code>function as { T: StringLike.generic } in {path: T} out (Result T: String E: IoError)</code></li>
+<li><a href="#canonical"><strong>io.canonical</strong></a> -- <code>function as { T: StringLike.generic } in {path: T} out (Result T: String E: IoError)</code></li>
+<li><a href="#walk"><strong>io.walk</strong></a> -- <code>function as { T: StringLike.generic } in {path: T sorted: false} out Walk</code>, with <code>Walk</code> and <code>WalkEntry</code></li>
 <li><a href="#list-dir"><strong>io.listDir</strong></a> -- <code>function as { T: StringLike.generic } in {path: T} out (Result T: (List T: String) E: IoError)</code></li>
 </ul>
 <p><strong>Filesystem mutation</strong></p>
@@ -285,7 +306,9 @@ calls (UTF-16 Win32, never the C runtime's ANSI ones). Where Windows differs:</p
 <li><a href="#mkdir"><strong>io.mkdir</strong></a> -- <code>function {Path: StringView} out (Result T: null E: IoError)</code></li>
 <li><a href="#mkdirp"><strong>io.mkdirp</strong></a> -- <code>function {Path: StringView} out (Result T: null E: IoError)</code></li>
 <li><a href="#remove"><strong>io.remove</strong></a> -- <code>function {Path: StringView} out (Result T: null E: IoError)</code></li>
-<li><a href="#remove-tree"><strong>io.removeTree</strong></a> -- <code>function {path: StringView}</code></li>
+<li><a href="#remove-tree"><strong>io.removeTree</strong></a> -- <code>function as { T: StringLike.generic } in {path: T} out (Result T: null E: IoError)</code></li>
+<li><a href="#temp-dir"><strong>io.makeTempDir</strong></a> -- <code>function {prefix: ""} out (Result T: TempDir E: IoError)</code>, with <code>TempDir</code></li>
+<li><a href="#copy-file"><strong>io.copyFile</strong></a> -- <code>function as { T: StringLike.generic U: StringLike.generic } in {from: T to: U} out (Result T: null E: IoError)</code></li>
 <li><a href="#rename"><strong>io.rename</strong></a> -- <code>function as { T: StringLike.generic U: StringLike.generic } in {from: T to: U} out (Result T: null E: IoError)</code></li>
 <li><a href="#symlink"><strong>io.symlink</strong></a> -- <code>function as { T: StringLike.generic U: StringLike.generic } in {target: T link: U} out (Result T: null E: IoError)</code></li>
 </ul>
@@ -538,25 +561,47 @@ must already exist. Use <code>io.mkdirp</code> first if needed.</p>
 <p>Open (or create) the file at <code>Path</code> and append <code>content</code> to
 the end. Atomicity is not guaranteed across multiple processes;
 use OS-level locks for that.</p>
-<h2 id="exists"><a href="#exists">22. exists</a></h2>
+<h2 id="read-bytes"><a href="#read-bytes">22. read_bytes</a></h2>
+<p>Read the whole file at <code>path</code> as <code>Bytes</code>, whatever its bytes mean:
+nothing is decoded and no line end is changed, on any system.</p>
+<pre><code class="language-zerolang">  image: (io.readBytes path: "logo.png").orPanic
+  print "\{image.length} bytes"</code></pre>
+<h2 id="write-bytes"><a href="#write-bytes">23. write_bytes</a></h2>
+<p>Create (or truncate) the file at <code>path</code> and write <code>content</code>, a
+<code>ByteView</code>, as <code>writeText</code> does with text. The parent directory must
+already exist.</p>
+<h2 id="copy-file"><a href="#copy-file">24. copy_file</a></h2>
+<p>Copy the file at <code>from</code> to <code>to</code>, its contents and its permissions. A
+file already at <code>to</code> is replaced, and a symlink at <code>from</code> is followed. A
+directory at either end fails with kind <code>isdir</code>. Copying a file onto
+itself, by whatever path leads there, fails with <code>invalidpath</code> and leaves
+the file as it was. The error names the path that failed. A copy that fails
+part way leaves what it had written. Whether <code>to</code> takes the times of
+<code>from</code> too is the system's own rule: on Windows it does.</p>
+<h2 id="exists"><a href="#exists">25. exists</a></h2>
 <p>Returns true if anything (file, directory, symlink, ...) exists
 at <code>Path</code>. A permission-denied on the parent directory also
 surfaces as false. If you need to distinguish missing from
 permission-denied, use <code>stat</code>.</p>
-<h2 id="stat"><a href="#stat">23. stat</a></h2>
+<h2 id="stat"><a href="#stat">26. stat</a></h2>
 <p>Return metadata for <code>Path</code>. Follows symlinks -- use
 <code>io.lstat</code> to inspect the link itself. Errors surface in the
 standard ioerror shape.</p>
-<h2 id="lstat"><a href="#lstat">24. lstat</a></h2>
+<h2 id="lstat"><a href="#lstat">27. lstat</a></h2>
 <p>Like <code>stat</code> but does not follow symlinks. On a symbolic link,
 <code>kind</code> is <code>symlink</code> and <code>size</code>, <code>modified</code>,
 <code>mode</code> describe the link itself rather than its target.</p>
-<h2 id="readlink"><a href="#readlink">25. readlink</a></h2>
+<h2 id="readlink"><a href="#readlink">28. readlink</a></h2>
 <p>Return the target path a symbolic link points at. Does not
 follow the link. Errors: <code>notfound</code> when <code>Path</code> does not
 exist, <code>invalidpath</code> when it exists but is not a symlink, the
 usual permission / I/O arms otherwise.</p>
-<h2 id="list-dir"><a href="#list-dir">26. list_dir</a></h2>
+<h2 id="canonical"><a href="#canonical">29. canonical</a></h2>
+<p>The one absolute path of what exists at <code>path</code>: every symlink in it
+followed, no <code>.</code> or <code>..</code>. Two paths that lead to one directory by
+different links have the same one. Fails with <code>notfound</code> when nothing is
+there. <code>os.absolute</code> makes a path absolute without asking the filesystem.</p>
+<h2 id="list-dir"><a href="#list-dir">30. list_dir</a></h2>
 <p>Enumerate the entries of directory <code>Path</code>. Returns bare entry
 names (not full paths), excluding <code>.</code> and <code>..</code>, in the order the
 filesystem keeps them. The returned list and its strings are owned by
@@ -572,40 +617,97 @@ file a program writes, in which entry is handled first:</p>
 when it exists but isn't a directory, <code>permissiondenied</code> when
 the process can't read it. A listing that fails part way is an error
 too, never a shorter list.</p>
-<h2 id="mkdir"><a href="#mkdir">27. mkdir</a></h2>
+<h2 id="walk"><a href="#walk">31. walk</a></h2>
+<p>Every entry of the directory <code>path</code> and of the directories in it, one at a
+time, each directory ahead of what it holds. Each step is a <code>Result</code>: a
+<code>WalkEntry</code> with the entry's <code>path</code>, which starts with the path walked,
+and its <code>kind</code>; or the error that kept a directory from being read. The
+walk goes on after an error, so a loop that should stop at one says
+<code>break</code>.</p>
+<pre><code class="language-zerolang">  for each e: (io.walk path: "src") loop {
+      match (
+          e
+      ) case ok then {
+          if e.kind.file when (path.extension p: e.path.stringView) == ".z" then print e.path
+      } case err then io.eprintln e.text   # src/private: permission denied
+  }</code></pre>
+<p>Entries come in the order the filesystem keeps them, which differs from one
+machine to the next. <code>sorted: true</code> gives the names of each directory in
+the order of their bytes instead, at the cost of sorting them; a directory
+still comes right before what it holds.</p>
+<p>A symlink is an entry of kind <code>symlink</code> and is never followed, so a walk
+always ends; <code>path</code> itself may be one. The directory walked is no entry of
+its own walk, but an error when it cannot be read. The kind comes with the
+name on most filesystems, with no further question to the system;
+<code>io.lstat</code> tells the rest.</p>
+<p>A loop that names the walk can leave out what the directory just given
+holds:</p>
+<pre><code class="language-zerolang">  with w: (io.walk path: "." sorted: true) do for e: w loop {
+      if e.err then continue
+      if (path.baseName p: e.path.stringView) == ".git" then {
+          w.skip
+          continue
+      }
+      print e.path
+  }</code></pre>
+<h2 id="mkdir"><a href="#mkdir">32. mkdir</a></h2>
 <p>Create a directory at <code>Path</code> with default permissions
 (<code>0755</code> on POSIX). Fails with kind <code>exists</code> if the target already
 exists, and with <code>notfound</code> if the parent directory
 is missing. Use <code>io.mkdirp</code> to create intermediate parents.</p>
-<h2 id="mkdirp"><a href="#mkdirp">28. mkdirp</a></h2>
+<h2 id="mkdirp"><a href="#mkdirp">33. mkdirp</a></h2>
 <p>Create <code>Path</code> and every missing parent directory along the
 way (like <code>mkdir -p</code>). Permissions <code>0755</code> on each new
 directory. Succeeds silently if <code>Path</code> already exists as a
 directory; fails with kind <code>exists</code> if it exists as a
 file, and with <code>notdir</code> if a parent does.</p>
-<h2 id="remove"><a href="#remove">29. remove</a></h2>
+<h2 id="remove"><a href="#remove">34. remove</a></h2>
 <p>Delete a file or an empty directory. Non-empty directories
 fail with kind <code>other</code> (ENOTEMPTY).</p>
-<h2 id="remove-tree"><a href="#remove-tree">30. remove_tree</a></h2>
-<p>Best-effort recursive delete of the tree at <code>path</code>. Entries are
-<code>lstat</code>-ed, so symbolic links are removed as links and never
-followed; directories recurse and the root is removed last. Errors
-(missing path, permissions) are skipped -- a partially-deleted tree
-is possible; check <code>io.exists</code> afterwards when it matters. Returns
-nothing. Implemented in zerolang (a bodied free function in the
-runtime-backed <code>io</code> unit -- see the compiler doc's
-"Runtime-backed stdlib units").</p>
-<h2 id="rename"><a href="#rename">31. rename</a></h2>
+<h2 id="remove-tree"><a href="#remove-tree">35. remove_tree</a></h2>
+<p>Delete what is at <code>path</code>: a file, or a directory with everything in it.
+A symlink is removed as a link and never followed, and neither is one that
+another program puts in a directory's place while the tree is being removed.</p>
+<p>It removes all it can. An entry that cannot go is left, with the directories
+above it, and the error is the first such entry's, by its own path. Fails with
+<code>notfound</code> when nothing is at <code>path</code>, which a caller clearing a place that
+may be empty can ignore.</p>
+<h2 id="temp-dir"><a href="#temp-dir">36. temp_dir</a></h2>
+<p><code>io.makeTempDir</code> makes a new, empty directory in <code>os.tempDir</code> that only
+this user may enter, and answers the <code>TempDir</code> that owns it. Its name
+starts with <code>prefix</code>, which holds no separator. <code>path</code> is the directory,
+always absolute.</p>
+<p>The directory and everything in it is removed when the <code>TempDir</code> ends: at
+the end of its block, however the block is left.</p>
+<pre><code class="language-zerolang">  convert: function {text: StringView} out bool is {
+      work: (io.makeTempDir prefix: "convert-").orPanic
+      given: path.join a: work.path.stringView b: "in.txt"
+      w: io.writeText path: given content: text
+      if w.err then return false   # the directory goes here too
+      return true
+  }</code></pre>
+<ul>
+<li><code>remove: function {this} out (Result null E: IoError)</code> -- remove it now,
+    as <code>removeTree</code> does, and say whether that worked: at its end a
+    <code>TempDir</code> has nobody to tell. Once it is gone, or kept, a call answers
+    ok and removes nothing</li>
+<li><code>keep: function {this} out String</code> -- leave the directory where it is,
+    and answer its path</li>
+</ul>
+<p>A copy of <code>path</code> outlives the <code>TempDir</code>; the directory does not, unless it
+is kept. A program that ends by a panic or <code>os.exit</code> ends no values, so its
+directory stays.</p>
+<h2 id="rename"><a href="#rename">37. rename</a></h2>
 <p>Move the entity at <code>from</code> to <code>to</code>. If <code>to</code> already
 exists, it is replaced (file overwrites file; on POSIX a
 directory overwrites an empty directory; otherwise
 <code>IoError</code>). Atomic on the same filesystem.</p>
-<h2 id="symlink"><a href="#symlink">32. symlink</a></h2>
+<h2 id="symlink"><a href="#symlink">38. symlink</a></h2>
 <p>Create a symbolic link at <code>link</code> pointing at <code>target</code>. The
 target is stored verbatim -- not resolved, not validated, not
 made absolute. Fails with <code>exists</code> if <code>link</code> already refers
 to anything.</p>
-<h2 id="bufwriter"><a href="#bufwriter">33. bufwriter</a></h2>
+<h2 id="bufwriter"><a href="#bufwriter">39. bufwriter</a></h2>
 <p>Buffered adapter over any <code>Writer</code>. Accumulates up to <code>cap</code>
 bytes in <code>buf</code>, flushing to the underlying sink when the
 buffer would overflow or on an explicit <code>flush</code>.</p>
@@ -625,7 +727,7 @@ path-scoped locking rejects such access at the source.</p>
   msg.append from: 10.u8    # newline
   bw.write from: msg.byteView
   match bw.flush case ok then null case err then io.eprintln "flush failed"</code></pre>
-<h2 id="bufreader"><a href="#bufreader">34. bufreader</a></h2>
+<h2 id="bufreader"><a href="#bufreader">40. bufreader</a></h2>
 <p>Buffered adapter over any <code>Reader</code>. Issues exactly one source
 <code>read</code> per <code>capacity</code> bytes of data, regardless of how many
 small <code>read</code> calls the caller makes. Requests larger than
@@ -637,7 +739,7 @@ handed out. When <code>head == buf.length</code> the buffer is drained
 and the next <code>read</code> call refills it from the source.</p>
 <p><strong>Lock on source.</strong> Same story as <code>BufWriter</code>: the source
 <code>Reader</code> is locked for the wrapper's lifetime.</p>
-<h2 id="textwriter"><a href="#textwriter">35. textwriter</a></h2>
+<h2 id="textwriter"><a href="#textwriter">41. textwriter</a></h2>
 <p>String-oriented adapter over a <code>BufWriter</code>. Writes go through
 the buffered sink so callers benefit from batched syscalls.</p>
 <p><strong>Methods.</strong></p>
@@ -651,7 +753,7 @@ the buffered sink so callers benefit from batched syscalls.</p>
 <p><strong>Lock chain.</strong> The textwriter locks the bufwriter; the
 bufwriter locks the underlying writer. As with bufwriter,
 <code>flush</code> is not automatic on scope exit.</p>
-<h2 id="textreader"><a href="#textreader">36. textreader</a></h2>
+<h2 id="textreader"><a href="#textreader">42. textreader</a></h2>
 <p>String-oriented adapter over a <code>BufReader</code>. Reads flow
 through the buffered source; line boundaries are found by
 scanning the accumulated <code>buf</code> for LF (<code>\n</code>). UTF-8

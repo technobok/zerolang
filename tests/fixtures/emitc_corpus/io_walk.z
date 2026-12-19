@@ -1,0 +1,63 @@
+# io_walk.z -- io.walk gives each directory ahead of what it holds, every name
+# once, and sorted by its bytes when asked: capitals first, "x10" ahead of "x9",
+# "a" and all it holds ahead of "a.txt". A directory that cannot be read is an
+# error and not the end. `skip` leaves out what the directory just given holds.
+
+kindOf: function {k: io.filekind} out String is {
+    return (match (
+        k
+    ) case file then "file" case dir then "dir" case symlink then "symlink" case other then "other").string
+}
+
+show: function {top: StringView} is {
+    for each e: (io.walk path: top sorted: true) loop {
+        match (
+            e
+        ) case ok then {
+            print "  \{path.toSlash p: e.path.stringView} \{kindOf k: e.kind}"
+        } case err then print "  error \{e.text}"
+    }
+}
+
+main: function is {
+    io.mkdirp path: "z_io_walk/B/deep/er"
+    io.mkdirp path: "z_io_walk/a"
+    io.mkdirp path: "z_io_walk/empty"
+    files: "a/x10 a/x9 a/.h a.txt B/deep/er/z c"
+    for each f: (files.split sep: " ") loop io.writeText path: "z_io_walk/\{f}" content: "x"
+    print "sorted"
+    show top: "z_io_walk"
+    print "a separator at the end is not doubled"
+    show top: "z_io_walk/a/"
+    print "nothing to walk"
+    show top: "z_io_walk/empty"
+    show top: "z_io_walk/none"
+    show top: "z_io_walk/c"
+    show top: ""
+    n: 0
+    seen: Set String
+    for each e: (io.walk path: "z_io_walk") loop {
+        if e.ok then {
+            n = n + 1
+            seen.add e.path.copy
+        }
+    }
+    print "unsorted \{n} entries, \{seen.length} of them different"
+    print "skipping"
+    with w: (io.walk path: "z_io_walk" sorted: true) do for e: w loop {
+        if e.err then continue
+        print "  \{path.toSlash p: e.path.stringView}"
+        if (path.baseName p: e.path.stringView) == "B" then w.skip
+        # nothing to leave out: the entry is a file
+        if e.kind.file then w.skip
+    }
+    print "removing what was just given"
+    for each e: (io.walk path: "z_io_walk" sorted: true) loop {
+        if e.err then {
+            print "  error \{e.text.stringView.replace needle: "\\" replacement: "/"}"
+            continue
+        }
+        if e.kind.dir then io.removeTree path: e.path
+    }
+    io.removeTree path: "z_io_walk"
+}

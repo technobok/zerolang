@@ -1,0 +1,40 @@
+# io_copy_file.z -- copyFile replaces what is at `to`, a longer file too, and
+# refuses a directory at either end and a file copied onto itself by another
+# path, which it leaves whole. The error names the path that failed. canonical
+# gives both paths of a file the one answer.
+
+said: function {r: (Result null E: IoError).view} out String is {
+    match (
+        r
+    ) case ok then return "ok".string case err then return "\{r.text}"
+}
+
+sizeOf: function {path: StringView} out u64 is {
+    st: io.stat :path
+    if st.err then return 0
+    return st.size
+}
+
+main: function is {
+    io.mkdirp path: "z_io_copy/dir"
+    held: Bytes
+    for each i: 70000.times loop held.append (i % 256).u8.orPanic
+    io.writeBytes path: "z_io_copy/a" content: held.byteView
+    print "new \{said r: (io.copyFile from: "z_io_copy/a" to: "z_io_copy/b")}"
+    print "same bytes \{(io.readBytes path: "z_io_copy/b").orPanic == held}"
+    io.writeText path: "z_io_copy/long" content: ("x".repeated n: 100000)
+    print "over a longer one \{said r: (io.copyFile from: "z_io_copy/a" to: "z_io_copy/long")} \{sizeOf path: "z_io_copy/long"}"
+    print "onto itself \{said r: (io.copyFile from: "z_io_copy/a" to: "z_io_copy/dir/../a")}"
+    print "still whole \{sizeOf path: "z_io_copy/a"}"
+    print "from nothing \{said r: (io.copyFile from: "z_io_copy/x" to: "z_io_copy/y")}"
+    print "made nothing \{(io.exists path: "z_io_copy/y").not}"
+    print "from a directory \{said r: (io.copyFile from: "z_io_copy/dir" to: "z_io_copy/y")}"
+    print "to a directory \{said r: (io.copyFile from: "z_io_copy/a" to: "z_io_copy/dir")}"
+    print "to nowhere \{said r: (io.copyFile from: "z_io_copy/a" to: "z_io_copy/no/y")}"
+    one: (io.canonical path: "z_io_copy/a").orPanic
+    other: (io.canonical path: "z_io_copy/dir/.././dir/../a").orPanic
+    print "one path \{one == other} \{path.isAbsolute p: one.stringView} \{path.baseName p: one.stringView}"
+    gone: io.canonical path: "z_io_copy/x"
+    if gone.err then print gone.text
+    io.removeTree path: "z_io_copy"
+}

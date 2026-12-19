@@ -210,12 +210,9 @@ implementation: (
         )
         (
             c.row
-            key: "@write_common"
-            demand: list { "writeText" "appendText" }
-            needs: list {
-                "prelude.zwin32" "prelude.@win_open_fd" "prelude.@win_write"
-                "@errno" "@sv_cstr?posix"
-            }
+            key: "@write_all"
+            demand: list { "@write_all" }
+            needs: list { "prelude.zwin32" "prelude.@win_write" }
             fragments: list {
                 """
                 /* shared helper: write all bytes; returns 0 ok, the OS error code on
@@ -237,7 +234,18 @@ implementation: (
                     }
                     return 0;
                 }
-
+                """
+            }
+        )
+        (
+            c.row
+            key: "@write_common"
+            demand: list { "writeText" "appendText" "writeBytes" }
+            needs: list {
+                "prelude.zwin32" "prelude.@win_open_fd" "@write_all" "@errno" "@sv_cstr?posix"
+            }
+            fragments: list {
+                """
                 /* shared helper: path + how it opens (1 truncates, 2 appends; the file is
                    created either way) -> write content -> close. path and content are
                    borrowed views; caller retains. */
@@ -261,10 +269,11 @@ implementation: (
                         return result;
                     }
                     int werr = z_io_write_all(fd, content.data, content.size);
+                    /* a write the OS held back can fail only here */
                 #if defined(_WIN32)
                     _close(fd);
                 #else
-                    close(fd);
+                    if (close(fd) != 0 && werr == 0 && errno != EINTR) werr = errno;
                 #endif
                     if (werr != 0) {
                         result.tag = @ARM_Result_null_IoError.err@;
@@ -477,6 +486,175 @@ implementation: (
         )
         (
             c.row
+            key: "copyFile"
+            needs: list {
+                "prelude.zwin32" "prelude.@win_open" "prelude.@win_path" "prelude.@xmalloc?posix"
+                "@errno" "@error_boxed" "@sv_cstr?posix" "@wrap_null" "@write_all?posix"
+            }
+            fragments: list {
+                """
+                /* copying a file onto itself is refused before anything is written: the copy
+                   would start by emptying the file it reads */
+                static z_@Result_null_IoError@_t z_io_copy_same(z_@StringView@_t to) {
+                    z_@Result_null_IoError@_t result = {0};
+                    z_@ioerrorkind@_t kind = {0};
+                    kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.invalidpath@;
+                    result.tag = @ARM_Result_null_IoError.err@;
+                    result.data = z_io_error_boxed(kind, to, (z_@StringView@_t){0}, "is the file being copied");
+                    return result;
+                }
+                """
+                """
+                #if defined(_WIN32)
+                /* what is at `path`: 0 and its volume and file index, or the Win32 error */
+                static int z_io_win_file_id(z_@StringView@_t path, BY_HANDLE_FILE_INFORMATION* bi) {
+                    HANDLE h = z_win_open(path.data, path.size, FILE_READ_ATTRIBUTES, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS);
+                    if (h == INVALID_HANDLE_VALUE) return (int)GetLastError();
+                    int e = GetFileInformationByHandle(h, bi) ? 0 : (int)GetLastError();
+                    CloseHandle(h);
+                    return e;
+                }
+                #endif
+                """
+                """
+                /* copyFile -- CopyFileW on Windows, which copies the attributes and the times
+                   too; elsewhere a read and write loop. `to` is opened without O_TRUNC and
+                   emptied only once it is known not to be `from`. */
+                static z_@Result_null_IoError@_t z_io_copyFile(z_@StringView@_t from, z_@StringView@_t to) {
+                #if defined(_WIN32)
+                    BY_HANDLE_FILE_INFORMATION f;
+                    BY_HANDLE_FILE_INFORMATION t;
+                    int e = z_io_win_file_id(from, &f);
+                    if (e == 0 && (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) e = ERROR_DIRECTORY_NOT_SUPPORTED;
+                    if (e != 0) return z_io_wrap_null_Result(-1, e, from);
+                    if (z_io_win_file_id(to, &t) == 0) {
+                        if (t.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                            return z_io_wrap_null_Result(-1, ERROR_DIRECTORY_NOT_SUPPORTED, to);
+                        }
+                        if (f.dwVolumeSerialNumber == t.dwVolumeSerialNumber
+                            && f.nFileIndexHigh == t.nFileIndexHigh && f.nFileIndexLow == t.nFileIndexLow) {
+                            return z_io_copy_same(to);
+                        }
+                    }
+                    wchar_t* wf = z_win_path(from.data, from.size);
+                    wchar_t* wt = wf != NULL ? z_win_path(to.data, to.size) : NULL;
+                    int rc = (wt != NULL && CopyFileW(wf, wt, FALSE)) ? 0 : -1;
+                    e = (int)GetLastError();
+                    free(wf);
+                    free(wt);
+                    return z_io_wrap_null_Result(rc, e, to);
+                #else
+                    struct stat fs;
+                    struct stat ts;
+                    char* from_cstr = z_sv_to_cstr(from);
+                    int in = open(from_cstr, O_RDONLY | O_CLOEXEC);
+                    int e = in < 0 ? errno : 0;
+                    free(from_cstr);
+                    if (e == 0 && fstat(in, &fs) != 0) e = errno;
+                    if (e == 0 && S_ISDIR(fs.st_mode)) e = EISDIR;
+                    if (e != 0) {
+                        if (in >= 0) close(in);
+                        return z_io_wrap_null_Result(-1, e, from);
+                    }
+                    char* to_cstr = z_sv_to_cstr(to);
+                    int out = open(to_cstr, O_WRONLY | O_CREAT | O_CLOEXEC, fs.st_mode & 0777);
+                    e = out < 0 ? errno : 0;
+                    free(to_cstr);
+                    if (e == 0 && fstat(out, &ts) != 0) e = errno;
+                    int same = e == 0 && fs.st_dev == ts.st_dev && fs.st_ino == ts.st_ino;
+                    z_@StringView@_t failed = to;
+                    if (e == 0 && !same && S_ISREG(ts.st_mode)) {
+                        if (ftruncate(out, 0) != 0 || fchmod(out, fs.st_mode & 0777) != 0) e = errno;
+                    }
+                    if (e == 0 && !same) {
+                        size_t cap = 1 << 16;
+                        char* buf = (char*)z_xmalloc(cap);
+                        for (;;) {
+                            int64_t n = read(in, buf, cap);
+                            if (n == 0) break;
+                            if (n < 0) {
+                                if (errno == EINTR) continue;
+                                e = errno;
+                                failed = from;
+                                break;
+                            }
+                            e = z_io_write_all(out, buf, (uint64_t)n);
+                            if (e != 0) break;
+                        }
+                        free(buf);
+                    }
+                    close(in);
+                    /* a write the OS held back can fail only here */
+                    if (out >= 0 && close(out) != 0 && e == 0 && errno != EINTR) e = errno;
+                    if (same) return z_io_copy_same(to);
+                    return z_io_wrap_null_Result(e == 0 ? 0 : -1, e, failed);
+                #endif
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "canonical"
+            needs: list {
+                "prelude.@String_new" "prelude.zwin32" "prelude.@xmalloc" "prelude.@win_open"
+                "prelude.@win_utf8" "@errno" "@sv_cstr?posix"
+            }
+            fragments: list {
+                """
+                /* canonical -- realpath(3); on Windows the path of the opened file, its \\?\
+                   prefix taken off, which every call here puts back where a path needs it */
+                static z_@Result_String_IoError@_t z_io_canonical(z_@StringView@_t path) {
+                    z_@Result_String_IoError@_t result = {0};
+                    int e = 0;
+                    char* full = NULL;
+                #if defined(_WIN32)
+                    HANDLE h = z_win_open(path.data, path.size, FILE_READ_ATTRIBUTES, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS);
+                    if (h == INVALID_HANDLE_VALUE) {
+                        e = (int)GetLastError();
+                    } else {
+                        DWORD need = GetFinalPathNameByHandleW(h, NULL, 0, FILE_NAME_NORMALIZED);
+                        if (need > 0) {
+                            wchar_t* w = (wchar_t*)z_xmalloc(((size_t)need + 1) * sizeof(wchar_t));
+                            DWORD got = GetFinalPathNameByHandleW(h, w, need + 1, FILE_NAME_NORMALIZED);
+                            if (got > 0 && got <= need) {
+                                wchar_t* s = w;
+                                if (wcsncmp(s, L"\\\\?\\UNC\\", 8) == 0) {
+                                    s += 6;
+                                    s[0] = L'\\';
+                                } else if (wcsncmp(s, L"\\\\?\\", 4) == 0) {
+                                    s += 4;
+                                }
+                                full = z_win_utf8(s, -1, NULL);
+                            }
+                            free(w);
+                        }
+                        if (full == NULL) e = (int)GetLastError();
+                        CloseHandle(h);
+                    }
+                #else
+                    char* path_cstr = z_sv_to_cstr(path);
+                    full = realpath(path_cstr, NULL);
+                    if (full == NULL) e = errno;
+                    free(path_cstr);
+                #endif
+                    if (full == NULL) {
+                        result.tag = @ARM_Result_String_IoError.err@;
+                        result.data = z_io_os_error(e, path);
+                        return result;
+                    }
+                    z_@String@_t* boxed = (z_@String@_t*)z_xmalloc(sizeof(z_@String@_t));
+                    *boxed = z_@String@_new(full);
+                    free(full);
+                    result.tag = @ARM_Result_String_IoError.ok@;
+                    result.data = boxed;
+                    return result;
+                }
+                """
+            }
+        )
+        (
+            c.row
             key: "exists"
             needs: list { "prelude.zwin32" "prelude.@win_path" "@sv_cstr?posix" }
             fragments: list {
@@ -500,115 +678,232 @@ implementation: (
         )
         (
             c.row
-            key: "listDir"
+            key: "@scan"
+            demand: list { "@scan" }
             needs: list {
-                "prelude.@String_new" "prelude.zwin32" "prelude.@xmalloc" "prelude.@win_path"
-                "prelude.@win_utf8" "@errno" "@sv_cstr?posix"
+                "prelude.zwin32" "prelude.@xmalloc" "prelude.@xrealloc" "prelude.@win_path?win32"
+                "prelude.@win_utf8?win32" "@sv_cstr?posix"
             }
-            members: list { "List_String.create" "List_String.append" "List_String.destroy" }
             fragments: list {
                 """
-                /* Enumerate directory entries via opendir/readdir/closedir, or on
-                   Windows FindFirstFileExW/FindNextFileW over `path\*`.
-                   Returns bare entry names (not full paths), skipping `.` and
-                   `..`, in filesystem order. A listing the OS cuts short is an error,
-                   never the names it had reached. The list is constructed on stack and
-                   then boxed heap-side so the result union's void* data can
-                   carry it; the compiler-generated result destructor calls
-                   z_@List_String@_destroy on the ok payload, which in turn frees
-                   each entry's z_@String@_t. */
-                static z_@Result_List_String_IoError@_t z_io_listDir(z_@StringView@_t path);
-                static z_@Result_List_String_IoError@_t z_io_listDir(z_@StringView@_t path) {
-                    z_@Result_List_String_IoError@_t result = {0};
+                /* what a directory holds: every name, one after another in `text`, and for
+                   each where it lies and what it is: 'f'ile, 'd'irectory, 'l'ink or 'o'ther */
+                typedef struct {
+                    size_t at;
+                    size_t size;
+                    char kind;
+                } z_io_found;
+                typedef struct {
+                    char* text;
+                    size_t size;
+                    size_t capacity;
+                    z_io_found* items;
+                    size_t count;
+                    size_t room;
+                } z_io_listing;
+
+                static void z_io_listing_add(z_io_listing* l, const char* name, size_t n, char kind) {
+                    if (l->size + n > l->capacity) {
+                        l->capacity = (l->size + n) * 2 + 256;
+                        l->text = (char*)z_xrealloc(l->text, l->capacity);
+                    }
+                    if (l->count == l->room) {
+                        l->room = l->room * 2 + 16;
+                        l->items = (z_io_found*)z_xrealloc(l->items, l->room * sizeof(z_io_found));
+                    }
+                    memcpy(l->text + l->size, name, n);
+                    l->items[l->count].at = l->size;
+                    l->items[l->count].size = n;
+                    l->items[l->count].kind = kind;
+                    l->size += n;
+                    l->count++;
+                }
+
+                static void z_io_listing_free(z_io_listing* l) {
+                    free(l->text);
+                    free(l->items);
+                }
+
+                /* read the directory at `path` into `l`, which the caller frees either way: 0,
+                   or the OS error code. `.` and `..` are left out, and a listing the OS cuts
+                   short is an error, never the names it had reached. The kinds cost a system
+                   call each on a filesystem that does not list them, so they are asked for. */
+                static int z_io_scan(z_@StringView@_t path, int kinds, z_io_listing* l) {
                 #if defined(_WIN32)
+                    (void)kinds;
+                    if (path.size == 0) return ERROR_PATH_NOT_FOUND;
                     /* path\* -- a root or a path ending in a separator takes just the * */
                     char* pat = (char*)z_xmalloc(path.size + 3);
-                    if (path.size > 0) memcpy(pat, path.data, path.size);
+                    memcpy(pat, path.data, path.size);
                     size_t pn = path.size;
-                    if (pn > 0 && pat[pn - 1] != '/' && pat[pn - 1] != '\\' && pat[pn - 1] != ':') pat[pn++] = '\\';
+                    if (pat[pn - 1] != '/' && pat[pn - 1] != '\\' && pat[pn - 1] != ':') pat[pn++] = '\\';
                     pat[pn++] = '*';
-                    wchar_t* w = path.size > 0 ? z_win_path(pat, pn) : NULL;
+                    wchar_t* w = z_win_path(pat, pn);
                     free(pat);
+                    if (w == NULL) return (int)GetLastError();
                     WIN32_FIND_DATAW fd;
-                    HANDLE d = INVALID_HANDLE_VALUE;
-                    if (w != NULL) {
-                        d = FindFirstFileExW(w, FindExInfoBasic, &fd, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
-                    } else if (path.size == 0) {
-                        SetLastError(ERROR_PATH_NOT_FOUND);
-                    }
+                    HANDLE d = FindFirstFileExW(w, FindExInfoBasic, &fd, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
                     int e = (int)GetLastError();
                     free(w);
-                    int empty = 0;
-                    if (d == INVALID_HANDLE_VALUE && path.size > 0) {
+                    if (d == INVALID_HANDLE_VALUE) {
                         /* what the path itself is decides: a directory with nothing in it (a
                            volume's root holds no `.`), or a file, which is notdir as on POSIX */
                         wchar_t* wp = z_win_path(path.data, path.size);
                         DWORD a = wp != NULL ? GetFileAttributesW(wp) : INVALID_FILE_ATTRIBUTES;
                         free(wp);
-                        if (a != INVALID_FILE_ATTRIBUTES) {
-                            if (a & FILE_ATTRIBUTE_DIRECTORY) {
-                                if (e == ERROR_FILE_NOT_FOUND) empty = 1;
-                            } else {
-                                e = ERROR_DIRECTORY;
-                            }
-                        }
+                        if (a == INVALID_FILE_ATTRIBUTES) return e;
+                        if (!(a & FILE_ATTRIBUTE_DIRECTORY)) return ERROR_DIRECTORY;
+                        return e == ERROR_FILE_NOT_FOUND ? 0 : e;
                     }
-                    if (d == INVALID_HANDLE_VALUE && !empty) {
+                    do {
+                        const wchar_t* nm = fd.cFileName;
+                        if (nm[0] == L'.' && (nm[1] == 0 || (nm[1] == L'.' && nm[2] == 0))) continue;
+                        size_t n = 0;
+                        char* u = z_win_utf8(nm, -1, &n);
+                        if (u == NULL) continue;
+                        char kind = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 'd' : 'f';
+                        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+                            && (fd.dwReserved0 == IO_REPARSE_TAG_SYMLINK || fd.dwReserved0 == IO_REPARSE_TAG_MOUNT_POINT)) kind = 'l';
+                        z_io_listing_add(l, u, n, kind);
+                        free(u);
+                    } while (FindNextFileW(d, &fd));
+                    e = (int)GetLastError();
+                    FindClose(d);
+                    return e == ERROR_NO_MORE_FILES ? 0 : e;
                 #else
                     char* path_cstr = z_sv_to_cstr(path);
                     DIR* d = opendir(path_cstr);
                     int e = errno;
                     free(path_cstr);
-                    if (!d) {
-                #endif
-                        result.tag = @ARM_Result_List_String_IoError.err@;
-                        result.data = z_io_os_error(e, path);
-                        return result;
-                    }
-                    z_@List_String@_t list = z_@List_String@_create((uint64_t)0);
-                #if defined(_WIN32)
-                    if (!empty) {
-                        do {
-                            const wchar_t* nm = fd.cFileName;
-                            if (nm[0] == L'.' && (nm[1] == 0 || (nm[1] == L'.' && nm[2] == 0))) continue;
-                            char* u = z_win_utf8(nm, -1, NULL);
-                            if (u == NULL) continue;
-                            z_@List_String@_append(&list, z_@String@_new(u));
-                            free(u);
-                        } while (FindNextFileW(d, &fd));
-                        e = (int)GetLastError();
-                        if (e == ERROR_NO_MORE_FILES) e = 0;
-                        FindClose(d);
-                    } else {
-                        e = 0;
-                    }
-                #else
+                    if (d == NULL) return e;
                     for (;;) {
                         errno = 0;
                         struct dirent* entry = readdir(d);
                         if (entry == NULL) break;
                         const char* name = entry->d_name;
-                        if (name[0] == '.' && (name[1] == '\0' ||
-                            (name[1] == '.' && name[2] == '\0'))) continue;
-                        z_@List_String@_append(&list, z_@String@_new(name));
+                        if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) continue;
+                        char kind = 'o';
+                        struct stat sb;
+                        if (!kinds) kind = 0;
+                        else if (entry->d_type == DT_REG) kind = 'f';
+                        else if (entry->d_type == DT_DIR) kind = 'd';
+                        else if (entry->d_type == DT_LNK) kind = 'l';
+                        else if (entry->d_type == DT_UNKNOWN && fstatat(dirfd(d), name, &sb, AT_SYMLINK_NOFOLLOW) == 0) {
+                            if (S_ISREG(sb.st_mode)) kind = 'f';
+                            else if (S_ISDIR(sb.st_mode)) kind = 'd';
+                            else if (S_ISLNK(sb.st_mode)) kind = 'l';
+                        }
+                        z_io_listing_add(l, name, strlen(name), kind);
                     }
                     e = errno;
                     closedir(d);
+                    return e;
                 #endif
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "listDir"
+            needs: list {
+                "@scan" "@errno" "prelude.@String_create" "prelude.@String_append"
+                "prelude.@xmalloc"
+            }
+            members: list { "List_String.create" "List_String.append" }
+            fragments: list {
+                """
+                /* listDir -- the bare names, in the order the OS lists them */
+                static z_@Result_List_String_IoError@_t z_io_listDir(z_@StringView@_t path) {
+                    z_@Result_List_String_IoError@_t result = {0};
+                    z_io_listing l = {0};
+                    int e = z_io_scan(path, 0, &l);
                     if (e != 0) {
-                        z_@List_String@_destroy(&list);
+                        z_io_listing_free(&l);
                         result.tag = @ARM_Result_List_String_IoError.err@;
                         result.data = z_io_os_error(e, path);
                         return result;
                     }
+                    z_@List_String@_t list = z_@List_String@_create((uint64_t)l.count);
+                    for (size_t i = 0; i < l.count; i++) {
+                        z_@String@_t name = z_@String@_create((uint64_t)l.items[i].size);
+                        z_@String@_append(&name, l.text + l.items[i].at, (uint64_t)l.items[i].size);
+                        z_@List_String@_append(&list, name);
+                    }
+                    z_io_listing_free(&l);
                     z_@List_String@_t* boxed = (z_@List_String@_t*)z_xmalloc(sizeof(z_@List_String@_t));
                     *boxed = list;
                     result.tag = @ARM_Result_List_String_IoError.ok@;
                     result.data = boxed;
                     return result;
                 }
+                """
+            }
+        )
+        (
+            c.row
+            key: "pushEntries"
+            needs: list {
+                "@scan" "@wrap_null" "prelude.@xmalloc" "prelude.@String_create"
+                "prelude.@String_append"
+            }
+            members: list { "List_WalkEntry.append" }
+            fragments: list {
+                """
+                /* a name and what it names, for sorting: the listing holds offsets */
+                typedef struct {
+                    const char* name;
+                    size_t size;
+                    char kind;
+                } z_io_named;
 
+                /* names in order by their bytes, as a String compares */
+                static int z_io_by_name(const void* a, const void* b) {
+                    const z_io_named* x = (const z_io_named*)a;
+                    const z_io_named* y = (const z_io_named*)b;
+                    int c = memcmp(x->name, y->name, x->size < y->size ? x->size : y->size);
+                    if (c != 0) return c;
+                    return (x->size > y->size) - (x->size < y->size);
+                }
 
+                static z_@Result_null_IoError@_t z_io_pushEntries(
+                    z_@StringView@_t dir, bool sorted, z_@List_WalkEntry@_t* onto
+                ) {
+                    z_io_listing l = {0};
+                    int e = z_io_scan(dir, 1, &l);
+                    if (e == 0 && l.count > 0) {
+                        z_io_named* named = (z_io_named*)z_xmalloc(l.count * sizeof(z_io_named));
+                        for (size_t i = 0; i < l.count; i++) {
+                            named[i].name = l.text + l.items[i].at;
+                            named[i].size = l.items[i].size;
+                            named[i].kind = l.items[i].kind;
+                        }
+                        if (sorted) qsort(named, l.count, sizeof(z_io_named), z_io_by_name);
+                        const char* sep = "/";
+                        char last = dir.data[dir.size - 1];
+                #if defined(_WIN32)
+                        sep = "\\";
+                        if (last == '\\' || last == ':') last = '/';
+                #endif
+                        for (size_t i = l.count; i > 0; i--) {
+                            z_io_named* f = &named[i - 1];
+                            z_@WalkEntry@_t entry = {0};
+                            entry.@MEMBER_WalkEntry.path@ = z_@String@_create(dir.size + f->size + 1);
+                            z_@String@_append(&entry.@MEMBER_WalkEntry.path@, dir.data, dir.size);
+                            if (last != '/') z_@String@_append(&entry.@MEMBER_WalkEntry.path@, sep, 1);
+                            z_@String@_append(&entry.@MEMBER_WalkEntry.path@, f->name, (uint64_t)f->size);
+                            z_@filekind@_t* kind = &entry.@MEMBER_WalkEntry.kind@;
+                            if (f->kind == 'f') (*kind)@TAG_filekind@ = @ARM_filekind.file@;
+                            else if (f->kind == 'd') (*kind)@TAG_filekind@ = @ARM_filekind.dir@;
+                            else if (f->kind == 'l') (*kind)@TAG_filekind@ = @ARM_filekind.symlink@;
+                            else (*kind)@TAG_filekind@ = @ARM_filekind.other@;
+                            z_@List_WalkEntry@_append(onto, entry);
+                        }
+                        free(named);
+                    }
+                    z_io_listing_free(&l);
+                    return z_io_wrap_null_Result(e == 0 ? 0 : -1, e, dir);
+                }
                 """
             }
         )
@@ -648,6 +943,126 @@ implementation: (
                 }
 
 
+                """
+            }
+        )
+        (
+            c.row
+            key: "@temp_dir"
+            demand: list { "@temp_dir" }
+            needs: list {
+                "prelude.zwin32" "prelude.@String_append?posix" "prelude.@String_create?posix"
+                "prelude.@String_new?win32" "prelude.@win_utf8?win32"
+            }
+            fragments: list {
+                """
+                /* the directory for temporary files: $TMPDIR, else /tmp; on Windows
+                   GetTempPathW (which reads %TMP%, %TEMP%, %USERPROFILE%, then the Windows
+                   directory), a native path. A trailing separator is dropped unless the path
+                   is a root. */
+                static z_@String@_t z_io_temp_dir(void) {
+                #if defined(_WIN32)
+                    wchar_t w[MAX_PATH + 2];
+                    DWORD n = GetTempPathW(MAX_PATH + 1, w);
+                    char* u = NULL;
+                    size_t un = 0;
+                    if (n > 0 && n <= MAX_PATH + 1) u = z_win_utf8(w, (int)n, &un);
+                    if (u == NULL) return z_@String@_new("C:\\Windows\\Temp");
+                    while (un > 1 && (u[un - 1] == '\\' || u[un - 1] == '/') && !(un == 3 && u[1] == ':')) u[--un] = '\0';
+                    z_@String@_t out = z_@String@_new(u);
+                    free(u);
+                    return out;
+                #else
+                    const char* t = getenv("TMPDIR");
+                    if (t == NULL || t[0] == '\0') t = "/tmp";
+                    size_t n = strlen(t);
+                    while (n > 1 && t[n - 1] == '/') n--;
+                    z_@String@_t out = z_@String@_create((uint64_t)n);
+                    z_@String@_append(&out, t, (uint64_t)n);
+                    return out;
+                #endif
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "makeTempDir"
+            needs: list {
+                "@temp_dir" "prelude.zwin32" "prelude.@String_new" "prelude.@String_free"
+                "prelude.@xmalloc" "prelude.@win_path?win32" "prelude.@entropy?win32" "@errno"
+                "@error_boxed"
+            }
+            fragments: list {
+                """
+                /* makeTempDir -- mkdtemp(3), which gives mode 0700; on Windows a name drawn by
+                   chance in the user's own temporary directory. The path is absolute, so a
+                   change of the working directory never turns it into another one. */
+                static z_@Result_TempDir_IoError@_t z_io_makeTempDir(z_@StringView@_t prefix) {
+                    z_@Result_TempDir_IoError@_t result = {0};
+                    for (uint64_t i = 0; i < prefix.size; i++) {
+                        if (prefix.data[i] != '/' && prefix.data[i] != '\\') continue;
+                        z_@ioerrorkind@_t kind = {0};
+                        kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.invalidpath@;
+                        result.tag = @ARM_Result_TempDir_IoError.err@;
+                        result.data = z_io_error_boxed(kind, prefix, (z_@StringView@_t){0}, "a prefix holds no separator");
+                        return result;
+                    }
+                    z_@String@_t parent = z_io_temp_dir();
+                    size_t pn = (size_t)parent.size;
+                    char* made = (char*)z_xmalloc(pn + prefix.size + 24);
+                    memcpy(made, parent.data, pn);
+                    int e = 0;
+                #if defined(_WIN32)
+                    if (made[pn - 1] != '\\') made[pn++] = '\\';
+                    if (prefix.size > 0) memcpy(made + pn, prefix.data, prefix.size);
+                    pn += prefix.size;
+                    for (int tries = 0; tries < 100; tries++) {
+                        unsigned char bits[12];
+                        if (!z_entropy(bits, sizeof(bits))) {
+                            e = ERROR_GEN_FAILURE;
+                            break;
+                        }
+                        for (size_t i = 0; i < sizeof(bits); i++) {
+                            made[pn + i] = "abcdefghijklmnopqrstuvwxyz234567"[bits[i] & 31];
+                        }
+                        made[pn + sizeof(bits)] = '\0';
+                        wchar_t* w = z_win_path(made, pn + sizeof(bits));
+                        e = (w != NULL && CreateDirectoryW(w, NULL)) ? 0 : (int)GetLastError();
+                        free(w);
+                        if (e != ERROR_ALREADY_EXISTS) break;
+                    }
+                #else
+                    if (made[pn - 1] != '/') made[pn++] = '/';
+                    if (prefix.size > 0) memcpy(made + pn, prefix.data, prefix.size);
+                    memcpy(made + pn + prefix.size, "XXXXXX", 7);
+                    if (mkdtemp(made) == NULL) {
+                        e = errno;
+                    } else if (made[0] != '/') {
+                        char* full = realpath(made, NULL);
+                        if (full == NULL) {
+                            e = errno;
+                            rmdir(made);
+                        } else {
+                            free(made);
+                            made = full;
+                        }
+                    }
+                #endif
+                    if (e != 0) {
+                        result.tag = @ARM_Result_TempDir_IoError.err@;
+                        result.data = z_io_os_error(e, (z_@StringView@_t){ .data = parent.data, .size = parent.size });
+                    } else {
+                        z_@TempDir@_t* boxed = (z_@TempDir@_t*)z_xmalloc(sizeof(z_@TempDir@_t));
+                        boxed->@MEMBER_TempDir.path@ = z_@String@_new(made);
+                        boxed->@MEMBER_TempDir.held@ = true;
+                        result.tag = @ARM_Result_TempDir_IoError.ok@;
+                        result.data = boxed;
+                    }
+                    free(made);
+                    z_@String@_free(&parent);
+                    return result;
+                }
                 """
             }
         )
@@ -809,6 +1224,77 @@ implementation: (
                 }
 
 
+                """
+            }
+        )
+        (
+            c.row
+            key: "readBytes"
+            needs: list {
+                "prelude.zwin32" "prelude.@xmalloc" "prelude.@xrealloc" "prelude.@win_open_fd"
+                "prelude.@win_read" "@errno" "@sv_cstr?posix"
+            }
+            fragments: list {
+                """
+                /* readBytes -- the buffer starts one byte over the file's size, so a file that
+                   keeps it is read without growing: the last read finds the end in that byte */
+                static z_@Result_Bytes_IoError@_t z_io_readBytes(z_@StringView@_t path) {
+                    z_@Result_Bytes_IoError@_t result = {0};
+                    uint64_t cap = 4096;
+                #if defined(_WIN32)
+                    int fd = z_win_open_fd(path.data, path.size, 0);
+                    int e = fd < 0 ? (int)GetLastError() : 0;
+                    LARGE_INTEGER size;
+                    if (e == 0 && GetFileSizeEx((HANDLE)_get_osfhandle(fd), &size)) cap = (uint64_t)size.QuadPart + 1;
+                #else
+                    char* path_cstr = z_sv_to_cstr(path);
+                    int fd = open(path_cstr, O_RDONLY | O_CLOEXEC);
+                    int e = fd < 0 ? errno : 0;
+                    free(path_cstr);
+                    struct stat sb;
+                    if (e == 0 && fstat(fd, &sb) == 0 && S_ISREG(sb.st_mode)) cap = (uint64_t)sb.st_size + 1;
+                #endif
+                    z_@ListVal_u8@_t bytes = {0};
+                    if (e == 0) {
+                        if (cap < 4096) cap = 4096;
+                        bytes.data = (uint8_t*)z_xmalloc(cap);
+                        bytes.capacity = cap;
+                        for (;;) {
+                            if (bytes.length == bytes.capacity) {
+                                bytes.capacity *= 2;
+                                bytes.data = (uint8_t*)z_xrealloc(bytes.data, bytes.capacity);
+                            }
+                #if defined(_WIN32)
+                            int64_t n = z_win_read(fd, bytes.data + bytes.length, bytes.capacity - bytes.length);
+                            if (n < 0) e = (int)GetLastError();
+                #else
+                            int64_t n = read(fd, bytes.data + bytes.length, bytes.capacity - bytes.length);
+                            if (n < 0) {
+                                if (errno == EINTR) continue;
+                                e = errno;
+                            }
+                #endif
+                            if (n <= 0) break;
+                            bytes.length += (uint64_t)n;
+                        }
+                #if defined(_WIN32)
+                        _close(fd);
+                #else
+                        close(fd);
+                #endif
+                    }
+                    if (e != 0) {
+                        free(bytes.data);
+                        result.tag = @ARM_Result_Bytes_IoError.err@;
+                        result.data = z_io_os_error(e, path);
+                        return result;
+                    }
+                    z_@ListVal_u8@_t* boxed = (z_@ListVal_u8@_t*)z_xmalloc(sizeof(z_@ListVal_u8@_t));
+                    *boxed = bytes;
+                    result.tag = @ARM_Result_Bytes_IoError.ok@;
+                    result.data = boxed;
+                    return result;
+                }
                 """
             }
         )
@@ -1087,6 +1573,247 @@ implementation: (
         )
         (
             c.row
+            key: "@remove_tree"
+            demand: list { "@remove_tree" }
+            needs: list {
+                "prelude.zwin32" "prelude.@xmalloc" "prelude.@xrealloc" "prelude.@win_path?win32"
+                "@scan?win32"
+            }
+            fragments: list {
+                """
+                /* a tree being removed: the path of the entry at hand, and the first failure
+                   with the path it was met at */
+                typedef struct {
+                    char* path;
+                    size_t size;
+                    size_t capacity;
+                    int code;
+                    char* failed;
+                    size_t failed_size;
+                } z_io_removal;
+
+                static void z_io_removal_fail(z_io_removal* r, int code) {
+                    if (r->code != 0) return;
+                    r->code = code;
+                    r->failed_size = r->size;
+                    r->failed = (char*)z_xmalloc(r->size + 1);
+                    memcpy(r->failed, r->path, r->size);
+                }
+
+                /* go down to the entry `name`; the caller comes back by restoring `size` */
+                static void z_io_removal_enter(z_io_removal* r, const char* name, size_t n) {
+                    if (r->size + n + 2 > r->capacity) {
+                        r->capacity = (r->size + n + 2) * 2;
+                        r->path = (char*)z_xrealloc(r->path, r->capacity);
+                    }
+                #if defined(_WIN32)
+                    char last = r->size > 0 ? r->path[r->size - 1] : '\\';
+                    if (last != '/' && last != '\\') r->path[r->size++] = '\\';
+                #else
+                    if (r->size > 0 && r->path[r->size - 1] != '/') r->path[r->size++] = '/';
+                #endif
+                    memcpy(r->path + r->size, name, n);
+                    r->size += n;
+                }
+                """
+                """
+                #if defined(_WIN32)
+                /* remove the entry `r` is at. A directory is held open while its contents go,
+                   which keeps anybody from putting a link in its place: the handle refuses to
+                   share deletion. A read-only file goes too, as on POSIX. */
+                static void z_io_remove_entry(z_io_removal* r) {
+                    wchar_t* w = z_win_path(r->path, r->size);
+                    DWORD a = w != NULL ? GetFileAttributesW(w) : INVALID_FILE_ATTRIBUTES;
+                    if (a == INVALID_FILE_ATTRIBUTES) {
+                        z_io_removal_fail(r, (int)GetLastError());
+                        free(w);
+                        return;
+                    }
+                    if (a & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(w, a & ~(DWORD)FILE_ATTRIBUTE_READONLY);
+                    if (!(a & FILE_ATTRIBUTE_DIRECTORY)) {
+                        if (!DeleteFileW(w)) {
+                            z_io_removal_fail(r, (int)GetLastError());
+                            if (a & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(w, a);
+                        }
+                        free(w);
+                        return;
+                    }
+                    int before = r->code;
+                    if (!(a & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                        HANDLE h = CreateFileW(
+                            w, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+                            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL
+                        );
+                        BY_HANDLE_FILE_INFORMATION bi;
+                        z_io_listing l = {0};
+                        int e = 0;
+                        if (h == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(h, &bi)) e = (int)GetLastError();
+                        else if (bi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) e = ERROR_ACCESS_DENIED;
+                        else e = z_io_scan((z_@StringView@_t){ .data = r->path, .size = r->size }, 1, &l);
+                        if (e != 0) z_io_removal_fail(r, e);
+                        size_t here = r->size;
+                        for (size_t i = 0; e == 0 && i < l.count; i++) {
+                            z_io_removal_enter(r, l.text + l.items[i].at, l.items[i].size);
+                            z_io_remove_entry(r);
+                            r->size = here;
+                        }
+                        z_io_listing_free(&l);
+                        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+                    }
+                    /* a file just deleted can linger a moment while a scanner holds it open */
+                    for (DWORD wait = 1; !RemoveDirectoryW(w); wait *= 2) {
+                        DWORD e = GetLastError();
+                        if (e == ERROR_DIR_NOT_EMPTY && r->code == before && wait <= 64) {
+                            Sleep(wait);
+                            continue;
+                        }
+                        z_io_removal_fail(r, (int)e);
+                        break;
+                    }
+                    free(w);
+                }
+                #else
+                /* remove the entry `name` of the open directory `parent`, which `r` is at. Every
+                   step goes by the open directory, never by the path again, and O_NOFOLLOW opens
+                   no link: one put in a directory's place meanwhile is removed, not followed. */
+                static void z_io_remove_entry(z_io_removal* r, int parent, const char* name) {
+                    if (unlinkat(parent, name, 0) == 0) return;
+                    int e = errno;
+                    /* what unlink answers for a directory: EISDIR on Linux, EPERM by POSIX */
+                    if (e != EISDIR && e != EPERM) {
+                        z_io_removal_fail(r, e);
+                        return;
+                    }
+                    int fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+                    DIR* d = fd >= 0 ? fdopendir(fd) : NULL;
+                    if (d == NULL) {
+                        int opened = errno;
+                        if (fd >= 0) close(fd);
+                        /* an empty directory needs no reading */
+                        if (unlinkat(parent, name, AT_REMOVEDIR) == 0) return;
+                        z_io_removal_fail(r, (opened == ENOTDIR || opened == ELOOP) ? e : opened);
+                        return;
+                    }
+                    int before = r->code;
+                    size_t here = r->size;
+                    /* some filesystems pass over entries of a directory that loses others while it
+                       is read, so it is read again while that leaves it not empty */
+                    for (int pass = 0; pass < 16; pass++) {
+                        size_t seen = 0;
+                        for (;;) {
+                            errno = 0;
+                            struct dirent* entry = readdir(d);
+                            if (entry == NULL) break;
+                            const char* n = entry->d_name;
+                            if (n[0] == '.' && (n[1] == '\0' || (n[1] == '.' && n[2] == '\0'))) continue;
+                            seen++;
+                            z_io_removal_enter(r, n, strlen(n));
+                            z_io_remove_entry(r, fd, n);
+                            r->size = here;
+                        }
+                        if (errno != 0) z_io_removal_fail(r, errno);
+                        if (unlinkat(parent, name, AT_REMOVEDIR) == 0) break;
+                        e = errno;
+                        if (r->code == before && seen > 0 && pass < 15 && (e == ENOTEMPTY || e == EEXIST)) {
+                            rewinddir(d);
+                            continue;
+                        }
+                        z_io_removal_fail(r, e);
+                        break;
+                    }
+                    closedir(d);
+                }
+                #endif
+                """
+                """
+                /* remove what is at `path`, a directory with all it holds. The answer is the
+                   first failure, its path in `failed` for the caller to free; code 0 is none. */
+                static z_io_removal z_io_remove_tree(const char* path, size_t size) {
+                    z_io_removal r = {0};
+                    r.capacity = size + 256;
+                    r.path = (char*)z_xmalloc(r.capacity);
+                    if (size > 0) memcpy(r.path, path, size);
+                    r.size = size;
+                #if defined(_WIN32)
+                    z_io_remove_entry(&r);
+                #else
+                    char* name = (char*)z_xmalloc(size + 1);
+                    if (size > 0) memcpy(name, path, size);
+                    name[size] = '\0';
+                    z_io_remove_entry(&r, AT_FDCWD, name);
+                    free(name);
+                #endif
+                    free(r.path);
+                    r.path = NULL;
+                    return r;
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "removeTree"
+            needs: list { "@remove_tree" "@wrap_null" }
+            fragments: list {
+                """
+                static z_@Result_null_IoError@_t z_io_removeTree(z_@StringView@_t path) {
+                    z_io_removal r = z_io_remove_tree(path.data, path.size);
+                    z_@Result_null_IoError@_t result = z_io_wrap_null_Result(
+                        r.code == 0 ? 0 : -1, r.code, (z_@StringView@_t){ .data = r.failed, .size = r.failed_size }
+                    );
+                    free(r.failed);
+                    return result;
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "TempDir.remove"
+            demand: list { "tempdir_remove" }
+            needs: list { "@remove_tree" "@wrap_null" }
+            fragments: list {
+                """
+                /* TempDir.remove -- the directory stays the TempDir's when part of it is left,
+                   so another call, or the destructor, tries again */
+                static z_@Result_null_IoError@_t z_@TempDir@_remove(z_@TempDir@_t* d) {
+                    z_io_removal r = {0};
+                    if (d->@MEMBER_TempDir.held@) {
+                        r = z_io_remove_tree(d->@MEMBER_TempDir.path@.data, d->@MEMBER_TempDir.path@.size);
+                        d->@MEMBER_TempDir.held@ = r.code != 0;
+                    }
+                    z_@Result_null_IoError@_t result = z_io_wrap_null_Result(
+                        r.code == 0 ? 0 : -1, r.code, (z_@StringView@_t){ .data = r.failed, .size = r.failed_size }
+                    );
+                    free(r.failed);
+                    return result;
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "@temp_dir_destroy"
+            demand: list { "destroys_TempDir" }
+            needs: list { "@remove_tree" "prelude.@String_free" }
+            fragments: list {
+                """
+                /* a TempDir's destructor: the directory goes with it, unless it was removed or
+                   kept, or the value moved out */
+                static void z_@TempDir@_destroy(z_@TempDir@_t* p) {
+                    if (!p) return;
+                    if (p->@MEMBER_TempDir.held@) {
+                        z_io_removal r = z_io_remove_tree(p->@MEMBER_TempDir.path@.data, p->@MEMBER_TempDir.path@.size);
+                        free(r.failed);
+                        p->@MEMBER_TempDir.held@ = false;
+                    }
+                    z_@String@_free(&p->@MEMBER_TempDir.path@);
+                }
+                """
+            }
+        )
+        (
+            c.row
             key: "rename"
             needs: list { "prelude.zwin32" "prelude.@win_path" "@sv_cstr?posix" "@errno_two" }
             fragments: list {
@@ -1239,6 +1966,22 @@ implementation: (
                     free(link_cstr);
                 #endif
                     return z_io_wrap_null_Result(rc, e, link);
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "writeBytes"
+            fragments: list {
+                """
+                static z_@Result_null_IoError@_t z_io_writeBytes(
+                    z_@StringView@_t path, z_@ListViewVal_u8@_t content
+                ) {
+                    z_@StringView@_t bytes = {0};
+                    bytes.data = (char*)content.data;
+                    bytes.size = content.length;
+                    return z_io_write_common(path, bytes, 1);
                 }
                 """
             }
@@ -2002,6 +2745,8 @@ implementation: (
         # a File is runtime-owned: its struct is its declaration's, its destructor closes
         # the fd once, and it is live -- its Reader/Writer/Closer/Seeker natives demanded
         # -- once the byte-buffer monos its read and write take exist
+        # TempDir's destructor is the row @temp_dir_destroy, after the removal it calls
+        (c.classRow key: "TempDir" live: list { "Result_TempDir_IoError" })
         (
             c.classRow
             key: "File"
@@ -2024,8 +2769,11 @@ implementation: (
         (c.canon stem: "Box_filestat" spec: list { "Box" "io.filestat" })
         (c.canon stem: "Result_filestat_IoError" spec: list { "Result" "@Box_filestat" "IoError" })
         (c.canon stem: "Result_String_IoError" spec: list { "Result" "String" "IoError" })
+        (c.canon stem: "Result_Bytes_IoError" spec: list { "Result" "Bytes" "IoError" })
         (c.canon stem: "Result_File_IoError" spec: list { "Result" "File" "IoError" })
         (c.canon stem: "Result_null_IoError" spec: list { "Result" "null" "IoError" })
+        (c.canon stem: "Result_TempDir_IoError" spec: list { "Result" "io.TempDir" "IoError" })
+        (c.canon stem: "List_WalkEntry" spec: list { "ListRef" "io.WalkEntry" })
         (c.canon stem: "ResultVR_u64_IoError" spec: list { "ResultVR" "u64" "IoError" })
         (c.canon stem: "ResultVR_bool_IoError" spec: list { "ResultVR" "bool" "IoError" })
         (

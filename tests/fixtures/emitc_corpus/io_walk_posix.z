@@ -1,0 +1,42 @@
+# io_walk_posix.z -- what only POSIX has: a directory that may not be read is an
+# error naming it, after its own entry, and the walk goes on to the next; a
+# link is an entry and is not followed, one that leads back up included, though
+# the path walked may be one.
+
+run: function {words: StringView} is {
+    argv: List String
+    for each w: (words.split sep: " ") loop argv.append w.string
+    if (os.spawn :argv cwd: "" outPath: "" errPath: "" timeoutSecs: 10) != 0 then print "failed: \{words}"
+}
+
+show: function {top: StringView} is {
+    for each e: (io.walk path: top sorted: true) loop {
+        match (
+            e
+        ) case ok then {
+            kind: "file"
+            if e.kind.dir then kind = "dir"
+            if e.kind.symlink then kind = "symlink"
+            if e.kind.other then kind = "other"
+            print "  \{e.path} \{kind}"
+        } case err then print "  error \{e.text}"
+    }
+}
+
+main: function is {
+    io.mkdirp path: "z_io_wkx/private/in"
+    io.mkdirp path: "z_io_wkx/seen"
+    io.writeText path: "z_io_wkx/seen/f" content: "x"
+    io.symlink target: ".." link: "z_io_wkx/seen/up"
+    io.symlink target: "nowhere" link: "z_io_wkx/broken"
+    io.symlink target: "seen" link: "z_io_wkx/way"
+    run words: "mkfifo z_io_wkx/pipe"
+    run words: "chmod 000 z_io_wkx/private"
+    # root may read anything: the fixture then has nothing to show
+    r: io.listDir path: "z_io_wkx/private"
+    if r.ok then print "run as root"
+    show top: "z_io_wkx"
+    show top: "z_io_wkx/way"
+    run words: "chmod 755 z_io_wkx/private"
+    io.removeTree path: "z_io_wkx"
+}

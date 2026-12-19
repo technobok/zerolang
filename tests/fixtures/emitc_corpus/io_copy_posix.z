@@ -1,0 +1,42 @@
+# io_copy_posix.z -- what only POSIX has: copyFile carries the permission bits
+# over, to a file already there too; it follows a symlink at `from`, and knows
+# a file reached through a link, or by a second name, for itself. canonical
+# follows links, one to a directory on the way included.
+
+modeOf: function {path: StringView} out u32 is {
+    st: io.stat :path
+    if st.err then return 0
+    return st.mode & 0o777
+}
+
+run: function {words: StringView} is {
+    argv: List String
+    for each w: (words.split sep: " ") loop argv.append w.string
+    if (os.spawn :argv cwd: "" outPath: "" errPath: "" timeoutSecs: 10) != 0 then print "failed: \{words}"
+}
+
+said: function {r: (Result null E: IoError).view} out String is {
+    match (
+        r
+    ) case ok then return "ok".string case err then return "\{r.text}"
+}
+
+main: function is {
+    io.mkdirp path: "z_io_cpx/real"
+    io.writeText path: "z_io_cpx/real/tool" content: "#!/bin/sh\n"
+    io.writeText path: "z_io_cpx/there" content: "a longer text than the tool's own"
+    run words: "chmod 750 z_io_cpx/real/tool"
+    print "new \{said r: (io.copyFile from: "z_io_cpx/real/tool" to: "z_io_cpx/copy")} \{(modeOf path: "z_io_cpx/copy") == 0o750}"
+    print "over \{said r: (io.copyFile from: "z_io_cpx/real/tool" to: "z_io_cpx/there")} \{(modeOf path: "z_io_cpx/there") == 0o750}"
+    io.symlink target: "real" link: "z_io_cpx/way"
+    io.symlink target: "tool" link: "z_io_cpx/real/alias"
+    run words: "ln z_io_cpx/real/tool z_io_cpx/second"
+    print "through links \{said r: (io.copyFile from: "z_io_cpx/way/alias" to: "z_io_cpx/far")} \{(io.readText path: "z_io_cpx/far").orPanic.length}"
+    print (said r: (io.copyFile from: "z_io_cpx/way/alias" to: "z_io_cpx/real/tool"))
+    print (said r: (io.copyFile from: "z_io_cpx/real/tool" to: "z_io_cpx/second"))
+    print "whole \{(io.readText path: "z_io_cpx/second").orPanic.length}"
+    a: (io.canonical path: "z_io_cpx/way/alias").orPanic
+    b: (io.canonical path: "z_io_cpx/real/tool").orPanic
+    print "one path \{a == b}"
+    io.removeTree path: "z_io_cpx"
+}

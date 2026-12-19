@@ -1,0 +1,65 @@
+# io_temp_dir.z -- a TempDir's directory goes when the TempDir does, however its
+# block is left: at its end, by an early return, from inside a class and out of a
+# list. `remove` takes it now and `keep` leaves it; after either, nothing is
+# removed again. Two of one prefix are two directories.
+
+# leaves -- a TempDir with a file in it, left early when `early`; answers the path
+leaves: function {early: bool} out String is {
+    d: (io.makeTempDir prefix: "z-temp-").orPanic
+    io.mkdirp path: "\{d.path}/a/b"
+    io.writeText path: "\{d.path}/a/b/f" content: "x"
+    if early then return d.path.copy
+    print "there \{io.exists path: "\{d.path}/a/b/f"}"
+    return d.path.copy
+}
+
+# Job -- a class that owns a TempDir
+Job: class {
+    work: io.TempDir
+    name: String
+}
+
+# made -- a TempDir on its own, out of the Result it came in
+made: function out io.TempDir is {
+    d: io.makeTempDir prefix: "z-temp-"
+    match (
+        d
+    ) case ok then return d.take case err then panic msg: d.text
+}
+
+inClass: function out String is {
+    j: Job work: made name: "j".string
+    print "\{j.name} holds \{io.exists path: j.work.path}"
+    return j.work.path.copy
+}
+
+inList: function out String is {
+    l: List io.TempDir
+    l.append made
+    l.append made
+    one: (l.get i: 0).path.copy
+    print "two directories \{one != (l.get i: 1).path}"
+    return one
+}
+
+main: function is {
+    print "at the end: gone \{(io.exists path: (leaves early: false)).not}"
+    print "early: gone \{(io.exists path: (leaves early: true)).not}"
+    print "in a class: gone \{(io.exists path: inClass).not}"
+    print "in a list: gone \{(io.exists path: inList).not}"
+    kept: String
+    {
+        d: made
+        kept = d.keep
+        print "remove after keep \{d.remove.ok} \{io.exists path: kept}"
+    }
+    print "kept \{io.exists path: kept} \{path.isAbsolute p: kept.stringView}"
+    print "named \{(path.baseName p: kept.stringView).startsWith "z-temp-"}"
+    io.removeTree path: kept
+    d: made
+    print "removed \{d.remove.ok} \{(io.exists path: d.path).not} again \{d.remove.ok}"
+    bad: io.makeTempDir prefix: "a/b"
+    if bad.err then print bad.text
+    bare: io.makeTempDir
+    print "no prefix \{bare.ok}"
+}

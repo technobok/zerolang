@@ -111,6 +111,11 @@ calls (UTF-16 Win32, never the C runtime's ANSI ones). Where Windows differs:
   [* [b mkdir] ignores the mode: a new directory takes its parent's
     access control]
   [* [b rename] replaces an existing file, but never a directory]
+  [* [b copyFile] copies the file's attributes and times too, and any
+    alternate data streams ([~ CopyFileW])]
+  [* [b removeTree] removes read-only files too, as POSIX does]
+  [* [b makeTempDir]'s directory is private because the user's own
+    temporary folder is: it takes its parent's access control]
   [* [b symlink] makes a directory link when the target -- relative to
     the link's folder when relative -- is a directory when it is made, and
     stores the target with native separators. Windows lets a process make
@@ -161,6 +166,8 @@ calls (UTF-16 Win32, never the C runtime's ANSI ones). Where Windows differs:
 [ul]:
   [* [> to: read-text [b io.readText]] -- [~ function as { T: StringLike.generic } in {path: T} out (Result T: String E: IoError)]]
   [* [> to: write-text [b io.writeText]] -- [~ function as { T: StringLike.generic U: StringLike.generic } in {path: T content: U} out (Result T: null E: IoError)]]
+  [* [> to: read-bytes [b io.readBytes]] -- [~ function as { T: StringLike.generic } in {path: T} out (Result T: Bytes E: IoError)]]
+  [* [> to: write-bytes [b io.writeBytes]] -- [~ function as { T: StringLike.generic } in {path: T content: ByteView} out (Result T: null E: IoError)]]
   [* [> to: append-text [b io.appendText]] -- [~ function as { T: StringLike.generic U: StringLike.generic } in {path: T content: U} out (Result T: null E: IoError)]]
 
 [p [b Filesystem queries]]
@@ -170,6 +177,8 @@ calls (UTF-16 Win32, never the C runtime's ANSI ones). Where Windows differs:
   [* [> to: stat [b io.stat]] -- [~ function as { T: StringLike.generic } in {path: T} out (Result (Box filestat) E: IoError)]]
   [* [> to: lstat [b io.lstat]] -- [~ function as { T: StringLike.generic } in {path: T} out (Result (Box filestat) E: IoError)]]
   [* [> to: readlink [b io.readlink]] -- [~ function as { T: StringLike.generic } in {path: T} out (Result T: String E: IoError)]]
+  [* [> to: canonical [b io.canonical]] -- [~ function as { T: StringLike.generic } in {path: T} out (Result T: String E: IoError)]]
+  [* [> to: walk [b io.walk]] -- [~ function as { T: StringLike.generic } in {path: T sorted: false} out Walk], with [~ Walk] and [~ WalkEntry]]
   [* [> to: list-dir [b io.listDir]] -- [~ function as { T: StringLike.generic } in {path: T} out (Result T: (List T: String) E: IoError)]]
 
 [p [b Filesystem mutation]]
@@ -178,7 +187,9 @@ calls (UTF-16 Win32, never the C runtime's ANSI ones). Where Windows differs:
   [* [> to: mkdir [b io.mkdir]] -- [~ function {Path: StringView} out (Result T: null E: IoError)]]
   [* [> to: mkdirp [b io.mkdirp]] -- [~ function {Path: StringView} out (Result T: null E: IoError)]]
   [* [> to: remove [b io.remove]] -- [~ function {Path: StringView} out (Result T: null E: IoError)]]
-  [* [> to: remove-tree [b io.removeTree]] -- [~ function {path: StringView}]]
+  [* [> to: remove-tree [b io.removeTree]] -- [~ function as { T: StringLike.generic } in {path: T} out (Result T: null E: IoError)]]
+  [* [> to: temp-dir [b io.makeTempDir]] -- [~ function {prefix: ""} out (Result T: TempDir E: IoError)], with [~ TempDir]]
+  [* [> to: copy-file [b io.copyFile]] -- [~ function as { T: StringLike.generic U: StringLike.generic } in {from: T to: U} out (Result T: null E: IoError)]]
   [* [> to: rename [b io.rename]] -- [~ function as { T: StringLike.generic U: StringLike.generic } in {from: T to: U} out (Result T: null E: IoError)]]
   [* [> to: symlink [b io.symlink]] -- [~ function as { T: StringLike.generic U: StringLike.generic } in {target: T link: U} out (Result T: null E: IoError)]]
 
@@ -544,6 +555,38 @@ the end. Atomicity is not guaranteed across multiple processes;
 use OS-level locks for that.
 
 
+[== read_bytes]
+
+
+Read the whole file at [~ path] as [~ Bytes], whatever its bytes mean:
+nothing is decoded and no line end is changed, on any system.
+
+[code language: zerolang """
+  image: (io.readBytes path: "logo.png").orPanic
+  print "\{image.length} bytes"
+"""]
+
+
+[== write_bytes]
+
+
+Create (or truncate) the file at [~ path] and write [~ content], a
+[~ ByteView], as [~ writeText] does with text. The parent directory must
+already exist.
+
+
+[== copy_file]
+
+
+Copy the file at [~ from] to [~ to], its contents and its permissions. A
+file already at [~ to] is replaced, and a symlink at [~ from] is followed. A
+directory at either end fails with kind [~ isdir]. Copying a file onto
+itself, by whatever path leads there, fails with [~ invalidpath] and leaves
+the file as it was. The error names the path that failed. A copy that fails
+part way leaves what it had written. Whether [~ to] takes the times of
+[~ from] too is the system's own rule: on Windows it does.
+
+
 [== exists]
 
 
@@ -578,6 +621,15 @@ exist, [~ invalidpath] when it exists but is not a symlink, the
 usual permission / I/O arms otherwise.
 
 
+[== canonical]
+
+
+The one absolute path of what exists at [~ path]: every symlink in it
+followed, no [~ .] or [~ ..]. Two paths that lead to one directory by
+different links have the same one. Fails with [~ notfound] when nothing is
+there. [~ os.absolute] makes a path absolute without asking the filesystem.
+
+
 [== list_dir]
 
 
@@ -601,6 +653,52 @@ Errors: [~ notfound] when the path doesn't exist, [~ notdir]
 when it exists but isn't a directory, [~ permissiondenied] when
 the process can't read it. A listing that fails part way is an error
 too, never a shorter list.
+
+
+[== walk]
+
+
+Every entry of the directory [~ path] and of the directories in it, one at a
+time, each directory ahead of what it holds. Each step is a [~ Result]: a
+[~ WalkEntry] with the entry's [~ path], which starts with the path walked,
+and its [~ kind]; or the error that kept a directory from being read. The
+walk goes on after an error, so a loop that should stop at one says
+[~ break].
+
+[code language: zerolang """
+  for each e: (io.walk path: "src") loop {
+      match (
+          e
+      ) case ok then {
+          if e.kind.file when (path.extension p: e.path.stringView) == ".z" then print e.path
+      } case err then io.eprintln e.text   # src/private: permission denied
+  }
+"""]
+
+Entries come in the order the filesystem keeps them, which differs from one
+machine to the next. [~ "sorted: true"] gives the names of each directory in
+the order of their bytes instead, at the cost of sorting them; a directory
+still comes right before what it holds.
+
+A symlink is an entry of kind [~ symlink] and is never followed, so a walk
+always ends; [~ path] itself may be one. The directory walked is no entry of
+its own walk, but an error when it cannot be read. The kind comes with the
+name on most filesystems, with no further question to the system;
+[~ io.lstat] tells the rest.
+
+A loop that names the walk can leave out what the directory just given
+holds:
+
+[code language: zerolang """
+  with w: (io.walk path: "." sorted: true) do for e: w loop {
+      if e.err then continue
+      if (path.baseName p: e.path.stringView) == ".git" then {
+          w.skip
+          continue
+      }
+      print e.path
+  }
+"""]
 
 
 [== mkdir]
@@ -632,14 +730,49 @@ fail with kind [~ other] (ENOTEMPTY).
 [== remove_tree]
 
 
-Best-effort recursive delete of the tree at [~ path]. Entries are
-[~ lstat]-ed, so symbolic links are removed as links and never
-followed; directories recurse and the root is removed last. Errors
-(missing path, permissions) are skipped -- a partially-deleted tree
-is possible; check [~ io.exists] afterwards when it matters. Returns
-nothing. Implemented in zerolang (a bodied free function in the
-runtime-backed [~ io] unit -- see the compiler doc's
-"Runtime-backed stdlib units").
+Delete what is at [~ path]: a file, or a directory with everything in it.
+A symlink is removed as a link and never followed, and neither is one that
+another program puts in a directory's place while the tree is being removed.
+
+It removes all it can. An entry that cannot go is left, with the directories
+above it, and the error is the first such entry's, by its own path. Fails with
+[~ notfound] when nothing is at [~ path], which a caller clearing a place that
+may be empty can ignore.
+
+
+[== temp_dir]
+
+
+[~ io.makeTempDir] makes a new, empty directory in [~ os.tempDir] that only
+this user may enter, and answers the [~ TempDir] that owns it. Its name
+starts with [~ prefix], which holds no separator. [~ path] is the directory,
+always absolute.
+
+The directory and everything in it is removed when the [~ TempDir] ends: at
+the end of its block, however the block is left.
+
+[code language: zerolang """
+  convert: function {text: StringView} out bool is {
+      work: (io.makeTempDir prefix: "convert-").orPanic
+      given: path.join a: work.path.stringView b: "in.txt"
+      w: io.writeText path: given content: text
+      if w.err then return false   # the directory goes here too
+      return true
+  }
+"""]
+
+[ul]:
+  [* [~ "remove: function {this} out (Result null E: IoError)"] -- remove it now,
+    as [~ removeTree] does, and say whether that worked: at its end a
+    [~ TempDir] has nobody to tell. Once it is gone, or kept, a call answers
+    ok and removes nothing]
+  [* [~ "keep: function {this} out String"] -- leave the directory where it is,
+    and answer its path]
+
+A copy of [~ path] outlives the [~ TempDir]; the directory does not, unless it
+is kept. A program that ends by a panic or [~ os.exit] ends no values, so its
+directory stays.
+
 
 [== rename]
 
