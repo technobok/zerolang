@@ -67,28 +67,6 @@ slurp: function {path: StringView} out String is {
     return "".string
 }
 
-# Rng -- splitmix64: a sequence decided by its seed alone
-Rng: class {
-    # the state
-    s: u64
-} as {
-    # the next 64 bits
-    next: function {:this} out u64 is {
-        this.s = this.s + 0x9E3779B97F4A7C15
-        z: this.s
-        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
-        z = (z ^ (z >> 27)) * 0x94D049BB133111EB
-        return z ^ (z >> 31)
-    }
-
-    # a number below `n`, 0 when `n` is 0
-    below: function {:this n: u64} out u64 is {
-        v: this.next
-        if n == 0 then return 0
-        return v % n
-    }
-}
-
 # nameHash -- a number decided by the bytes of `name` alone (FNV-1a)
 nameHash: function {name: StringView} out u64 is {
     h: 0xCBF29CE484222325.u64
@@ -169,15 +147,15 @@ Tokens: class {
 }
 
 # mutate -- one edit of `base`'s tokens, with `donor` to take tokens from
-mutate: function {base: Tokens.view donor: Tokens.view rng: Rng} out String is {
+mutate: function {base: Tokens.view donor: Tokens.view source: random.Source} out String is {
     result: String
     n: base.count
     if (base.words.length == 0) or (donor.words.length == 0) then return base.src.copy
-    at: base.words.get i: (rng.below n: base.words.length)
-    other: base.words.get i: (rng.below n: base.words.length)
-    from: rng.below n: donor.words.length
-    run: 1 + (rng.below n: 6)
-    kind: rng.below n: 7
+    at: base.words.get i: source.below base.words.length
+    other: base.words.get i: source.below base.words.length
+    from: source.below donor.words.length
+    run: 1 + (source.below 6.u64)
+    kind: source.below 7.u64
     i: u64
     for i < n loop {
         p: base.piece :i
@@ -428,18 +406,18 @@ Worker: class {
     } is {
         bi: k % files.length
         round: k / files.length
-        rng: (
-            Rng
-            s: (w.seed * 0x2545F4914F6CDD1D) ^ (hashes.get i: bi) ^ (round * 0x9E3779B97F4A7C15)
+        source: (
+            random.Source
+            seed: (w.seed * 0x2545F4914F6CDD1D) ^ (hashes.get i: bi) ^ (round * 0x9E3779B97F4A7C15)
         )
-        di: nearestAbove :hashes v: rng.next
+        di: nearestAbove :hashes v: source.u64
         text: slurp path: (files.get i: bi).stringView
-        edits: 1 + (rng.below n: 3)
+        edits: 1 + (source.below 3.u64)
         donor: Tokens.create text: (slurp path: (files.get i: di).stringView)
         e: u64
         for e < edits loop {
             base: Tokens.create text: text.take
-            text = mutate :base :donor :rng
+            text = mutate :base :donor :source
             e = e + 1
         }
         name: "fz\{k}"
