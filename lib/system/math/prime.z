@@ -5,30 +5,15 @@
 # Ported from Go's src/math/big/prime.go at 577b91f341 (2026-09-30) on
 # 2026-10-03: probable primes, by Miller-Rabin and the almost extra strong
 # Lucas test -- together a Baillie-PSW test. Go draws its Miller-Rabin bases
-# from math/rand seeded by the number's low word; this draws them from
-# SplitMix64 seeded the same way, so the bases differ from Go's but are as
+# from math/rand seeded by the number's low word; this draws them from a
+# random.Source seeded the same way, so the bases differ from Go's but are as
 # fixed for a given number.
 
-# Rng -- a SplitMix64 generator: one word of state, advanced by a constant
-Rng: class {
-    # the generator's state
-    state: u64
-} as {
-    # next -- the next pseudorandom word
-    next: function {:this} out u64 is {
-        this.state = this.state + 11400714819323198485
-        z: this.state
-        z = ((z ^ (z >> 30)).mulWide rhs: 13787848793156543929).lo
-        z = ((z ^ (z >> 27)).mulWide rhs: 10723151780598845931).lo
-        return z ^ (z >> 31)
-    }
-}
-
 # natRandom -- z = a pseudorandom number below limit, of at most n bits
-# (limit's length): words of the generator, the top one masked, drawn again
+# (limit's length): words of the source, the top one masked, drawn again
 # until below the limit
 natRandom: function {
-    z: (ListVal u64).borrow rng: Rng.borrow limit: (ListViewVal u64).view n: u64
+    z: (ListVal u64).borrow source: random.Source.borrow limit: (ListViewVal u64).view n: u64
 } is {
     bits: n % 64
     if bits == 0 then bits = 64
@@ -38,7 +23,7 @@ natRandom: function {
         z.resize to: limit.length
         i: u64
         for i < limit.length loop {
-            z.set :i val: rng.next
+            z.set :i val: source.u64
             i = i + 1
         }
         z.set i: limit.length - 1 val: (z.get i: limit.length - 1) & mask
@@ -59,7 +44,7 @@ probablyPrimeMillerRabin: function {n: (ListViewVal u64).view reps: u64 force2: 
     nat.natRsh z: q x: nm1.listView s: k
     nm3: ListVal u64
     nat.natSubWord z: nm3 x: nm1.listView w: 2
-    rng: Rng state: (n.get i: 0)
+    source: random.Source seed: (n.get i: 0)
     nm3Len: nat.natBitLen x: nm3.listView
     i: u64
     for i < reps loop {
@@ -68,7 +53,7 @@ probablyPrimeMillerRabin: function {n: (ListViewVal u64).view reps: u64 force2: 
             nat.natSetWord z: x x: 2
         } else {
             r: ListVal u64
-            natRandom z: r :rng limit: nm3.listView n: nm3Len
+            natRandom z: r :source limit: nm3.listView n: nm3Len
             nat.natAddWord z: x x: r.listView w: 2
         }
         y: ListVal u64
