@@ -643,26 +643,6 @@ slotOrdinalOf: function {
     return (optionval.none u64)
 }
 
-# nativeNoArgCallC -- the call of `fnTid` when it is a native function taking
-# no parameters, reached by a name of its own or by an alias (`stdin`,
-# `pidOf: os.pid`): the unit's symbol, as the qualified read spells it
-# (emitDottedNativeMarker). A native has no C function under its type's name.
-# "" for any other function.
-nativeNoArgCallC: function {
-    prog: Program.view
-    ctx: Ctx
-    fnTid: ztypes.tid
-} out String is {
-    if (prog.reg.isNativeOf tid: fnTid).not then return "".string
-    if (callorder.fieldsOf :prog tid: fnTid).count > 0 then return "".string
-    un: definedInUnitName :prog tid: fnTid
-    if un.length == 0 then return "".string
-    fd: prog.typing.declIdOfType typeId: fnTid
-    if fd.isZero then return "".string
-    mn: zast.nameTextAt ast: prog.ast ref: (prog.typing.decls.get i: fd).name
-    return (parttexts.nativeUnitCallC :ctx uname: un member: mn.stringView)
-}
-
 # protocolProjectionRead -- a borrowed implementation projection: f.myreader ->
 # {Impl}_{label}_create(&f) (a borrowed fat pointer; for a facet, the copy its
 # one create makes). Only an as-block implementation LABEL materializes; a stored
@@ -4724,9 +4704,9 @@ isValueViewTid: function {prog: Program.view ctx: Ctx.view tid: ztypes.tid} out 
     return (isListViewOriginOf :prog :ctx tid: (chaseAggregateTypedef :prog :ctx :tid))
 }
 
-# nativeNoArgOf -- the function `base.memb` names when it is a native taking no
-# parameters, so a no-paren read auto-calls it (os.pid, io.stdout). 0
-# otherwise. The gates run cheapest first: nearly every dotted
+# nativeNoArgOf -- the function `base.memb` names when it is a native that needs
+# no arguments, so a no-paren read auto-calls it (os.pid, io.stdout,
+# io.makeTempDir). 0 otherwise. The gates run cheapest first: nearly every dotted
 # path has a non-unit base and stops at the registry lookup, and the native
 # checks run only once a callee is in hand.
 nativeNoArgOf: function {
@@ -4750,12 +4730,11 @@ nativeNoArgOf: function {
         (prog.reg.typetypeOf typeId: calleeTid) != ztypes.ztypetype.functionType
     ) then return ztypes.tid.zero
     if (prog.reg.isNativeOf tid: calleeTid).not then return ztypes.tid.zero
-    if (callorder.fieldsOf :prog tid: calleeTid).count > 0 then return ztypes.tid.zero
+    if (consts.allDefaulted :prog fnTid: calleeTid).not then return ztypes.tid.zero
     return calleeTid
 }
 
-# noArgNativeRhs -- a binding RHS that is a bare zero-parameter native
-# auto-call (os.args / os.envNames return an owned List, so the binding's List
+# noArgNativeRhs -- a binding RHS that is a bare native auto-call (os.args / os.envNames return an owned List, so the binding's List
 # branch must emit the call, not a fresh empty list).
 noArgNativeRhs: function {prog: Program.view n: astnode.view} out bool is {
     match (
