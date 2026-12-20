@@ -1,0 +1,172 @@
+# os.Command's `output`: what a child wrote to its stdout and stderr, and its
+# input given as text. More goes each way than a pipe holds, so a call that read
+# one stream after the other would never end. The child is this same program.
+
+# spell -- write `n` bytes of `letter` to `to`, in pieces
+spell: function {to: io.Writer letter: u8 n: u64} is {
+    piece: Bytes
+    for piece.length < 1000 loop piece.append letter
+    sent: 0.u64
+    for sent < n loop {
+        to.write from: piece.byteView
+        sent = sent + 1000
+    }
+}
+
+child: function {mode: StringView} is {
+    if mode == "much" then {
+        spell to: io.stdout letter: 0ca n: 300000
+        spell to: io.stderr letter: 0cb n: 300000
+        spell to: io.stdout letter: 0cc n: 300000
+    }
+    if mode == "echo" then {
+        for true loop {
+            into: Bytes
+            n: io.stdin.read :into max: 5000
+            match (
+                n
+            ) case ok then {
+                if n == 0 then break
+                io.stdout.write from: into.byteView
+            } case err then break
+        }
+        io.eprintln "all read"
+    }
+    if mode == "deaf" then print "I read nothing"
+    if mode == "slow" then {
+        print "before"
+        io.eprintln "also before"
+        time.sleep length: time.seconds 60
+        print "after"
+    }
+    if mode == "leave" then {
+        # a child of its own that keeps the same streams open, and writes to them
+        # until nobody reads them
+        c: self mode: "linger"
+        c.run
+    }
+    if mode == "linger" then {
+        print "lingering"
+        i: 0
+        for i < 600 loop {
+            n: io.stdout.write from: "\n".stringView.byteView
+            if n.err then break
+            time.sleep length: time.milliseconds 100
+            i = i + 1
+        }
+    }
+    if mode == "bytes" then {
+        odd: Bytes
+        odd.append 255.u8
+        odd.append 0.u8
+        odd.append 10.u8
+        io.stdout.write from: odd.byteView
+    }
+    if mode == "fail" then {
+        io.eprintln "it went wrong"
+        os.exit code: 4
+    }
+}
+
+self: function {
+    mode: StringView
+    stdin: os.Redirect.automatic
+    stdout: os.Redirect.automatic
+    stderr: os.Redirect.automatic
+} out os.Command is {
+    c: os.Command program: os.exePath.orPanic.stringView :stdin :stdout :stderr
+    c.arg "child"
+    c.arg mode
+    return c
+}
+
+# text -- bytes as a line of text
+text: function {b: Bytes.view} out String is {
+    t: b.byteView.stringView
+    match (
+        t
+    ) case ok then return (
+        t.replace
+        "\n"
+        replacement: "/"
+    ) case err then return "(not UTF-8)".string
+}
+
+show: function {what: StringView r: (Result os.Output E: IoError)} is {
+    match (
+        r
+    ) case ok then {
+        print "\{what}: \{r.status.string}, stdout \{text b: r.stdout}, stderr \{text b: r.stderr}"
+    } case err then {
+        # the program's name, which differs by where it was built, is left out
+        at: (r.text.stringView.lastIndexOf needle: ": ").or d: 0
+        print "\{what}: err\{r.text.stringView.substring from: at to: r.text.length}"
+    }
+}
+
+# count -- how often `letter` stands in `b`
+count: function {b: Bytes.view letter: u8} out u64 is {
+    n: 0.u64
+    for each x: b loop if x == letter then n = n + 1
+    return n
+}
+
+main: function is {
+    given: os.args
+    if given.length > 1 then {
+        child mode: (given.get i: 2).stringView
+        return
+    }
+    show what: "fail" r: (self mode: "fail").output
+    show what: "bytes" r: (self mode: "bytes").output
+
+    much: (self mode: "much").output.orPanic
+    a: count b: much.stdout letter: 0ca
+    c: count b: much.stdout letter: 0cc
+    print "much: \{much.status.string}, stdout \{a} + \{c} of \{much.stdout.length}, stderr \{much.stderr.length}"
+
+    long: "0123456789abcdef".repeated n: 20000
+    echo: self mode: "echo"
+    back: echo.output input: long
+    match (
+        back
+    ) case ok then {
+        same: (text b: back.stdout) == long
+        print "echo: \{back.status.string}, \{long.length} bytes came back the same: \{same}, stderr \{(
+            text
+            b: back.stderr
+        )}"
+    } case err then print back.text
+    show what: "echo of a word" r: (echo.output input: "word")
+    show what: "echo of nothing" r: echo.output
+    show what: "deaf" r: ((self mode: "deaf").output input: long)
+
+    print "-- streams that go elsewhere"
+    show what: "stderr dropped" r: (self mode: "fail" stderr: os.Redirect.none).output
+    (
+        show
+        what: "stderr kept"
+        r: (self mode: "much" stdout: os.Redirect.none stderr: os.Redirect.none).output
+    )
+    show what: "stdin set too" r: ((self mode: "echo" stdin: os.Redirect.none).output input: "x")
+    show what: "a pipe" r: (self mode: "echo" stdin: os.Redirect.piped).output
+    show what: "no such program" r: (os.Command program: "zfx-no-such-program").output
+
+    print "-- a time limit"
+    since: time.instant.now
+    s: self mode: "slow"
+    s.setTimeLimit (time.milliseconds 1500)
+    show what: "slow" r: s.output
+    l: self mode: "leave"
+    l.setTimeLimit (time.milliseconds 2500)
+    left: l.output.orPanic
+    print "its child lives on: \{left.status.string}, \{(
+        text
+        b: left.stdout
+    ).startsWith "lingering/"}"
+    d: self mode: "slow"
+    d.setTimeLimit (time.milliseconds 1500)
+    r: d.output input: long
+    match r case ok then print "input nobody reads: \{r.status.string}" case err then print r.text
+    print "in time: \{since.elapsed < (time.seconds 40)}"
+}

@@ -124,6 +124,7 @@ Accessed via qualified names only -- [~ os.args], [~ os.env
   [* [> to: exit [b os.exit]] -- [~ function {code: i32}]]
   [* [> to: command [b os.Command]] -- a program to start, and how]
   [* [> to: redirect [b os.Redirect]] -- [~ union { automatic: null  inherit: null  none: null  piped: null  file: String }]]
+  [* [> to: output [b os.Output]] -- how a child ended, and what it wrote]
   [* [> to: exitstatus [b os.exitstatus]] -- [~ variant { code: i32  signal: i32  timedout: null }]]
   [* [> to: spawn [b os.spawn]] -- [~ function {argv: (List T: String) cwd: StringView outPath: StringView errPath: StringView timeoutSecs: i32 inPath: ""} out i32]]
   [* [> to: spawn-async [b os.spawnAsync]] -- [~ function {argv: (List T: String) cwd: StringView outPath: StringView errPath: StringView inPath: ""} out (Result T: Child E: IoError)]]
@@ -426,6 +427,8 @@ is [~ notfound].
 A [~ Command] starts nothing until it is run. You can run the same one again,
 and change it in between.
 
+To get what the program writes, ask for its [> to: output output].
+
 [p [b How it is made]]
 
 [ul]:
@@ -456,6 +459,41 @@ rules of its own. Name [~ cmd] as the program, with the arguments [~ /c] and the
 file. The command line is quoted so that the child reads exactly the arguments
 it was given.
 
+[== Output]
+
+
+[~ c.output] runs a [> to: command Command] and collects what it writes. The answer
+is an [~ os.Output]: [~ status], how it ended, and [~ stdout] and [~ stderr], the
+[~ Bytes] it wrote to each.
+
+[code language: zerolang """
+  main: function is {
+      c: os.Command program: "git"
+      c.arg "branch"
+      c.arg "--show-current"
+      o: c.output.orPanic
+      name: o.stdout.byteView.stringView.orPanic
+      if o.status.success then print "on \{name.trim}" else print "git ended with \{o.status.string}"
+  }
+"""]
+
+[~ o.stdout.byteView.stringView] reads the bytes as text, and is an err where they
+are not UTF-8.
+
+Give the program its input as text, with [~ c.output input: text]. The program
+reads it as its stdin, and then the end. A program may stop reading before that,
+and the rest is dropped.
+
+All of it goes on at the same time, so a program can write to both streams, and
+read its input meanwhile, however much that is. A stream the command sends
+elsewhere is not collected: with [~ "stderr: os.Redirect.inherit"] the errors still go
+to the terminal.
+
+When the command has a time limit and the program passes it, [~ status] is
+[~ timedout] and what it had written is there. A program that the child left
+running can hold the streams open after the child has ended. [~ output] waits for
+that one too, as a shell does, but not past the time limit.
+
 [== Redirect]
 
 
@@ -463,9 +501,10 @@ A [~ Redirect] says where one of a child's standard streams comes from or goes
 to:
 
 [ul]:
-  [* [~ os.Redirect.automatic], the default: the child uses this program's
-    stdout and stderr. Its stdin is this program's too when both of those are,
-    and is empty otherwise]
+  [* [~ os.Redirect.automatic], the default: the call decides. [~ run] gives the
+    child this program's stdout and stderr, and [~ output] collects them. The
+    child's stdin is this program's when both its stdout and its stderr are, and is
+    empty otherwise]
   [* [~ os.Redirect.inherit]: this program's own stream]
   [* [~ os.Redirect.none]: nothing. It reads as empty, and what is written to it
     is dropped]
@@ -473,7 +512,8 @@ to:
     it. Stdout and stderr create it, or empty it when it is there. When both name
     one path they share the file, and their lines stand in the order written. A
     relative path is this program's own, whatever [~ cwd] the command sets]
-  [* [~ os.Redirect.piped]: a pipe to this program. [~ run] refuses it]
+  [* [~ os.Redirect.piped]: a pipe to this program. [~ run] and [~ output] refuse
+    it]
 
 [code language: zerolang """
   main: function is {

@@ -1649,7 +1649,8 @@ implementation: (
                 """
                 /* os.startChild -- start argv (z_os_start) and fill `to`: the child's pid, the OS's
                    handle on it, this program's ends of its pipes, and the moment its time limit passes.
-                   A limit below zero is none. */
+                   A limit below zero is none. Where the streams are `collected` the pipes are for running.collect:
+                   on Windows nothing else can read or write them. */
                 static z_@Result_null_IoError@_t z_os_startChild(
                     z_@Running@_t* to, const z_@List_String@_t* argv, z_@StringView@_t cwd, const z_@Streams@_t* streams,
                     const z_@List_String@_t* env, bool cleared, int64_t limit
@@ -1680,7 +1681,7 @@ implementation: (
                     z_@StringView@_t about;
                     const char* reason;
                     int64_t now = z_time_monotonicNanos();
-                    int e = z_os_start(argv, cwd, of, env, cleared, false, &got, &about, &reason);
+                    int e = z_os_start(argv, cwd, of, env, cleared, streams->@MEMBER_Streams.collected@, &got, &about, &reason);
                     if (e != 0) {
                         z_@ioerrorkind@_t other = {0};
                         other@TAG_ioerrorkind@ = @ARM_ioerrorkind.other@;
@@ -1691,6 +1692,9 @@ implementation: (
                     to->@MEMBER_Running.pid@ = got.pid;
                     to->@MEMBER_Running.handle@ = got.handle;
                     to->@MEMBER_Running.open@ = true;
+                    to->@MEMBER_Running.input@ = got.ends[0];
+                    to->@MEMBER_Running.output@ = got.ends[1];
+                    to->@MEMBER_Running.errors@ = got.ends[2];
                     to->@MEMBER_Running.deadline@ = limit < 0 || limit > INT64_MAX - now ? INT64_MAX : now + limit;
                     result.tag = @ARM_Result_null_IoError.ok@;
                     return result;
@@ -1700,18 +1704,19 @@ implementation: (
         )
         (
             c.row
-            key: "Running.settle"
+            key: "@settle"
+            demand: list { "@settle" }
             needs: list { "prelude.zwin32" }
             pulls: list { "os.@end_child" "io.@errno" "time.monotonicNanos" }
             fragments: list {
                 """
-                /* running.settle -- whether the child has ended, waiting up to `upTo` nanoseconds for
-                   it, and below zero for as long as it takes. A child whose time limit passes
-                   meanwhile is ended, and has ended. How it ended goes into `how` and `value`: a wait
-                   gives that once, so the answer is kept. An err is a wait the system refuses, as it
-                   does where the program that started this one had it drop the statuses of ended
-                   children. */
-                static z_@ResultVR_bool_IoError@_t z_@Running@_settle(z_@Running@_t* c, int64_t upTo);
+                /* z_os_settle -- whether the child has ended, waiting up to `upTo` nanoseconds for it,
+                   and below zero for as long as it takes: 1 once it has, 0 when it has not. A child
+                   whose time limit passes meanwhile is ended, and has ended. How it ended goes into
+                   `how` and `value`: a wait gives that once, so the answer is kept. -1 is a wait the
+                   system refuses, with the OS error in `*e`, as it does where the program that started
+                   this one had it drop the statuses of ended children. */
+                static int z_os_settle(z_@Running@_t* c, int64_t upTo, int* e);
 
                 /* `how`: an exit code, a signal, out of time */
                 enum { Z_OS_CODE, Z_OS_SIGNAL, Z_OS_TIMED_OUT };
@@ -1773,24 +1778,37 @@ implementation: (
                 #endif
                 }
 
-                static z_@ResultVR_bool_IoError@_t z_@Running@_settle(z_@Running@_t* c, int64_t upTo) {
-                    z_@ResultVR_bool_IoError@_t result = {0};
-                    int ended = c->@MEMBER_Running.reaped@ ? 1 : 0;
-                    int e = 0;
+                static int z_os_settle(z_@Running@_t* c, int64_t upTo, int* e) {
+                    if (c->@MEMBER_Running.reaped@) return 1;
                     int64_t limit = c->@MEMBER_Running.deadline@;
-                    int64_t now = ended ? 0 : z_time_monotonicNanos();
+                    int64_t now = z_time_monotonicNanos();
                     int64_t until = upTo < 0 || upTo > INT64_MAX - now ? INT64_MAX : now + upTo;
-                    while (ended == 0) {
-                        ended = z_os_child_wait(c, now, until < limit ? until : limit, 0, &e);
-                        if (ended != 0) break;
+                    for (;;) {
+                        int ended = z_os_child_wait(c, now, until < limit ? until : limit, 0, e);
+                        if (ended != 0) return ended;
                         now = z_time_monotonicNanos();
                         if (now >= limit) {
                             z_os_end_child(c);
-                            ended = z_os_child_wait(c, now, INT64_MAX, 1, &e);
-                        } else if (now >= until) {
-                            break;
+                            return z_os_child_wait(c, now, INT64_MAX, 1, e);
                         }
+                        if (now >= until) return 0;
                     }
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "Running.settle"
+            pulls: list { "os.@settle" "io.@errno" }
+            fragments: list {
+                """
+                /* running.settle -- z_os_settle */
+                static z_@ResultVR_bool_IoError@_t z_@Running@_settle(z_@Running@_t* c, int64_t upTo);
+                static z_@ResultVR_bool_IoError@_t z_@Running@_settle(z_@Running@_t* c, int64_t upTo) {
+                    z_@ResultVR_bool_IoError@_t result = {0};
+                    int e = 0;
+                    int ended = z_os_settle(c, upTo, &e);
                     if (ended < 0) {
                         result.tag = @ARM_ResultVR_bool_IoError.err@;
                         result.data = z_io_os_error(e, (z_@StringView@_t){0});
@@ -1800,6 +1818,274 @@ implementation: (
                     result.@MEMBER_ResultVR_bool_IoError.ok@ = ended > 0;
                     return result;
                 }
+                """
+            }
+        )
+        (
+            c.row
+            key: "@write_quiet"
+            demand: list { "@write_quiet" }
+            fragments: list {
+                """
+                #if !defined(_WIN32)
+                #include <pthread.h>
+                #include <signal.h>
+                /* write(2) to a pipe, with no SIGPIPE for this program when nobody reads it any more:
+                   held back for this thread while it writes, and taken out of its way if one came.
+                   -1 with errno set, EPIPE for a pipe without a reader */
+                static int64_t z_os_write_quiet(int fd, const void* data, uint64_t n) {
+                    sigset_t pipe_only;
+                    sigset_t before;
+                    sigset_t waiting;
+                    sigemptyset(&pipe_only);
+                    sigaddset(&pipe_only, SIGPIPE);
+                    sigemptyset(&waiting);
+                    sigpending(&waiting);
+                    int had = sigismember(&waiting, SIGPIPE) == 1;
+                    pthread_sigmask(SIG_BLOCK, &pipe_only, &before);
+                    ssize_t put = write(fd, data, (size_t)(n > 0x40000000u ? 0x40000000u : n));
+                    int e = errno;
+                    if (put < 0 && e == EPIPE && !had) {
+                        sigemptyset(&waiting);
+                        sigpending(&waiting);
+                        int got = 0;
+                        if (sigismember(&waiting, SIGPIPE) == 1) sigwait(&pipe_only, &got);
+                    }
+                    pthread_sigmask(SIG_SETMASK, &before, NULL);
+                    errno = e;
+                    return (int64_t)put;
+                }
+                #endif
+                """
+            }
+        )
+        (
+            c.row
+            key: "Running.collect"
+            needs: list { "prelude.zwin32" "prelude.@xrealloc" }
+            pulls: list { "os.@write_quiet?posix" "os.@settle" "io.@errno" "time.monotonicNanos" }
+            fragments: list {
+                """
+                /* running.collect -- write `input` to the child and read what it writes, all at once so
+                   that neither side waits for the other, until its streams end and it has; a stream
+                   that is no pipe is skipped. What is read goes to the end of `output` and `errors`. A
+                   child that stops reading has had what it wants of the input: the rest is dropped.
+                   When the child's time limit passes it is ended, and what its pipes hold by then is
+                   kept; a program the child left running can hold a pipe open past that, so nothing
+                   more is waited for. ok null leaves how the child ended in `how` and `value`
+                   (running.settle). */
+                static z_@Result_null_IoError@_t z_@Running@_collect(
+                    z_@Running@_t* c, z_@StringView@_t input, z_@ListVal_u8@_t* output, z_@ListVal_u8@_t* errors
+                );
+
+                /* room for one more read at the end of `into` */
+                static uint8_t* z_os_collect_room(z_@ListVal_u8@_t* into, uint64_t n) {
+                    if (into->capacity - into->length < n) {
+                        uint64_t cap = into->capacity * 2 > into->length + n ? into->capacity * 2 : into->length + n;
+                        into->data = (uint8_t*)z_xrealloc(into->data, cap);
+                        into->capacity = cap;
+                    }
+                    return into->data + into->length;
+                }
+
+                /* this program's end of a pipe, closed */
+                static void z_os_collect_close(int64_t* end) {
+                    if (*end == -1) return;
+                #if defined(_WIN32)
+                    CloseHandle((HANDLE)(intptr_t)*end);
+                #else
+                    close((int)*end);
+                #endif
+                    *end = -1;
+                }
+
+                #if defined(_WIN32)
+                /* one pipe of a collected child: this program's end, the call under way on it, and for a
+                   pipe that is read the bytes it goes to */
+                typedef struct {
+                    int64_t* end;
+                    z_@ListVal_u8@_t* into;
+                    OVERLAPPED ov;
+                    int busy;
+                } z_os_win_flow_t;
+
+                /* start the next read of `f`, or write of `text`; a pipe that cannot is closed */
+                static void z_os_begin_flow(z_os_win_flow_t* f, const char* text, uint64_t n) {
+                    HANDLE h = (HANDLE)(intptr_t)*f->end;
+                    HANDLE ev = f->ov.hEvent;
+                    memset(&f->ov, 0, sizeof f->ov);
+                    f->ov.hEvent = ev;
+                    BOOL ok = f->into != NULL ? ReadFile(h, z_os_collect_room(f->into, 65536), 65536, NULL, &f->ov)
+                                              : WriteFile(h, text, n > 65536 ? 65536 : (DWORD)n, NULL, &f->ov);
+                    f->busy = ok || GetLastError() == ERROR_IO_PENDING;
+                    if (!f->busy) z_os_collect_close(f->end);
+                }
+
+                /* the call under way on `f` is over, or ends here: the bytes it moved. A pipe whose other
+                   end has gone is closed */
+                static uint64_t z_os_end_flow(z_os_win_flow_t* f, int cancel) {
+                    HANDLE h = (HANDLE)(intptr_t)*f->end;
+                    DWORD n = 0;
+                    if (cancel) CancelIo(h);
+                    BOOL ok = GetOverlappedResult(h, &f->ov, &n, TRUE);
+                    f->busy = 0;
+                    if (!ok && GetLastError() != ERROR_OPERATION_ABORTED) z_os_collect_close(f->end);
+                    if (!ok) return 0;
+                    if (f->into != NULL) f->into->length += n;
+                    return n;
+                }
+
+                static z_@Result_null_IoError@_t z_@Running@_collect(
+                    z_@Running@_t* c, z_@StringView@_t input, z_@ListVal_u8@_t* output, z_@ListVal_u8@_t* errors
+                ) {
+                    z_@Result_null_IoError@_t result = {0};
+                    result.tag = @ARM_Result_null_IoError.ok@;
+                    int64_t limit = c->@MEMBER_Running.deadline@;
+                    uint64_t put = 0;
+                    int e = 0;
+                    z_os_win_flow_t flows[3];
+                    memset(flows, 0, sizeof flows);
+                    flows[0].end = &c->@MEMBER_Running.output@;
+                    flows[0].into = output;
+                    flows[1].end = &c->@MEMBER_Running.errors@;
+                    flows[1].into = errors;
+                    flows[2].end = &c->@MEMBER_Running.input@;
+                    if (input.size == 0) z_os_collect_close(flows[2].end);
+                    for (int i = 0; i < 3 && e == 0; i++) {
+                        if (*flows[i].end != -1) flows[i].ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+                        if (*flows[i].end != -1 && flows[i].ov.hEvent == NULL) e = (int)GetLastError();
+                    }
+                    while (e == 0) {
+                        HANDLE events[3];
+                        int which[3];
+                        DWORD n = 0;
+                        for (int i = 0; i < 3; i++) {
+                            if (*flows[i].end != -1 && !flows[i].busy) z_os_begin_flow(&flows[i], input.data + put, input.size - put);
+                            if (*flows[i].end == -1) continue;
+                            which[n] = i;
+                            events[n++] = flows[i].ov.hEvent;
+                        }
+                        if (n == 0) break;
+                        DWORD wait = INFINITE;
+                        if (limit != INT64_MAX) {
+                            int64_t now = z_time_monotonicNanos();
+                            int64_t left = now < limit ? (limit - now + 999999) / 1000000 : 0;
+                            if (left == 0) break;
+                            wait = left > 0x7fffffff ? 0x7fffffff : (DWORD)left;
+                        }
+                        DWORD w = WaitForMultipleObjects(n, events, FALSE, wait);
+                        if (w == WAIT_TIMEOUT) continue;
+                        if (w >= WAIT_OBJECT_0 + n) {
+                            e = (int)GetLastError();
+                            break;
+                        }
+                        int i = which[w - WAIT_OBJECT_0];
+                        uint64_t moved = z_os_end_flow(&flows[i], 0);
+                        if (i == 2) {
+                            put += moved;
+                            if (put == input.size) z_os_collect_close(flows[2].end);
+                        }
+                    }
+                    for (int i = 0; i < 3; i++) {
+                        if (flows[i].busy) z_os_end_flow(&flows[i], 1);
+                    }
+                    z_os_collect_close(flows[2].end);
+                    if (e == 0) {
+                        /* in time, its pipes have ended and the child will; out of time, it is ended here */
+                        z_os_settle(c, -1, &e);
+                        for (int i = 0; i < 2; i++) {
+                            /* a program that still writes does not keep this one here */
+                            for (int k = 0; k < 16 && *flows[i].end != -1; k++) {
+                                DWORD there = 0;
+                                if (!PeekNamedPipe((HANDLE)(intptr_t)*flows[i].end, NULL, 0, NULL, &there, NULL)) z_os_collect_close(flows[i].end);
+                                if (there == 0) break;
+                                z_os_begin_flow(&flows[i], NULL, 0);
+                                if (flows[i].busy) z_os_end_flow(&flows[i], 0);
+                            }
+                            if (*flows[i].end != -1) c->@MEMBER_Running.how@ = Z_OS_TIMED_OUT;
+                        }
+                    }
+                    if (e != 0) {
+                        result.tag = @ARM_Result_null_IoError.err@;
+                        result.data = z_io_os_error(e, (z_@StringView@_t){0});
+                    }
+                    for (int i = 0; i < 3; i++) {
+                        z_os_collect_close(flows[i].end);
+                        if (flows[i].ov.hEvent != NULL) CloseHandle(flows[i].ov.hEvent);
+                    }
+                    return result;
+                }
+                #else
+                /* one read from `*end` into `into`: 1 when it found bytes, 0 when there are none now;
+                   the end of the stream, and any failure of it, closes `*end` */
+                static int z_os_collect_read(int64_t* end, z_@ListVal_u8@_t* into) {
+                    ssize_t n = read((int)*end, z_os_collect_room(into, 65536), 65536);
+                    if (n > 0) {
+                        into->length += (uint64_t)n;
+                        return 1;
+                    }
+                    if (n < 0 && errno == EINTR) return 1;
+                    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+                    z_os_collect_close(end);
+                    return 0;
+                }
+
+                static z_@Result_null_IoError@_t z_@Running@_collect(
+                    z_@Running@_t* c, z_@StringView@_t input, z_@ListVal_u8@_t* output, z_@ListVal_u8@_t* errors
+                ) {
+                    z_@Result_null_IoError@_t result = {0};
+                    result.tag = @ARM_Result_null_IoError.ok@;
+                    int64_t* in = &c->@MEMBER_Running.input@;
+                    int64_t* outs[2] = { &c->@MEMBER_Running.output@, &c->@MEMBER_Running.errors@ };
+                    z_@ListVal_u8@_t* into[2] = { output, errors };
+                    int64_t limit = c->@MEMBER_Running.deadline@;
+                    uint64_t put = 0;
+                    if (input.size == 0) z_os_collect_close(in);
+                    int e = 0;
+                    while (*outs[0] != -1 || *outs[1] != -1 || *in != -1) {
+                        struct pollfd q[3] = { { (int)*outs[0], POLLIN, 0 }, { (int)*outs[1], POLLIN, 0 }, { (int)*in, POLLOUT, 0 } };
+                        int wait = -1;
+                        if (limit != INT64_MAX) {
+                            int64_t now = z_time_monotonicNanos();
+                            int64_t left = now < limit ? (limit - now + 999999) / 1000000 : 0;
+                            if (left == 0) break;
+                            wait = left > 0x7fffffff ? 0x7fffffff : (int)left;
+                        }
+                        int r = poll(q, 3, wait);
+                        if (r < 0 && errno != EINTR) {
+                            e = errno;
+                            break;
+                        }
+                        if (r <= 0) continue;
+                        for (int i = 0; i < 2; i++) {
+                            if (q[i].revents != 0) z_os_collect_read(outs[i], into[i]);
+                        }
+                        if (q[2].revents != 0) {
+                            int64_t n = z_os_write_quiet((int)*in, input.data + put, input.size - put);
+                            if (n > 0) put += (uint64_t)n;
+                            if (put == input.size || (n < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)) z_os_collect_close(in);
+                        }
+                    }
+                    z_os_collect_close(in);
+                    if (e == 0) {
+                        /* in time, its pipes have ended and the child will; out of time, it is ended here */
+                        z_os_settle(c, -1, &e);
+                        for (int i = 0; i < 2; i++) {
+                            /* a program that still writes does not keep this one here */
+                            for (int k = 0; k < 16 && *outs[i] != -1 && z_os_collect_read(outs[i], into[i]); k++) {
+                            }
+                            if (*outs[i] != -1) c->@MEMBER_Running.how@ = Z_OS_TIMED_OUT;
+                        }
+                    }
+                    if (e != 0) {
+                        result.tag = @ARM_Result_null_IoError.err@;
+                        result.data = z_io_os_error(e, (z_@StringView@_t){0});
+                    }
+                    z_os_collect_close(outs[0]);
+                    z_os_collect_close(outs[1]);
+                    return result;
+                }
+                #endif
                 """
             }
         )

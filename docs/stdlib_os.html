@@ -125,6 +125,8 @@
 </li>
 <li><a href="#command">Command</a>
 </li>
+<li><a href="#output">Output</a>
+</li>
 <li><a href="#redirect">Redirect</a>
 </li>
 <li><a href="#exitstatus">exitstatus</a>
@@ -222,6 +224,7 @@ is expected.</p>
 <li><a href="#exit"><strong>os.exit</strong></a> -- <code>function {code: i32}</code></li>
 <li><a href="#command"><strong>os.Command</strong></a> -- a program to start, and how</li>
 <li><a href="#redirect"><strong>os.Redirect</strong></a> -- <code>union { automatic: null  inherit: null  none: null  piped: null  file: String }</code></li>
+<li><a href="#output"><strong>os.Output</strong></a> -- how a child ended, and what it wrote</li>
 <li><a href="#exitstatus"><strong>os.exitstatus</strong></a> -- <code>variant { code: i32  signal: i32  timedout: null }</code></li>
 <li><a href="#spawn"><strong>os.spawn</strong></a> -- <code>function {argv: (List T: String) cwd: StringView outPath: StringView errPath: StringView timeoutSecs: i32 inPath: ""} out i32</code></li>
 <li><a href="#spawn-async"><strong>os.spawnAsync</strong></a> -- <code>function {argv: (List T: String) cwd: StringView outPath: StringView errPath: StringView inPath: ""} out (Result T: Child E: IoError)</code></li>
@@ -409,6 +412,7 @@ program that did not start, and its text says why. A program that is not there
 is <code>notfound</code>.</p>
 <p>A <code>Command</code> starts nothing until it is run. You can run the same one again,
 and change it in between.</p>
+<p>To get what the program writes, ask for its <a href="#output">output</a>.</p>
 <p><strong>How it is made</strong></p>
 <ul>
 <li><code>os.Command program: "git"</code> names the program. These labels can follow,
@@ -436,13 +440,39 @@ no other file or socket this program has open.</p>
 rules of its own. Name <code>cmd</code> as the program, with the arguments <code>/c</code> and the
 file. The command line is quoted so that the child reads exactly the arguments
 it was given.</p>
-<h2 id="redirect"><a href="#redirect">25. Redirect</a></h2>
+<h2 id="output"><a href="#output">25. Output</a></h2>
+<p><code>c.output</code> runs a <a href="#command">Command</a> and collects what it writes. The answer
+is an <code>os.Output</code>: <code>status</code>, how it ended, and <code>stdout</code> and <code>stderr</code>, the
+<code>Bytes</code> it wrote to each.</p>
+<pre><code class="language-zerolang">  main: function is {
+      c: os.Command program: "git"
+      c.arg "branch"
+      c.arg "--show-current"
+      o: c.output.orPanic
+      name: o.stdout.byteView.stringView.orPanic
+      if o.status.success then print "on \{name.trim}" else print "git ended with \{o.status.string}"
+  }</code></pre>
+<p><code>o.stdout.byteView.stringView</code> reads the bytes as text, and is an err where they
+are not UTF-8.</p>
+<p>Give the program its input as text, with <code>c.output input: text</code>. The program
+reads it as its stdin, and then the end. A program may stop reading before that,
+and the rest is dropped.</p>
+<p>All of it goes on at the same time, so a program can write to both streams, and
+read its input meanwhile, however much that is. A stream the command sends
+elsewhere is not collected: with <code>stderr: os.Redirect.inherit</code> the errors still go
+to the terminal.</p>
+<p>When the command has a time limit and the program passes it, <code>status</code> is
+<code>timedout</code> and what it had written is there. A program that the child left
+running can hold the streams open after the child has ended. <code>output</code> waits for
+that one too, as a shell does, but not past the time limit.</p>
+<h2 id="redirect"><a href="#redirect">26. Redirect</a></h2>
 <p>A <code>Redirect</code> says where one of a child's standard streams comes from or goes
 to:</p>
 <ul>
-<li><code>os.Redirect.automatic</code>, the default: the child uses this program's
-    stdout and stderr. Its stdin is this program's too when both of those are,
-    and is empty otherwise</li>
+<li><code>os.Redirect.automatic</code>, the default: the call decides. <code>run</code> gives the
+    child this program's stdout and stderr, and <code>output</code> collects them. The
+    child's stdin is this program's when both its stdout and its stderr are, and is
+    empty otherwise</li>
 <li><code>os.Redirect.inherit</code>: this program's own stream</li>
 <li><code>os.Redirect.none</code>: nothing. It reads as empty, and what is written to it
     is dropped</li>
@@ -450,7 +480,8 @@ to:</p>
     it. Stdout and stderr create it, or empty it when it is there. When both name
     one path they share the file, and their lines stand in the order written. A
     relative path is this program's own, whatever <code>cwd</code> the command sets</li>
-<li><code>os.Redirect.piped</code>: a pipe to this program. <code>run</code> refuses it</li>
+<li><code>os.Redirect.piped</code>: a pipe to this program. <code>run</code> and <code>output</code> refuse
+    it</li>
 </ul>
 <pre><code class="language-zerolang">  main: function is {
       c: (
@@ -465,7 +496,7 @@ to:</p>
           r
       ) case ok then print r.string case err then print r.text
   }</code></pre>
-<h2 id="exitstatus"><a href="#exitstatus">26. exitstatus</a></h2>
+<h2 id="exitstatus"><a href="#exitstatus">27. exitstatus</a></h2>
 <p>How a child ended. It is one of three:</p>
 <ul>
 <li><code>code</code>, the exit code of a program that ended by itself</li>
@@ -479,7 +510,7 @@ to:</p>
 shell gives: the exit code, 128 and the signal's number, or 124 for a child that
 was out of time. Match on the status to tell a program that answered 137 from one
 that signal 9 ended, which a shell does not.</p>
-<h2 id="spawn"><a href="#spawn">27. spawn</a></h2>
+<h2 id="spawn"><a href="#spawn">28. spawn</a></h2>
 <p>Start <code>argv</code> as a child process (<code>posix_spawnp</code>; <code>CreateProcessW</code>
 on Windows); <code>argv[0]</code> is resolved via <code>PATH</code>. stdout is redirected
 to <code>outPath</code> and stderr to <code>errPath</code> (each created or truncated --
@@ -515,7 +546,7 @@ run-to-completion call, not a separate spawn / wait split.</p>
 <p>Captured output is read back with <code>io.readText</code>; the child
 inherits the environment, so set variables with <code>os.setEnv</code>
 beforehand. There is no streaming / pipe interface in v1.</p>
-<h2 id="spawn-async"><a href="#spawn-async">28. spawn_async</a></h2>
+<h2 id="spawn-async"><a href="#spawn-async">29. spawn_async</a></h2>
 <p>Start <code>argv</code> like <a href="#spawn"><code>os.spawn</code></a> -- same
 <code>PATH</code> resolution, redirection and <code>cwd</code> rules -- but return
 immediately with the <code>Child</code>: its <code>pid</code> and the system's handle on
@@ -527,7 +558,7 @@ deadlines with <a href="./stdlib_time.html#instant"><code>time.instant</code></a
 <a href="#kill"><code>Child.kill</code></a>. Together the calls form a worker pool's
 primitive set (see <code>src/ztestrunner.z</code> for the canonical poll loop).
 Dropping a <code>Child</code> closes its handle and leaves the process running.</p>
-<h2 id="wait-any"><a href="#wait-any">29. wait_any</a></h2>
+<h2 id="wait-any"><a href="#wait-any">30. wait_any</a></h2>
 <p>Reap one exited child among <code>children</code> without blocking, and mark it
 reaped. A <code>pid</code> of <code>0</code> means none of them has exited. Only the
 children given are reaped -- a child another part of the program
@@ -535,7 +566,7 @@ started is never taken from it -- and one already reaped is skipped.
 <code>status</code> decodes like <code>os.spawn</code>: the exit code; a signalled child
 reports <code>128 + signo</code>; one <a href="#kill"><code>Child.kill</code></a> ended reports
 <code>137</code> on every system.</p>
-<h2 id="kill"><a href="#kill">30. kill</a></h2>
+<h2 id="kill"><a href="#kill">31. kill</a></h2>
 <p><code>child.kill</code> ends the child now: <code>SIGKILL</code>, through its pidfd where
 there is one, so no process that came to reuse the pid can be reached;
 on Windows <code>TerminateProcess</code> with exit code <code>137</code>, the status a

@@ -26,6 +26,7 @@ public: unit {
     :Command
     :Redirect
     :exitstatus
+    :Output
     :userName
     :homeDir
     :tempDir
@@ -179,6 +180,8 @@ Streams: class {
     input: Redirect
     output: Redirect
     errors: Redirect
+    # the pipes are for Running.collect, which reads them all at once
+    collected: bool
 }
 
 # EnvChange -- one change a Command makes to the environment its child gets
@@ -199,7 +202,7 @@ exitstatus: variant {
     # it was still running when its time limit passed, and was ended for it
     timedout: null
 } as {
-    stringable: stringable.implement
+    inText: stringable.implement
     # whether it ended by itself with exit code 0
     success: function {s: this.view} out bool is {
         match s case code then return s == 0 else return false
@@ -225,9 +228,20 @@ exitstatus: variant {
     }
 }
 
+# Output -- what a child that `output` ran did
+Output: class {
+    # how it ended
+    status: exitstatus
+    # what it wrote to its stdout, empty where the command sent that elsewhere.
+    # `stdout.byteView.stringView` is the text, or an err where it is not UTF-8
+    stdout: Bytes
+    # what it wrote to its stderr
+    stderr: Bytes
+}
+
 # Command -- a program to start, and how: its arguments, the directory it starts
 # in, its standard streams, its environment and how long it may take. Making
-# one starts nothing; `run` does. The same Command can be run again, and changed
+# one starts nothing; `run` and `output` do. The same Command can be run again, and changed
 # in between.
 #
 # The program is found as a shell finds it: a name with no separator is looked
@@ -261,6 +275,7 @@ Command: class {
         :clearEnv
         :setTimeLimit
         :run
+        :output
         :argv
     }
 
@@ -339,7 +354,7 @@ Command: class {
     # program that ran and failed is no err. An err is a program that could not be
     # started, as one that is not there.
     run: function {c: this.view} out (ResultVR exitstatus E: IoError) is {
-        started: c.start
+        started: c.start usual: Redirect.inherit fed: false
         match (
             started
         ) case ok then {
@@ -347,20 +362,60 @@ Command: class {
         } case err then return ((ResultVR exitstatus E: IoError).err started.take)
     }
 
-    # the child `run` waits for, its streams settled and its environment made
-    start: function {c: this.view} out (Result Running E: IoError) is {
-        refused: c.refusal
+    # run the program with `input` as its stdin, wait until it ends, and answer
+    # how it ended and what it wrote. Its stdout and stderr are each collected
+    # unless the command says where they go. All of it is read as it comes, so
+    # neither side waits for the other. The child may stop reading the input
+    # before its end, and the rest is dropped.
+    #
+    # Where a time limit ends the child, what it had written is kept. The answer
+    # also waits for a program the child left running with the same streams, as
+    # a shell does, and then as well no longer than the limit.
+    output: function {c: this.view input: ""} out (Result Output E: IoError) is {
+        started: c.start usual: Redirect.piped fed: input.length > 0
+        match (
+            started
+        ) case ok then {
+            stdout: Bytes
+            stderr: Bytes
+            done: started.collect :input output: stdout errors: stderr
+            match (
+                done
+            ) case ok then return (
+                (Result Output E: IoError).ok
+                (Output status: started.status stdout: stdout.take stderr: stderr.take)
+            ) case err then return ((Result Output E: IoError).err done.take)
+        } case err then return ((Result Output E: IoError).err started.take)
+    }
+
+    # start the program, its stdout and stderr `usual` where the command leaves
+    # them to the call; `piped` collects them. `fed`: it gets an input
+    start: function {c: this.view usual: Redirect.view fed: bool} out (
+        Result
+        Running
+        E: IoError
+    ) is {
+        refused: c.refusal :fed
         match (
             refused
         ) case some then return (
             (Result Running E: IoError).err
             (IoError kind: ioerrorkind.other path: c.program.stringView reason: refused.stringView)
         ) case none then null
-        toOut: settled r: c.stdout usual: Redirect.inherit
-        toErr: settled r: c.stderr usual: Redirect.inherit
-        both: toOut.inherit and toErr.inherit
-        usual: if both then Redirect.inherit else Redirect.none
-        streams: Streams input: (settled r: c.stdin :usual) output: toOut.take errors: toErr.take
+        toOut: settled r: c.stdout :usual
+        toErr: settled r: c.stderr :usual
+        from: settled r: c.stdin usual: Redirect.none
+        if c.stdin.automatic then {
+            if toOut.inherit and toErr.inherit then from = Redirect.inherit
+            if fed then from = Redirect.piped
+        }
+        streams: (
+            Streams
+            input: from.take
+            output: toOut.take
+            errors: toErr.take
+            collected: usual.piped
+        )
         child: Running
         started: (
             startChild
@@ -387,7 +442,7 @@ Command: class {
 
     # why the command cannot be started as it is; none when nothing is wrong
     # with it
-    refusal: function {c: this.view} out Option String is {
+    refusal: function {c: this.view fed: bool} out Option String is {
         if c.argv.length == 0 then return (
             (Option String).some
             "the command names no program".string
@@ -395,6 +450,10 @@ Command: class {
         if c.stdin.piped or c.stdout.piped or c.stderr.piped then return (
             (Option String).some
             "a piped stream is for a child that spawn starts".string
+        )
+        if fed and c.stdin.automatic.not then return (
+            (Option String).some
+            "an input is given, and stdin is set to come from elsewhere".string
         )
         for each ch: c.changes loop {
             bad: (ch.key.length == 0) or (ch.key.stringView.contains "=")
@@ -458,6 +517,15 @@ Running: class {
     # below zero for as long as it takes. A child whose time limit passes
     # meanwhile is ended. An err is a wait the system refuses
     settle: function {r: this upTo: i64} out (ResultVR bool E: IoError) is native
+
+    # write `input` to the child and read what it writes until it has ended, or
+    # its time limit ends it. `output` and `errors` get what came through each
+    # stream that is a pipe. An err is a wait the system refuses
+    collect: function {r: this input: StringView output: Bytes errors: Bytes} out (
+        Result
+        null
+        E: IoError
+    ) is native
 
     # wait until the child has ended, and answer how
     wait: function {r: this} out (ResultVR exitstatus E: IoError) is {
