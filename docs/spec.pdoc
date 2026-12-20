@@ -1500,9 +1500,10 @@ argument and the default value is used in place of the missing one. The
 eligible forms are listed once, for parameters and fields together, under
 [> to: default-values Default values] — a numeric constant or compile-time
 scalar expression, a string that folds (a [~ StringView]), a null-payload
-variant or union subtype, or a function / method reference. Anything else --
-an interpolated string or an owned [~ String] in particular -- is refused at
-the declaration. Bare numeric
+variant or union subtype, or a function / method reference. Each is a constant:
+anything that has to be built, an interpolated string or an owned [~ String] in
+particular, is refused at the declaration, and so is a marker after a default
+([~ "n: limit.view"]). Bare numeric
 defaults follow the literal default rules described in
 [> to: numeric-defaults Numeric defaults] —
 integers default to i64, floats to f64.
@@ -3170,8 +3171,9 @@ This is a default [_* type], and is a different mechanism from the default
 [_* values] of [> to: default-values Default values]: that section supplies a
 value at the call site from a single source, while a generic parameter's type is
 resolved from the three ranked sources below. The eligibility rules differ with
-them -- a reftype is a legitimate default type here, and never a legitimate
-default value there.
+them -- any reftype is a legitimate default type here, while a default value
+there is a constant, which of a reftype's values only a union's arm that carries
+nothing is.
 
 The resolution order for generic type arguments is:
 
@@ -7013,6 +7015,12 @@ Field defaults propagate to the auto-generated [~ meta.create]
 constructor so the type can be created without supplying every
 argument.
 
+[b A default is a constant.] Nothing is allocated, run or freed for it. A call
+or a construction that leaves it out is given a value the compiler already has:
+a number, the view of a static string or a static list, a function, an arm that
+carries nothing, or the place of the call. A value that would have to be built is no default, and is
+refused where it is declared: the caller builds it and passes it in.
+
 The default form is [~ "name: <value-expression>"]. The value
 expression's type determines the parameter / field's stored type --
 there is no separate [~ "name: T = default"] syntax.
@@ -7027,6 +7035,28 @@ site. (In a [_* function body] the bare-type-name spelling is a value:
 [~ "width: u64"] binds zero -- see Zero Values under Implicit
 Construction. At unit level it names a type: [~ "tally: u64"] is an alias
 of [~ u64] -- see [> to: unit-level-definitions Unit-level Definitions].)
+
+[b A default takes no marker.] [~ .take], [~ .borrow], [~ .view] and [~ .hold]
+say how an argument is passed, or what a field owns, so they belong on a type.
+Written after a default they are refused ([b E0100]), in every form below:
+
+[code language: zerolang """
+  Target: union { usual: null file: String }
+
+  # a default: a call may leave it out
+  open: function {to: Target.usual} is { if to.usual then print "usual" }
+
+  # a type and a marker: every call passes one, and the function keeps it
+  send: function {to: Target.take} is { if to.file then print "file" }
+
+  main: function is {
+      open
+      send to: Target.file "out.txt".string
+  }
+"""]
+
+[~ "to: Target.usual.take"] is neither: a constant is not handed over, lent or
+frozen. A function that keeps a value it has a default for copies it.
 
 [b Eligible value forms.]
 
@@ -7108,8 +7138,9 @@ default: <T>)"] in an [~ as] block) is [__ not] one of these forms and is
 not governed by this section. It supplies a TYPE at the monomorphization
 site rather than a VALUE at the call site, it competes with inference and
 with an explicit binding where a value default competes with nothing, and
-the Restrictions below do not apply to it: a reftype is a perfectly good
-default type, while a reftype VALUE is never a valid default. See
+the Restrictions below do not apply to it: any reftype is a perfectly good
+default type, while the only VALUE of one that is a default is a union's arm
+that carries nothing. See
 [> to: generic-types Generic types] for its resolution order.
 
 [b Examples.]
@@ -7168,13 +7199,11 @@ default type, while a reftype VALUE is never a valid default. See
   }
 """]
 
-[b Restrictions.] Default values must be expressible without
-constructor arguments. A reftype value (an owned [~ String], a
-[~ List], a [~ Map], a user class) is not a valid default at this layer; for
-those, supply the value at construction time. A static list is a default (see
-[> to: static-lists Static lists]). Defaulting to an
-arm that carries a non-null payload is rejected for the same
-reason.
+[b Restrictions.] What has to be built is no constant, and so no default: an
+owned [~ String], a [~ List], a [~ Map], an instance of a user class, and an arm
+that carries a payload, whatever the payload is. Declare the member by its type
+and pass the value in. A static list is a constant, and a default (see
+[> to: static-lists Static lists]).
 
 A default computed from a numeric generic parameter -- [~ "n: cap * 2"],
 [~ "n: cap.u64"], or [~ "n: D"] where the type's constant [~ "D: cap * 3"] reads

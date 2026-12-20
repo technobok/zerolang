@@ -1664,9 +1664,10 @@ argument and the default value is used in place of the missing one. The
 eligible forms are listed once, for parameters and fields together, under
 <a href="#default-values">Default values</a> — a numeric constant or compile-time
 scalar expression, a string that folds (a <code>StringView</code>), a null-payload
-variant or union subtype, or a function / method reference. Anything else --
-an interpolated string or an owned <code>String</code> in particular -- is refused at
-the declaration. Bare numeric
+variant or union subtype, or a function / method reference. Each is a constant:
+anything that has to be built, an interpolated string or an owned <code>String</code> in
+particular, is refused at the declaration, and so is a marker after a default
+(<code>n: limit.view</code>). Bare numeric
 defaults follow the literal default rules described in
 <a href="#numeric-defaults">Numeric defaults</a> —
 integers default to i64, floats to f64.
@@ -3181,8 +3182,9 @@ parameter that has a default, declare a constraint of your own and write it
 <em><strong>values</strong></em> of <a href="#default-values">Default values</a>: that section supplies a
 value at the call site from a single source, while a generic parameter's type is
 resolved from the three ranked sources below. The eligibility rules differ with
-them -- a reftype is a legitimate default type here, and never a legitimate
-default value there.</p>
+them -- any reftype is a legitimate default type here, while a default value
+there is a constant, which of a reftype's values only a union's arm that carries
+nothing is.</p>
 <p>The resolution order for generic type arguments is:</p>
 <ul>
 <li><em><strong>Explicit</strong></em>: providing the generic argument by name with a concrete
@@ -6539,6 +6541,11 @@ fields of <code>record</code>, <code>class</code>, <code>variant</code>, and <co
 Field defaults propagate to the auto-generated <code>meta.create</code>
 constructor so the type can be created without supplying every
 argument.</p>
+<p><strong>A default is a constant.</strong> Nothing is allocated, run or freed for it. A call
+or a construction that leaves it out is given a value the compiler already has:
+a number, the view of a static string or a static list, a function, an arm that
+carries nothing, or the place of the call. A value that would have to be built is no default, and is
+refused where it is declared: the caller builds it and passes it in.</p>
 <p>The default form is <code>name: &lt;value-expression&gt;</code>. The value
 expression's type determines the parameter / field's stored type --
 there is no separate <code>name: T = default</code> syntax.</p>
@@ -6552,6 +6559,23 @@ site. (In a <em><strong>function body</strong></em> the bare-type-name spelling 
 <code>width: u64</code> binds zero -- see Zero Values under Implicit
 Construction. At unit level it names a type: <code>tally: u64</code> is an alias
 of <code>u64</code> -- see <a href="#unit-level-definitions">Unit-level Definitions</a>.)</p>
+<p><strong>A default takes no marker.</strong> <code>.take</code>, <code>.borrow</code>, <code>.view</code> and <code>.hold</code>
+say how an argument is passed, or what a field owns, so they belong on a type.
+Written after a default they are refused (<strong>E0100</strong>), in every form below:</p>
+<pre><code class="language-zerolang">  Target: union { usual: null file: String }
+
+  # a default: a call may leave it out
+  open: function {to: Target.usual} is { if to.usual then print "usual" }
+
+  # a type and a marker: every call passes one, and the function keeps it
+  send: function {to: Target.take} is { if to.file then print "file" }
+
+  main: function is {
+      open
+      send to: Target.file "out.txt".string
+  }</code></pre>
+<p><code>to: Target.usual.take</code> is neither: a constant is not handed over, lent or
+frozen. A function that keeps a value it has a default for copies it.</p>
 <p><strong>Eligible value forms.</strong></p>
 <ul>
 <li><strong>Numeric literal</strong> -- bare (<code>42</code>) or typed
@@ -6630,8 +6654,9 @@ default: &lt;T&gt;)</code> in an <code>as</code> block) is <em>not</em> one of t
 not governed by this section. It supplies a TYPE at the monomorphization
 site rather than a VALUE at the call site, it competes with inference and
 with an explicit binding where a value default competes with nothing, and
-the Restrictions below do not apply to it: a reftype is a perfectly good
-default type, while a reftype VALUE is never a valid default. See
+the Restrictions below do not apply to it: any reftype is a perfectly good
+default type, while the only VALUE of one that is a default is a union's arm
+that carries nothing. See
 <a href="#generic-types">Generic types</a> for its resolution order.</p>
 <p><strong>Examples.</strong></p>
 <pre><code class="language-zerolang">  # Numeric parameter default
@@ -6685,13 +6710,11 @@ default type, while a reftype VALUE is never a valid default. See
   main: function is {
       print "\{inc} \{scaled} \{apply a: 1 b: 2}"
   }</code></pre>
-<p><strong>Restrictions.</strong> Default values must be expressible without
-constructor arguments. A reftype value (an owned <code>String</code>, a
-<code>List</code>, a <code>Map</code>, a user class) is not a valid default at this layer; for
-those, supply the value at construction time. A static list is a default (see
-<a href="#static-lists">Static lists</a>). Defaulting to an
-arm that carries a non-null payload is rejected for the same
-reason.</p>
+<p><strong>Restrictions.</strong> What has to be built is no constant, and so no default: an
+owned <code>String</code>, a <code>List</code>, a <code>Map</code>, an instance of a user class, and an arm
+that carries a payload, whatever the payload is. Declare the member by its type
+and pass the value in. A static list is a constant, and a default (see
+<a href="#static-lists">Static lists</a>).</p>
 <p>A default computed from a numeric generic parameter -- <code>n: cap * 2</code>,
 <code>n: cap.u64</code>, or <code>n: D</code> where the type's constant <code>D: cap * 3</code> reads
 it -- is refused (<code>E0100</code>), because each instance gives it another value.

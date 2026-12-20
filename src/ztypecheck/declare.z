@@ -1456,6 +1456,16 @@ fnHasPinnableInput: function {
     return false
 }
 
+# anyParamRefused -- the declaration of a parameter of `fnode` was refused
+anyParamRefused: function {st: zenv.ZSymbolTable.view ast: Ast.view fnode: fnref} out bool is {
+    k: u64
+    for k < fnode.nparams loop {
+        if (resolve.nodeRefused :st nid: (zast.fnParamAt :ast nid: fnode.nid i: k)) then return true
+        k = k + 1
+    }
+    return false
+}
+
 # checkReturnPins -- what a declaration says about the locks its result keeps,
 # checked at every function/method declaration. A reference return (`.borrow`/
 # `.view`) keeps its sources locked for the result's lifetime, so it is written
@@ -1490,7 +1500,10 @@ checkReturnPins: function {
         )
         return
     }
-    if pinsHere when fid.notZero when (fnHasPinnableInput :ast :st :fnode :fid).not then {
+    # a parameter refused where it is declared may have been the one that pins
+    if pinsHere when fid.notZero when (
+        (fnHasPinnableInput :ast :st :fnode :fid) or (anyParamRefused :st :ast :fnode)
+    ).not then {
         (
             addResolveErrorAt
             :st
@@ -3861,7 +3874,14 @@ attachRecordIsItems: function {
                     :unitDecl
                     :defNameId
                     :rid
-                    :fm
+                    fm: (
+                        memberaccess.unmarkedDefault
+                        :st
+                        :ast
+                        ownerTid: rid
+                        what: "field"
+                        dm: fm
+                    )
                     fname: fname.stringView
                 )
             } else {
@@ -5149,7 +5169,14 @@ resolveClassField: function {
                 :scope
                 :defNameId
                 :cid
-                :fm
+                fm: (
+                    memberaccess.unmarkedDefault
+                    :st
+                    :ast
+                    ownerTid: cid
+                    what: "field"
+                    dm: fm
+                )
             ) then needsDtor = true
         }
     }

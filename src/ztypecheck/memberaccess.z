@@ -1439,15 +1439,27 @@ callerPlaceParam: function {
     # the type the declaration resolved to
     cid: ztypes.tid
 } out bool is {
+    if (namesCallerPlace :ast :nid).not then return false
+    return (isSystemPlace :st :ast declId: (st.typing.declIdOfType typeId: cid))
+}
+
+# isSystemPlace -- `declId` declares the system unit's `place`
+isSystemPlace: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view declId: ztypes.declid
+} out bool is {
+    if declId.isZero then return false
+    dc: st.typing.decls.get i: declId
+    if (dc.name != (ast.names.find s: "place")) or dc.parent.isZero then return false
+    return (st.typing.decls.get i: dc.parent).name == zast.wellKnown.slot.unSystem
+}
+
+# namesCallerPlace -- the name or the path `nid` ends in, or starts from, the name
+# `callerPlace`
+namesCallerPlace: function {ast: Ast.view nid: zast.nodeid} out bool is {
     leaf: ast.names.find s: "callerPlace"
     if leaf.isZero then return false
     n: ast.nodes.getView i: nid
-    if (dottedChildNameId :ast :n) != leaf when (rootNameIdOf :ast :n) != leaf then return false
-    pd: st.typing.declIdOfType typeId: cid
-    if pd.isZero then return false
-    dc: st.typing.decls.get i: pd
-    if (dc.name != (ast.names.find s: "place")) or dc.parent.isZero then return false
-    return (st.typing.decls.get i: dc.parent).name == zast.wellKnown.slot.unSystem
+    return ((dottedChildNameId :ast :n) == leaf) or ((rootNameIdOf :ast :n) == leaf)
 }
 
 # declaresFunctionWithBody -- the declaration is a function with a body: not a
@@ -1463,6 +1475,211 @@ declaresFunctionWithBody: function {
     n: ast.nodes.getView i: dn
     if n.namedoperation.not then return false
     return (bodies.isFunctionDefWithBody o: (ast.nodes.getView i: n.operation))
+}
+
+# unmarkedDefault -- the declaration `dm` of a field or a parameter of `ownerTid`,
+# read without its marker where it marks a default (`w: Where.usual.take`), which
+# is refused: a default is a constant, and a marker says how an argument is
+# passed, so it belongs on a type. The default stays the member's, so no use of
+# it is a second error. Any other declaration is answered as it is written.
+# `what` is the noun to report under.
+unmarkedDefault: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    ownerTid: ztypes.tid
+    what: StringView
+    dm: argref
+} out argref is {
+    dp: statics.dpRefAt :ast nid: dm.operation
+    if dp.nid.isZero then return dm
+    marker: zast.atomNameIdOf n: (ast.nodes.getView i: dp.child)
+    k: zast.markerKindOfName id: marker
+    if (k.takeMarker or k.borrowMarker or k.viewMarker or k.holdMarker).not then return dm
+    # a member that names itself names no default, and is refused as that
+    if (zast.atomNameIdOf n: (ast.nodes.getView i: dp.parent)) == dm.name then return dm
+    if (writesDefault :st :ast :ownerTid nid: dp.parent).not then return dm
+    if (copiesRefusedField :st :ast :ownerTid :dm value: dp.parent).not then {
+        nm: zast.nameTextCopy :ast ref: dm.name
+        mn: zast.nameTextCopy :ast ref: marker
+        (
+            addErrorWithHint
+            :st
+            nodeid: dm.nid
+            lineno: (nodeLine n: (ast.nodes.getView i: dp.child))
+            colno: (nodeCol n: (ast.nodes.getView i: dp.child))
+            e: zast.err.typeError
+            msg: "\{what} '\{nm}' has a default written with '.\{mn}': a default is a constant, and a constant takes no marker"
+            note: String
+            hint: "leave out '.\{mn}' to keep the default, or name the type with it and pass the value in"
+            width: mn.length
+        )
+    }
+    st.typing.refusedValues.add item: dm.nid
+    # every later reader of the declaration reads the tree: the constant pass, the
+    # drain of type references
+    unmarked: astnode.namedoperation (
+        zast.namedoperationrow
+        nodeid: dm.nid
+        lineno: dm.lineno
+        colno: dm.colno
+        name: dm.name
+        operation: dp.parent
+    )
+    zast.tableSet :ast id: dm.nid child: unmarked
+    return (argRefAt :ast nid: dm.nid)
+}
+
+# copiesRefusedField -- the parameter `dm` is the copy of a field the generated
+# `create` of a generator takes it for, and the field's default was refused for its
+# marker: the declaration is one, at one place, and has been reported. `value` is
+# what is written before the marker.
+copiesRefusedField: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    ownerTid: ztypes.tid
+    dm: argref
+    value: zast.nodeid
+} out bool is {
+    own: st.typing.declParentOf declId: (st.typing.declIdOfType typeId: ownerTid)
+    if own.isZero then return false
+    field: (st.typing.decls.get i: (st.typing.declFindChild parentDeclId: own nameId: dm.name)).node
+    if (resolve.nodeRefused :st nid: field).not then return false
+    fv: ast.nodes.getView i: (argRefAt :ast nid: field).operation
+    pv: ast.nodes.getView i: value
+    return ((nodeLine n: fv) == (nodeLine n: pv)) and ((nodeCol n: fv) == (nodeCol n: pv))
+}
+
+# writesDefault -- the value `nid` that a marker follows in the declaration of a
+# member of `ownerTid` is a default and not a type: what the declaration would
+# default to without the marker. A function's name is not asked about
+# (refuseMarkedFunctionType), nor a string built at run time
+# (refuseStringDefault). No type is resolved to answer.
+writesDefault: function {
+    st: zenv.ZSymbolTable ast: Ast ownerTid: ztypes.tid nid: zast.nodeid
+} out bool is {
+    named: false
+    rootId: zast.nameid
+    {
+        n: ast.nodes.getView i: nid
+        isText: n.atomstring
+        if isText then return (declare.stringBuiltAtRunTime :ast :n).length == 0
+        rootId = rootNameIdOf :ast :n
+        if (isNumericLiteralNameAt :ast ref: rootId) then return true
+        named = n.atomid or n.dottedpath
+    }
+    # an application names a type
+    if named.not when (statics.valueDeclares :ast node: nid).not then return false
+    ownerDecl: st.typing.declIdOfType typeId: ownerTid
+    if named then {
+        if (namesGenericParam :st from: ownerDecl nameId: rootId) then return false
+        d: declNamedAt :st :ast :ownerDecl :nid
+        k: (st.typing.decls.get i: d).kind
+        if d.notZero when (
+            k.constDecl or k.staticListDecl or k.reexportDecl or k.armDecl
+        ).not then {
+            # a type, a unit or a function; the place of the call is the one type
+            # whose name is a default, of a parameter
+            isFn: (st.reg.typetypeOf typeId: ownerTid) == ztypes.ztypetype.functionType
+            return isFn and (isSystemPlace :st :ast declId: d) and (namesCallerPlace :ast :nid)
+        }
+        if (pathNamesArm :st :ast :ownerDecl :nid) then return true
+        if (pathHoldsNoValue :st :ast :ownerTid :nid) then return false
+    }
+    # a value asked for here is not required here: one that does not fold is
+    # reported by whoever requires it
+    v: (
+        statics.evalConstNode
+        :st
+        scope: ownerDecl
+        :ast
+        unitDecl: (unitRootOfDecl typing: st.typing declId: ownerDecl)
+        :nid
+    )
+    statics.constFailClear :st
+    return v.isConst
+}
+
+# namesGenericParam -- `nameId` names a generic parameter of the declaration
+# `from` or of one enclosing it, which hides any definition of the name further
+# out.
+namesGenericParam: function {
+    st: zenv.ZSymbolTable.view from: ztypes.declid nameId: zast.nameid
+} out bool is {
+    cur: from
+    for cur.notZero loop {
+        if (st.reg.isGenericParamOf tdecl: cur name: nameId) then return true
+        cur = st.typing.declParentOf declId: cur
+    }
+    return false
+}
+
+# pathHoldsNoValue -- `nid`, in the declaration of a member of `ownerTid`, is a path that
+# names a type -- one a type's own alias names (`Tree.Node`) among them -- or the
+# number an instance was given, whose name there is its type. A bare name is
+# none.
+pathHoldsNoValue: function {
+    st: zenv.ZSymbolTable ast: Ast ownerTid: ztypes.tid nid: zast.nodeid
+} out bool is {
+    dp: statics.dpRefAt :ast :nid
+    if dp.nid.isZero then return false
+    ownerDecl: st.typing.declIdOfType typeId: ownerTid
+    tdecl: declNamedAt :st :ast :ownerDecl nid: dp.parent
+    md: (
+        st.typing.declFindChild
+        parentDeclId: tdecl
+        nameId: (atomNameId :ast n: (ast.nodes.getView i: dp.child))
+    )
+    if (st.typing.decls.get i: tdecl).kind.typeDecl when (
+        asMemberIsAlias
+        :st
+        :ast
+        :tdecl
+        :md
+    ) then return true
+    if (statics.pathNamesTypeConstant :st :ast :ownerTid node: nid).not then return true
+    return (namesInstanceNumber :st :ast scope: ownerDecl :nid)
+}
+
+# declNamedAt -- the declaration the name or the path `nid` names in a member's
+# declaration, followed through aliases: conform.qualifierDecl's, and for a bare
+# name one that core provides. Zero when it names none.
+declNamedAt: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    ownerDecl: ztypes.declid
+    nid: zast.nodeid
+} out ztypes.declid is {
+    d: conform.qualifierDecl :st :ast :ownerDecl node: nid
+    if d.notZero then return d
+    h: (
+        envLookup
+        typing: st.typing
+        scope: ownerDecl
+        nameId: (zast.atomNameIdOf n: (ast.nodes.getView i: nid))
+    )
+    return (conform.aliasTargetDecl :st :ast aliasDecl: h.declId)
+}
+
+# pathNamesArm -- the path `nid` in a member's declaration ends in an arm of the
+# variant or union before it, named by its name, an alias, a path or an
+# application (`(Option String).none`).
+pathNamesArm: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    ownerDecl: ztypes.declid
+    nid: zast.nodeid
+} out bool is {
+    dp: statics.dpRefAt :ast :nid
+    if dp.nid.isZero then return false
+    sum: (pathTypeReached :st :ast scope: ownerDecl nid: dp.parent).decl
+    if sum.isZero then sum = declNamedAt :st :ast :ownerDecl nid: dp.parent
+    if sum.isZero then return false
+    arm: (
+        st.typing.declFindChild
+        parentDeclId: sum
+        nameId: (atomNameId :ast n: (ast.nodes.getView i: dp.child))
+    )
+    return (st.typing.decls.get i: arm).kind.armDecl
 }
 
 # refuseMarkedFunctionType -- a declaration's type written as a function's NAME
