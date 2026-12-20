@@ -467,6 +467,56 @@ recordTyperefArgs: function {
     st.mode = savedMode
 }
 
+# recordAppliedTyperef -- recordTyperef for a type application `nid` with the
+# arguments `argIds`: it resolves to its instance now, and the call carries the
+# instance stamp.
+recordAppliedTyperef: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    thisName: zast.nameid
+    nid: zast.nodeid
+    argIds: (ListVal zast.nodeid).view
+} is {
+    call: statics.callRefAt :ast :nid
+    callableId: call.callable
+    if (refuseAppliedTwice :st :ast :nid :callableId) then return
+    mono: (
+        resolve.resolveMonoRefInline
+        :st
+        :scope
+        :ast
+        :unitDecl
+        :thisName
+        enclDecl: ztypes.declid
+        opNid: nid
+        :nid
+    )
+    # before the head is recorded: one that names nothing is no type to record
+    refused: false
+    if mono.isZero then refused = (
+        typeargs.refuseUnsettledPathHead
+        :st
+        :scope
+        :ast
+        :unitDecl
+        callableNid: callableId
+        infix: call.infix
+    )
+    recordTyperefArgs :st :scope :ast :unitDecl :thisName :callableId :argIds
+    typeargs.refuseArglessHead :st :ast :callableId
+    if (ast.nodes.get i: callableId).dottedpath when refused.not then (
+        refuseUnknownPathHead
+        :st
+        :scope
+        :ast
+        :unitDecl
+        :callableId
+    )
+    memberaccess.refuseUnitApplication :st :ast :nid
+}
+
 # recordTyperef -- record a signature type-ref node (param / field / arm / return) for
 # post-demand stamping. resolveTyperefShell yields only a NULL-unit shell and the real
 # type may be unresolved here (system / forward refs), so the base name is resolved to its
@@ -483,7 +533,6 @@ recordTyperef: function {
     # the row is read through a view scoped to this block: the recordings below
     # lend ast exclusively
     kind: zast.nodekind.placeholder
-    callableId: zast.nodeid
     argIds: ListVal zast.nodeid
     nameId: zast.nameid
     {
@@ -492,7 +541,6 @@ recordTyperef: function {
         match (
             node
         ) case call then {
-            callableId = node.callable
             for each a: (zast.kidsOf :ast span: node.arguments) loop {
                 argIds.append from: a
             }
@@ -503,31 +551,7 @@ recordTyperef: function {
         } else null
     }
     if kind.call then {
-        if (refuseAppliedTwice :st :ast :nid :callableId) then return
-        # a parameterized type ref resolves to its mono now, and the call
-        # carries the instance stamp
-        (
-            resolve.resolveMonoRefInline
-            :st
-            :scope
-            :ast
-            :unitDecl
-            :thisName
-            enclDecl: ztypes.declid
-            opNid: nid
-            :nid
-        )
-        recordTyperefArgs :st :scope :ast :unitDecl :thisName :callableId :argIds
-        typeargs.refuseArglessHead :st :ast :callableId
-        if (ast.nodes.get i: callableId).dottedpath then (
-            refuseUnknownPathHead
-            :st
-            :scope
-            :ast
-            :unitDecl
-            :callableId
-        )
-        memberaccess.refuseUnitApplication :st :ast :nid
+        recordAppliedTyperef :st :scope :ast :unitDecl :thisName :nid :argIds
         return
     }
     if kind.dottedpath then {

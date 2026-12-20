@@ -1582,7 +1582,7 @@ writesDefault: function {
             isFn: (st.reg.typetypeOf typeId: ownerTid) == ztypes.ztypetype.functionType
             return isFn and (isSystemPlace :st :ast declId: d) and (namesCallerPlace :ast :nid)
         }
-        if (pathNamesArm :st :ast :ownerDecl :nid) then return true
+        if (armDeclAt :st :ast :ownerDecl :nid).notZero then return true
         if (pathHoldsNoValue :st :ast :ownerTid :nid) then return false
     }
     # a value asked for here is not required here: one that does not fold is
@@ -1660,26 +1660,27 @@ declNamedAt: function {
     return (conform.aliasTargetDecl :st :ast aliasDecl: h.declId)
 }
 
-# pathNamesArm -- the path `nid` in a member's declaration ends in an arm of the
-# variant or union before it, named by its name, an alias, a path or an
-# application (`(Option String).none`).
-pathNamesArm: function {
+# armDeclAt -- the arm the path `nid` in a member's declaration ends in, of the
+# variant or union before it, which is named by its name, an alias, a path or an
+# application (`(Option String).none`). Zero for any other path.
+armDeclAt: function {
     st: zenv.ZSymbolTable.view
     ast: Ast.view
     ownerDecl: ztypes.declid
     nid: zast.nodeid
-} out bool is {
+} out ztypes.declid is {
     dp: statics.dpRefAt :ast :nid
-    if dp.nid.isZero then return false
+    if dp.nid.isZero then return ztypes.declid.zero
     sum: (pathTypeReached :st :ast scope: ownerDecl nid: dp.parent).decl
     if sum.isZero then sum = declNamedAt :st :ast :ownerDecl nid: dp.parent
-    if sum.isZero then return false
+    if sum.isZero then return sum
     arm: (
         st.typing.declFindChild
         parentDeclId: sum
         nameId: (atomNameId :ast n: (ast.nodes.getView i: dp.child))
     )
-    return (st.typing.decls.get i: arm).kind.armDecl
+    if (st.typing.decls.get i: arm).kind.armDecl then return arm
+    return ztypes.declid.zero
 }
 
 # refuseMarkedFunctionType -- a declaration's type written as a function's NAME
@@ -1752,6 +1753,7 @@ registerValueParam: function {
 } is {
     if (declare.refuseDefaultForm :st :ast what: "parameter" nameId: pm.name fm: pm) then return
     refuseMarkedFunctionType :st :ast :unitDecl scope: rf typeNid: pm.operation
+    refuseBuiltArm :st :ast what: "parameter" ownerTid: fid dm: pm
     cid: partialTid
     # THE VALUE DECLARES THE TYPE, on a parameter exactly as on a field: one
     # declared by a value is a constant declaration, so it takes the same door
@@ -2784,6 +2786,20 @@ refuseArmDefaultPayload: function {
     armName: zast.nameid
 } out bool is {
     if (armCarriesPayload :st :armTid :armName).not then return false
+    reportArmDefaultPayload :st :ast :what :fname :fm :armName
+    return true
+}
+
+# reportArmDefaultPayload -- the member `fm` defaults to the arm `armName`, which
+# carries a payload
+reportArmDefaultPayload: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    what: StringView
+    fname: StringView
+    fm: argref
+    armName: zast.nameid
+} is {
     an: zast.nameTextAt :ast ref: armName
     ma: "\{what} '\{fname}' defaults to arm '\{an}', which carries a payload -- a default names an arm, and cannot supply what the arm holds"
     ha: "default to an arm that carries nothing, or drop the default and pass the value in".string
@@ -2800,7 +2816,47 @@ refuseArmDefaultPayload: function {
         hint: ha
         width: 1
     )
-    return true
+}
+
+# refuseBuiltArm -- the member `dm` of `ownerTid` declared by a construction of an arm
+# (`w: (Where.file "x".string)`): it is no type, and a value built at run time is no
+# default, so it is refused as the arm's bare name is. A use of the member is no
+# second error. An arm that carries nothing takes no argument, and the call of one
+# is judged as a type's application.
+refuseBuiltArm: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    what: StringView
+    ownerTid: ztypes.tid
+    dm: argref
+} is {
+    call: statics.callRefAt :ast nid: dm.operation
+    if call.nid.isZero then return
+    ownerDecl: st.typing.declIdOfType typeId: ownerTid
+    arm: armDeclAt :st :ast :ownerDecl nid: call.callable
+    if arm.isZero then return
+    payload: zast.atomNameIdOf n: (
+        ast.nodes.getView
+        i: (statics.declOperationOf :st :ast declId: arm)
+    )
+    if (
+        declare.namesNullType
+        :st
+        :ast
+        ownerDecl: (st.typing.declParentOf declId: arm)
+        nameId: payload
+    ) then return
+    st.typing.refusedValues.add item: dm.operation
+    fname: zast.nameTextCopy :ast ref: dm.name
+    (
+        reportArmDefaultPayload
+        :st
+        :ast
+        :what
+        fname: fname.stringView
+        fm: dm
+        armName: (st.typing.declNameOf declId: arm)
+    )
 }
 
 # recordArmDefault -- record that a member defaults to an ARM, once the arm is
@@ -2992,6 +3048,7 @@ resolveNamedFieldSlot: function {
     needsDtor: false
     if (refuseParamAmongFields :st :ast :fm kind: "class") then return needsDtor
     refuseMarkedFunctionType :st :ast :unitDecl :scope typeNid: fm.operation
+    refuseBuiltArm :st :ast what: "field" ownerTid: cid dm: fm
     fieldOwn: declare.pathOwnership :ast n: (ast.nodes.getView i: fm.operation)
     # THE VALUE DECLARES THE TYPE, when the declaration is a value. A field
     # declared by one is a constant declaration in the same sense a unit-level

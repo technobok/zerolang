@@ -948,6 +948,49 @@ refuseLiteralTypeArgs: function {
     }
 }
 
+# refuseUnsettledPathHead -- a type application whose head is a path and whose
+# arguments did not all name types (`(io.nope "x")`, `(Where.file "x")`): the head
+# is judged by itself, as refusePathHead judges it where they do. A head that
+# names a generic type is left, for its arguments are the mistake, and so are a
+# path through a constant, which is a value's method call, and a bound's own
+# arguments (`(anyval.generic default: t)`). True when it is refused.
+refuseUnsettledPathHead: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    callableNid: zast.nodeid
+    infix: bool
+} out bool is {
+    dp: statics.dpRefAt :ast nid: callableNid
+    if dp.nid.isZero or infix then return false
+    if (st.walk.refusedHeads.has item: callableNid) then return true
+    if (markTakesArguments leafId: (atomNameId :ast n: (ast.nodes.getView i: dp.child))) then {
+        return false
+    }
+    if (typeApplicationTemplate :st :scope :ast :unitDecl :callableNid).notZero then return false
+    baseId: atomNameId :ast n: (ast.nodes.getView i: dp.parent)
+    if (namesConstant :st :ast :scope nameId: baseId) then return false
+    refusePathHead :st :scope :ast :unitDecl :callableNid :infix
+    return (st.walk.refusedHeads.has item: callableNid)
+}
+
+# markTakesArguments -- a path's leaf that takes arguments of its own: `.generic`,
+# `.implement` and `.tag`, and no ownership or access marker
+markTakesArguments: function {leafId: zast.nameid} out bool is {
+    return (isStripMarkerId nameId: leafId).not and (typeref.leafNamesNoMember :leafId)
+}
+
+# namesConstant -- the nearest declaration of `nameId` to `scope` is a constant, which is
+# a value, whichever of the two is read first.
+namesConstant: function {
+    st: zenv.ZSymbolTable ast: Ast scope: ztypes.declid nameId: zast.nameid
+} out bool is {
+    d: (envLookup typing: st.typing :scope :nameId).declId
+    statics.constFoldDecl :st :ast declId: d
+    return (statics.constValueOfDecl :st declId: d).isConst
+}
+
 # pathThroughType -- the head `callableNid` is a path through a type, by its name
 # (`pt.nope`) or applied (`(ListVal i64).nope`), to a member or an ownership or
 # access marker (`pt.view`); `.generic`, `.implement` and `.tag` take arguments
@@ -961,17 +1004,12 @@ pathThroughType: function {
     callableNid: zast.nodeid
 } out bool is {
     dp: statics.dpRefAt :ast nid: callableNid
-    leafId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
-    if (isStripMarkerId nameId: leafId).not when (
-        typeref.leafNamesNoMember
-        :leafId
-    ) then return false
+    if (markTakesArguments leafId: (atomNameId :ast n: (ast.nodes.getView i: dp.child))) then {
+        return false
+    }
     if (ast.nodes.get i: dp.parent).call then return true
     baseId: atomNameId :ast n: (ast.nodes.getView i: dp.parent)
-    d: (envLookup typing: st.typing :scope nameId: baseId).declId
-    # a constant is a value, whichever of the two is read first
-    statics.constFoldDecl :st :ast declId: d
-    if (statics.constValueOfDecl :st declId: d).isConst then return false
+    if (namesConstant :st :ast :scope nameId: baseId) then return false
     base: (walkLookupTyperefById :ast :st :unitDecl :scope :baseId).or d: ztypes.tid.zero
     # a unit's missing member has a report of its own (refuseUnknownPathHead)
     return base.notZero and ((st.reg.typetypeOf typeId: base) != ztypes.ztypetype.unitType)
@@ -1626,10 +1664,11 @@ resolveTyperefCallShell: function {
     hc9: u32
     cn9: ast.nodes.get i: callableId
     hn9 = atomName :ast n: cn9
+    if cn9.dottedpath then hn9 = statics.typeExprText :ast nid: callableId
     hl9 = nodeLine n: cn9
     hc9 = nodeCol n: cn9
     # a generic head has its arguments asked, a bare one or a path (`ic.Own`, a
-    # type of a unit's instance); a bare one is reported by name below
+    # type of a unit's instance)
     headGeneric: false
     if argRefused.not then {
         headGeneric = shellHeadIsGeneric :st :scope :ast :unitDecl callableNid: callableId
@@ -1673,21 +1712,33 @@ resolveTyperefCallShell: function {
     }
     typeref.refuseAppliedTwice :st :ast :nid :callableId
     # a refused argument is reported where it is written, and the head is judged
-    # all the same: a generic one was reported above, a path, an application or a
-    # type that takes no arguments where it is written (typeref,
-    # refuseNonGenericApplication); a head that names nothing, or takes none as
-    # written, is reported here
-    if headIsGeneric.not when (refuseArglessHead :st :ast :callableId).not when (
-        hn9.length > 0
-    ) when (
-        typeApplicationTemplate
-        :st
-        :scope
-        :ast
-        :unitDecl
-        callableNid: callableId
-    ).isZero then reportUnknownHead :st :ast :callableId
+    # all the same; a generic one was reported above
+    if headIsGeneric.not then refuseUnsettledHead :st :scope :ast :unitDecl :nid :callableId
     return (refuseApplication :st :ast :nid)
+}
+
+# refuseUnsettledHead -- the head `callableId` of the type application `nid`, whose
+# arguments did not all name types, where it names no generic type: one that
+# names nothing, or takes none as written, is reported. An application or a type
+# that takes no arguments is reported where it is written (typeref,
+# refuseNonGenericApplication).
+refuseUnsettledHead: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    nid: zast.nodeid
+    callableId: zast.nodeid
+} is {
+    if (refuseArglessHead :st :ast :callableId) then return
+    if (ast.nodes.get i: callableId).dottedpath then {
+        infix: (statics.callRefAt :ast :nid).infix
+        refuseUnsettledPathHead :st :scope :ast :unitDecl callableNid: callableId :infix
+        return
+    }
+    if (atomNameId :ast n: (ast.nodes.getView i: callableId)).isZero then return
+    tpl: typeApplicationTemplate :st :scope :ast :unitDecl callableNid: callableId
+    if tpl.isZero then reportUnknownHead :st :ast :callableId
 }
 
 # refuseArglessHead -- the head `callableId` of a type application takes no
