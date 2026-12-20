@@ -1,5 +1,5 @@
 # class_row_take_return.z -- a runtime-owned class (a class of its unit's nativec.zd: Listener,
-# Child) handed out of its Result by `return r.take` keeps what it holds: the
+# and the one inside an os.Child) handed out of its Result by `return r.take` keeps what it holds: the
 # Result left behind releases nothing, and the caller's value is the one that
 # closes the socket or the process handle. Such a class is live through its
 # row's `live=` canons; the functions are written before the code body, so
@@ -7,22 +7,15 @@
 
 listenOn: function {port: u16} out net.Listener is {
     r: net.listen :port
-    match (r) case ok then return r.take case err then panic msg: "listen failed"
+    match r case ok then return r.take case err then panic msg: "listen failed"
 }
 
 # start -- this program again, as a child that sleeps until it is killed
 start: function {me: StringView} out os.Child is {
-    discard: os.nullDevice
-    xs: List String
-    xs.append me.string
-    xs.append "sleep".string
-    s: (os.spawnAsync
-        argv: xs
-        cwd: ""
-        outPath: discard.stringView
-        errPath: discard.stringView
-    )
-    match (s) case ok then return s.take case err then panic msg: "spawnAsync failed"
+    c: os.Command program: me stdout: os.Redirect.none stderr: os.Redirect.none
+    c.arg "sleep"
+    s: c.spawn
+    match s case ok then return s.take case err then panic msg: "the child did not start"
 }
 
 main: function is {
@@ -33,9 +26,9 @@ main: function is {
     }
     l: listenOn port: 0
     c: net.connect port: l.port
-    match (c) case ok then print "connected" case err then print "connect failed"
+    match c case ok then print "connected" case err then print "connect failed"
     a: l.accept
-    match (a) case ok then print "accepted" case err then print "accept failed"
+    match a case ok then print "accepted" case err then print "accept failed"
     meR: os.exePath
     match (
         meR
@@ -43,11 +36,13 @@ main: function is {
         children: List os.Child
         children.append from: (start me: meR.stringView)
         (children.getMut i: 0).kill
-        r: os.waitAny :children
-        for r.pid == 0 loop {
+        for true loop {
+            r: os.waitAny :children
+            if r.some then {
+                print "killed: \{r.status.shellCode}"
+                break
+            }
             time.sleep (time.milliseconds 5)
-            r = os.waitAny :children
         }
-        print "killed: \{r.status}"
     } case err then print "no exePath"
 }

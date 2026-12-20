@@ -1,0 +1,155 @@
+# os.Command's `spawn`: a Child that runs beside the program. Its pipes, read
+# and written while it runs; waiting for it, with and without a bound; ending it;
+# and `waitAny` over several. The child is this same program.
+child: function {mode: StringView} is {
+    if mode == "answer" then {
+        # answers each line as it comes, so the two talk in turns
+        for true loop {
+            into: Bytes
+            for each b: "got ".stringView.byteView loop into.append b
+            n: io.stdin.read :into max: 100
+            match (
+                n
+            ) case ok then {
+                if n == 0 then break
+                io.stdout.write from: into.byteView
+            } case err then break
+        }
+        io.eprintln "no more"
+        os.exit code: 3
+    }
+    if mode == "sleep" then time.sleep length: time.seconds 60
+    if mode == "7" then os.exit code: 7
+    if mode == "9" then os.exit code: 9
+    if mode == "say" then {
+        print "out"
+        io.eprintln "err"
+    }
+}
+
+self: function {
+    mode: StringView
+    stdin: os.Redirect.automatic
+    stdout: os.Redirect.automatic
+    stderr: os.Redirect.automatic
+} out os.Command is {
+    c: os.Command program: os.exePath.orPanic.stringView :stdin :stdout :stderr
+    c.arg "child"
+    c.arg mode
+    return c
+}
+
+# some -- up to 100 bytes that `f` holds, as a line; "the end" after the last
+some9: function {f: Option io.File} out String is {
+    match (
+        f
+    ) case some then {
+        into: Bytes
+        n: f.read :into max: 100
+        match (
+            n
+        ) case ok then {
+            if n == 0 then return "the end".string
+            t: into.byteView.stringView
+            match (
+                t
+            ) case ok then return (
+                t.replace
+                "\n"
+                replacement: "/"
+            ) case err then return "not text".string
+        } case err then return n.text.copy
+    } case none then return "no pipe".string
+}
+
+# start -- the Child `c` starts
+start: function {c: os.Command} out os.Child is {
+    r: c.spawn
+    match r case ok then return r.take case err then panic msg: r.text
+}
+
+# ended -- how `c` ended
+ended: function {c: os.Child} out String is {
+    s: c.wait
+    match s case ok then return s.string case err then return s.text.copy
+}
+
+main: function is {
+    given: os.args
+    if given.length > 1 then {
+        child mode: (given.get i: 2).stringView
+        return
+    }
+    print "-- a talk"
+    talker: (
+        self
+        mode: "answer"
+        stdin: os.Redirect.piped
+        stdout: os.Redirect.piped
+        stderr: os.Redirect.piped
+    )
+    c: talker.spawn.orPanic
+    w: c.write from: "one\n".stringView.byteView
+    match w case ok then print "wrote \{w}" case err then print w.text
+    print (some9 f: c.stdout)
+    c.write from: "two\n".stringView.byteView
+    print (some9 f: c.stdout)
+    look: c.waitFor (time.milliseconds 1)
+    match look case ok then print "ended: \{look}" case err then print look.text
+    shut: c.closeInput
+    print "closed: \{shut.ok}, and again: \{c.closeInput.ok}"
+    print "\{some9 f: c.stdout}, \{some9 f: c.stderr}, \{some9 f: c.stderr}"
+    print "\{ended :c}, asked again \{ended :c}"
+    late: c.write from: "three".stringView.byteView
+    match late case ok then print "wrote \{late}" case err then print late.text
+    c.kill
+    print "a kill after it changes nothing: \{ended :c}"
+
+    print "-- a child that reads nothing"
+    d: (self mode: "7" stdin: os.Redirect.piped).spawn.orPanic
+    print (ended c: d)
+    gone: d.write from: "x".stringView.byteView
+    print "a write to it is an err: \{gone.err}"
+    print "its stdout is no pipe: \{some9 f: d.stdout}"
+
+    print "-- bounds"
+    s: (self mode: "sleep").spawn.orPanic
+    n: s.waitFor (time.milliseconds 50)
+    match n case ok then print "ended: \{n}" case err then print n.text
+    s.kill
+    y: s.waitFor (time.seconds 60)
+    match y case ok then print "killed, ended: \{y}, \{ended c: s}" case err then print y.text
+    t: self mode: "sleep"
+    t.setTimeLimit (time.milliseconds 200)
+    l: t.spawn.orPanic
+    long: l.waitFor (time.seconds 60)
+    match (
+        long
+    ) case ok then print "its limit, ended: \{long}, \{ended c: l}" case err then print long.text
+
+    print "-- any of several"
+    all: List os.Child
+    all.append (start c: (self mode: "7"))
+    u: self mode: "sleep"
+    u.setTimeLimit (time.milliseconds 1500)
+    all.append (start c: u)
+    other: (self mode: "9").spawn.orPanic
+    seen: 0
+    for seen < 2 loop {
+        r: os.waitAny children: all
+        match (
+            r
+        ) case some then {
+            seen = seen + 1
+            which: "the second"
+            if r.pid == (all.get i: 0).pid then which = "the first"
+            print "\{which}: \{r.status.string}"
+        } case none then time.sleep length: time.milliseconds 5
+    }
+    print "then none: \{(os.waitAny children: all).none}"
+    print "and the other was left alone: \{ended c: other}"
+
+    print "-- what does not start"
+    e: (os.Command program: "zfx-no-such-program" stdin: os.Redirect.piped).spawn
+    match e case ok then print "started" case err then print e.text
+}

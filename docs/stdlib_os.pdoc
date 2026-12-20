@@ -127,9 +127,8 @@ Accessed via qualified names only -- [~ os.args], [~ os.env
   [* [> to: output [b os.Output]] -- how a child ended, and what it wrote]
   [* [> to: exitstatus [b os.exitstatus]] -- [~ variant { code: i32  signal: i32  timedout: null }]]
   [* [> to: spawn [b os.spawn]] -- [~ function {argv: (List T: String) cwd: StringView outPath: StringView errPath: StringView timeoutSecs: i32 inPath: ""} out i32]]
-  [* [> to: spawn-async [b os.spawnAsync]] -- [~ function {argv: (List T: String) cwd: StringView outPath: StringView errPath: StringView inPath: ""} out (Result T: Child E: IoError)]]
-  [* [> to: wait-any [b os.waitAny]] -- [~ function {children: List Child} out procexit]]
-  [* [> to: kill [b Child.kill]] -- [~ function {:this}]]
+  [* [> to: child [b os.Child]] -- a program [~ Command.spawn] started, which runs beside this one]
+  [* [> to: wait-any [b os.waitAny]] -- [~ function {children: List Child} out optionval procexit]]
 
 
 [== args]
@@ -494,6 +493,57 @@ When the command has a time limit and the program passes it, [~ status] is
 running can hold the streams open after the child has ended. [~ output] waits for
 that one too, as a shell does, but not past the time limit.
 
+[== Child]
+
+
+[~ c.spawn] starts a [> to: command Command] and goes on. The answer is an
+[~ os.Child], a program that runs beside this one.
+
+[code language: zerolang """
+  main: function is {
+      c: os.Command program: "make"
+      r: c.spawn
+      match (
+          r
+      ) case ok then {
+          ended: r.waitFor (time.seconds 5)
+          if ended.ok when ended.not then print "still running"
+          s: r.wait
+          if s.ok then print s.string
+      } case err then print r.text
+  }
+"""]
+
+[ul]:
+  [* [~ child.pid] is its process id]
+  [* [~ child.wait] waits until it has ended, and answers the
+    [> to: exitstatus exitstatus]. Asked again, it gives the same answer]
+  [* [~ child.waitFor d] waits no longer than [~ d], and answers whether the child
+    has ended. [~ wait] then says how at once]
+  [* [~ child.kill] ends it now, with no chance to tidy up: SIGKILL, or
+    [~ TerminateProcess] on Windows. It can reach no other program, whatever pid
+    that one has. Wait for the child afterwards]
+  [* [~ child.stdout] and [~ child.stderr] are each an [~ Option io.File], some where the
+    command made that stream [~ os.Redirect.piped]. Reading one waits for the child
+    to write, and 0 bytes is the end]
+  [* [~ child.write from: bytes] writes to its stdin, where that is piped, and waits
+    while the child does not read. [~ child.closeInput] ends that input. A child
+    that reads no more makes [~ write] an err, and never ends this program]
+
+Each of the waits is a Result: the system can refuse one, as it does where the
+program that started this one told it to keep nothing of ended children.
+
+A command's time limit counts from the start. [~ wait], [~ waitFor] and
+[~ os.waitAny] end a child that is past it. While the program does none of these,
+nothing does.
+
+A program that reads [~ child.stdout] to its end and only then [~ child.stderr] can
+wait for ever, on a child that waits for room in the second. [> to: output output]
+reads both at once.
+
+Wait for each child: the system keeps a little of an ended one until then. A Child
+that goes away leaves the program running.
+
 [== Redirect]
 
 
@@ -501,7 +551,7 @@ A [~ Redirect] says where one of a child's standard streams comes from or goes
 to:
 
 [ul]:
-  [* [~ os.Redirect.automatic], the default: the call decides. [~ run] gives the
+  [* [~ os.Redirect.automatic], the default: the call decides. [~ run] and [~ spawn] give the
     child this program's stdout and stderr, and [~ output] collects them. The
     child's stdin is this program's when both its stdout and its stderr are, and is
     empty otherwise]
@@ -512,8 +562,8 @@ to:
     it. Stdout and stderr create it, or empty it when it is there. When both name
     one path they share the file, and their lines stand in the order written. A
     relative path is this program's own, whatever [~ cwd] the command sets]
-  [* [~ os.Redirect.piped]: a pipe to this program. [~ run] and [~ output] refuse
-    it]
+  [* [~ os.Redirect.piped]: a pipe to this program, for a [> to: child Child] that
+    [~ spawn] starts. [~ run] and [~ output] refuse it]
 
 [code language: zerolang """
   main: function is {
@@ -581,7 +631,7 @@ disturb another's.
 runtime, and [~ CommandLineToArgvW], split it back into exactly
 [~ argv]. A program named without an extension is looked for with
 [~ .exe] and [~ .com] in each [~ PATH] directory. A [~ .bat] or
-[~ .cmd] file is refused ([~ 127]; [~ spawnAsync] says why): cmd.exe
+[~ .cmd] file is refused ([~ 127]): cmd.exe
 runs those, by quoting rules of its own, so spawn [~ cmd /c <file>]
 explicitly. Only the three standard handles are inherited. The model
 mirrors [~ subprocess.run(argv, timeout=...)] -- a single
@@ -591,37 +641,30 @@ Captured output is read back with [~ io.readText]; the child
 inherits the environment, so set variables with [~ os.setEnv]
 beforehand. There is no streaming / pipe interface in v1.
 
-[== spawn_async]
-
-
-Start [~ argv] like [> to: spawn [~ os.spawn]] -- same
-[~ PATH] resolution, redirection and [~ cwd] rules -- but return
-immediately with the [~ Child]: its [~ pid] and the system's handle on
-that very process (a pidfd on Linux where the kernel has them, the
-process handle on Windows). The error says why the start failed; a
-program that is not there is [~ notfound]. There is no timeout
-parameter: reap with [> to: wait-any [~ os.waitAny]] and enforce
-deadlines with [> to: ./stdlib_time.html#instant [~ time.instant]] and
-[> to: kill [~ Child.kill]]. Together the calls form a worker pool's
-primitive set (see [~ src/ztestrunner.z] for the canonical poll loop).
-Dropping a [~ Child] closes its handle and leaves the process running.
-
 [== wait_any]
 
 
-Reap one exited child among [~ children] without blocking, and mark it
-reaped. A [~ pid] of [~ 0] means none of them has exited. Only the
-children given are reaped -- a child another part of the program
-started is never taken from it -- and one already reaped is skipped.
-[~ status] decodes like [~ os.spawn]: the exit code; a signalled child
-reports [~ 128 + signo]; one [> to: kill [~ Child.kill]] ended reports
-[~ 137] on every system.
+The first of [~ children] found to have ended, as an [~ os.procexit]: its [~ pid] and
+its [~ status], an [> to: exitstatus exitstatus]. The answer is none when all of
+them still run. The call does not wait, so ask again after a moment:
 
-[== kill]
+[code language: zerolang """
+  # workers -- wait for every child, and say how each ended
+  workers: function {all: List os.Child} is {
+      left: all.length
+      for left > 0 loop {
+          r: os.waitAny children: all
+          match (
+              r
+          ) case some then {
+              print "\{r.pid}: \{r.status.string}"
+              left = left - 1
+          } case none then time.sleep (time.milliseconds 10)
+      }
+  }
+"""]
 
-
-[~ child.kill] ends the child now: [~ SIGKILL], through its pidfd where
-there is one, so no process that came to reuse the pid can be reached;
-on Windows [~ TerminateProcess] with exit code [~ 137], the status a
-SIGKILLed child reports. It does nothing once the child is reaped.
-Reap it with [> to: wait-any [~ os.waitAny]] afterwards.
+Each child is answered once, and one that [~ wait] or [~ waitFor] has seen end is left
+out. Only the children given are asked about, never another that the program
+started. A child the system refuses a wait for has ended with nothing known of it.
+It is answered with exit code 127.

@@ -13,6 +13,7 @@ public: unit {
     :PoolJob
     :mkJob
     :runJobs
+    :fileCommand
     :timedOut
     :withZlink
     :zlinkArgs
@@ -227,10 +228,6 @@ mkJob: function {name: StringView steps: (List PoolStep).take} out PoolJob is {
 JobPool: class {
     # the step each job is on
     stepIdxs: ListVal u64
-    # when each job's step is killed, none when it has no deadline
-    deadlines: ListVal (optionval time.instant)
-    # whether each job's running child was already killed
-    killeds: ListVal bool
     # the children in flight, in no order
     children: List os.Child
     # the job each child in `children` runs for, parallel to it
@@ -244,6 +241,34 @@ JobPool: class {
     resumed: ListVal u64
     # how many of `resumed` have started their next step
     resumedTaken: u64
+}
+
+# fileCommand -- the program and arguments `argv` as a Command that starts in
+# `cwd`, writes its stdout and stderr to the files `outPath` and `errPath`, and may
+# take `timeoutSecs` seconds. An empty path is this program's own directory or
+# stream, and 0 seconds no limit.
+fileCommand: function {
+    argv: (List String).take
+    cwd: StringView
+    outPath: StringView
+    errPath: StringView
+    timeoutSecs: i32
+} out os.Command is {
+    c: (
+        os.Command.fromArgv
+        :argv
+        :cwd
+        stdout: (toFile path: outPath)
+        stderr: (toFile path: errPath)
+    )
+    if timeoutSecs > 0 then c.setTimeLimit (time.seconds timeoutSecs)
+    return c
+}
+
+# toFile -- the Redirect to the file at `path`; "" leaves the stream alone
+toFile: function {path: StringView} out os.Redirect is {
+    if path.length == 0 then return os.Redirect.automatic
+    return (os.Redirect.file path.string)
 }
 
 # launchReady -- start the next step of jobs that have one, up to the cap: the
@@ -265,26 +290,19 @@ launchReady: function {
         j: jobs.get i: ji
         if jstep < j.steps.length then {
             st: j.steps.get i: jstep
-            sargv: stepArgv step: st
             started: (
-                os.spawnAsync
-                argv: sargv
+                fileCommand
+                argv: (stepArgv step: st)
                 cwd: st.cwd.stringView
                 outPath: st.outPath.stringView
                 errPath: st.errPath.stringView
-            )
+                timeoutSecs: st.timeoutSecs
+            ).spawn
             match (
                 started
             ) case ok then {
                 pool.children.append from: started.take
                 pool.childJobs.append ji
-                pool.killeds.set i: ji val: false
-                if st.timeoutSecs > 0 then {
-                    dl: time.instant.now + (time.seconds st.timeoutSecs)
-                    pool.deadlines.set i: ji val: optionval.some dl
-                } else {
-                    pool.deadlines.set i: ji val: optionval.none time.instant
-                }
             } case err then {
                 noteStartFailure step: st why: started.text.stringView
                 statuses.set i: ji val: 127
@@ -337,20 +355,15 @@ dropChild: function {pool: JobPool k: u64} out u64 is {
     return job
 }
 
-# killedStatus -- the status a step killed at its deadline is recorded with:
-# spawn's timeout convention
-killedStatus: 124
-
-# timedOut -- whether a step's recorded `status` says the pool killed it at its
-# deadline, so the step said nothing about its input: a report names it so,
-# not as a step that failed on what it was given
+# timedOut -- whether a step's recorded `status` says it was ended at its time
+# limit, so the step said nothing about its input: a report names it so, not as a
+# step that failed on what it was given
 timedOut: function {status: i32} out bool is {
-    return status == killedStatus
+    return status == os.exitstatus.timedout.shellCode
 }
 
-# reapOne -- a child has exited: find its job, record the step's status
-# (killedStatus when the child was killed for its deadline), and advance the
-# job to its next step or end it.
+# reapOne -- a child has ended: find its job, record the step's status, the number
+# a shell gives for it, and advance the job to its next step or end it.
 reapOne: function {
     jobs: (List PoolJob).view
     pool: JobPool
@@ -369,11 +382,9 @@ reapOne: function {
         kstep: pool.stepIdxs.get i: jk
         j2: jobs.get i: jk
         stw: j2.steps.get i: kstep
-        stStatus: status
-        if (pool.killeds.get i: jk) then stStatus = killedStatus
-        statuses.set i: jk val: stStatus
+        statuses.set i: jk val: status
         ended: false
-        if stStatus != 0 when stw.allowFail.false then {
+        if status != 0 when stw.allowFail.false then {
             failSteps.set i: jk val: kstep.i64.orPanic
             ended = true
         } else {
@@ -388,26 +399,9 @@ reapOne: function {
     }
 }
 
-# killOverdue -- kill every running child past its job's deadline, once each;
-# reapOne records it as killedStatus when the child is collected.
-killOverdue: function {pool: JobPool} is {
-    now: time.instant.now
-    k: u64
-    for k < pool.children.length loop {
-        jm: pool.childJobs.get i: k
-        mdl: pool.deadlines.get i: jm
-        if mdl.some when now > mdl when (pool.killeds.get i: jm).false then {
-            (pool.children.getMut i: k).kill
-            pool.killeds.set i: jm val: true
-        }
-        k = k + 1
-    }
-}
-
 # runJobs -- drive every job through its steps with at most maxJobs
 # children in flight. Steps within a job stay sequential; jobs overlap.
-# A step past its deadline is killed and recorded as killedStatus
-# (timedOut). Results land in the caller's statuses/failSteps,
+# A step past its time limit is ended and recorded so (timedOut). Results land in the caller's statuses/failSteps,
 # indexed by job: failStep -1 = every step ran (status = the LAST
 # step's exit); otherwise the index of the hard-failing step.
 runJobs: function {
@@ -420,15 +414,11 @@ runJobs: function {
     if cap == 0 then cap = 1
     total: jobs.length
     stepIdxsL: ListVal u64
-    deadlinesL: ListVal (optionval time.instant)
-    killedsL: ListVal bool
     childrenL: List os.Child
     childJobsL: ListVal u64
     pool: (
         JobPool
         stepIdxs: stepIdxsL
-        deadlines: deadlinesL
-        killeds: killedsL
         children: childrenL
         childJobs: childJobsL
         doneN: 0
@@ -439,8 +429,6 @@ runJobs: function {
     pi: u64
     for pi < total loop {
         pool.stepIdxs.append 0.u64
-        pool.deadlines.append (optionval.none time.instant)
-        pool.killeds.append false
         statuses.append 0
         failSteps.append -1
         pi = pi + 1
@@ -449,13 +437,12 @@ runJobs: function {
         launchReady :jobs :pool :cap :statuses :failSteps
         if pool.children.length == 0 then return
         r: os.waitAny children: pool.children
-        if r.pid > 0 then {
-            # the shorthand arguments come first: `r.status :statuses` would
-            # read as a call of the field
-            reapOne :jobs :pool :statuses :failSteps pid: r.pid status: r.status
-        } else {
-            killOverdue :pool
-            time.sleep (time.milliseconds 5)
-        }
+        match (
+            r
+        ) case some then {
+            # the shorthand arguments come first: `r.pid :statuses` would read
+            # as a call of the field
+            reapOne :jobs :pool :statuses :failSteps pid: r.pid status: r.status.shellCode
+        } case none then time.sleep (time.milliseconds 5)
     }
 }

@@ -21,7 +21,6 @@ public: unit {
     :spawn
     :procexit
     :Child
-    :spawnAsync
     :waitAny
     :Command
     :Redirect
@@ -241,7 +240,7 @@ Output: class {
 
 # Command -- a program to start, and how: its arguments, the directory it starts
 # in, its standard streams, its environment and how long it may take. Making
-# one starts nothing; `run` and `output` do. The same Command can be run again, and changed
+# one starts nothing; `run`, `output` and `spawn` do. The same Command can be run again, and changed
 # in between.
 #
 # The program is found as a shell finds it: a name with no separator is looked
@@ -276,6 +275,7 @@ Command: class {
         :setTimeLimit
         :run
         :output
+        :spawn
         :argv
     }
 
@@ -388,14 +388,33 @@ Command: class {
         } case err then return ((Result Output E: IoError).err started.take)
     }
 
+    # start the program and go on: the answer is the Child, which runs beside this
+    # program. A stream set to `piped` is the Child's to read or write
+    spawn: function {c: this.view} out (Result Child E: IoError) is {
+        started: c.start usual: Redirect.inherit fed: false kept: true
+        match (
+            started
+        ) case ok then {
+            stdout: pipeFile pipe: started.output
+            stderr: pipeFile pipe: started.errors
+            started.output = -1
+            started.errors = -1
+            return (
+                (Result Child E: IoError).ok
+                (Child pid: started.pid held: started.take stdout: stdout.take stderr: stderr.take)
+            )
+        } case err then return ((Result Child E: IoError).err started.take)
+    }
+
     # start the program, its stdout and stderr `usual` where the command leaves
-    # them to the call; `piped` collects them. `fed`: it gets an input
-    start: function {c: this.view usual: Redirect.view fed: bool} out (
+    # them to the call; `piped` collects them. `fed`: it gets an input. `kept`: the
+    # child is handed on, with its pipes
+    start: function {c: this.view usual: Redirect.view fed: bool kept: false} out (
         Result
         Running
         E: IoError
     ) is {
-        refused: c.refusal :fed
+        refused: c.refusal :fed :kept
         match (
             refused
         ) case some then return (
@@ -442,12 +461,13 @@ Command: class {
 
     # why the command cannot be started as it is; none when nothing is wrong
     # with it
-    refusal: function {c: this.view fed: bool} out Option String is {
+    refusal: function {c: this.view fed: bool kept: bool} out Option String is {
         if c.argv.length == 0 then return (
             (Option String).some
             "the command names no program".string
         )
-        if c.stdin.piped or c.stdout.piped or c.stderr.piped then return (
+        pipes: c.stdin.piped or c.stdout.piped or c.stderr.piped
+        if pipes and kept.not then return (
             (Option String).some
             "a piped stream is for a child that spawn starts".string
         )
@@ -518,6 +538,11 @@ Running: class {
     # meanwhile is ended. An err is a wait the system refuses
     settle: function {r: this upTo: i64} out (ResultVR bool E: IoError) is native
 
+    # write all of `from` to the child's stdin, and answer how many bytes that is
+    write: function {r: this from: ByteView} out (ResultVR u64 E: IoError) is native
+    # close this program's end of the child's stdin
+    closeInput: function {r: this} out (Result null E: IoError) is native
+
     # write `input` to the child and read what it writes until it has ended, or
     # its time limit ends it. `output` and `errors` get what came through each
     # stream that is a pipe. An err is a wait the system refuses
@@ -561,6 +586,18 @@ startChild: function {
     # the nanoseconds it may take; below zero for no limit
     limit: i64
 } out (Result null E: IoError) is native
+
+# pipeFd -- the file descriptor of this program's end of a child's pipe, which
+# owns it; -1 when no more files can be opened
+pipeFd: function {pipe: i64} out i32 is native
+
+# pipeFile -- this program's end of a child's pipe as a File; none for a stream that
+# is no pipe
+pipeFile: function {pipe: i64} out Option io.File is {
+    if pipe == -1 then return (Option io.File).none
+    fd: pipeFd :pipe
+    return ((Option io.File).some (io.File :fd open: fd != -1))
+}
 
 # nanosOf -- `d` in nanoseconds, no more than an i64 holds (292 years) and no
 # less than 0; -1 for none
@@ -606,65 +643,93 @@ spawn: function {
     inPath: ""
 } out i32 is native
 
-# procexit -- one reaped child: its pid and the decoded exit status
-# (spawn's conventions: the exit code; 128 + signo for a child a signal ended;
-# 137 for one `kill` ended, on every system).
-procexit: record {
-    # the child waited for; 0 when none had exited
-    pid: i32
-    # its exit status
-    status: i32
-}
-
-# Child -- a child process `spawnAsync` started: its pid, and the operating
-# system's handle on that very process (a pidfd on Linux where the kernel has
-# them, the process handle on Windows), so a `kill` can never reach another
-# process that came to reuse the pid. Dropping a Child closes the handle and
-# leaves the process running; `waitAny` reaps it.
+# Child -- a child process that `Command.spawn` started, which runs beside this
+# program. Wait for it with `wait` or `waitFor`, or for the first of several with
+# `waitAny`: the system keeps a little of an ended child until it has been waited
+# for. A Child that goes away leaves the process running.
+#
+# A command's time limit counts from the start. `wait`, `waitFor` and `waitAny`
+# end a child that is past it; while the program does none of these, nothing does.
 Child: class {
     # its process id
     pid: i32
-    # the operating system's handle on the process: a pidfd or -1 on POSIX,
-    # the process HANDLE on Windows
-    handle: i64
-    # whether it holds the handle: false in a Child whose value moved out,
-    # which is all zeros, so its destructor releases nothing
-    open: bool
-    # whether waitAny has reaped it, after which kill does nothing
-    reaped: bool
+    # the system's side of it, which this unit alone uses
+    held: Running
+    # what the child writes to its stdout, where the command made that a pipe.
+    # Reading waits for the child to write, and 0 bytes is the end
+    stdout: Option io.File
+    # the same of its stderr. A program that reads one of the two to its end, and
+    # only then the other, can wait for ever on a child that fills the other:
+    # `Command.output` reads both at once
+    stderr: Option io.File
 } as {
-    # kill -- end the child now (SIGKILL; TerminateProcess on Windows, whose
-    # exit status is then 137, as a SIGKILLed child's is). Nothing once it is
-    # reaped; reap it with `waitAny` afterwards.
-    kill: function {:this} is native
+    # wait until the child has ended, and answer how. Asked again, it gives the same
+    # answer. Close its stdin first if it reads that to the end. An err is a wait
+    # the system refuses, as where the program that started this one told it to
+    # keep nothing of ended children
+    wait: function {c: this} out (ResultVR exitstatus E: IoError) is {
+        return c.held.wait
+    }
+
+    # wait no longer than `limit`, and answer whether the child has ended; `wait`
+    # then says how at once. A `limit` of zero or less only looks
+    waitFor: function {c: this limit: time.duration} out (ResultVR bool E: IoError) is {
+        return (c.held.settle upTo: (nanosOf d: optionval.some limit))
+    }
+
+    # end the child now: SIGKILL, and on Windows TerminateProcess. It has no chance
+    # to tidy up, and a program it started itself goes on running. Wait for it
+    # afterwards. Nothing once it has been waited for
+    kill: function {c: this} is {
+        c.held.kill
+    }
+
+    # write all of `from` to the child's stdin, which the command made a pipe, and
+    # answer how many bytes that is. It waits while the child does not read. An
+    # err is a child that reads no more
+    write: function {c: this from: ByteView} out (ResultVR u64 E: IoError) is {
+        return (c.held.write :from)
+    }
+
+    # close this program's end of the child's stdin: the child reads what was
+    # written, and then the end
+    closeInput: function {c: this} out (Result null E: IoError) is {
+        return c.held.closeInput
+    }
 }
 
-# spawnAsync -- start `argv` like `spawn` but return immediately with the
-# Child. Redirection and cwd behave exactly as in `spawn`; there is no timeout
-# -- reap with `waitAny` and enforce deadlines with `time.instant` and
-# `Child.kill`. The error says why the start failed: a program that is not
-# there is `notfound`.
-spawnAsync: function {
-    # the program and its arguments; argv[0] is the program
-    argv: (List String).view
-    # the directory the child starts in; empty keeps this process's own
-    cwd: StringView
-    # the file the child's stdout is redirected to
-    outPath: StringView
-    # the file the child's stderr is redirected to
-    errPath: StringView
-    # the file the child reads as its stdin; empty for none
-    inPath: ""
-} out (Result Child E: IoError) is native
+# procexit -- a child that has ended: which, and how
+procexit: record {
+    pid: i32
+    status: exitstatus
+}
 
-# waitAny -- reap one exited child of `children` without blocking, marking it
-# reaped: pid 0 when none of them has exited yet. Only the children given are
-# reaped -- never another part of the program's -- and one already reaped is
-# skipped.
-waitAny: function {
-    # the children to wait for
-    children: List Child
-} out procexit is native
+# waitAny -- the first of `children` found to have ended, or none when all of them
+# still run. It does not wait: call it again after a moment. Each child is
+# answered once, and one that `wait` or `waitFor` has seen end is left out. Only
+# the children given are asked about, never another the program started. One the
+# system refuses a wait for has ended with nothing known of it, and is answered
+# with exit code 127.
+waitAny: function {children: List Child} out optionval procexit is {
+    i: u64
+    for i < children.length loop {
+        c: children.getMut :i
+        i = i + 1
+        if c.held.reaped.not then {
+            ended: c.held.settle upTo: 0
+            match (
+                ended
+            ) case ok then {
+                if ended then return (optionval.some (procexit pid: c.pid status: c.held.status))
+            } case err then {
+                c.held.reaped = true
+                c.held.value = 127
+                return (optionval.some (procexit pid: c.pid status: c.held.status))
+            }
+        }
+    }
+    return (optionval.none procexit)
+}
 
 # userName -- login name of the effective user, resolved via the
 # passwd database (getpwuid_r(geteuid())), or on Windows the account the

@@ -2722,16 +2722,16 @@ lspListenCase: function {r: Runner zlsB: StringView} is {
     argv.append "--listen".string
     argv.append "0".string
     s: (
-        os.spawnAsync
+        zjobs.fileCommand
         :argv
         cwd: ""
         outPath: outP.stringView
         errPath: os.nullDevice.stringView
-    )
-    children: List os.Child
+        timeoutSecs: r.timeoutSecs
+    ).spawn
     match (
         s
-    ) case ok then children.append from: s.take case err then {
+    ) case ok then null case err then {
         print "FAIL(lsp) listen (spawn)"
         r.fails = r.fails + 1
         return
@@ -2741,14 +2741,23 @@ lspListenCase: function {r: Runner zlsB: StringView} is {
     want: frameLsp src: "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":null}"
     lg: ListenGot bytes: String failed: false
     if port != 0 then lg = listenExchange :port :deadline
-    st: reapWithin :children :deadline
+    # the server ends itself on `exit`, and its time limit ends one that does not
+    st: "no status".string
+    clean: false
+    w: s.wait
+    match (
+        w
+    ) case ok then {
+        st = w.string
+        clean = w.success
+    } case err then null
     if lg.failed then {
         print "FAIL(lsp) listen (port \{port}: the connection failed after \{lg.bytes.length} bytes instead of closing -- the server must close it before it exits, or a client can lose its last replies)"
         r.fails = r.fails + 1
-    } else if lg.bytes.stringView.endsWith want when st == 0 then {
+    } else if lg.bytes.stringView.endsWith want when clean then {
         r.passN = r.passN + 1
     } else {
-        print "FAIL(lsp) listen (port \{port}: the \{lg.bytes.length} bytes answered do not end with the reply to shutdown, exit \{st})"
+        print "FAIL(lsp) listen (port \{port}: the \{lg.bytes.length} bytes answered do not end with the reply to shutdown; the server: \{st})"
         r.fails = r.fails + 1
     }
 }
@@ -2819,18 +2828,6 @@ listenExchange: function {port: u16 deadline: time.instant} out ListenGot is {
     }
     for each c: buf loop got.bytes.appendByte b: c
     return got
-}
-
-# reapWithin -- the exit status of the one child in `children`, killing it
-# once `deadline` has passed (a killed child's status is 137)
-reapWithin: function {children: List os.Child deadline: time.instant} out i32 is {
-    for true loop {
-        w: os.waitAny :children
-        if w.pid != 0 then return w.status
-        if time.instant.now > deadline then (children.getMut i: 0).kill
-        time.sleep (time.milliseconds 10)
-    }
-    return -1
 }
 
 # lspCase -- one transcript, framed (`.msgs`) or raw (`.raw`), replayed

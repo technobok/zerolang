@@ -916,33 +916,6 @@ implementation: (
                 """
             }
         )
-        (
-            c.row
-            key: "Child.kill"
-            demand: list { "child_kill" }
-            needs: list { "prelude.zwin32" }
-            fragments: list {
-                """
-                /* child.kill -- end the child now, through its handle where there is one so
-                   no process that reused its pid is touched: SIGKILL (pidfd_send_signal, else
-                   kill), or TerminateProcess with 137, the status a SIGKILLed child reports.
-                   Nothing once the child is reaped. */
-                static void z_@Child@_kill(z_@Child@_t* c);
-                static void z_@Child@_kill(z_@Child@_t* c) {
-                    if (c->@MEMBER_Child.reaped@ || c->@MEMBER_Child.pid@ <= 0) return;
-                #if defined(_WIN32)
-                    TerminateProcess((HANDLE)(intptr_t)c->@MEMBER_Child.handle@, 137);
-                #else
-                #ifdef SYS_pidfd_send_signal
-                    if (c->@MEMBER_Child.handle@ >= 0
-                        && syscall(SYS_pidfd_send_signal, (int)c->@MEMBER_Child.handle@, SIGKILL, NULL, 0) == 0) return;
-                #endif
-                    kill((pid_t)c->@MEMBER_Child.pid@, SIGKILL);
-                #endif
-                }
-                """
-            }
-        )
         # the start every call that starts a child shares, ahead of them
         (
             c.row
@@ -2091,6 +2064,104 @@ implementation: (
         )
         (
             c.row
+            key: "Running.write"
+            needs: list { "prelude.zwin32" }
+            pulls: list { "os.@write_quiet?posix" "io.@errno" "io.@error_other" }
+            fragments: list {
+                """
+                /* running.write -- all of `from` to the child's stdin, waiting while the pipe is full and
+                   the child does not read. The number of bytes is the answer. An err is a stdin that is
+                   no pipe, that closeInput closed or that nobody reads any more. */
+                static z_@ResultVR_u64_IoError@_t z_@Running@_write(z_@Running@_t* c, z_@ListViewVal_u8@_t from);
+                static z_@ResultVR_u64_IoError@_t z_@Running@_write(z_@Running@_t* c, z_@ListViewVal_u8@_t from) {
+                    z_@ResultVR_u64_IoError@_t result = {0};
+                    uint64_t put = 0;
+                    int e = 0;
+                    if (c->@MEMBER_Running.input@ == -1) {
+                        result.tag = @ARM_ResultVR_u64_IoError.err@;
+                        result.data = z_io_error_other("the child's stdin is not a pipe, or is closed");
+                        return result;
+                    }
+                    while (put < from.length && e == 0) {
+                #if defined(_WIN32)
+                        DWORD n = 0;
+                        uint64_t left = from.length - put;
+                        if (!WriteFile((HANDLE)(intptr_t)c->@MEMBER_Running.input@, from.data + put, left > 0x40000000u ? 0x40000000u : (DWORD)left, &n, NULL)) {
+                            e = (int)GetLastError();
+                        }
+                #else
+                        int64_t n = z_os_write_quiet((int)c->@MEMBER_Running.input@, from.data + put, from.length - put);
+                        if (n < 0 && errno != EINTR) e = errno;
+                        if (n < 0) n = 0;
+                #endif
+                        put += (uint64_t)n;
+                    }
+                    if (e != 0) {
+                        result.tag = @ARM_ResultVR_u64_IoError.err@;
+                        result.data = z_io_os_error(e, (z_@StringView@_t){0});
+                        return result;
+                    }
+                    result.tag = @ARM_ResultVR_u64_IoError.ok@;
+                    result.@MEMBER_ResultVR_u64_IoError.ok@ = put;
+                    return result;
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "Running.closeInput"
+            needs: list { "prelude.zwin32" }
+            pulls: list { "io.@errno" }
+            fragments: list {
+                """
+                /* running.closeInput -- close this program's end of the child's stdin, so the child reads
+                   the end of it. ok null also when it is closed already or never was a pipe. */
+                static z_@Result_null_IoError@_t z_@Running@_closeInput(z_@Running@_t* c);
+                static z_@Result_null_IoError@_t z_@Running@_closeInput(z_@Running@_t* c) {
+                    z_@Result_null_IoError@_t result = {0};
+                    result.tag = @ARM_Result_null_IoError.ok@;
+                    int64_t end = c->@MEMBER_Running.input@;
+                    if (end == -1) return result;
+                    c->@MEMBER_Running.input@ = -1;
+                #if defined(_WIN32)
+                    int e = CloseHandle((HANDLE)(intptr_t)end) ? 0 : (int)GetLastError();
+                #else
+                    int e = close((int)end) == 0 ? 0 : errno;
+                #endif
+                    if (e != 0) {
+                        result.tag = @ARM_Result_null_IoError.err@;
+                        result.data = z_io_os_error(e, (z_@StringView@_t){0});
+                    }
+                    return result;
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "pipeFd"
+            needs: list { "prelude.zwin32" }
+            fragments: list {
+                """
+                /* os.pipeFd -- the file descriptor of this program's end of a child's pipe: the end itself,
+                   and on Windows, where that is a HANDLE, a C runtime fd that owns it. -1 when the C
+                   runtime has none left; the end is closed then. */
+                static int32_t z_os_pipeFd(int64_t end);
+                static int32_t z_os_pipeFd(int64_t end) {
+                #if defined(_WIN32)
+                    int fd = _open_osfhandle((intptr_t)end, _O_RDONLY | _O_BINARY | _O_NOINHERIT);
+                    if (fd < 0) CloseHandle((HANDLE)(intptr_t)end);
+                    return (int32_t)fd;
+                #else
+                    return (int32_t)end;
+                #endif
+                }
+                """
+            }
+        )
+        (
+            c.row
             key: "spawn"
             pulls: list { "io.@sv_cstr?posix" "os.@spawn_start" }
             fragments: list {
@@ -2196,48 +2267,6 @@ implementation: (
                     while (waitpid(pid, &wst, 0) < 0 && errno == EINTR) {}
                     return 124;
                 #endif
-                }
-                """
-            }
-        )
-        (
-            c.row
-            key: "spawnAsync"
-            needs: list { "prelude.@xmalloc" }
-            pulls: list { "io.@sv_cstr?posix" "io.@errno" "os.@spawn_start" }
-            fragments: list {
-                """
-                /* os.spawnAsync -- start argv like os.spawn (z_os_spawn_start: same PATH
-                   resolution, redirection and cwd rules) but return immediately with the
-                   Child: its pid and the OS's handle on it. The error says why the start
-                   failed. No timeout: the caller reaps with waitAny and enforces deadlines
-                   with time.instant and Child.kill. */
-                static z_@Result_Child_IoError@_t z_os_spawnAsync(
-                    const z_@List_String@_t* argv, z_@StringView@_t cwd, z_@StringView@_t outPath,
-                    z_@StringView@_t errPath, z_@StringView@_t inPath
-                );
-                static z_@Result_Child_IoError@_t z_os_spawnAsync(
-                    const z_@List_String@_t* argv, z_@StringView@_t cwd, z_@StringView@_t outPath,
-                    z_@StringView@_t errPath, z_@StringView@_t inPath
-                ) {
-                    z_@Result_Child_IoError@_t result = {0};
-                    int32_t pid = 0;
-                    int64_t handle = -1;
-                    z_@StringView@_t about;
-                    int e = z_os_spawn_start(argv, cwd, outPath, errPath, inPath, &pid, &handle, &about);
-                    if (e != 0) {
-                        result.tag = @ARM_Result_Child_IoError.err@;
-                        result.data = z_io_os_error(e, about);
-                        return result;
-                    }
-                    z_@Child@_t* boxed = (z_@Child@_t*)z_xmalloc(sizeof(z_@Child@_t));
-                    boxed->@MEMBER_Child.pid@ = pid;
-                    boxed->@MEMBER_Child.handle@ = handle;
-                    boxed->@MEMBER_Child.open@ = true;
-                    boxed->@MEMBER_Child.reaped@ = false;
-                    result.tag = @ARM_Result_Child_IoError.ok@;
-                    result.data = boxed;
-                    return result;
                 }
                 """
             }
@@ -2391,51 +2420,6 @@ implementation: (
                 """
             }
         )
-        (
-            c.row
-            key: "waitAny"
-            needs: list { "prelude.zwin32" }
-            fragments: list {
-                """
-                /* os.waitAny -- reap one exited child among `children` without blocking,
-                   marking it reaped; pid 0 = none of them has exited. Each child is asked
-                   about by its own pid (POSIX) or handle (Windows), so a child another part
-                   of the program started is never reaped here, and one already reaped is
-                   skipped. status decodes like os.spawn: the exit code; a signalled child
-                   reports 128 + signo; one Child.kill ended reports 137 everywhere. */
-                static z_@procexit@_t z_os_waitAny(z_@List_Child@_t* children);
-                static z_@procexit@_t z_os_waitAny(z_@List_Child@_t* children) {
-                    z_@procexit@_t r = {0};
-                    for (uint64_t i = 0; i < children->length; i++) {
-                        z_@Child@_t* c = &children->data[i];
-                        if (c->@MEMBER_Child.reaped@ || c->@MEMBER_Child.pid@ <= 0) continue;
-                #if defined(_WIN32)
-                        HANDLE h = (HANDLE)(intptr_t)c->@MEMBER_Child.handle@;
-                        if (WaitForSingleObject(h, 0) != WAIT_OBJECT_0) continue;
-                        DWORD code = 127;
-                        if (!GetExitCodeProcess(h, &code)) code = 127;
-                        r.@MEMBER_procexit.status@ = (int32_t)code;
-                #else
-                        int wst = 0;
-                        pid_t p = waitpid((pid_t)c->@MEMBER_Child.pid@, &wst, WNOHANG);
-                        if (p <= 0) continue;
-                        if (WIFEXITED(wst)) {
-                            r.@MEMBER_procexit.status@ = (int32_t)WEXITSTATUS(wst);
-                        } else if (WIFSIGNALED(wst)) {
-                            r.@MEMBER_procexit.status@ = 128 + (int32_t)WTERMSIG(wst);
-                        } else {
-                            r.@MEMBER_procexit.status@ = 127;
-                        }
-                #endif
-                        c->@MEMBER_Child.reaped@ = true;
-                        r.@MEMBER_procexit.pid@ = c->@MEMBER_Child.pid@;
-                        return r;
-                    }
-                    return r;
-                }
-                """
-            }
-        )
     }
     classes: list {
         # a Running is live wherever one is made: its destructor closes what it holds
@@ -2463,33 +2447,8 @@ implementation: (
                 }
                 """
         )
-        # a Child holds the OS's handle on its process: live once spawnAsync minted its
-        # Result; the destructor closes the handle
-        (
-            c.classRow
-            key: "Child"
-            live: list { "Result_Child_IoError" }
-            destroy: """
-                /* a Child's destructor: its handle is closed -- the pidfd, or on Windows the
-                   process handle -- and the process itself is left running */
-                static void z_@Child@_destroy(z_@Child@_t* p) {
-                    if (!p || !p->@MEMBER_Child.open@) return;
-                    p->@MEMBER_Child.open@ = false;
-                    if (p->@MEMBER_Child.handle@ < 0) return;
-                #if defined(_WIN32)
-                    CloseHandle((HANDLE)(intptr_t)p->@MEMBER_Child.handle@);
-                #else
-                    close((int)p->@MEMBER_Child.handle@);
-                #endif
-                    p->@MEMBER_Child.handle@ = -1;
-                }
-                """
-        )
     }
-    canons: list {
-        (c.canon stem: "List_Child" spec: list { "ListRef" "os.Child" })
-        (c.canon stem: "Result_Child_IoError" spec: list { "Result" "os.Child" "IoError" })
-    }
+    canons: list {}
     links: list {
         # On Windows os.userName is advapi32's (GetUserNameW) and the command line is
         # split by shell32's CommandLineToArgvW: mingw-w64 gcc links both by default,
