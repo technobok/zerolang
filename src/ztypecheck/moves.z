@@ -3449,9 +3449,9 @@ valueIsLent: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid} out bool
     return (armsYieldAPlace :st :ast :nid)
 }
 
-# callHandsBackBorrow -- the call `n` hands back a value pinned to its source,
-# because its callee's return carries `.borrow` (an element read off a
-# container). Asked of a value whose pins are no longer pending: an arm of an
+# callHandsBackBorrow -- the call `n`, or the name or the path that calls,
+# hands back a value pinned to its source, because its callee's return carries
+# `.borrow` (an element read off a container). Asked of a value whose pins are no longer pending: an arm of an
 # `if` or a `match` is walked long before the destination sees it.
 callHandsBackBorrow: function {st: zenv.ZSymbolTable n: astnode.view} out bool is {
     match (
@@ -3460,6 +3460,11 @@ callHandsBackBorrow: function {st: zenv.ZSymbolTable n: astnode.view} out bool i
         return (st.typing.returnsReference tid: (walkTypeOf :st nid: n.callable))
     } case dottedpath then {
         return (dottedLendsResult :st nid: n.nodeid)
+    } case atomid then {
+        # a function's bare name is a call where its value is not the function
+        if (dottedLendsResult :st nid: n.nodeid).not then return false
+        read: walkTypeOf :st nid: n.nodeid
+        return (st.reg.typetypeOf typeId: read) != ztypes.ztypetype.functionType
     } else {
         return false
     }
@@ -3881,7 +3886,9 @@ recordControlPlaceLeaves: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nod
         place: false
         if (zast.atomNameIdOf n: ln).notZero then {
             local: armLeafLocal :st :ast nid: pn
-            place = local.notZero or (armLeafBorrowed :st nid: pn)
+            place = (
+                local.notZero or (armLeafBorrowed :st nid: pn) or (callHandsBackBorrow :st n: ln)
+            )
             # what binds the value reads the local, on the paths that do not
             # move it: another path's move does not spend it (holderIsSpent)
             if local.notZero then st.walk.value.yieldedPlaces.add item: local

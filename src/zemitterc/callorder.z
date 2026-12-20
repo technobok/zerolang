@@ -1444,7 +1444,8 @@ userCreateFn: function {prog: Program.view tid: ztypes.tid} out ztypes.tid is {
 }
 
 # paramDefaultText -- a parameter the call left unsupplied: its registered
-# default, else the "0" fallback.
+# default, passed as the parameter takes it, else the "0" fallback. Only an arm
+# can be taken by pointer, a union's (consts.armDefaultAddr).
 paramDefaultText: function {
     prog: Program.view
     ctx: Ctx
@@ -1467,6 +1468,19 @@ paramDefaultText: function {
         text: "0".string
     )
     cdt: prog.typing.declDefaultOfId parentTypeId: cco nameId: nm
+    byPtr: (
+        cdt.arm and
+        (
+            argforms.paramTakesPointer
+            :prog
+            :ctx
+            fid: cco
+            pnameId: nm
+            :pid
+            takesArg: (argforms.paramTakesArg :prog fid: cco pnameId: nm)
+        )
+    )
+    if byPtr then return (consts.armDefaultAddr :prog :ctx arm: cdt tid: pid :facts)
     return (consts.renderDefault :prog :ctx dv: cdt targetTid: pid :atNid :facts)
 }
 
@@ -3710,7 +3724,7 @@ emitDeclaredOperator: function {
         sl: memberC :prog :ctx :owner kind: memberkind.slot nameId: callName
         # the ordering pass kept the address as written, or read it into a temp,
         # whose name is a place
-        dflt: impliedDefaultsC :prog :ctx fid: call given: 2 :atNid at: ""
+        dflt: dispatchDefaultsC :prog :ctx fid: call others: 1 :atNid
         rs0: orderSlotText t: ctx st: ord slot: 0
         if (orderSlotFacts t: ctx st: ord slot: 0).place then recvPlace = "".string
         arg: String
@@ -3769,6 +3783,17 @@ impliedDefaultsC: function {
         r.append (paramDefaultText :prog :ctx cco: fid nameId: f.name pid: f.tid :atNid facts: dF)
     }
     return r
+}
+
+# dispatchDefaultsC -- impliedDefaultsC for a call of the interface method
+# `fid` that gives its receiver and `others` more. The receiver has a row among
+# the parameters only under a name of its own (`s: this`), not as `:this`
+dispatchDefaultsC: function {
+    prog: Program.view ctx: Ctx fid: ztypes.tid others: u64 atNid: zast.nodeid
+} out String is {
+    given: others
+    if (argforms.calleeTakesReceiverByPtr :prog :fid) then given = given + 1
+    return (impliedDefaultsC :prog :ctx :fid :given :atNid at: "")
 }
 
 # takesCallerPlace -- parameter `nameId` of function `fid` takes its caller's
@@ -4935,7 +4960,8 @@ dispatchSlotNames: function {
 }
 
 # appendSlottedDispatchArgs -- the arguments in the vtable method's PARAMETER
-# order, which is what the C function expects; a label may name a later slot.
+# order, which is what the C function expects; a label may name a later slot, and
+# a parameter the call leaves out is its declared default.
 appendSlottedDispatchArgs: function {
     prog: Program.view
     ctx: Ctx
@@ -4971,11 +4997,19 @@ appendSlottedDispatchArgs: function {
     pi: u64
     paramCount: vpn.length
     for pi < paramCount loop {
-        slotText: orderSlotText t: ctx st: ord slot: pi
-        if slotText.length > 0 then {
-            dargs.append ", "
-            dargs.append slotText
-        }
+        pn: vpn.get i: pi
+        (
+            appendSlotOrDefault
+            :prog
+            :ctx
+            :fid
+            :ord
+            slot: pi
+            nameId: pn
+            pid: ((prog.typing.declChildOfId parentTypeId: fid nameId: pn).or d: ztypes.tid.zero)
+            atNid: call.callable
+            args: dargs
+        )
         pi = pi + 1
     }
     orderEnd order: ctx.order st: ord

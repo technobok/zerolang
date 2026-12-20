@@ -353,6 +353,51 @@ renderStoredDefault: function {
     return "".string
 }
 
+# armDefaultAddr -- the address of the arm `arm` of the union `tid`, for a
+# parameter that takes the union by pointer and defaults to that arm: the one
+# constant `_zadN` every call that leaves the parameter out passes. An arm a
+# declaration defaults to carries no payload and a borrowed union cannot be
+# reassigned, so nothing writes it; and a reference the callee hands back to it
+# is good wherever the caller keeps it. "" for another kind of default.
+armDefaultAddr: function {
+    prog: Program.view
+    ctx: Ctx
+    arm: ztyping.defaultval
+    tid: ztypes.tid
+    facts: exprfacts.borrow
+} out String is {
+    a: arm
+    if a.arm.not then return "".string
+    ctype: typeRefC :prog :ctx :tid
+    tag: spelledTagConst :prog :ctx :tid armId: (prog.typing.decls.get i: a).name
+    at: u64
+    for at < ctx.literals.armDefaults.length loop {
+        if (ctx.literals.armDefaults.get i: at).tag == tag then break
+        at = at + 1
+    }
+    if at == ctx.literals.armDefaults.length then {
+        ctx.literals.armDefaults.append (ArmDefault ctype: ctype.copy :tag)
+    }
+    return (stating :facts from: constFacts text: "((\{ctype}*)&_zad\{at + 1})")
+}
+
+# emitArmDefaults -- the constants armDefaultAddr named. Each is declared ahead of
+# all code, where its type is only named, and given its value after it, where
+# its type is laid out: a type's helper may name one before that.
+emitArmDefaults: function {
+    defaults: (List ArmDefault).view
+    # what stands ahead of the code, and the code
+    poolBuf: String.borrow
+    codeBuf: String.borrow
+} is {
+    i: u64
+    for each d: defaults loop {
+        i = i + 1
+        poolBuf.append "typedef struct \{d.ctype} \{d.ctype};\nextern const \{d.ctype} _zad\{i};\n"
+        codeBuf.append "const \{d.ctype} _zad\{i} = { .tag = \{d.tag} };\n"
+    }
+}
+
 # emitAllDefaultedCall -- a bare reference to a function whose params are ALL
 # defaulted is a no-arg auto-call: `describe` -> `z_..._describe(<defaults>)`.
 # "" when the function has no params or any param lacks a default.
@@ -400,9 +445,17 @@ defaultArgs: function {
     k: u64
     for k < sp.count loop {
         f: callorder.fieldAt :prog :sp i: k
-        dt: prog.typing.declDefaultOfId parentTypeId: fnTid nameId: f.name
         facts: exprfacts
-        rv: renderDefault :prog :ctx dv: dt targetTid: f.tid :atNid :facts
+        rv: (
+            callorder.paramDefaultText
+            :prog
+            :ctx
+            cco: fnTid
+            nameId: f.name
+            pid: f.tid
+            :atNid
+            :facts
+        )
         if k > 0 then args.append ", "
         args.append rv
         k = k + 1

@@ -2254,6 +2254,47 @@ refuseNullValue: function {
     return true
 }
 
+# bindingOwnership -- whether the binding of the value at `nid`, of type `vt`,
+# owns it or borrows it. `pins` are what the value keeps locked and `kept` its
+# record's answer that it is owned even so.
+bindingOwnership: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    vt: ztypes.tid
+    nid: zast.nodeid
+    pins: (List ztyping.PinPath).view
+    kept: bool
+} out ztypes.zownership is {
+    owned: ztypes.zownership.owned
+    borrowed: ztypes.zownership.borrowed
+    isRef: st.reg.isReftypeOf tid: vt
+    if pins.length == 0 then {
+        # a reference into nothing the call was handed refers to a default, which
+        # no name owns
+        if isRef when (moves.callHandsBackBorrow :st n: (ast.nodes.getView i: nid)) then {
+            return borrowed
+        }
+        return owned
+    }
+    # An `outx` result is pinned like a borrow but OWNED like a take, so the pins
+    # must not demote it. A view-family result (OptionView, ListView,
+    # StringView, ...) is the reference itself, whatever its declaration spells:
+    # its binding is a view of the parent, so the payload cannot be moved out of
+    # it.
+    if isRef then {
+        if kept.not or (isViewFamilyTid :ast :st tid: vt) then return borrowed
+        return owned
+    }
+    # a value-type element a call lends (`xs.getMut i: 0` over a ListVal, a
+    # MutexGuardVal's `value`), alone or as an arm's value, is bound as a second
+    # name for it: a write through the binding reaches the element, so the
+    # binding keeps its source locked
+    if kept.not when (isPlainValue :st :ast tid: vt) when (moves.lendsElement :st :ast :nid) then {
+        return borrowed
+    }
+    return owned
+}
+
 # checkAssignmentIn -- checkAssignment's check of the definition, whose local
 # `grey` is bound and grey (0 when the block already binds the name).
 checkAssignmentIn: function {
@@ -2285,28 +2326,8 @@ checkAssignmentIn: function {
             verb: "bind"
             dst: bpins
         )
-        own: ztypes.zownership.owned
-        # An `outx` result is pinned like a borrow but OWNED like a take, so
-        # the pins must not demote it. The draft's `owned` tells them apart.
-        # A view-family result (OptionView, ListView, StringView, ...) is the
-        # reference itself, whatever its declaration spells: its binding is a
-        # view of the parent, so the payload cannot be moved out of it.
         pboX: bread.owned
-        if bpins.length > 0 when (st.reg.isReftypeOf tid: vt) then {
-            if pboX.not then own = ztypes.zownership.borrowed
-            if (isViewFamilyTid :ast :st tid: vt) then own = ztypes.zownership.borrowed
-        } else if bpins.length > 0 when pboX.not when (isPlainValue :st :ast tid: vt) when (
-            moves.lendsElement
-            :st
-            :ast
-            nid: asgn.value
-        ) then {
-            # a value-type element a call lends (`xs.getMut i: 0` over a
-            # ListVal, a MutexGuardVal's `value`), alone or as an arm's value,
-            # is bound as a second name for it: a write through the binding
-            # reaches the element, so the binding keeps its source locked
-            own = ztypes.zownership.borrowed
-        }
+        own: bindingOwnership :st :ast :vt nid: asgn.value pins: bpins kept: pboX
         vid: st.reg.newVariable ztypeId: vt ownership: own
         if own == ztypes.zownership.borrowed then {
             st.reg.setVariableBorrowOrigin id: vid origin: (pinRootAt pins: bpins i: 0)

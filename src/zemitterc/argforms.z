@@ -2159,15 +2159,41 @@ renderedMethodDefaultArgs: function {
             userSeen = true
             hd: prog.typing.declHasDefaultId parentTypeId: fnTid nameId: pnjId
             if hd.not then return "".string
-            dt: prog.typing.declDefaultOfId parentTypeId: fnTid nameId: pnjId
             facts: exprfacts
-            rv: consts.renderDefault :prog :ctx dv: dt targetTid: pij :atNid :facts
+            rv: (
+                callorder.paramDefaultText
+                :prog
+                :ctx
+                cco: fnTid
+                nameId: pnjId
+                pid: pij
+                :atNid
+                :facts
+            )
             if args.length > 0 then args.append ", "
             args.append rv
         }
     }
     if userSeen.not then return "".string
     return args
+}
+
+# fieldHasDefault -- the field `nameId` of `tid`, of type `fid`, has a default
+# (fieldDefaultText): one its declaration registered, or the function it is
+# declared by. A spec, a function with no body, declares a type alone.
+fieldHasDefault: function {
+    prog: Program.view
+    tid: ztypes.tid
+    nameId: zast.nameid
+    fid: ztypes.tid
+} out bool is {
+    if (prog.typing.declHasDefaultId parentTypeId: tid :nameId) then return true
+    if (prog.typing.declIsFnptrFieldId parentTypeId: tid :nameId).not then return false
+    fnDecl: prog.typing.declIdOfType typeId: fid
+    if fnDecl.isZero then return false
+    def: prog.ast.nodes.getView i: (prog.typing.decls.get i: fnDecl).node
+    if def.namedoperation.not then return false
+    return (ztypecheck.isFunctionDefWithBody o: (prog.ast.nodes.getView i: def.operation))
 }
 
 # fieldDefaultText -- a field the construction left unsupplied: its registered
@@ -2424,8 +2450,8 @@ ctorInterpArgAt: function {
 }
 
 # metaCreateFieldText -- one field of a `meta.create`: its labelled argument, a
-# borrowed reftype field taking the source's address, or the typed zero of a
-# field the call leaves out.
+# borrowed reftype field taking the source's address, or, for a field the call
+# leaves out, its declared default, and the typed zero where it has none.
 metaCreateFieldText: function {
     prog: Program.view
     ctx: Ctx
@@ -2441,9 +2467,7 @@ metaCreateFieldText: function {
     avF: exprfacts
     if (boundArgId :prog :call param: fnameId).notZero then {
         return (metaCreateArgWith :prog :ctx :call :et :fnameId ffid: (fids.get i: fi) :facts)
-    } else if (prog.typing.isSingletonType tid: (fids.get i: fi)) then {
-        # a field of a numeric parameter's singleton type takes no argument:
-        # it holds its default, the type's one value
+    } else if (fieldHasDefault :prog tid: et nameId: fnameId fid: (fids.get i: fi)) then {
         av = (
             fieldDefaultText
             :prog
@@ -2454,9 +2478,9 @@ metaCreateFieldText: function {
             facts: avF
         )
     } else {
-        # a field absent from the meta.create args (a generator's state: a
-        # local the body keeps, an inner iterator struct, a loop counter, an
-        # input slot) starts empty: a borrowed field held by pointer as a null
+        # a field with no default absent from the meta.create args (a generator's
+        # state: a local the body keeps, an inner iterator struct, a loop counter,
+        # an input slot) starts empty: a borrowed field held by pointer as a null
         # pointer, any other as its type's empty value (zeroValueC: a Set or a
         # Map is its own pointer).
         ffid: fids.get i: fi

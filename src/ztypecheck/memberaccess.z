@@ -2951,6 +2951,14 @@ ownershipOfParam: function {o: optionval ztypes.zparamownership} out ztypes.zown
     }
 }
 
+# armOfAppliedType -- the path `nid` is written from an applied type
+# (`(Option String).none`)
+armOfAppliedType: function {ast: Ast.view nid: zast.nodeid} out bool is {
+    n: ast.nodes.getView i: nid
+    if n.dottedpath then return (ast.nodes.getView i: n.parent).call
+    return false
+}
+
 # paramTypeId -- the resolved type id of a parameter's type-expr. Reads the
 # post-demand node stamp (stampTyperefs), falling back to a cross-unit name
 # lookup for a bare-atom base.
@@ -3002,9 +3010,11 @@ paramTypeId: function {
         if (isNumericLiteralNameAt :ast ref: bnId) when isSfx then {
             return (statics.scalarTidOf :st scope: st.curScope :ast nameId: dcnId)
         }
-        # a path from a unit (`shade.hue.red`) names no type at its root:
+        # a path from a unit (`shade.hue.red`) names no type at its root, and
+        # one from an applied type (`(Option String).none`) only its template:
         # bindFunctionParam takes the type its registration resolved
         if (rootNamesAnyUnit :st scope: st.curScope nameId: bnId) then return ztypes.tid.zero
+        if (armOfAppliedType :ast nid: opNid) then return ztypes.tid.zero
         return (
             (walkLookupTyperefById :st scope: st.curScope :ast :unitDecl baseId: bnId).or
             d: ztypes.tid.zero
@@ -6624,9 +6634,13 @@ paramTidOf: function {
     if ptid.isZero then ptid = paramTypeId :st :ast :unitDecl opNid: pm.operation
     fpt: statics.foldedParamTid :st :ast :fnTid :pm
     if fpt.notZero then ptid = fpt
-    if ptid.isZero when (unitRootedPath :st :ast scope: rf node: pm.operation) then {
-        # an arm default through a unit (`m: math.roundingmode.toZero`) names no
-        # type its node can give: it has the type registerValueParam recorded
+    if ptid.isZero when (
+        (unitRootedPath :st :ast scope: rf node: pm.operation) or
+        (armOfAppliedType :ast nid: pm.operation)
+    ) then {
+        # an arm default through a unit (`m: math.roundingmode.toZero`) or of an
+        # applied type (`w: (Option String).none`) names no type its node can
+        # give: it has the type registerValueParam recorded
         ptid = (st.typing.declChildOfId parentTypeId: fnTid nameId: pm.name).or d: ztypes.tid.zero
     }
     # a parameter whose type-ref named nothing was reported where it is written
