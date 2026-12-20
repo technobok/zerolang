@@ -1,5 +1,5 @@
 # ztestrunner.z -- the self-hosted corpus test gate, driven entirely by
-# os.spawn. Case kinds, each compared to a committed golden under
+# zjobs.runTo. Case kinds, each compared to a committed golden under
 # tests/fixtures:
 #   run      run_cases.zd (+ matrix_cases.zd, cpar_cases.zd) -> emit -> cc
 #            -> run; stdout matches run_golden/<n>.out, exit code matches
@@ -134,19 +134,12 @@ usesBoundsChecker: function {ccPath: StringView} out bool is {
     return (zcc.ccFamilyOf :ccPath).tcc
 }
 
-# sanEnvKey / sanEnvValue -- the environment a sanitized run needs. ASan wants
-# leak detection turned on; tcc's bounds checker wants its heap report turned
-# on (bcheck.c reads the name's PRESENCE, so any value will do).
-sanEnvKey: function {bounds: bool} out String is {
-    if bounds then return "TCC_BOUNDS_PRINT_HEAP".string
-    return "ASAN_OPTIONS".string
-}
-
-# the sanitizer options string for a run: the two families do not measure
-# the same thing, so the value travels with the verdict
-sanEnvValue: function {bounds: bool} out String is {
-    if bounds then return "1".string
-    return "detect_leaks=1".string
+# sanEnv -- the variable a sanitized run needs, `KEY=VALUE`. ASan wants leak
+# detection turned on; tcc's bounds checker wants its heap report turned on
+# (bcheck.c reads the name's PRESENCE, so any value will do).
+sanEnv: function {bounds: bool} out StringView is {
+    if bounds then return "TCC_BOUNDS_PRINT_HEAP=1"
+    return "ASAN_OPTIONS=detect_leaks=1"
 }
 
 # isUnsafe -- the sanitizer reported a memory-safety violation, not a leak.
@@ -356,7 +349,7 @@ buildTool: function {
     ea: zcArgv :zc ccFwd: r.ccFwd.stringView :name :srcdirs sys: r.sys.stringView outc: csrc
     if (
         (
-            os.spawn
+            zjobs.runTo
             argv: ea
             cwd: ""
             outPath: os.nullDevice.stringView
@@ -381,7 +374,7 @@ buildTool: function {
     )
     if (
         (
-            os.spawn
+            zjobs.runTo
             argv: ga
             cwd: ""
             outPath: os.nullDevice.stringView
@@ -2864,7 +2857,6 @@ lspCase: function {
         print "FAIL(lsp) \{nm} (write input)"
         r.fails = r.fails + 1
     }
-    outP: "\{r.tmp.stringView}/lsp_\{nm}.raw"
     argsP: "\{lspCases}/\{nm}.args"
     ba: (
         lspArgv
@@ -2873,18 +2865,10 @@ lspCase: function {
         argsPath: argsP.stringView
         root: uris.dir.stringView
     )
-    rc: (
-        os.spawn
-        argv: ba
-        cwd: ""
-        outPath: outP.stringView
-        errPath: os.nullDevice.stringView
-        timeoutSecs: r.timeoutSecs
-    )
+    said: zjobs.capture argv: ba timeoutSecs: r.timeoutSecs
     goldP: "\{lspGold}/\{nm}.out"
     if r.regenLsp then {
-        rawOut: slurp path: outP.stringView
-        normA: deframeLsp raw: rawOut.stringView
+        normA: deframeLsp raw: said.text.stringView
         norm: lspRelative text: normA.stringView :uris
         wrg: io.writeText path: goldP content: norm
         if wrg.err then {
@@ -2897,12 +2881,11 @@ lspCase: function {
     } else if (io.exists path: goldP).not then {
         r.skip = r.skip + 1
     } else {
-        rawOut: slurp path: outP.stringView
-        normA: deframeLsp raw: rawOut.stringView
+        normA: deframeLsp raw: said.text.stringView
         norm: lspRelative text: normA.stringView :uris
         goldC: slurp path: goldP.stringView
         sameOut: norm.stringView == goldC
-        if sameOut when rc == 0 then {
+        if sameOut when said.status == 0 then {
             r.passN = r.passN + 1
         } else {
             print "FAIL(lsp) \{nm}"
@@ -3011,6 +2994,7 @@ buildAndRunProbe: function {
     csrc: StringView
     bin: StringView
     err: StringView
+    bounds: bool
 } out bool is {
     genArgs: (
         ccArgv
@@ -3022,7 +3006,7 @@ buildAndRunProbe: function {
         asan: true
     )
     buildArgs: (
-        os.spawn
+        zjobs.runTo
         argv: genArgs
         cwd: ""
         outPath: os.nullDevice.stringView
@@ -3037,14 +3021,18 @@ buildAndRunProbe: function {
     }
     runArgs: List String
     runArgs.append from: bin.string
-    (
-        os.spawn
+    # under the environment the pool's runs get, or it would measure a tool set
+    # up differently from the one it vouches for
+    c: (
+        zjobs.fileCommand
         argv: runArgs
         cwd: r.tmp.stringView
         outPath: os.nullDevice.stringView
         errPath: err
         timeoutSecs: r.timeoutSecs
     )
+    zjobs.setEnvLine :c line: (sanEnv :bounds)
+    c.run
     return true
 }
 
@@ -3098,25 +3086,37 @@ proveSanitizer: function {r: Runner bounds: bool kind: StringView} out bool is {
         print "FAIL(leak) sanitizer-probe (write)"
         return false
     }
-    # the probe has to run under the SAME environment the pool will, or it
-    # measures a differently-configured tool than the one it is vouching for.
-    envKey: sanEnvKey :bounds
-    envValue: sanEnvValue :bounds
-    os.setEnv key: envKey.stringView value: envValue.stringView
     proven: true
-    if (buildAndRunProbe :r csrc: lcp.stringView bin: lbp.stringView err: lep.stringView).not then {
-        os.unsetEnv key: envKey.stringView
+    if (
+        buildAndRunProbe
+        :r
+        csrc: lcp.stringView
+        bin: lbp.stringView
+        err: lep.stringView
+        :bounds
+    ).not then {
         return false
     }
-    if (buildAndRunProbe :r csrc: ccp.stringView bin: cbp.stringView err: cep.stringView).not then {
-        os.unsetEnv key: envKey.stringView
+    if (
+        buildAndRunProbe
+        :r
+        csrc: ccp.stringView
+        bin: cbp.stringView
+        err: cep.stringView
+        :bounds
+    ).not then {
         return false
     }
-    if (buildAndRunProbe :r csrc: obp.stringView bin: obb.stringView err: obe.stringView).not then {
-        os.unsetEnv key: envKey.stringView
+    if (
+        buildAndRunProbe
+        :r
+        csrc: obp.stringView
+        bin: obb.stringView
+        err: obe.stringView
+        :bounds
+    ).not then {
         return false
     }
-    os.unsetEnv key: envKey.stringView
     dirtyOut: slurp path: lep.stringView
     cleanOut: slurp path: cep.stringView
     if (isLeak :bounds s: dirtyOut.stringView).not then {
@@ -3232,6 +3232,7 @@ runLeakCases: function {r: Runner} is {
                 timeoutSecs: r.timeoutSecs
                 allowFail: true
                 zlinkFrom: ""
+                env: (sanEnv :bounds)
             )
             leakPool.append (zjobs.mkJob name: nm :steps)
         }
@@ -3239,11 +3240,7 @@ runLeakCases: function {r: Runner} is {
     }
     leakStatuses: ListVal i32
     leakFailSteps: ListVal i64
-    ek: sanEnvKey :bounds
-    ev: sanEnvValue :bounds
-    os.setEnv key: ek.stringView value: ev.stringView
     zjobs.runJobs jobs: leakPool maxJobs: r.jobsMax statuses: leakStatuses failSteps: leakFailSteps
-    os.unsetEnv key: ek.stringView
     lji: u64
     for lji < leakPool.length loop {
         ljob: leakPool.get i: lji
@@ -3751,7 +3748,7 @@ lexGoldenCase: function {
     la.append from: dumpBin.string
     la.append from: src.string
     (
-        os.spawn
+        zjobs.runTo
         argv: la
         cwd: ""
         outPath: ltoks.stringView
@@ -3824,7 +3821,7 @@ runDifferentialCases: function {r: Runner} is {
             pa.append from: zpsB.copy
             pa.append from: exPath.copy
             (
-                os.spawn
+                zjobs.runTo
                 argv: pa
                 cwd: ""
                 outPath: past.stringView
@@ -3872,7 +3869,7 @@ runDifferentialCases: function {r: Runner} is {
             ppa.append from: treeDir.copy
             ppa.append from: "main".string
             (
-                os.spawn
+                zjobs.runTo
                 argv: ppa
                 cwd: ""
                 outPath: pout.stringView
@@ -3934,7 +3931,7 @@ runVfsCases: function {r: Runner} is {
             va.append from: zvfB.copy
             va.append from: tmpScript.copy
             (
-                os.spawn
+                zjobs.runTo
                 argv: va
                 cwd: ""
                 outPath: vout.stringView
@@ -3989,8 +3986,6 @@ runUsageCases: function {r: Runner} is {
 # and its exit code are what the case states.
 runUsageCase: function {r: Runner.view dir: StringView name: StringView} out bool is {
     src: "\{dir}/\{name}"
-    outP: "\{r.tmp.stringView}/U_\{name}.out"
-    errP: "\{r.tmp.stringView}/U_\{name}.err"
     scratch: "\{r.tmp.stringView}/U_\{name}.d"
     io.mkdirp path: scratch
     rootAbs: absoluteRoot :r
@@ -4000,9 +3995,8 @@ runUsageCase: function {r: Runner.view dir: StringView name: StringView} out boo
     if (
         (words.slotOf text: cwdText.stringView.trim) == runnerWord.slot.scratchCwd
     ) then cwd = scratch.copy
-    envs: usageEnv caseDir: src.stringView root: rootAbs.stringView scratch: scratch.stringView
-    rc: (
-        os.spawn
+    c: (
+        zjobs.fileCommand
         argv: (
             usageArgv
             root: rootAbs.stringView
@@ -4012,15 +4006,17 @@ runUsageCase: function {r: Runner.view dir: StringView name: StringView} out boo
             scratch: scratch.stringView
         )
         cwd: cwd.stringView
-        outPath: outP.stringView
-        errPath: errP.stringView
+        outPath: ""
+        errPath: ""
         timeoutSecs: r.timeoutSecs
     )
-    for each e: envs loop restoreEnv key: e.key.stringView was: e.was
+    usageEnv :c caseDir: src.stringView root: rootAbs.stringView scratch: scratch.stringView
+    got: zjobs.captureCommand :c
+    rc: got.status
     exitP: "\{src}/expected.exit"
     gotExit: "\{rc}"
-    gotErr: usageText path: errP.stringView root: rootAbs.stringView scratch: scratch.stringView
-    gotOut: usageText path: outP.stringView root: rootAbs.stringView scratch: scratch.stringView
+    gotErr: usageText said: got.err.stringView root: rootAbs.stringView scratch: scratch.stringView
+    gotOut: usageText said: got.text.stringView root: rootAbs.stringView scratch: scratch.stringView
     if r.regenUsage then {
         rewriteIfThere path: exitP.stringView text: "\{rc}\n".stringView
         rewriteIfThere path: "\{src}/expected.err".stringView text: gotErr.stringView
@@ -4046,30 +4042,22 @@ runUsageCase: function {r: Runner.view dir: StringView name: StringView} out boo
     return (usageLinesIn want: "\{src}/expected.lines".stringView got: gotOut.stringView)
 }
 
-# EnvWas -- a variable a usage case's `env` file set, and what it held before
+# EnvWas -- a variable a kind set for this process, and what it held before
 EnvWas: class {
     key: String
     was: Option String
 }
 
 # usageEnv -- each KEY=VALUE line of the `env` file in `caseDir`, when it has
-# one, set in the environment, `$ROOT` and `$SCRATCH` in a value read as
-# `root` and `scratch`; each variable answered with what it held before, for
-# restoreEnv to put back
-usageEnv: function {caseDir: StringView root: StringView scratch: StringView} out List EnvWas is {
-    saved: List EnvWas
+# one, set for the child `c` starts, `$ROOT` and `$SCRATCH` in it read as `root`
+# and `scratch`
+usageEnv: function {c: os.Command caseDir: StringView root: StringView scratch: StringView} is {
     envText: slurp path: "\{caseDir}/env".stringView
     for each ln: envText.stringView.lines loop {
-        eq: ln.indexOf needle: "="
-        if eq.none then continue
-        key: ln.substring from: 0 to: eq
-        v1: (ln.substring from: eq + 1 to: ln.length).replace needle: "$ROOT" replacement: root
-        value: v1.stringView.replace needle: "$SCRATCH" replacement: scratch
-        saved.append (EnvWas key: key.string was: (os.env :key))
-        set: os.setEnv :key value: value.stringView
-        set.drop
+        v1: ln.replace needle: "$ROOT" replacement: root
+        line: v1.stringView.replace needle: "$SCRATCH" replacement: scratch
+        zjobs.setEnvLine :c line: line.stringView
     }
-    return saved
 }
 
 # restoreEnv -- `key` as it was before a kind set it: `was`, or unset
@@ -4090,11 +4078,10 @@ rewriteIfThere: function {path: StringView text: StringView} is {
     w.drop
 }
 
-# usageText -- what a usage case's driver wrote to `path`, the root's and the
+# usageText -- what a usage case's driver `said`, the root's and the
 # scratch directory's paths read as `$ROOT` and `$SCRATCH`
-usageText: function {path: StringView root: StringView scratch: StringView} out String is {
-    raw: slurp :path
-    s1: raw.stringView.replace needle: scratch replacement: "$SCRATCH"
+usageText: function {said: StringView root: StringView scratch: StringView} out String is {
+    s1: said.replace needle: scratch replacement: "$SCRATCH"
     return (s1.stringView.replace needle: root replacement: "$ROOT")
 }
 
@@ -4231,7 +4218,7 @@ runProjectCase: function {r: Runner.view dir: StringView name: StringView} out b
     outP: "\{work}.out"
     errP: "\{work}.err"
     rc: (
-        os.spawn
+        zjobs.runTo
         argv: (projectArgv :r caseDir: src.stringView)
         cwd: work.stringView
         outPath: outP.stringView
@@ -4525,39 +4512,21 @@ fmtGoldenCase: function {
     argsFile: StringView
     name: StringView
 } is {
-    outP: "\{r.tmp.stringView}/F_\{name}.out"
     fa: binArgv :bin :argsFile
     fa.append from: src.string
-    rc: (
-        os.spawn
-        argv: fa
-        cwd: ""
-        outPath: outP.stringView
-        errPath: os.nullDevice.stringView
-        timeoutSecs: r.timeoutSecs
-    )
+    once: zjobs.capture argv: fa timeoutSecs: r.timeoutSecs
     gC: slurp path: gold
-    oC: slurp path: outP.stringView
-    if rc == 0 when oC.stringView == gC then {
+    if once.status == 0 when once.text.stringView == gC then {
         r.passN = r.passN + 1
     } else {
         print "FAIL(fmt) \{name}"
         r.fails = r.fails + 1
         return
     }
-    againP: "\{r.tmp.stringView}/F_\{name}.again"
     ga: binArgv :bin :argsFile
     ga.append from: gold.string
-    rc2: (
-        os.spawn
-        argv: ga
-        cwd: ""
-        outPath: againP.stringView
-        errPath: os.nullDevice.stringView
-        timeoutSecs: r.timeoutSecs
-    )
-    aC: slurp path: againP.stringView
-    if rc2 == 0 when aC.stringView == gC then {
+    again: zjobs.capture argv: ga timeoutSecs: r.timeoutSecs
+    if again.status == 0 when again.text.stringView == gC then {
         r.passN = r.passN + 1
     } else {
         print "FAIL(fmt-idem) \{name}"
@@ -4582,6 +4551,8 @@ addSelfhostJob: function {
     name: StringView
     srcdir: StringView
     dumpMode: bool
+    # the variable the sanitized run needs (sanEnv)
+    env: StringView
 } is {
     # the mode arrives as a bool and the spellings are produced from it, never
     # compared against it: a literal compare here would cost the A001 ratchet,
@@ -4614,6 +4585,7 @@ addSelfhostJob: function {
         timeoutSecs: r.timeoutSecs
         allowFail: true
         zlinkFrom: ""
+        :env
     )
     pool.append (zjobs.mkJob :name :steps)
     names.append from: name.string
@@ -4729,6 +4701,7 @@ runSelfhostAsan: function {r: Runner} is {
                         name: snm
                         srcdir: sad.stringView
                         dumpMode: false
+                        env: (sanEnv bounds: sabounds)
                     )
                     (
                         addSelfhostJob
@@ -4741,6 +4714,7 @@ runSelfhostAsan: function {r: Runner} is {
                         name: snm
                         srcdir: sad.stringView
                         dumpMode: true
+                        env: (sanEnv bounds: sabounds)
                     )
                 }
             }
@@ -4752,9 +4726,6 @@ runSelfhostAsan: function {r: Runner} is {
             # the Makefile derives it from nproc, so it follows the machine.
             saStatuses: ListVal i32
             saFailSteps: ListVal i64
-            saek: sanEnvKey bounds: sabounds
-            saev: sanEnvValue bounds: sabounds
-            os.setEnv key: saek.stringView value: saev.stringView
             (
                 zjobs.runJobs
                 jobs: saPool
@@ -4762,7 +4733,6 @@ runSelfhostAsan: function {r: Runner} is {
                 statuses: saStatuses
                 failSteps: saFailSteps
             )
-            os.unsetEnv key: saek.stringView
             svi: u64
             for svi < saPool.length loop {
                 epv: saErrs.get i: svi
@@ -4813,7 +4783,7 @@ runFixpoint: function {r: Runner} is {
             )
             if (
                 (
-                    os.spawn
+                    zjobs.runTo
                     argv: e2
                     cwd: ""
                     outPath: os.nullDevice.stringView

@@ -14,6 +14,10 @@ public: unit {
     :mkJob
     :runJobs
     :fileCommand
+    :runTo
+    :capture
+    :captureCommand
+    :setEnvLine
     :timedOut
     :withZlink
     :zlinkArgs
@@ -131,16 +135,14 @@ cobjArgs: function {argv: (List String).view csrc: StringView zc: StringView} ou
         }
         i = i + 1
     }
-    outp: "\{csrc}.cobj"
-    rc: os.spawn argv: ca cwd: "" outPath: outp.stringView errPath: "" timeoutSecs: 0
-    if rc == 0 then {
-        txt: slurp path: outp.stringView
+    c: os.Command.fromArgv argv: ca stderr: os.Redirect.inherit
+    built: c.output
+    if built.ok when built.status.success then {
+        txt: textOf b: built.stdout
         for each ln: txt.stringView.lines loop {
             if ln.length > 0 then objs.append from: ln.string
         }
     }
-    rm: io.remove path: outp
-    rm.drop
     return objs
 }
 
@@ -166,6 +168,8 @@ PoolStep: class {
     zlinkFrom: String
     # the zc that resolves that C's `zcsrc:` sources to objects (zc cobj)
     zc: String
+    # a variable set for this step alone, `KEY=VALUE`; "" for none
+    env: String
 }
 
 # build one pipeline step (a named command) for a test job.
@@ -179,6 +183,8 @@ mkStep: function {
     zlinkFrom: StringView
     # the zc a zlinkFrom step resolves objects with; "" for any other step
     zc: ""
+    # a variable set for this step alone, `KEY=VALUE`
+    env: ""
 } out PoolStep is {
     return (
         PoolStep
@@ -190,6 +196,7 @@ mkStep: function {
         :allowFail
         zlinkFrom: zlinkFrom.string
         zc: zc.string
+        env: env.string
     )
 }
 
@@ -265,6 +272,70 @@ fileCommand: function {
     return c
 }
 
+# runTo -- run a fileCommand and wait for it: the number a shell gives for how it
+# ended (os.exitstatus.shellCode), and 127, as a shell gives, when it did not start
+runTo: function {
+    argv: (List String).take
+    cwd: StringView
+    outPath: StringView
+    errPath: StringView
+    timeoutSecs: 0.i32
+} out i32 is {
+    c: fileCommand :argv :cwd :outPath :errPath :timeoutSecs
+    r: c.run
+    match r case ok then return r.shellCode case err then return 127
+}
+
+# Captured -- what a command that `capture` ran said
+Captured: class {
+    # how it ended, as runTo answers it
+    status: i32
+    # its stdout
+    text: String
+    # its stderr, or why it did not start
+    err: String
+}
+
+# capture -- run `argv` in `cwd`, which "" leaves as it is, for at most
+# `timeoutSecs` seconds, 0 for no limit, and answer what it said
+capture: function {argv: (List String).take cwd: "" timeoutSecs: 0.i32} out Captured is {
+    return (captureCommand c: (fileCommand :argv :cwd outPath: "" errPath: "" :timeoutSecs))
+}
+
+# captureCommand -- run `c` and answer what it said
+captureCommand: function {c: os.Command} out Captured is {
+    r: c.output
+    match (
+        r
+    ) case ok then return (
+        Captured
+        status: r.status.shellCode
+        text: (textOf b: r.stdout)
+        err: (textOf b: r.stderr)
+    ) case err then return (Captured status: 127 text: String err: r.text.copy)
+}
+
+# textOf -- `b` as text, its bytes as they are: a compiler quotes a source that is
+# not UTF-8 in what it says, and slurp too takes a file's bytes unchecked
+textOf: function {b: Bytes.view} out String is {
+    s: String
+    s.reserve n: b.length
+    for each x: b loop s.appendByte b: x
+    return s
+}
+
+# setEnvLine -- the variable of a `KEY=VALUE` line, for the child `c` starts; a line
+# with no `=` sets none
+setEnvLine: function {c: os.Command line: StringView} is {
+    at: line.indexOf "="
+    if at.none then return
+    (
+        c.setEnv
+        key: (line.substring from: 0 to: at)
+        value: (line.substring from: at + 1 to: line.length)
+    )
+}
+
 # toFile -- the Redirect to the file at `path`; "" leaves the stream alone
 toFile: function {path: StringView} out os.Redirect is {
     if path.length == 0 then return os.Redirect.automatic
@@ -290,14 +361,16 @@ launchReady: function {
         j: jobs.get i: ji
         if jstep < j.steps.length then {
             st: j.steps.get i: jstep
-            started: (
+            c: (
                 fileCommand
                 argv: (stepArgv step: st)
                 cwd: st.cwd.stringView
                 outPath: st.outPath.stringView
                 errPath: st.errPath.stringView
                 timeoutSecs: st.timeoutSecs
-            ).spawn
+            )
+            if st.env.length > 0 then setEnvLine :c line: st.env.stringView
+            started: c.spawn
             match (
                 started
             ) case ok then {

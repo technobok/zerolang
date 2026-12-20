@@ -342,40 +342,12 @@ wordsOf: function {text: StringView} out List String is {
     return l
 }
 
-# runTo -- spawn `argv` in `cwd` (zgate's own when empty), its stdout to
-# `outPath` and its stderr to `errPath` (zgate's own when empty); answers its
-# exit status
-runTo: function {
-    argv: List String cwd: StringView outPath: StringView errPath: StringView
-} out i32 is {
-    return (os.spawn :argv :cwd :outPath :errPath timeoutSecs: 0)
-}
+# runTo -- run a command with its stdout and stderr each in a file, or zgate's own
+# for ""; the number a shell gives for how it ended
+runTo: zjobs.runTo
 
-# Captured -- a command's exit status and what it printed on stdout and on
-# stderr
-Captured: class {
-    status: i32
-    text: String
-    err: String
-}
-
-# captured -- `argv` run in `cwd`, its stdout and stderr read back (through
-# files named for `tag` under zgate's home)
-captured: function {
-    g: Gate.view argv: List String cwd: StringView tag: StringView
-} out Captured is {
-    io.mkdirp path: "\{g.home}/tmp"
-    outp: "\{g.home}/tmp/\{tag}.\{os.pid}.out"
-    errp: "\{g.home}/tmp/\{tag}.\{os.pid}.err"
-    status: runTo :argv :cwd outPath: outp.stringView errPath: errp.stringView
-    text: zjobs.slurp path: outp.stringView
-    err: zjobs.slurp path: errp.stringView
-    r1: io.remove path: outp
-    r1.drop
-    r2: io.remove path: errp
-    r2.drop
-    return (Captured :status :text :err)
-}
+# captured -- run a command and answer what it said (zjobs.Captured)
+captured: zjobs.capture
 
 # gitArgv -- `git -C <repo>` followed by the words of `words`
 gitArgv: function {repo: StringView words: StringView} out List String is {
@@ -463,7 +435,7 @@ addWorktree: function {repo: StringView dir: StringView sha: StringView} out boo
 fullSha: function {g: Gate.view rev: StringView} out String is {
     a: gitArgv repo: g.repo.stringView words: "rev-parse --verify --quiet"
     a.append from: "\{rev}^{commit}"
-    c: captured :g argv: a cwd: "" tag: "sha"
+    c: captured argv: a
     if c.status != 0 then return "".string
     return c.text.stringView.trim.string
 }
@@ -496,12 +468,13 @@ runAsan: function {g: Gate.view p: cli.Parsed.view} out i32 is {
         (runTo argv: b cwd: (path.dirname p: file.stringView).stringView outPath: "" errPath: "") !=
         0
     ) then return 3
-    os.setEnv key: "ASAN_OPTIONS" value: "detect_leaks=1"
-    os.setEnv key: "UBSAN_OPTIONS" value: "print_stacktrace=1:halt_on_error=1"
-    r: List String
-    r.append from: bin.copy
-    for each a: p.extraArgs loop r.append from: a.copy
-    status: runTo argv: r cwd: "" outPath: "" errPath: ""
+    c: os.Command program: bin.stringView
+    c.args p.extraArgs
+    c.setEnv key: "ASAN_OPTIONS" value: "detect_leaks=1"
+    c.setEnv key: "UBSAN_OPTIONS" value: "print_stacktrace=1:halt_on_error=1"
+    status: 127.i32
+    r: c.run
+    match r case ok then status = r.shellCode case err then io.eprintln r.text
     rm: io.remove path: bin
     rm.drop
     return status

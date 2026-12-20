@@ -311,8 +311,8 @@ Document: class {
     properties: ListVal property
     # where filters are, besides the `filters` folder beside the document and PATH
     filterPaths: List String
-    # how many seconds a filter may run
-    filterSeconds: i32
+    # how long a filter may run
+    filterLimit: time.duration
     # `expand` runs the filters that the document calls. Without this, a call to one
     # adds nothing.
     runsFilters: bool
@@ -342,7 +342,7 @@ Document: class {
             :macros
             properties: ListVal property
             filterPaths: List String
-            filterSeconds: 5
+            filterLimit: time.seconds 5
             runsFilters: false
             filters: List String
             filterOf: ListVal u64
@@ -521,7 +521,8 @@ Document: class {
     configure: function {t: this s: Settings.view} is {
         for each v: s.values loop t.setValue name: v.name.stringView value: v.value.stringView
         for each d: s.filterPaths loop t.filterPaths.append from: d.copy
-        if s.filterSeconds > 0 then t.filterSeconds = s.filterSeconds
+        limit: s.filterLimit
+        if limit.some then t.filterLimit = limit
     }
 
     # findFilter -- there is a filter named `name`; its row is then in `filterOf`
@@ -2960,8 +2961,8 @@ Settings: class {
     js: List String
     meta: List Setting
     filterPaths: List String
-    # 0 when the file does not set it
-    filterSeconds: i32
+    # how long a filter may run; none when the file does not set it
+    filterLimit: optionval time.duration
 } as {
     # settings that set nothing
     create: function {} out this is {
@@ -2972,7 +2973,7 @@ Settings: class {
             js: List String
             meta: List Setting
             filterPaths: List String
-            filterSeconds: 0
+            filterLimit: optionval.none time.duration
         )
     }
 
@@ -3019,7 +3020,10 @@ Settings: class {
             match (
                 n
             ) case ok then {
-                t.filterSeconds = n.i32.or d: 0
+                if (
+                    n <= 0
+                ) then return "\{e.file}:\{e.at.line}:\{e.at.column}: \{e.name} needs a number of seconds, 1 or more"
+                t.filterLimit = optionval.some (time.seconds n)
                 return String
             } case err then return n.stringView.string
         }
@@ -3095,56 +3099,54 @@ isFile: function {name: StringView} out bool is {
     } case err then return false
 }
 
-# textOfFile -- the text of the file at `name`; "" when there is none
-textOfFile: function {name: StringView} out String is {
-    source: readFile :name
-    match (
-        source
-    ) case some then {
-        return source.take
-    } case none then return String
-}
-
 # runFilter -- what `program` writes when it reads `input`, or why there is nothing
 runFilter: function {
     program: StringView
     input: StringView
-    seconds: i32
+    limit: time.duration
 } out (Result String E: String) is {
-    work: io.makeTempDir prefix: "picodoc-"
-    if work.err then {
-        return ((Result String E: String).err "it has no folder for its temporary files".string)
+    c: os.Command :program
+    c.setTimeLimit limit
+    r: c.output :input
+    match (
+        r
+    ) case err then {
+        return ((Result String E: String).err "it could not be started".string)
+    } case ok then {
+        if r.status.timedout then return (
+            (Result String E: String).err
+            "it ran for more than \{spoken d: limit}"
+        )
+        written: r.stdout.byteView.stringView
+        if r.status.success then {
+            match (
+                written
+            ) case ok then return (
+                (Result String E: String).ok
+                written.string
+            ) case err then return (
+                (Result String E: String).err
+                "it wrote bytes that are not UTF-8 text".string
+            )
+        }
+        reason: "it ended with \{r.status.string}"
+        why: r.stderr.byteView.stringView
+        if why.ok then {
+            for each l: why.lines loop {
+                reason.append ": \{l}"
+                break
+            }
+        }
+        return ((Result String E: String).err reason)
     }
-    given: "\{work.path}/in"
-    written: "\{work.path}/out"
-    said: "\{work.path}/err"
-    w: io.writeText path: given content: input
-    if w.err then return ((Result String E: String).err "its input cannot be written".string)
-    argv: List String
-    argv.append from: program.string
-    rc: (
-        os.spawn
-        :argv
-        cwd: ""
-        inPath: given.stringView
-        outPath: written.stringView
-        errPath: said.stringView
-        timeoutSecs: seconds
-    )
-    output: textOfFile name: written.stringView
-    why: textOfFile name: said.stringView
-    if rc == 0 then return ((Result String E: String).ok output)
-    if rc == 124 then return (
-        (Result String E: String).err
-        "it ran for more than \{seconds} seconds"
-    )
-    if rc == 127 then return ((Result String E: String).err "it could not be started".string)
-    reason: "it ended with exit code \{rc}"
-    for each l: why.stringView.lines loop {
-        reason.append ": \{l}"
-        break
-    }
-    return ((Result String E: String).err reason)
+}
+
+# spoken -- `d` as a person says it: in seconds, or in milliseconds when it is no
+# whole number of them
+spoken: function {d: time.duration} out String is {
+    if d == (time.seconds 1) then return "1 second".string
+    if d.subsecond == 0 then return "\{d.seconds} seconds"
+    return "\{d.milliseconds} milliseconds"
 }
 
 # ---- expansion ------------------------------------------------------------
@@ -3993,7 +3995,7 @@ Expander: class {
             runFilter
             program: (doc.filters.get i: row).stringView
             input: (json.serialize v: json.Value.object ask).stringView
-            seconds: doc.filterSeconds
+            limit: doc.filterLimit
         )
         match (
             r

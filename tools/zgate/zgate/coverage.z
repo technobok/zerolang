@@ -99,7 +99,9 @@ runCoverageCommand: function {g: Gate.view p: cli.Parsed.view} out i32 is {
 
 # step -- `argv` run in `cwd`, its output as `<dir>/log/<name>.log` and
 # `.err`, its seconds printed; true when it exits 0
-step: function {dir: StringView name: StringView argv: List String cwd: StringView} out bool is {
+step: function {
+    dir: StringView name: StringView argv: (List String).take cwd: StringView
+} out bool is {
     t0: time.instant.now
     log: "\{dir}/log/\{name}"
     rc: runTo :argv :cwd outPath: "\{log}.log".stringView errPath: "\{log}.err".stringView
@@ -125,7 +127,7 @@ buildCovered: function {g: Gate.view dir: StringView} out bool is {
     objs: List String
     objs.append from: "\{g.repo}/bin/zc"
     for each w: (wordsOf text: "cobj zc.c --link --cc gcc") loop objs.append from: w.copy
-    linked: captured :g argv: objs cwd: bin.stringView tag: "covlink"
+    linked: captured argv: objs cwd: bin.stringView
     if linked.status != 0 then {
         io.eprintln "zgate coverage: zc cobj could not name the build's objects: \{linked.err}"
         return false
@@ -266,17 +268,19 @@ runProbeCommand: function {g: Gate.view p: cli.Parsed.view} out i32 is {
     }
     # the counters of this run go to OUT/probe, whatever directory the build
     # wrote into them
-    os.setEnv key: "GCOV_PREFIX" value: probe.stringView
-    os.setEnv key: "GCOV_PREFIX_STRIP" value: "99"
-    c: (
-        captured
-        :g
-        argv: (probeArgv :g zc: zc.stringView file: file.stringView)
-        cwd: ""
-        tag: "covprobe"
-    )
+    ask: os.Command.fromArgv argv: (probeArgv :g zc: zc.stringView file: file.stringView)
+    ask.setEnv key: "GCOV_PREFIX" value: probe
+    ask.setEnv key: "GCOV_PREFIX_STRIP" value: "99"
+    c: ask.output
+    said: String
+    match (
+        c
+    ) case ok then {
+        t: c.stderr.byteView.stringView
+        if t.ok then said = t.string
+    } case err then said = c.text.copy
     verdict: "ok".string
-    for each ln: c.err.stringView.lines loop {
+    for each ln: said.stringView.lines loop {
         if verdict == "ok" when ln.length > 0 then verdict = ln.string
     }
     print "zc: \{verdict}"

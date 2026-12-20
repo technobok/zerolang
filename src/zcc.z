@@ -19,6 +19,7 @@ public: unit {
     :objectExt
     :mainStackArgs
     :spawnCompiler
+    :shellRun
     :csrcsOf
     :linksOf
 }
@@ -155,26 +156,36 @@ mainStackArgs: function {f: ccfamily windows: bool} out List String is {
 mainStackBytes: 8388608
 
 # spawnCompiler -- run the compile `argv` of family `f` on the C file `src`,
-# its diagnostics on stderr, and answer its exit status. cl names each C file
-# it compiles on its standard output, and writes its warnings and errors there
-# too: that output is read back from the file `scratch`, the name dropped and
-# the rest written to stderr. Every other family writes to the terminal's own
-# streams.
-spawnCompiler: function {
-    argv: List String f: ccfamily src: StringView scratch: StringView
-} out i32 is {
-    if f.msvc.not then return (os.spawn :argv cwd: "" outPath: "" errPath: "" timeoutSecs: 0)
-    rc: os.spawn :argv cwd: "" outPath: scratch errPath: "" timeoutSecs: 0
-    said: io.readText path: scratch
-    if said.ok then {
-        cn: path.baseName p: src
-        for each ln: said.stringView.lines loop {
-            if ln != cn then io.eprintln ln
-        }
-    }
-    rm: io.remove path: scratch
-    rm.drop
-    return rc
+# its diagnostics on stderr, and answer its exit code as a shell gives it: 127 for
+# a compiler that did not start. cl names each C file it compiles on its standard
+# output, and writes its warnings and errors there too: the name is dropped and the
+# rest written to stderr. Every other family writes to the terminal's own streams.
+spawnCompiler: function {argv: (List String).take f: ccfamily src: StringView} out i32 is {
+    if f.msvc.not then return (shellRun :argv)
+    c: os.Command.fromArgv :argv stderr: os.Redirect.inherit
+    r: c.output
+    match (
+        r
+    ) case ok then {
+        said: r.stdout.byteView.stringView
+        match (
+            said
+        ) case ok then {
+            cn: path.baseName p: src
+            for each ln: said.lines loop {
+                if ln != cn then io.eprintln ln
+            }
+        } case err then io.stderr.write from: r.stdout.byteView
+        return r.status.shellCode
+    } case err then return 127
+}
+
+# shellRun -- run `argv` on this program's own streams, as a shell does: the number
+# a shell gives for how it ended, and 127 when it did not start
+shellRun: function {argv: (List String).take} out i32 is {
+    c: os.Command.fromArgv :argv
+    r: c.run
+    match r case ok then return r.shellCode case err then return 127
 }
 
 # headerLines -- how many leading lines of an emitted C file hold its header

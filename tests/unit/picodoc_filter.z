@@ -1,6 +1,7 @@
 # picodoc_filter -- a Picodoc filter for the picodoc tests. It prints the values it is
-# given as Picodoc, or what the argument `mode` asks for: `fail` ends with an error, and
-# `wrong` prints a macro that does not exist.
+# given as Picodoc, or what the argument `mode` asks for: `fail` ends with an error,
+# `wrong` prints a macro that does not exist, `slow` runs for a minute, and `odd` writes
+# a byte that is no text.
 
 public: unit {
     :main
@@ -9,13 +10,34 @@ public: unit {
 json: encoding.json
 
 # modeWord -- what `mode` can be
-modeWord: list { fail: "fail" wrong: "wrong" } out staticlist StringView
+modeWord: list { fail: "fail" wrong: "wrong" slow: "slow" odd: "odd" } out staticlist StringView
 
 # textOf -- the text at `path` of `v`; "" when there is none
 textOf: function {v: json.Value.view path: StringView} out String is {
     said: json.textAt :v :path
     if said.some then return said.copy
     return String
+}
+
+# answer -- do what the filter's input `v` asks for
+answer: function {v: json.Value.view} is {
+    words: zast.Vocab.create block: modeWord
+    mode: words.slotOf text: (textOf :v path: "mode").stringView
+    if mode == modeWord.slot.fail then {
+        io.eprintln "no data"
+        os.exit code: 3
+    }
+    if mode == modeWord.slot.slow then time.sleep (time.seconds 60)
+    if mode == modeWord.slot.odd then {
+        b: Bytes
+        b.append 255.u8
+        io.stdout.write from: b.byteView
+        return
+    }
+    if mode == modeWord.slot.wrong then print "[nothing]" else {
+        print "[** \{textOf :v path: "body"}], width \{textOf :v path: "width"}"
+        print "and mode \{textOf :v path: "env/mode"}."
+    }
 }
 
 main: function is {
@@ -34,15 +56,6 @@ main: function is {
     match (
         parsed
     ) case ok then {
-        words: zast.Vocab.create block: modeWord
-        mode: words.slotOf text: (textOf v: parsed path: "mode").stringView
-        if mode == modeWord.slot.fail then {
-            io.eprintln "no data"
-            os.exit code: 3
-        }
-        if mode == modeWord.slot.wrong then print "[nothing]" else {
-            print "[** \{textOf v: parsed path: "body"}], width \{textOf v: parsed path: "width"}"
-            print "and mode \{textOf v: parsed path: "env/mode"}."
-        }
+        answer v: parsed
     } case err then os.exit code: 4
 }

@@ -42,7 +42,7 @@ is meant to be used, and the source for the exact surface.
 
 The [~ os] unit exposes process-level primitives: argv,
 environment variables, working directory, process identity,
-platform / architecture descriptors, and subprocess spawning.
+platform / architecture descriptors, and running other programs.
 Paired with [~ io] -- where
 [~ io] surfaces failures as [~ Result t: T e: IoError], [~ os]
 primitives are either infallible or use [~ Option] when absence
@@ -126,7 +126,6 @@ Accessed via qualified names only -- [~ os.args], [~ os.env
   [* [> to: redirect [b os.Redirect]] -- [~ union { automatic: null  inherit: null  none: null  piped: null  file: String }]]
   [* [> to: output [b os.Output]] -- how a child ended, and what it wrote]
   [* [> to: exitstatus [b os.exitstatus]] -- [~ variant { code: i32  signal: i32  timedout: null }]]
-  [* [> to: spawn [b os.spawn]] -- [~ function {argv: (List T: String) cwd: StringView outPath: StringView errPath: StringView timeoutSecs: i32 inPath: ""} out i32]]
   [* [> to: child [b os.Child]] -- a program [~ Command.spawn] started, which runs beside this one]
   [* [> to: wait-any [b os.waitAny]] -- [~ function {children: List Child} out optionval procexit]]
 
@@ -281,8 +280,8 @@ unless it is a root. Infallible.
 
 
 The device that discards what is written to it and reads as empty:
-[~ /dev/null], or [~ NUL] on Windows -- the path to hand
-[~ os.spawn] to throw a stream away. Answered at compile time, from
+[~ /dev/null], or [~ NUL] on Windows. A child's stream needs no path for that:
+[> to: redirect [~ os.Redirect.none]] drops it. Answered at compile time, from
 [~ z.build.os].
 
 
@@ -598,48 +597,6 @@ How a child ended. It is one of three:
 shell gives: the exit code, 128 and the signal's number, or 124 for a child that
 was out of time. Match on the status to tell a program that answered 137 from one
 that signal 9 ended, which a shell does not.
-
-[== spawn]
-
-
-Start [~ argv] as a child process ([~ posix_spawnp]; [~ CreateProcessW]
-on Windows); [~ """argv[0]"""] is resolved via [~ PATH]. stdout is redirected
-to [~ outPath] and stderr to [~ errPath] (each created or truncated --
-pass [~ /dev/null], [~ NUL] on Windows, to discard a stream). An [b empty] [~ outPath]
-or [~ errPath] inherits the parent's stdout / stderr instead; when
-[b both] are empty the child also inherits stdin -- a live terminal,
-as used by [~ zc run] -- otherwise stdin is [~ /dev/null]. A non-empty
-[~ inPath] is the file that the child reads as its stdin, and a file that
-does not exist is a child that cannot start. A
-non-empty [~ cwd] is the child's working directory.
-The redirection files are opened in the parent [b before] the
-child starts, so its [~ cwd] cannot change their resolution, and
-close-on-exec, so no other child inherits them. Every file and socket
-the runtime opens is close-on-exec, so a child sees only its three
-standard streams.
-
-The return value is the child's exit status; [~ 128 + signo] for a
-child a signal ended; [~ 127] if exec or any setup step failed;
-[~ 124] if it timed out. [~ timeoutSecs]
-greater than zero kills the child ([~ SIGKILL], [~ TerminateProcess])
-after that many seconds; [~ 0] (the default) waits indefinitely. The
-timeout touches no process-wide state -- it waits on the child's pidfd
-or process handle, not on a signal -- so a spawn in one thread does not
-disturb another's.
-
-[b On Windows] the command line is quoted so that the child's C
-runtime, and [~ CommandLineToArgvW], split it back into exactly
-[~ argv]. A program named without an extension is looked for with
-[~ .exe] and [~ .com] in each [~ PATH] directory. A [~ .bat] or
-[~ .cmd] file is refused ([~ 127]): cmd.exe
-runs those, by quoting rules of its own, so spawn [~ cmd /c <file>]
-explicitly. Only the three standard handles are inherited. The model
-mirrors [~ subprocess.run(argv, timeout=...)] -- a single
-run-to-completion call, not a separate spawn / wait split.
-
-Captured output is read back with [~ io.readText]; the child
-inherits the environment, so set variables with [~ os.setEnv]
-beforehand. There is no streaming / pipe interface in v1.
 
 [== wait_any]
 

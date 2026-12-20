@@ -70,7 +70,7 @@ cobjChecks: function {r: Runner} out u64 is {
     os.setEnv key: cobjEnv.vendor value: vendor.stringView
     cache: "\{dir}/cache"
     os.setEnv key: cobjEnv.cache value: cache.stringView
-    bad: answers :r :dir src: fix.stringView tag: "miss" cc: "" mode: "" want: cobjWord.answer
+    bad: answers :r src: fix.stringView tag: "miss" cc: "" mode: "" want: cobjWord.answer
     first: objectsIn dir: cache.stringView
     if first.length != 1 then {
         print "FAIL(cobj) the first build left \{first.length} objects in the cache, want 1"
@@ -79,7 +79,7 @@ cobjChecks: function {r: Runner} out u64 is {
     obj: "\{cache}/\{first.get i: 0}"
     id: fileIdOf path: obj.stringView
     bad = (
-        bad + (answers :r :dir src: fix.stringView tag: "hit" cc: "" mode: "" want: cobjWord.answer)
+        bad + (answers :r src: fix.stringView tag: "hit" cc: "" mode: "" want: cobjWord.answer)
     )
     if id == 0 then {
         print "FAIL(cobj) \{obj} has no file id (inode 0): reuse cannot be proved on this file system"
@@ -93,7 +93,6 @@ cobjChecks: function {r: Runner} out u64 is {
         (
             answers
             :r
-            :dir
             src: fix.stringView
             tag: "inproc"
             cc: "tcc"
@@ -106,7 +105,6 @@ cobjChecks: function {r: Runner} out u64 is {
         (
             answers
             :r
-            :dir
             src: fix.stringView
             tag: "spawn"
             cc: "tcc"
@@ -119,7 +117,6 @@ cobjChecks: function {r: Runner} out u64 is {
         (
             answers
             :r
-            :dir
             src: f43.stringView
             tag: "define"
             cc: ""
@@ -185,19 +182,9 @@ cobjEmitChecks: function {r: Runner.view dir: StringView src: StringView} out u6
     }
     none: "\{dir}/none"
     os.setEnv key: cobjEnv.vendor value: none.stringView
-    miss: "\{dir}/miss.txt"
-    missErr: "\{dir}/miss.err"
-    rc: (
-        os.spawn
-        argv: (cobjArgv :r csrc: mc.stringView)
-        cwd: ""
-        outPath: miss.stringView
-        errPath: missErr.stringView
-        timeoutSecs: r.timeoutSecs
-    )
-    told: slurp path: missErr.stringView
-    if (rc != 1) or (told.stringView.contains needle: cobjWord.source).not then {
-        print "FAIL(cobj) a source missing from the vendor directory was not refused by name (exit \{rc}, \{miss})"
+    miss: zjobs.capture argv: (cobjArgv :r csrc: mc.stringView) timeoutSecs: r.timeoutSecs
+    if (miss.status != 1) or (miss.err.stringView.contains needle: cobjWord.source).not then {
+        print "FAIL(cobj) a source missing from the vendor directory was not refused by name (exit \{miss.status}: \{miss.err})"
         bad = bad + 1
     }
     uc: "\{dir}/u.c"
@@ -227,7 +214,6 @@ cobjEmitChecks: function {r: Runner.view dir: StringView src: StringView} out u6
 # says so when it does not
 answers: function {
     r: Runner.view
-    dir: StringView
     src: StringView
     tag: StringView
     cc: StringView
@@ -250,20 +236,9 @@ answers: function {
         a.append from: "--cc-mode".string
         a.append from: mode.string
     }
-    outp: "\{dir}/\{tag}.out"
-    errp: "\{dir}/\{tag}.err"
-    rc: (
-        os.spawn
-        argv: a
-        cwd: ""
-        outPath: outp.stringView
-        errPath: errp.stringView
-        timeoutSecs: r.timeoutSecs
-    )
-    got: slurp path: outp.stringView
-    said: slurp path: errp.stringView
-    if rc == 0 when got.stringView == want when said.length == 0 then return 0
-    print "FAIL(cobj) \{tag}: zc run cobjmain exited \{rc} or printed other than it should (\{outp}, \{errp})"
+    ran: zjobs.capture argv: a timeoutSecs: r.timeoutSecs
+    if ran.status == 0 when ran.text.stringView == want when ran.err.length == 0 then return 0
+    print "FAIL(cobj) \{tag}: zc run cobjmain exited \{ran.status} or printed other than it should: \{ran.text}\{ran.err}"
     return 1
 }
 
@@ -283,7 +258,7 @@ emits: function {
     a.append from: "-o".string
     a.append from: outc.string
     rc: (
-        os.spawn
+        zjobs.runTo
         argv: a
         cwd: ""
         outPath: os.nullDevice.stringView

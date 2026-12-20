@@ -205,7 +205,29 @@ zlRun: function {
     argv.append cmd.string
     if option.length > 0 then argv.append option.string
     argv.append file.copy
-    return (os.spawn :argv cwd: "." :outPath errPath: err timeoutSecs: j.timeout)
+    return (runTo :argv cwd: "." :outPath errPath: err timeout: j.timeout)
+}
+
+# runTo -- run `argv` in `cwd` for at most `timeout` seconds, its stdout and stderr in
+# the files `outPath` and `errPath`: the number a shell gives for how it ended, and
+# 127 when it did not start
+runTo: function {
+    argv: (List String).take
+    cwd: StringView
+    outPath: StringView
+    errPath: StringView
+    timeout: i32
+} out i32 is {
+    c: (
+        os.Command.fromArgv
+        :argv
+        :cwd
+        stdout: os.Redirect.file outPath.string
+        stderr: os.Redirect.file errPath.string
+    )
+    c.setTimeLimit (time.seconds timeout)
+    r: c.run
+    match r case ok then return r.shellCode case err then return 127
 }
 
 # emit -- program `name` in `dir` emitted to the C file `c` by the compiler
@@ -224,12 +246,12 @@ emit: function {
     argv.append "-o".string
     argv.append c.string
     status: (
-        os.spawn
+        runTo
         :argv
         cwd: dir
         outPath: os.nullDevice.stringView
         errPath: err
-        timeoutSecs: j.timeout
+        timeout: j.timeout
     )
     text: slurp path: err
     v: verdict :status errText: text.stringView
@@ -278,12 +300,12 @@ runConfig: function {
     argv.append c.string
     argv.append "-lm".string
     status: (
-        os.spawn
+        runTo
         :argv
         cwd: dir
         outPath: os.nullDevice.stringView
         errPath: cerr.stringView
-        timeoutSecs: j.timeout
+        timeout: j.timeout
     )
     ctext: slurp path: cerr.stringView
     io.remove path: cerr
@@ -317,12 +339,12 @@ runBinary: function {
     argv: List String
     argv.append bin.string
     status: (
-        os.spawn
+        runTo
         :argv
         cwd: dir
         outPath: outPath.stringView
         errPath: errPath.stringView
-        timeoutSecs: j.timeout
+        timeout: j.timeout
     )
     got: slurp path: outPath.stringView
     err: slurp path: errPath.stringView

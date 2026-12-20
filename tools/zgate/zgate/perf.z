@@ -108,16 +108,16 @@ countBefore: function {text: StringView} out i64 is {
 
 # valgrindUsage -- the heap usage of `argv` run under valgrind memcheck in the
 # repository; not found when valgrind wrote no total (the run did not finish)
-valgrindUsage: function {g: Gate.view argv: (List String).view tag: StringView} out HeapUsage is {
+valgrindUsage: function {g: Gate.view argv: (List String).view} out HeapUsage is {
     a: wordsOf text: "valgrind --tool=memcheck"
     for each w: argv loop a.append from: w.copy
-    c: captured :g argv: a cwd: g.repo.stringView :tag
+    c: captured argv: a cwd: g.repo.stringView
     return (heapUsageOf text: c.err.stringView)
 }
 
 # hasTool -- `argv` runs and exits 0: the tool it names is installed
-hasTool: function {g: Gate.view argv: List String} out bool is {
-    c: captured :g :argv cwd: "" tag: "perftool"
+hasTool: function {argv: (List String).take} out bool is {
+    c: captured :argv
     return c.status == 0
 }
 
@@ -126,24 +126,18 @@ hasTool: function {g: Gate.view argv: List String} out bool is {
 headState: function {g: Gate.view} out String is {
     s: (
         captured
-        :g
         argv: (gitArgv repo: g.repo.stringView words: "rev-parse --short HEAD")
         cwd: ""
-        tag: "perfsha"
     )
     d1: (
         captured
-        :g
         argv: (gitArgv repo: g.repo.stringView words: "diff --quiet")
         cwd: ""
-        tag: "perfd1"
     )
     d2: (
         captured
-        :g
         argv: (gitArgv repo: g.repo.stringView words: "diff --cached --quiet")
         cwd: ""
-        tag: "perfd2"
     )
     state: "clean"
     if (d1.status != 0) or (d2.status != 0) then state = "DIRTY"
@@ -155,25 +149,31 @@ headState: function {g: Gate.view} out String is {
 perfStrict: function {
     g: Gate.view zc: StringView baseline: StringView cc: StringView cflag: StringView
 } out i32 is {
-    if (hasTool :g argv: (wordsOf text: "valgrind --version")).not then {
+    if (hasTool argv: (wordsOf text: "valgrind --version")).not then {
         print "perf-strict: valgrind is not installed -- the allocation ratchet cannot measure"
         return 1
     }
     re: wordsOf text: "readelf -p .comment"
     re.append from: zc.string
-    comment: captured :g argv: re cwd: "" tag: "perfcomment"
+    comment: captured argv: re
     if ((lowerText text: comment.text.stringView).contains needle: "clang") then {
         print "perf-strict: \{zc} is clang-built (PERFCC=\{cc}) -- refusing to measure"
         return 1
     }
     print "== perf-strict @ \{headState :g}, \{cc} \{cflag} =="
     run: selfCompile before: "" :zc
-    rc: runTo argv: run cwd: g.repo.stringView outPath: os.nullDevice.stringView errPath: ""
+    rc: (
+        runTo
+        argv: (selfCompile before: "" :zc)
+        cwd: g.repo.stringView
+        outPath: os.nullDevice.stringView
+        errPath: ""
+    )
     if rc != 0 then {
         print "perf-strict: self-compile FAILED (exit \{rc})"
         return 1
     }
-    hu: valgrindUsage :g argv: run tag: "perfstrict"
+    hu: valgrindUsage :g argv: run
     print "  \{hu.line}"
     if hu.found.not or (hu.allocs != hu.frees) then {
         print "perf-strict: allocs != frees -- incomplete or leaking run"
@@ -213,7 +213,7 @@ printInstructions: function {g: Gate.view zc: StringView} is {
 instructionsOf: function {g: Gate.view argv: (List String).view cwd: StringView} out i64 is {
     a: wordsOf text: "perf stat -e instructions:u -r 3"
     for each w: argv loop a.append from: w.copy
-    c: captured :g argv: a :cwd tag: "perfstat"
+    c: captured argv: a :cwd
     if c.status != 0 then return -1
     for each ln: c.err.stringView.lines loop {
         if (ln.contains needle: "instructions:u") then return (countBefore text: ln.trim)
@@ -241,20 +241,20 @@ perfReport: function {g: Gate.view zc: StringView} out i32 is {
         k = k + 1
         t: selfCompile before: "/usr/bin/time -f" :zc
         t.insert from: "  %es  %MkB".string at: 2
-        c: captured :g argv: t cwd: g.repo.stringView tag: "perfwall"
+        c: captured argv: t cwd: g.repo.stringView
         print (lastLine text: c.err.stringView)
     }
     print "== phase split (parse / typecheck / emit) =="
     ph: selfCompile before: "" :zc
     ph.insert from: "--time".string at: ph.length - 2
-    pc: captured :g argv: ph cwd: g.repo.stringView tag: "perfphase"
+    pc: captured argv: ph cwd: g.repo.stringView
     print "  \{lastLine text: pc.err.stringView}"
     print "== allocations (valgrind memcheck: total heap blocks for one self-compile) =="
-    if (hasTool :g argv: (wordsOf text: "valgrind --version")).not then {
+    if (hasTool argv: (wordsOf text: "valgrind --version")).not then {
         print "  (valgrind not installed -- skipping alloc total)"
         return 0
     }
-    hu: valgrindUsage :g argv: (selfCompile before: "" :zc) tag: "perfreport"
+    hu: valgrindUsage :g argv: (selfCompile before: "" :zc)
     print "  \{hu.line}"
     return 0
 }
@@ -262,13 +262,13 @@ perfReport: function {g: Gate.view zc: StringView} out i32 is {
 # perfElision -- the write-only allocations LLVM deletes: `kept`'s total (its
 # malloc builtins off) beside `left`'s; answers 1 when a run gave no total
 perfElision: function {g: Gate.view kept: StringView left: StringView cc: StringView} out i32 is {
-    if (hasTool :g argv: (wordsOf text: "valgrind --version")).not then {
+    if (hasTool argv: (wordsOf text: "valgrind --version")).not then {
         print "perf-elision: valgrind not installed -- skipping"
         return 0
     }
     print "== perf-elision @ \{headState :g}, \{cc} A/B over bin/zc.c =="
-    k: valgrindUsage :g argv: (selfCompile before: "" zc: kept) tag: "perfkept"
-    l: valgrindUsage :g argv: (selfCompile before: "" zc: left) tag: "perfleft"
+    k: valgrindUsage :g argv: (selfCompile before: "" zc: kept)
+    l: valgrindUsage :g argv: (selfCompile before: "" zc: left)
     if k.found.not or l.found.not then {
         print "perf-elision: no allocation total -- a run failed"
         return 1
