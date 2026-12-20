@@ -5929,7 +5929,8 @@ constOfStaticFields: function {
 # matchStaticArgs -- the argument each field of a data construction is given,
 # row for row with the type's fields `span` in `argOf` (0 for none): by label,
 # or the one unlabelled argument the first field. False when a label names no
-# field, which is reported.
+# field, which is reported. A field given twice is reported, and keeps the first
+# value given, as a unit-level call's parameter does.
 matchStaticArgs: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -5948,20 +5949,35 @@ matchStaticArgs: function {
         if a.name.isZero then {
             slot = pos
             pos = pos + 1
-        }
-        fi: u64
-        for fi < nf loop {
-            fname: (st.typing.fieldRows.get i: span.from.u64 + fi).name
-            if a.name.notZero when fname == a.name then slot = fi
-            fi = fi + 1
-        }
-        if slot < nf then argOf.set i: slot val: aId
+        } else slot = fieldSlotNamed :st :span name: a.name
+        if slot < nf when (argOf.get i: slot).notZero then {
+            (
+                callchecks.reportArgGivenTwice
+                :st
+                :ast
+                pnId: (st.typing.fieldRows.get i: span.from.u64 + slot).name
+                arg: a
+            )
+        } else if slot < nf then argOf.set i: slot val: aId
         if slot == nf then {
             callchecks.reportUnknownArgument :st :ast ownerTid: tid label: a.name arg: a
             ok = false
         }
     }
     return ok
+}
+
+# fieldSlotNamed -- the position among the fields `span` of the one named
+# `name`; their count when none is.
+fieldSlotNamed: function {
+    st: zenv.ZSymbolTable.view span: ztyping.fieldspan name: zast.nameid
+} out u64 is {
+    fi: u64
+    for fi < span.count loop {
+        if (st.typing.fieldRows.get i: span.from.u64 + fi).name == name then return fi
+        fi = fi + 1
+    }
+    return span.count
 }
 
 # staticFieldValue -- one field of a data construction: its argument at

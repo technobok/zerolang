@@ -1226,8 +1226,9 @@ callargs: record {
     effId: ztypes.tid
     funcId: ztypes.tid
     isCtor: bool
-    # a label no parameter has is reported, and a parameter given twice even
-    # where it is the receiver
+    # an argument to a function that declares no parameters is reported here (a
+    # construction never is); a call whose path reports that itself
+    # (reportDottedNoParameters) passes false
     reportUnknown: bool
     # a dotted call supplies its receiver through the dot
     recvImplicit: bool
@@ -1420,22 +1421,20 @@ bindCallArg: function {
         :arg
     )
     if b.outcome.surplus then reportSurplusPositional :st :ast :call effId: ca.effId :arg
-    reportGivenTwice :st :ast :ca :b :arg
+    reportGivenTwice :st :ast :b :arg
     return b
 }
 
 # reportGivenTwice -- the argument binds a parameter an earlier one bound
-# (`b`, the binder's decision): reported, but where it is the receiver of a
-# construction-like call that reports no unknown label.
+# (`b`, the binder's decision): reported on every call and construction,
+# `meta.create` and a generic one whose type arguments are inferred included.
 reportGivenTwice: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
-    ca: callargs
     b: ztyping.argbind
     arg: argref
 } is {
     if b.outcome.givenTwice.not then return
-    if ca.reportUnknown.not when ca.isCtor then return
     reportArgGivenTwice :st :ast pnId: b.param :arg
 }
 
@@ -2671,7 +2670,8 @@ checkTaggedCtorArg: function {
     arg2Id: zast.nodeid
 } is {
     arg: argRefAt :ast nid: arg2Id
-    if arg.name.notZero when arg.name != zast.wellKnown.slot.wkFrom then {
+    unknown: arg.name.notZero and (arg.name != zast.wellKnown.slot.wkFrom)
+    if unknown then {
         uan: zast.nameTextCopy :ast ref: arg.name
         uum: "unknown argument '\{uan}'"
         (
@@ -2687,6 +2687,9 @@ checkTaggedCtorArg: function {
     uErrs: st.typing.reportCount
     uvt: valuechecks.checkMovedValueAt :st :unitDecl :ast nid: arg.operation owning: true
     reportUnresolvedCastArg :st :unitDecl :ast argId: arg.operation vt: uvt errMark: uErrs
+    # an argument that names no parameter is no payload: its value is checked
+    # for its own errors and fitted to nothing
+    if unknown then return
     # an arm's payload is passed as an argument is: `(return)` has no value
     if (numerics.refuseNeverArgument :st vt: uvt :arg) then return
     # the value built keeps what its payload keeps
@@ -2816,10 +2819,23 @@ checkTaggedTypeCall: function {
         refuseBodyChoice :st :ast :call :dtp
         return dtp
     }
+    # an arm carries one payload: the unlabelled argument and `from:` both give it
+    payloadGiven: false
     argIdx: u64
     for argIdx < call.nargs loop {
         arg2Id: zast.callArgAt :ast nid: call.nid i: argIdx
         argIdx = argIdx + 1
+        pa: argRefAt :ast nid: arg2Id
+        if pa.name.isZero or (pa.name == zast.wellKnown.slot.wkFrom) then {
+            if payloadGiven then (
+                reportArgGivenTwice
+                :st
+                :ast
+                pnId: zast.wellKnown.slot.wkFrom
+                arg: pa
+            )
+            payloadGiven = true
+        }
         (
             checkTaggedCtorArg
             :st

@@ -1297,6 +1297,24 @@ Parser: class {
         return false
     }
 
+    # argGivenTwiceError -- a label the call already gave (`f a: 1 a: 2`, `f :a
+    # :a`): the call's arguments are dropped, the token after the label is
+    # stepped over, and the error stands on the second label, in the words the
+    # checker uses for a parameter bound twice
+    argGivenTwiceError: function {
+        t: this lex: zlexer.Lexer abase: u64 nbase: u64 label: zlexer.token
+    } out astnode is {
+        t.dropArgs :abase :nbase
+        w: zast.poolTextCopy pool: t.ast.names ref: label.text
+        lex.acceptAny pool: t.ast.names
+        return (
+            t.mkError
+            tok: label
+            code: zast.err.badArgument
+            msg: "argument '\{w}' specified more than once"
+        )
+    }
+
     # dropArgs -- a call's argument windows, gone: what a call leaves on
     # either stack when it finishes or fails
     dropArgs: function {t: this abase: u64 nbase: u64} is {
@@ -1586,16 +1604,7 @@ Parser: class {
                 vLine: lblOpt.lineno
                 vCol: lblOpt.colno
                 dup: t.argLabelSeen :nbase :nm
-                if dup then {
-                    t.dropArgs :abase :nbase
-                    bad: lex.acceptAny pool: t.ast.names
-                    return (
-                        t.mkError
-                        tok: bad
-                        code: zast.err.badArgument
-                        msg: "Duplicate argument name".string
-                    )
-                }
+                if dup then return (t.argGivenTwiceError :lex :abase :nbase label: lblOpt)
                 vbase: t.operationPaths :lex
                 vlen: t.pathCount base: vbase
                 if vlen == 0 then {
@@ -1629,16 +1638,7 @@ Parser: class {
                     vLine: labelTok.lineno
                     vCol: labelTok.colno
                     dup: t.argLabelSeen :nbase :nm
-                    if dup then {
-                        t.dropArgs :abase :nbase
-                        bad: lex.acceptAny pool: t.ast.names
-                        return (
-                            t.mkError
-                            tok: bad
-                            code: zast.err.badArgument
-                            msg: "Duplicate argument name".string
-                        )
-                    }
+                    if dup then return (t.argGivenTwiceError :lex :abase :nbase label: labelTok)
                     lv: t.mkLabelValue line: vLine col: vCol nameId: lvName
                     no: t.mkNamedOp name: noName operation: lv line: vLine col: vCol
                     noId: t.intern n: no
