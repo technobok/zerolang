@@ -122,6 +122,9 @@ Accessed via qualified names only -- [~ os.args], [~ os.env
 
 [ul]:
   [* [> to: exit [b os.exit]] -- [~ function {code: i32}]]
+  [* [> to: command [b os.Command]] -- a program to start, and how]
+  [* [> to: redirect [b os.Redirect]] -- [~ union { automatic: null  inherit: null  none: null  piped: null  file: String }]]
+  [* [> to: exitstatus [b os.exitstatus]] -- [~ variant { code: i32  signal: i32  timedout: null }]]
   [* [> to: spawn [b os.spawn]] -- [~ function {argv: (List T: String) cwd: StringView outPath: StringView errPath: StringView timeoutSecs: i32 inPath: ""} out i32]]
   [* [> to: spawn-async [b os.spawnAsync]] -- [~ function {argv: (List T: String) cwd: StringView outPath: StringView errPath: StringView inPath: ""} out (Result T: Child E: IoError)]]
   [* [> to: wait-any [b os.waitAny]] -- [~ function {children: List Child} out procexit]]
@@ -394,6 +397,117 @@ Reserve for fatal-error exits and CLI tools that want an
 explicit status. Prefer a normal return path for everyday
 success / failure so RAII cleanup fires.
 
+
+[== Command]
+
+
+A [~ Command] is a program to start, and how to start it. Make one with the
+program's name, add its arguments, and [~ run] it. [~ run] waits until the
+program has ended and answers [> to: exitstatus how it ended].
+
+[code language: zerolang """
+  main: function is {
+      c: os.Command program: "git" cwd: "project"
+      c.arg "status"
+      c.arg "--short"
+      r: c.run
+      match (
+          r
+      ) case ok then {
+          if r.success then print "done" else print "git ended with \{r.string}"
+      } case err then print "git did not start: \{r.text}"
+  }
+"""]
+
+A program that ran and failed is no err: its status says so. An err is a
+program that did not start, and its text says why. A program that is not there
+is [~ notfound].
+
+A [~ Command] starts nothing until it is run. You can run the same one again,
+and change it in between.
+
+[p [b How it is made]]
+
+[ul]:
+  [* [~ os.Command program: "git"] names the program. These labels can follow,
+    and each has a default: [~ cwd], the directory the child starts in, and
+    [~ stdin], [~ stdout] and [~ stderr], each a [> to: redirect Redirect]]
+  [* [~ os.Command.fromArgv argv: whole] takes a [~ List String] that holds the
+    program and its arguments. The same labels can follow]
+  [* [~ c.arg text] adds one argument, and [~ c.args all] each string of a
+    list. The child gets an argument exactly as it is. No shell reads it, so
+    nothing in it needs quoting]
+  [* [~ c.setEnv key: k value: v] gives the child an environment variable,
+    [~ c.unsetEnv k] leaves one out, and [~ c.clearEnv] leaves out all of this
+    program's. This program's own environment stays as it is, so this works
+    while other threads run]
+  [* [~ c.setTimeLimit d] ends the child when it has run for the
+    [> to: ./stdlib_time.html#duration [~ time.duration]] [~ d]. Its status is
+    then [~ timedout]. A program the child started itself goes on running]
+
+The program is found as a shell finds it. A name with no separator is looked
+for in the directories of this program's [~ PATH], also when the command gives
+the child a [~ PATH] of its own. The child gets its three standard streams, and
+no other file or socket this program has open.
+
+[b On Windows] a name without an extension is looked for with [~ .exe] and
+[~ .com]. A [~ .bat] or [~ .cmd] file is refused: cmd.exe runs those, by quoting
+rules of its own. Name [~ cmd] as the program, with the arguments [~ /c] and the
+file. The command line is quoted so that the child reads exactly the arguments
+it was given.
+
+[== Redirect]
+
+
+A [~ Redirect] says where one of a child's standard streams comes from or goes
+to:
+
+[ul]:
+  [* [~ os.Redirect.automatic], the default: the child uses this program's
+    stdout and stderr. Its stdin is this program's too when both of those are,
+    and is empty otherwise]
+  [* [~ os.Redirect.inherit]: this program's own stream]
+  [* [~ os.Redirect.none]: nothing. It reads as empty, and what is written to it
+    is dropped]
+  [* [~ os.Redirect.file path]: the file at [~ path], a [~ String]. Stdin reads
+    it. Stdout and stderr create it, or empty it when it is there. When both name
+    one path they share the file, and their lines stand in the order written. A
+    relative path is this program's own, whatever [~ cwd] the command sets]
+  [* [~ os.Redirect.piped]: a pipe to this program. [~ run] refuses it]
+
+[code language: zerolang """
+  main: function is {
+      c: (
+          os.Command
+          program: "make"
+          stdout: os.Redirect.file "build.log".string
+          stderr: os.Redirect.file "build.log".string
+      )
+      c.setTimeLimit (time.seconds 600)
+      r: c.run
+      match (
+          r
+      ) case ok then print r.string case err then print r.text
+  }
+"""]
+
+[== exitstatus]
+
+
+How a child ended. It is one of three:
+
+[ul]:
+  [* [~ code], the exit code of a program that ended by itself]
+  [* [~ signal], the number of the signal that ended it. Windows has no signals.
+    There it is 9 for a child that [~ kill] ended, and a program that crashed has
+    an exit code, the system's number for the fault]
+  [* [~ timedout], for a child that was ended because its time limit passed]
+
+[~ s.success] is true for exit code 0 alone. [~ s.string] says it in words:
+[~ exit code 1], [~ signal 11], [~ timed out]. [~ s.shellCode] is the number a
+shell gives: the exit code, 128 and the signal's number, or 124 for a child that
+was out of time. Match on the status to tell a program that answered 137 from one
+that signal 9 ended, which a shell does not.
 
 [== spawn]
 

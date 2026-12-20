@@ -1,0 +1,47 @@
+# A child gets an environment of its own while other threads run, when this
+# process's cannot be changed; and threads that start children at the same time
+# each wait for their own. The child is this same program.
+
+# Starter -- starts children, each told by its environment which number to exit
+# with, and counts the ones that did not
+Starter: class {
+    first: i32
+    wrong: sync.AtomicI64
+} as {
+    task: (thread.Task null).implement
+    call: function {s: this} is {
+        c: os.Command program: os.exePath.orPanic.stringView stdout: os.Redirect.none
+        c.arg "child"
+        n: s.first
+        for n < (s.first + 5) loop {
+            c.setEnv key: "ZFX_EXIT" value: "\{n}"
+            r: c.run
+            good: false
+            match r case ok then good = r == (os.exitstatus.code n) case err then print r.text
+            if good.not then s.wrong.fetchAdd value: 1
+            n = n + 1
+        }
+    }
+}
+
+main: function is {
+    if os.args.length > 1 then {
+        v: os.env key: "ZFX_EXIT"
+        match (
+            v
+        ) case some then os.exit code: v.stringView.parseI64.orPanic.i32.orPanic case none then (
+            os.exit
+            code: 99
+        )
+    }
+    wrong: sync.AtomicI64.create value: 0
+    running: List (thread.JoinHandle null)
+    i: 0.i32
+    for i < 8 loop {
+        running.append (thread.spawn task: (Starter first: i * 10 + 1 wrong: wrong.share))
+        i = i + 1
+    }
+    for running.length > 0 loop running.pop.join
+    print "40 children, \{wrong.load} wrong"
+    print "not set here: \{(os.env key: "ZFX_EXIT").none}"
+}

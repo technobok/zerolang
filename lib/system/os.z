@@ -23,6 +23,9 @@ public: unit {
     :Child
     :spawnAsync
     :waitAny
+    :Command
+    :Redirect
+    :exitstatus
     :userName
     :homeDir
     :tempDir
@@ -124,6 +127,385 @@ pid: function out i32 is native
 
 # ppid -- parent process id. Infallible. 0 where the system records none
 ppid: function out i32 is native
+
+# Redirect -- where one of a child's three standard streams comes from or goes
+# to
+Redirect: union {
+    # the call that starts the child decides: `run` and `spawn` let the child
+    # use this process's stdout and stderr and `output` collects them. The
+    # child's stdin is this process's where its stdout and stderr both are, and
+    # empty otherwise
+    automatic: null
+    # this process's own stream
+    inherit: null
+    # nothing: reads as empty, and what is written to it is dropped
+    none: null
+    # a pipe between the child and this program, which only `spawn` takes: its
+    # Child holds this program's end
+    piped: null
+    # the file at this path: read for stdin, and for the other two created, or
+    # emptied where it is already there. A relative path is this process's, also
+    # when the command sets a directory for the child
+    file: String
+}
+
+# sameRedirect -- `r` again, for a Command to keep: an argument is only lent, and a
+# union has no `.copy`
+sameRedirect: function {r: Redirect.view} out Redirect is {
+    match (
+        r
+    ) case automatic then {
+        return Redirect.automatic
+    } case inherit then {
+        return Redirect.inherit
+    } case none then {
+        return Redirect.none
+    } case piped then {
+        return Redirect.piped
+    } case file then {
+        return (Redirect.file r.copy)
+    }
+}
+
+# settled -- `r`, or `usual` where `r` leaves it to the call
+settled: function {r: Redirect.view usual: Redirect.view} out Redirect is {
+    if r.automatic then return (sameRedirect r: usual)
+    return (sameRedirect :r)
+}
+
+# Streams -- what each of a child's standard streams is, with nothing left to
+# decide
+Streams: class {
+    input: Redirect
+    output: Redirect
+    errors: Redirect
+}
+
+# EnvChange -- one change a Command makes to the environment its child gets
+EnvChange: class {
+    key: String
+    # none takes the variable away
+    value: Option String
+}
+
+# exitstatus -- how a child process ended
+exitstatus: variant {
+    # it ended by itself, with this exit code; 0 is success by custom. A child on
+    # Windows that crashed ends so too, with the system's number for the fault
+    code: i32
+    # this signal ended it. Windows has no signals: there it is 9, for a child
+    # that `kill` ended
+    signal: i32
+    # it was still running when its time limit passed, and was ended for it
+    timedout: null
+} as {
+    stringable: stringable.implement
+    # whether it ended by itself with exit code 0
+    success: function {s: this.view} out bool is {
+        match s case code then return s == 0 else return false
+    }
+    # "exit code 1", "signal 11" or "timed out"
+    string: function {s: this.view} out String is {
+        match (
+            s
+        ) case code then {
+            return "exit code \{s}"
+        } case signal then {
+            return "signal \{s}"
+        } case timedout then {
+            return "timed out".string
+        }
+    }
+    # the number a shell gives for it: the exit code, 128 and the signal's
+    # number, or 124 for a child that was out of time
+    shellCode: function {s: this.view} out i32 is {
+        match (
+            s
+        ) case code then return s case signal then return 128 + s case timedout then return 124
+    }
+}
+
+# Command -- a program to start, and how: its arguments, the directory it starts
+# in, its standard streams, its environment and how long it may take. Making
+# one starts nothing; `run` does. The same Command can be run again, and changed
+# in between.
+#
+# The program is found as a shell finds it: a name with no separator is looked
+# for in the directories of this process's PATH, also when the command gives the
+# child a PATH of its own. On Windows a name without an extension is tried with
+# .exe and .com, and a .bat or .cmd file is refused: cmd.exe runs those, so name
+# `cmd` as the program, with the arguments "/c" and the file.
+#
+# The child gets the three standard streams and no other file this program has
+# open.
+Command: class {
+    # the program, and the arguments after it
+    argv: List String
+    # the directory the child starts in; empty for this process's own
+    cwd: String
+    stdin: Redirect
+    stdout: Redirect
+    stderr: Redirect
+    changes: List EnvChange
+    # the child gets the variables `changes` sets and no others
+    cleared: false
+    limit: (optionval time.duration).none
+} as {
+    public: unit {
+        :create
+        :fromArgv
+        :arg
+        :args
+        :setEnv
+        :unsetEnv
+        :clearEnv
+        :setTimeLimit
+        :run
+        :argv
+    }
+
+    # the program is named as a person would type it, or by its path
+    create: function {
+        program: StringView
+        cwd: ""
+        stdin: Redirect.automatic
+        stdout: Redirect.automatic
+        stderr: Redirect.automatic
+    } out this is {
+        argv: List String
+        argv.append program.string
+        return (Command.fromArgv :argv :cwd :stdin :stdout :stderr)
+    }
+
+    # a Command from a list that holds the program and its arguments
+    fromArgv: function {
+        argv: (List String).take
+        cwd: ""
+        stdin: Redirect.automatic
+        stdout: Redirect.automatic
+        stderr: Redirect.automatic
+    } out this is {
+        return (
+            meta.create
+            :argv
+            cwd: cwd.string
+            stdin: (sameRedirect r: stdin)
+            stdout: (sameRedirect r: stdout)
+            stderr: (sameRedirect r: stderr)
+            changes: List EnvChange
+        )
+    }
+
+    # add one argument. The child gets it exactly as it is: no shell reads it,
+    # so nothing in it needs quoting
+    arg: function as { T: StringLike.generic } in {c: this text: T.view} is {
+        c.argv.append "\{text}"
+    }
+
+    # add each of `all` as an argument
+    args: function {c: this all: (List String).view} is {
+        for each a: all loop c.argv.append a.copy
+    }
+
+    # give the child the environment variable `key` with this value. This
+    # process's own environment stays as it is
+    setEnv: function as { T: StringLike.generic U: StringLike.generic } in {
+        c: this
+        key: T.view
+        value: U.view
+    } is {
+        c.changes.append (EnvChange key: "\{key}" value: (Option String).some "\{value}")
+    }
+
+    # leave `key` out of the child's environment
+    unsetEnv: function as { T: StringLike.generic } in {c: this key: T.view} is {
+        c.changes.append (EnvChange key: "\{key}" value: (Option String).none)
+    }
+
+    # give the child only the variables set after this call, none of this
+    # process's
+    clearEnv: function {c: this} is {
+        c.changes = List EnvChange
+        c.cleared = true
+    }
+
+    # end the child when it has run this long. `kill` is how it ends, so it has no
+    # chance to tidy up, and a program it started itself goes on running
+    setTimeLimit: function {c: this limit: time.duration} is {
+        c.limit = optionval.some limit
+    }
+
+    # start the program and wait until it ends. How it ended is the answer: a
+    # program that ran and failed is no err. An err is a program that could not be
+    # started, as one that is not there.
+    run: function {c: this.view} out (ResultVR exitstatus E: IoError) is {
+        started: c.start
+        match (
+            started
+        ) case ok then {
+            return started.wait
+        } case err then return ((ResultVR exitstatus E: IoError).err started.take)
+    }
+
+    # the child `run` waits for, its streams settled and its environment made
+    start: function {c: this.view} out (Result Running E: IoError) is {
+        refused: c.refusal
+        match (
+            refused
+        ) case some then return (
+            (Result Running E: IoError).err
+            (IoError kind: ioerrorkind.other path: c.program.stringView reason: refused.stringView)
+        ) case none then null
+        toOut: settled r: c.stdout usual: Redirect.inherit
+        toErr: settled r: c.stderr usual: Redirect.inherit
+        both: toOut.inherit and toErr.inherit
+        usual: if both then Redirect.inherit else Redirect.none
+        streams: Streams input: (settled r: c.stdin :usual) output: toOut.take errors: toErr.take
+        child: Running
+        started: (
+            startChild
+            to: child
+            argv: c.argv
+            cwd: c.cwd.stringView
+            :streams
+            env: c.envEntries
+            cleared: c.cleared
+            limit: (nanosOf d: c.limit)
+        )
+        match (
+            started
+        ) case ok then {
+            return ((Result Running E: IoError).ok child.take)
+        } case err then return ((Result Running E: IoError).err started.take)
+    }
+
+    # the program as it was named, for an error's text
+    program: function {c: this.view} out String is {
+        if c.argv.length == 0 then return String
+        return (c.argv.get i: 0).copy
+    }
+
+    # why the command cannot be started as it is; none when nothing is wrong
+    # with it
+    refusal: function {c: this.view} out Option String is {
+        if c.argv.length == 0 then return (
+            (Option String).some
+            "the command names no program".string
+        )
+        if c.stdin.piped or c.stdout.piped or c.stderr.piped then return (
+            (Option String).some
+            "a piped stream is for a child that spawn starts".string
+        )
+        for each ch: c.changes loop {
+            bad: (ch.key.length == 0) or (ch.key.stringView.contains "=")
+            if bad then return (
+                (Option String).some
+                "'\{ch.key}' is no name for an environment variable"
+            )
+        }
+        return (Option String).none
+    }
+
+    # the environment's changes as `startChild` takes them, in the order made
+    envEntries: function {c: this.view} out List String is {
+        made: List String
+        for each ch: c.changes loop {
+            entry: ch.key.copy
+            v: ch.value
+            match (
+                v
+            ) case some then {
+                entry.append "="
+                entry.append v
+            } case none then null
+            made.append entry
+        }
+        return made
+    }
+}
+
+# Running -- the system's side of a child that was started: what it is known by,
+# and how it ended once that is known
+Running: class {
+    # its process id
+    pid: 0.i32
+    # the operating system's handle on that very process, so that nothing here
+    # reaches another one that came to reuse the pid: a pidfd, -1 on a kernel
+    # without them; on Windows the process HANDLE
+    handle: -1
+    # whether it holds the handle and the pipes: false in one whose value moved
+    # out, which is all zeros, so that its destructor closes nothing
+    open: false
+    # whether how it ended is known, in `how` and `value`
+    reaped: false
+    # whether `kill` was called
+    killed: false
+    # 0: with the exit code `value`; 1: by the signal `value`; 2: out of time
+    how: 0.i32
+    value: 0.i32
+    # when its time limit passes, on the monotonic clock in nanoseconds; the
+    # largest i64 for no limit
+    deadline: 0
+    # this program's ends of the child's stdin, stdout and stderr, -1 for a stream
+    # that is no pipe
+    input: -1
+    output: -1
+    errors: -1
+} as {
+    # end the child now. Nothing once how it ended is known
+    kill: function {r: this} is native
+    # whether the child has ended, waiting up to `upTo` nanoseconds for it, and
+    # below zero for as long as it takes. A child whose time limit passes
+    # meanwhile is ended. An err is a wait the system refuses
+    settle: function {r: this upTo: i64} out (ResultVR bool E: IoError) is native
+
+    # wait until the child has ended, and answer how
+    wait: function {r: this} out (ResultVR exitstatus E: IoError) is {
+        ended: r.settle upTo: -1
+        match (
+            ended
+        ) case ok then {
+            return ((ResultVR exitstatus E: IoError).ok r.status)
+        } case err then return ((ResultVR exitstatus E: IoError).err ended.take)
+    }
+
+    # how the child ended, once that is known
+    status: function {r: this.view} out exitstatus is {
+        if r.how == 1 then return (exitstatus.signal r.value)
+        if r.how == 2 then return exitstatus.timedout
+        return (exitstatus.code r.value)
+    }
+}
+
+# startChild -- start `argv`, the program and its arguments, and fill `to` with
+# the child. An err is a child that could not be started
+startChild: function {
+    to: Running
+    argv: (List String).view
+    # the directory the child starts in; empty for this process's own
+    cwd: StringView
+    streams: Streams.view
+    # the environment's changes in order: "KEY=VALUE" sets a variable, "KEY" takes
+    # it away
+    env: (List String).view
+    # the child gets only the variables `env` sets
+    cleared: bool
+    # the nanoseconds it may take; below zero for no limit
+    limit: i64
+} out (Result null E: IoError) is native
+
+# nanosOf -- `d` in nanoseconds, no more than an i64 holds (292 years) and no
+# less than 0; -1 for none
+nanosOf: function {d: optionval time.duration} out i64 is {
+    most: 9223372036854775807
+    match (
+        d
+    ) case none then return -1 case some then {
+        if d < (time.nanoseconds 0) then return 0
+        if d.seconds >= (most / 1000000000) then return most
+        return d.nanoseconds
+    }
+}
 
 # spawn -- start `argv` as a child process and wait for it. `argv[0]` is
 # resolved via PATH; on Windows a name without an extension is tried with .exe

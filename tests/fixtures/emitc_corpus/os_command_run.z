@@ -1,0 +1,212 @@
+# An os.Command that `run` starts and waits for: how it ended, its arguments,
+# its directory, its streams, its environment and its time limit, and what
+# cannot be started. The child is this same program, told by its arguments what
+# to do.
+
+# child -- what the program does as a child: the action `mode` with `more`
+child: function {mode: StringView more: (List String).view} is {
+    if mode == "args" then {
+        for each a: more loop print "[\{a}]"
+    }
+    if mode == "cwd" then print (path.baseName p: os.cwd.orPanic.stringView)
+    if mode == "env" then {
+        for each k: more loop {
+            v: os.env key: k.stringView
+            match v case some then print "\{k}=\{v}" case none then print "\{k} is not set"
+        }
+    }
+    if mode == "count" then {
+        n: 0
+        for each k: os.envNames loop if k.startsWith "ZFX_" then n = n + 1
+        print "\{n} of ours"
+    }
+    if mode == "read" then {
+        into: Bytes
+        n: io.stdin.read :into max: 100
+        match n case ok then print "read \{n}" case err then print n.text
+    }
+    if mode == "both" then {
+        print "to stdout"
+        io.eprintln "to stderr"
+        print "and again"
+    }
+    if mode == "slow" then {
+        print "started"
+        time.sleep length: time.seconds 60
+        print "never"
+    }
+    if mode == "exit" then os.exit code: (more.get i: 0).stringView.parseI64.orPanic.i32.orPanic
+}
+
+# self -- a Command that runs this program as a child
+self: function {
+    mode: StringView
+    cwd: ""
+    stdin: os.Redirect.automatic
+    stdout: os.Redirect.automatic
+    stderr: os.Redirect.automatic
+} out os.Command is {
+    c: os.Command program: os.exePath.orPanic.stringView :cwd :stdin :stdout :stderr
+    c.arg "child"
+    c.arg mode
+    return c
+}
+
+# say -- run `c` and print how it went; the folder of the test, which differs
+# from run to run, is left out
+say: function {what: StringView c: os.Command} is {
+    r: c.run
+    match (
+        r
+    ) case ok then print "\{what}: \{r.string}" case err then {
+        print "\{what}: err, \{path.baseName p: r.text.stringView}"
+    }
+}
+
+# show -- print what a file holds, its lines joined
+show: function {file: StringView} is {
+    text: io.readText path: file
+    match (
+        text
+    ) case ok then {
+        line: text.stringView.replace "\n" replacement: "/"
+        print "\{path.baseName p: file}: \{line}"
+    } case err then print "\{path.baseName p: file}: none"
+}
+
+codes: list {
+    "0"
+    "3"
+    "124"
+    "127"
+    "137"
+}
+
+main: function is {
+    given: os.args
+    if given.length > 2 then {
+        more: List String
+        i: 3.u64
+        for i < given.length loop {
+            more.append (given.get :i).copy
+            i = i + 1
+        }
+        child mode: (given.get i: 2).stringView :more
+        return
+    }
+    dir: io.makeTempDir.orPanic
+    at: dir.path.stringView
+
+    print "-- how it ended"
+    for each code: codes loop {
+        c: self mode: "exit"
+        c.arg code.stringView
+        r: c.run.orPanic
+        print "\{r.string}, success \{r.success}, shell \{r.shellCode}, 3 \{r == (os.exitstatus.code 3
+        )}"
+    }
+
+    print "-- arguments"
+    a: self mode: "args"
+    a.arg ""
+    a.arg "two words"
+    a.arg "a \"quoted\" \\ end\\"
+    more: List String
+    more.append "*.z".string
+    more.append "$HOME %PATH% é".string
+    a.args more
+    say what: "args" c: a
+    a.arg "once more"
+    say what: "the same command again" c: a
+    whole: List String
+    whole.append os.exePath.orPanic.copy
+    whole.append "child".string
+    whole.append "args".string
+    whole.append "from a list".string
+    say what: "fromArgv" c: (os.Command.fromArgv argv: whole)
+
+    print "-- the directory"
+    io.mkdir path: "\{at}/inner"
+    say what: "cwd" c: (self mode: "cwd" cwd: "\{at}/inner".stringView)
+
+    print "-- streams"
+    out9: "\{at}/out.txt"
+    err9: "\{at}/err.txt"
+    say what: "files" c: (
+        self
+        mode: "both"
+        stdout: os.Redirect.file out9.copy
+        stderr: os.Redirect.file err9.copy
+    )
+    show file: out9.stringView
+    show file: err9.stringView
+    say what: "one file" c: (
+        self
+        mode: "both"
+        stdout: os.Redirect.file out9.copy
+        stderr: os.Redirect.file out9.copy
+    )
+    show file: out9.stringView
+    say what: "dropped" c: (self mode: "both" stdout: os.Redirect.none stderr: os.Redirect.none)
+    io.writeText path: "\{at}/in.txt" content: "twelve bytes"
+    say what: "stdin from a file" c: (self mode: "read" stdin: os.Redirect.file "\{at}/in.txt")
+    say what: "no stdin" c: (self mode: "read" stdin: os.Redirect.none)
+    say what: "stdin with stderr dropped" c: (self mode: "read" stderr: os.Redirect.none)
+
+    print "-- the environment"
+    os.setEnv key: "ZFX_KEPT" value: "parent's"
+    os.setEnv key: "ZFX_GONE" value: "parent's"
+    e: self mode: "env"
+    e.arg "ZFX_KEPT"
+    e.arg "ZFX_GONE"
+    e.arg "ZFX_NEW"
+    e.arg "ZFX_EMPTY"
+    e.arg "ZFX_TWICE"
+    e.setEnv key: "ZFX_NEW" value: "a=b c"
+    e.setEnv key: "ZFX_EMPTY" value: ""
+    e.setEnv key: "ZFX_TWICE" value: "first"
+    e.setEnv key: "ZFX_TWICE" value: "second"
+    e.unsetEnv "ZFX_GONE"
+    say what: "env" c: e
+    kept: os.env key: "ZFX_GONE"
+    print "here it is still set: \{kept.some}"
+    n: self mode: "count"
+    say what: "all" c: n
+    n.setEnv key: "ZFX_EARLY" value: "1"
+    n.clearEnv
+    n.setEnv key: "ZFX_ONLY" value: "1"
+    root: os.env key: "SystemRoot"
+    match root case some then n.setEnv key: "SystemRoot" value: root.stringView case none then null
+    say what: "cleared" c: n
+
+    print "-- a time limit"
+    s: self mode: "slow" stdout: os.Redirect.file out9.copy
+    s.setTimeLimit (time.milliseconds 1500)
+    since: time.instant.now
+    r: s.run.orPanic
+    print "\{r.string}, success \{r.success}, shell \{r.shellCode}, in time \{since.elapsed < (time.seconds 30
+    )}"
+    show file: out9.stringView
+    q: self mode: "exit"
+    q.arg "5"
+    q.setTimeLimit (time.seconds 60)
+    say what: "within it" c: q
+
+    print "-- what cannot be started"
+    say what: "no such program" c: (os.Command program: "zfx-no-such-program")
+    say what: "no such directory" c: (self mode: "cwd" cwd: "\{at}/missing".stringView)
+    say what: "no such input" c: (self mode: "read" stdin: os.Redirect.file "\{at}/missing")
+    (
+        say
+        what: "no directory for the output"
+        c: (self mode: "both" stdout: os.Redirect.file "\{at}/missing/out")
+    )
+    z: os.Command program: "zfx"
+    z.arg "a\x00b"
+    say what: "a NUL byte" c: z
+    y: os.Command program: "zfx"
+    y.setEnv key: "A=B" value: "c"
+    say what: "a bad name" c: y
+    say what: "a pipe" c: (os.Command program: "zfx" stdout: os.Redirect.piped)
+    say what: "no program" c: (os.Command.fromArgv argv: List String)
+}
