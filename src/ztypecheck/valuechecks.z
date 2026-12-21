@@ -156,6 +156,12 @@ checkBareTypeValueAt: function {
     # the zero-argument spelling of self-construction: a bare type name (or
     # `T.create` with no arguments) in value position inside T's own create.
     if (callchecks.ctorSelfRecursionAt :st :nodeid :lineno :colno :width ctorTid: tid) then return
+    tzm: zerolessTypedefText :ast :st :tid bare: spelling.bareName
+    if tzm.length > 0 then {
+        hz: typedefBuildHint :ast :st :tid
+        bareCtorError :st :nodeid :lineno :colno :width msg: tzm hint: hz bare: spelling.bareName
+        return
+    }
     misN: List String
     misI: ListVal ztypes.tid
     (
@@ -175,22 +181,94 @@ checkBareTypeValueAt: function {
         return
     }
     tn: specWrittenName :st :ast :tid
-    lst: String
-    li: u64
-    ln: misN.length
-    for li < ln loop {
-        mn: misN.get i: li
-        memberIdAt: misI.get i: li
-        li = li + 1
-        mtn: specWrittenName :st :ast tid: memberIdAt
-        if lst.length > 0 then lst.append ", "
-        ln1: "'\{mn}' (type: \{mtn})"
-        lst.append ln1
-    }
+    lst: requiredArgumentsText :st :ast names: misN ids: misI
     m: "cannot construct '\{tn}': missing required arguments \{lst}"
     if spelling.bareName then m = "cannot construct '\{tn}' from its bare name: missing required arguments \{lst}"
     eh: "provide each listed argument ('\{tn} name: value ...') or add field defaults"
     bareCtorError :st :nodeid :lineno :colno :width msg: m hint: eh bare: spelling.bareName
+}
+
+# requiredArgumentsText -- the arguments a call leaves out, `names` with their
+# types `ids`, as a report lists them: `'x' (type: i64), 'y' (type: i64)`.
+requiredArgumentsText: function {
+    st: zenv.ZSymbolTable ast: Ast names: (List String).view ids: (ListVal ztypes.tid).view
+} out String is {
+    lst: String
+    li: u64
+    for li < names.length loop {
+        mtn: specWrittenName :st :ast tid: (ids.get i: li)
+        if lst.length > 0 then lst.append ", "
+        ln1: "'\{names.get i: li}' (type: \{mtn})"
+        lst.append ln1
+        li = li + 1
+    }
+    return lst
+}
+
+# zerolessTypedefText -- the report for the typedef `tid` built bare, `bare` when
+# by its bare name, where its base has no zero value (zeroValueGap); "" when it
+# is no typedef or its base has one. A TYPEDEF IS BUILT AS ITS BASE IS: its bare
+# name makes its base's zero value, and where the base has none the typedef has
+# none either. The report names the typedef, its base and why.
+zerolessTypedefText: function {
+    ast: Ast st: zenv.ZSymbolTable tid: ztypes.tid bare: bool
+} out String is {
+    base: st.typing.typedefBaseTidOf :tid
+    if base.isZero then return String
+    gap: zeroValueGap :ast :st tid: base
+    if gap.length == 0 then return gap
+    tn: specWrittenName :st :ast :tid
+    bn: specWrittenName :st :ast tid: base
+    if bare then return "cannot construct '\{tn}' from its bare name: its base '\{bn}' has no zero value: \{gap}"
+    return "cannot construct '\{tn}': its base '\{bn}' has no zero value: \{gap}"
+}
+
+# typedefBuildHint -- how the typedef `tid` is built where its bare name makes
+# nothing: from a value of its base.
+typedefBuildHint: function {ast: Ast st: zenv.ZSymbolTable tid: ztypes.tid} out String is {
+    tn: specWrittenName :st :ast :tid
+    bn: specWrittenName :st :ast tid: (st.typing.typedefBaseTidOf :tid)
+    return "build it from a value of its base: '\{tn} (\{bn} ...)'"
+}
+
+# zeroValueGap -- why the type `tid` has no zero value, the value its bare name
+# makes; "" when it has one. A sum selects an arm, an interface projects a
+# value, a Box is made from one, a type that strikes `create` off makes none, a
+# data value is built only where it is static, and a record or a class has none
+# while a field, or a parameter of the `create` it writes, has no default. A
+# typedef has its base's.
+zeroValueGap: function {ast: Ast st: zenv.ZSymbolTable tid: ztypes.tid} out String is {
+    base: st.typing.typedefBaseTidOf :tid
+    if base.notZero then return (zeroValueGap :ast :st tid: base)
+    if (st.reg.isBoxOf :tid) then return "a Box is made from a value".string
+    # a collection is empty
+    if (monoOfNativeTemplate :st :tid) then return String
+    tt: st.reg.typetypeOf typeId: tid
+    if tt.isUserFamily.not or (st.reg.isNativeOf :tid) then return String
+    if tt.isSum then return "a union/variant selects an arm".string
+    if tt.isInterface then return "a protocol/facet projects a value implementing it".string
+    if (
+        callchecks.typeDefinesConstruction
+        :st
+        :tid
+    ).not then return "it does not define construction (create: null)".string
+    if (st.reg.isStaticOf :tid) then return "a data value is built only at unit level".string
+    forceMemberOf :st :ast parentTypeId: tid nameId: zast.wellKnown.slot.wkCreate
+    misN: List String
+    misI: ListVal ztypes.tid
+    (
+        callchecks.missingCtorFields
+        :ast
+        :st
+        funcId: tid
+        isCtor: true
+        call: callchecks.noCall
+        recvImplicit: true
+        missingNames: misN
+        missingIds: misI
+    )
+    if misN.length == 0 then return String
+    return "missing required arguments \{requiredArgumentsText :st :ast names: misN ids: misI}"
 }
 
 # checkTypePathValue -- a dotted path that names a type, read as a value
@@ -665,18 +743,7 @@ bareFnRefErrorFor: function {
     )
     # every one missing was refused where it is written, which said why
     if misN.length == 0 then return
-    lst: String
-    li: u64
-    ln: misN.length
-    for li < ln loop {
-        mn: misN.get i: li
-        memberIdAt: misI.get i: li
-        li = li + 1
-        mtn: specWrittenName :st :ast tid: memberIdAt
-        if lst.length > 0 then lst.append ", "
-        ln1: "'\{mn}' (type: \{mtn})"
-        lst.append ln1
-    }
+    lst: requiredArgumentsText :st :ast names: misN ids: misI
     m: "a bare reference to '\{written}' calls it: missing required arguments \{lst}"
     nt: "a bare function reference in value position is a call".string
     eh: "call it with its required arguments, or copy the reference with '\{written}.copy'"
