@@ -413,6 +413,45 @@ metaCreateBaseId: function {ast: Ast.view n: astnode.view} out optionval zast.no
     return (optionval.none zast.nodeid)
 }
 
+# callIsMetaCreate -- the call `call` is a `meta.create`; false for no call
+# (noCall).
+callIsMetaCreate: function {ast: Ast.view call: callref} out bool is {
+    if call.callable.isZero then return false
+    return (metaCreateBaseId :ast n: (ast.nodes.getView i: call.callable)).some
+}
+
+# metaCreateReadAsCall -- `meta.create` read with no argument (`(meta.create)`,
+# `return meta.create`) is its call with none, as every function a body reads
+# is called: the row `dp` becomes that call, so the call's check and its
+# emission are the ones a call with arguments has. False, and nothing changed,
+# for any other path, for `meta.create` as a call's callee, where no type
+# encloses the code (refuseMetaMember reports that) and where `meta` is a local.
+metaCreateReadAsCall: function {st: zenv.ZSymbolTable ast: Ast dp: dpref} out bool is {
+    if st.walk.value.calleeDottedNid == dp.nid then return false
+    if st.walk.fn.currentThisTid.isZero then return false
+    if (metaCreateBaseId :ast n: (ast.nodes.getView i: dp.nid)).none then return false
+    if (st.lookupVarId nameId: zast.wellKnown.slot.wkMeta).some then return false
+    callable: (
+        valuechecks.freshPath
+        :ast
+        from: dp.nid
+        parent: dp.parent
+        child: dp.child
+        line: dp.lineno
+        col: dp.colno
+    )
+    (
+        valuechecks.setCall
+        :ast
+        id: dp.nid
+        :callable
+        arguments: (zast.kidspan first: 0 count: 0)
+        line: dp.lineno
+        col: dp.colno
+    )
+    return true
+}
+
 # typedefBaseOf -- a typedef type's base TYPE: the template for a base that
 # is a generic instance (`Bytes: typedef (ListVal u8)` -> ListVal), else the
 # base itself; 0 when `tid` is not a typedef. ZTyping.typedefBaseTidOf is
@@ -996,9 +1035,8 @@ missingCtorFields: function {
     missingNames: List String
     missingIds: ListVal ztypes.tid
 } is {
-    if isCtor when (st.reg.isNativeOf tid: funcId) then return
-    effId: funcId
-    if isCtor then effId = ctorParamOwnerTid :ast :st :funcId
+    effId: argumentOwnerOf :ast :st :funcId :isCtor :call
+    if effId.isZero then return
     # a WALK consumer: an is-block `function {..} out T` with no body is an
     # fn-ptr FIELD, and an unresolved member carries no type, so it is
     # invisible here rather than reported missing
@@ -1015,6 +1053,7 @@ missingCtorFields: function {
         ids: mkIds
     )
     thisPnId: receiverParamNameOf :st tid: effId
+    isGen: isCtor and (moves.definedAsGenerator :st :ast tid: effId)
     ri: u64
     nr: st.typing.declRowSlots ownerTid: effId
     for ri < nr loop {
@@ -1029,6 +1068,7 @@ missingCtorFields: function {
             :isFn
             :mkIds
         ).not then continue
+        if isGen when (suspensionField :ast name: row.name) then continue
         pcid: row.tid
         pnameId: row.name
         # THE RECEIVER IS REQUIRED WHENEVER NOTHING ELSE SUPPLIED IT: through a
@@ -1044,6 +1084,27 @@ missingCtorFields: function {
         missingNames.append (zast.nameTextCopy :ast ref: pnId)
         missingIds.append pcid
     }
+}
+
+# argumentOwnerOf -- the type whose rows are the arguments a call of `funcId`
+# must give: the function itself; for a construction, its `create` or its
+# fields (ctorParamOwnerTid), the fields always for `meta.create`, whatever
+# `create` the type writes. 0 for a construction of a native type, which
+# declares no field to ask for.
+argumentOwnerOf: function {
+    ast: Ast st: zenv.ZSymbolTable funcId: ztypes.tid isCtor: bool call: callref
+} out ztypes.tid is {
+    if isCtor.not or (callIsMetaCreate :ast :call) then return funcId
+    if (st.reg.isNativeOf tid: funcId) then return ztypes.tid.zero
+    return (ctorParamOwnerTid :ast :st :funcId)
+}
+
+# suspensionField -- a field of a generator that its suspension keeps: the
+# cursor, a loop's counter, a local the body keeps across a `yield`. The
+# lowering and the checker name each with a leading `#`, which no source can
+# write. It starts empty, and no construction gives it.
+suspensionField: function {ast: Ast.view name: zast.nameid} out bool is {
+    return ((zast.nameTextAt :ast ref: name).startsWith prefix: "#")
 }
 
 # mayBeRefusedDefault -- the field/param `pnId` of `effId`, of type `pcid`, is
@@ -1181,10 +1242,6 @@ checkMissingCallArgs: function {
     # the call supplied the receiver through its dot
     recvImplicit: bool
 } is {
-    createBase: metaCreateBaseId :ast n: (ast.nodes.getView i: call.callable)
-    if createBase.some then {
-        return
-    }
     missingNames: List String
     missingIds: ListVal ztypes.tid
     (
@@ -4041,6 +4098,7 @@ checkMetaCreateCall: function {
             reportUnknown: false
             recvImplicit: false
         )
+        checkMissingCallArgs :ast :st :call funcId: mtid isCtor: true recvImplicit: false
         refuseSingletonFieldArgs :st :ast :call owner: mtid
         walkLeftOutFnFields :st :ast :call tid: mtid
         st.popTo marker: mcm
@@ -4103,6 +4161,12 @@ checkExplicitConstruction: function {
         stampConstructionKind :st nid: call.nid tid: bt
         return (callleg handled: true tid: bt)
     }
+    # a Box is made from its value, `(Box i64).create from: 4` as `(Box i64) from: 4`
+    if (st.reg.isBoxOf tid: bt) then return (
+        callleg
+        handled: true
+        tid: (checkTypeConstruction :st :unitDecl :ast :call tid: bt)
+    )
     btt: st.reg.typetypeOf typeId: bt
     if btt != ztypes.ztypetype.recordType when (
         btt != ztypes.ztypetype.classType
