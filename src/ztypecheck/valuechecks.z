@@ -1089,7 +1089,86 @@ checkDotted: function {
     ) then return ztypes.tid.zero
     bt: moves.dottedBaseTid :st :unitDecl :ast :dp
     if bt.isZero then return ztypes.tid.zero
+    vm: viewMemberRead :st :unitDecl :ast :dp :bt :coerce
+    if vm.handled then return vm.tid
     return (memberaccess.checkDottedOn :st :unitDecl :ast :dp :bt :coerce)
+}
+
+# viewReadAside -- the view's read `vdp` (`s.stringView`, its base `s` already
+# walked) typed as a value of its own: its draft is its own and goes to its
+# record, as checkValueAt keeps a node's (stdtypes.checkValueAside), and holds
+# what its base holds, as a member read off a value does (dottedBaseTid).
+viewReadAside: function {
+    st: zenv.ZSymbolTable unitDecl: ztypes.declid ast: Ast vdp: dpref bt: ztypes.tid
+} out ztypes.tid is {
+    outer: (
+        zenv.ValueDraft
+        pins: List ztyping.PinPath
+        marker: ztypes.zparamownership.noneMode
+        owned: false
+    )
+    outer swap st.walk.value.draft
+    ot: st.walk.value.openTemps.length
+    moves.composeBaseRecord :st :ast base: vdp.parent
+    svt: memberaccess.checkDottedOn :st :unitDecl :ast dp: vdp :bt coerce: true
+    if svt.notZero then stampGate :st nid: vdp.nid tid: svt
+    stdtypes.recordDraft :st nid: vdp.nid
+    if st.walk.value.openTemps.length > ot then (
+        stdtypes.settleValueTemps
+        :st
+        :ast
+        nid: vdp.nid
+        from: ot
+    )
+    outer swap st.walk.value.draft
+    return svt
+}
+
+# viewMemberRead -- A STRING READS AS ITS VIEW: a member String declares with
+# the parameters StringView declares it with (memberaccess.viewsMember) is
+# StringView's, called on the String's view. The checked path `s.m` becomes
+# `s.stringView.m` in the tree: the view's read is a fresh row, typed as that
+# read is, and `m` is looked up on StringView, so the call, the locks it takes
+# and its emission are a view's. Unhandled for any other member, and where the
+# view's read answers nothing.
+viewMemberRead: function {
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    ast: Ast
+    dp: dpref
+    bt: ztypes.tid
+    coerce: bool
+} out callleg is {
+    unhandled: callleg handled: false tid: ztypes.tid.zero
+    nameId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
+    if (memberaccess.viewsMember :st :ast tid: bt :nameId).not then return unhandled
+    # a member reached through the type (`String.length w`) is the type's
+    if (
+        instantiate.dottedBaseIsValue
+        :st
+        :ast
+        :unitDecl
+        n: (ast.nodes.get i: dp.nid)
+    ).not then return unhandled
+    svAtom: (
+        madeAtom
+        :ast
+        from: dp.nid
+        name: zast.wellKnown.slot.wkStringView
+        line: dp.lineno
+        col: dp.colno
+    )
+    vid: freshPath :ast from: dp.nid parent: dp.parent child: svAtom line: dp.lineno col: dp.colno
+    vdp: dpref nid: vid parent: dp.parent child: svAtom lineno: dp.lineno colno: dp.colno
+    svt: viewReadAside :st :unitDecl :ast :vdp :bt
+    if svt.isZero then return unhandled
+    setPath :ast id: dp.nid parent: vid child: dp.child line: dp.lineno col: dp.colno
+    outer: dpref nid: dp.nid parent: vid child: dp.child lineno: dp.lineno colno: dp.colno
+    return (
+        callleg
+        handled: true
+        tid: (memberaccess.checkDottedOn :st :unitDecl :ast dp: outer bt: svt :coerce)
+    )
 }
 
 # checkTypedRead -- the `v.m` the checker made of a method called through its

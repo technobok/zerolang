@@ -5730,6 +5730,75 @@ readPublicName: function {
     return declared
 }
 
+# viewsMember -- the member `nameId` of the type `tid` is its view's: `tid` is
+# the system String, and String and StringView both declare `nameId` as a
+# function with the same parameters besides the receiver -- the same names in
+# order, each of the same type or a generic parameter of the same name. A STRING
+# READS AS ITS VIEW: such a member is StringView's, called on the String's view
+# (valuechecks.viewMemberRead).
+viewsMember: function {
+    st: zenv.ZSymbolTable ast: Ast tid: ztypes.tid nameId: zast.nameid
+} out bool is {
+    if nameId.isZero or (nameId == zast.wellKnown.slot.wkStringView) then return false
+    if tid != (stdTid :ast :st wk: zast.wellKnown.slot.tyString) then return false
+    sv: stdTid :ast :st wk: zast.wellKnown.slot.tyStringView
+    if sv.isZero then return false
+    forceMemberOf :st :ast parentTypeId: tid :nameId
+    forceMemberOf :st :ast parentTypeId: sv :nameId
+    fs: (st.typing.declChildOfId parentTypeId: tid :nameId).or d: ztypes.tid.zero
+    fv: (st.typing.declChildOfId parentTypeId: sv :nameId).or d: ztypes.tid.zero
+    if fs.isZero or fv.isZero then return false
+    if (st.reg.typetypeOf typeId: fs) != ztypes.ztypetype.functionType then return false
+    if (st.reg.typetypeOf typeId: fv) != ztypes.ztypetype.functionType then return false
+    # a method of each: a function a String reaches without a receiver
+    # (`create`) is its type's own
+    if (callchecks.receiverParamNameOf :st tid: fs).isZero then return false
+    if (callchecks.receiverParamNameOf :st tid: fv).isZero then return false
+    return (sameParameters :st :ast a: fs b: fv)
+}
+
+# sameParameters -- the functions `a` and `b` take the same parameters besides
+# the receiver (viewsMember)
+sameParameters: function {st: zenv.ZSymbolTable ast: Ast a: ztypes.tid b: ztypes.tid} out bool is {
+    conform.forceAllMembers :st :ast tid: a
+    conform.forceAllMembers :st :ast tid: b
+    ia: nextParameterSlot :st fn: a from: 0
+    ib: nextParameterSlot :st fn: b from: 0
+    na: st.typing.declRowSlots ownerTid: a
+    nb: st.typing.declRowSlots ownerTid: b
+    for (ia < na) and (ib < nb) loop {
+        pa: st.typing.declRowAt ownerTid: a membersOnly: true slot: ia
+        pb: st.typing.declRowAt ownerTid: b membersOnly: true slot: ib
+        if pa.name != pb.name then return false
+        if (sameParameterType :st x: pa.tid y: pb.tid).not then return false
+        ia = nextParameterSlot :st fn: a from: ia + 1
+        ib = nextParameterSlot :st fn: b from: ib + 1
+    }
+    return (ia >= na) and (ib >= nb)
+}
+
+# nextParameterSlot -- the first row of the function `fn` from `from` on that is
+# a parameter other than its receiver; the row count when none is
+nextParameterSlot: function {st: zenv.ZSymbolTable fn: ztypes.tid from: u64} out u64 is {
+    receiver: callchecks.receiverParamNameOf :st tid: fn
+    n: st.typing.declRowSlots ownerTid: fn
+    i: from
+    for i < n while (
+        (st.typing.declRowAt ownerTid: fn membersOnly: true slot: i).name == receiver
+    ) loop i = i + 1
+    return i
+}
+
+# sameParameterType -- two parameters' types are the same: one type, or a generic
+# parameter of the same name in each function
+sameParameterType: function {st: zenv.ZSymbolTable x: ztypes.tid y: ztypes.tid} out bool is {
+    if x == y then return true
+    if (st.reg.typetypeOf typeId: x) != ztypes.ztypetype.genericParam then return false
+    if (st.reg.typetypeOf typeId: y) != ztypes.ztypetype.genericParam then return false
+    nx: st.typing.declNameOf declId: (st.typing.declIdOfType typeId: x)
+    return nx == (st.typing.declNameOf declId: (st.typing.declIdOfType typeId: y))
+}
+
 # checkDottedOn -- the member of a dotted path whose base is already typed `bt`:
 # look it up on that type and stamp the dotted node -- with the method's return
 # when the method takes no user parameters beyond the receiver (the auto-call

@@ -1550,6 +1550,28 @@ implementation: (
         (c.row key: "String.shrink")
         (c.row key: "String.copy")
         (c.row key: "String.hash")
+        (c.row key: "String.isEmpty")
+        (c.row key: "String.isAscii")
+        (c.row key: "String.indexOf")
+        (c.row key: "String.lastIndexOf")
+        (c.row key: "String.byteAt")
+        (c.row key: "String.trim")
+        (c.row key: "String.trimStart")
+        (c.row key: "String.trimEnd")
+        (c.row key: "String.stripPrefix")
+        (c.row key: "String.stripSuffix")
+        (c.row key: "String.split")
+        (c.row key: "String.splitOnce")
+        (c.row key: "String.lines")
+        (c.row key: "String.codepoints")
+        (c.row key: "String.toLowerAscii")
+        (c.row key: "String.toUpperAscii")
+        (c.row key: "String.replace")
+        (c.row key: "String.replaceFirst")
+        (c.row key: "String.repeated")
+        (c.row key: "String.concat")
+        (c.row key: "String.padStart")
+        (c.row key: "String.padEnd")
         (c.row key: "String.create")
         # system.text -- static text, laid out as a StringView: each member is the
         # view's own C, and its fragment is the StringView member's of the same name
@@ -2218,6 +2240,34 @@ implementation: (
                     }
                     z.data[total] = '\0';
                     return z;
+                }
+
+                """
+            }
+        )
+        (
+            c.row
+            key: "StringView.padStart"
+            needs: list { "prelude.@xmalloc" "prelude.@sv_padded" }
+            fragments: list {
+                """
+                static z_@String@_t z_@StringView@_padStart(const z_@StringView@_t* self, uint64_t width, z_@StringView@_t fill);
+                static z_@String@_t z_@StringView@_padStart(const z_@StringView@_t* self, uint64_t width, z_@StringView@_t fill) {
+                    return z_sv_padded(self->data, self->size, width, fill.data, fill.size, 1);
+                }
+
+                """
+            }
+        )
+        (
+            c.row
+            key: "StringView.padEnd"
+            needs: list { "prelude.@xmalloc" "prelude.@sv_padded" }
+            fragments: list {
+                """
+                static z_@String@_t z_@StringView@_padEnd(const z_@StringView@_t* self, uint64_t width, z_@StringView@_t fill);
+                static z_@String@_t z_@StringView@_padEnd(const z_@StringView@_t* self, uint64_t width, z_@StringView@_t fill) {
+                    return z_sv_padded(self->data, self->size, width, fill.data, fill.size, 0);
                 }
 
                 """
@@ -3284,6 +3334,8 @@ implementation: (
         (c.row key: "textliteral.replace")
         (c.row key: "textliteral.replaceFirst")
         (c.row key: "textliteral.repeated")
+        (c.row key: "textliteral.padStart")
+        (c.row key: "textliteral.padEnd")
         (c.row key: "textliteral.concat")
         (c.row key: "textliteral.count")
         (c.row key: "textliteral.codepoints")
@@ -9160,6 +9212,53 @@ foundation: (
                             char buf[64];
                             buf[z_fmt_f64(buf, n)] = '\0';
                             return z_@String@_new(buf);
+                        }
+
+                        """
+                )
+                (
+                    c.piece
+                    name: "sv_padded"
+                    demand: list { "@sv_padded" }
+                    needs: list { "@String_t" "@xmalloc" }
+                    text: """
+                        /* `text` (`n` bytes) at least `width` codepoints long: `fill` (`fn` bytes),
+                           repeated and cut where a codepoint ends, before it when `before`, else
+                           after it. A codepoint is counted at each byte that does not continue one
+                           (10xxxxxx). An empty fill pads nothing. */
+                        static z_@String@_t z_sv_padded(const char* text, uint64_t n, uint64_t width,
+                                                        const char* fill, uint64_t fn, int before) {
+                            uint64_t have = 0;
+                            for (uint64_t i = 0; i < n; i++) {
+                                if (((unsigned char)text[i] & 0xC0) != 0x80) have++;
+                            }
+                            uint64_t padBytes = 0;
+                            if (fn > 0 && have < width) {
+                                uint64_t need = width - have;
+                                uint64_t j = 0;
+                                while (need > 0) {
+                                    padBytes++;
+                                    j = (j + 1) % fn;
+                                    while (j != 0 && ((unsigned char)fill[j] & 0xC0) == 0x80) {
+                                        padBytes++;
+                                        j = (j + 1) % fn;
+                                    }
+                                    need--;
+                                }
+                            }
+                            z_@String@_t z = {0};
+                            z.size = n + padBytes;
+                            z.capacity = z.size + 1;
+                            z.data = (char*)z_xmalloc(z.capacity + 1);
+                            if (before) {
+                                for (uint64_t k = 0; k < padBytes; k++) z.data[k] = fill[k % fn];
+                                if (n > 0) memcpy(z.data + padBytes, text, n);
+                            } else {
+                                if (n > 0) memcpy(z.data, text, n);
+                                for (uint64_t k = 0; k < padBytes; k++) z.data[n + k] = fill[k % fn];
+                            }
+                            z.data[z.size] = '\0';
+                            return z;
                         }
 
                         """
