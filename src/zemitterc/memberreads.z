@@ -55,40 +55,49 @@ emitDroppedZero: function {
     if zero.length > 0 then buf.append "\{ind}\{rcv} = \{zero};\n"
 }
 
-# viewLaidNative -- member `mnId` read off a `tid` laid out as a StringView is
-# the view native of the name: text's own members are methods instead
+# viewLaidNative -- member `mnId` read off a `tid` laid out as a StringView (a
+# text, a view or a typedef of one) is the view native of the name. `tid` is the
+# receiver's own type: a member it or a typedef link writes in zerolang is a
+# method instead (memberHasBody)
 viewLaidNative: function {
     prog: Program.view
     known: KnownNames.view
     tid: ztypes.tid
     mnId: zast.nameid
 } out bool is {
-    if (parttexts.isViewLaid :known :tid).not then return false
-    return (textOwnMember :prog :known owner: tid nameId: mnId).not
+    if (parttexts.isViewLaid :known tid: (chaseStrTypedef :prog :known :tid)).not then return false
+    return (memberHasBody :prog owner: tid nameId: mnId).not
 }
 
-# textOwnMember -- member `nameId` of `owner` is one of text's own: written in
-# zerolang (stripPrefix, split, lines, ...) rather than a native, which text
-# reads as StringView's of the name
-textOwnMember: function {
-    prog: Program.view
-    known: KnownNames.view
-    owner: ztypes.tid
-    nameId: zast.nameid
-} out bool is {
-    if owner != known.textTid then return false
-    md: prog.typing.declMemberIdOf parentTypeId: owner :nameId
+# memberHasBody -- the member `nameId` a value of `owner` reads is written in
+# zerolang: the declaration of it on `owner`, or on the first link of its typedef
+# chain that declares it, as the checker resolves it. That declaration decides
+# how a call is emitted, never the name: a member with a body is called as
+# itself, though a native of the same name exists on another type (String's
+# trim calls its view's, and is not that native)
+memberHasBody: function {prog: Program.view owner: ztypes.tid nameId: zast.nameid} out bool is {
+    if owner.isZero then return false
+    link: ztypecheck.typedefLinkDeclaring typing: prog.typing reg: prog.reg tid: owner name: nameId
+    md: prog.typing.declMemberIdOf parentTypeId: link :nameId
     if md.isZero then return false
-    return (prog.reg.isNativeOf tid: (prog.typing.decls.get i: md).typeId).not
+    # the declaration's own text says, for a generic member too, whose
+    # declaration has no type of its own
+    nop: prog.ast.nodes.getView i: (prog.typing.decls.get i: md).node
+    if nop.namedoperation.not then return false
+    fnode: prog.ast.nodes.getView i: nop.operation
+    match fnode case functiondef then return fnode.isNative.not else return false
 }
 
-# textHeldByPtr -- variable `vid` is a text the C holds through a pointer: a
-# `.view` parameter or a receiver, since text is a record. The view legs read a
+# viewHeldByPtr -- variable `vid` is laid out as a StringView (a text, a view or
+# a typedef of one) and the C holds it through a pointer: a text's `.view`
+# parameter, since text is a record, or the receiver of a method written in
+# zerolang. The view legs read a
 # receiver as a StringView value and take its address themselves, so they are
-# handed the pointee (a StringView is a class, passed as itself).
-textHeldByPtr: function {prog: Program.view ctx: Ctx.view vid: ztypes.vid} out bool is {
+# handed the pointee.
+viewHeldByPtr: function {prog: Program.view ctx: Ctx.view vid: ztypes.vid} out bool is {
     if (isPtrVid :ctx :vid).not then return false
-    return (prog.reg.variableTypeOf id: vid) == ctx.known.textTid
+    vt: chaseStrTypedef :prog known: ctx.known tid: (prog.reg.variableTypeOf id: vid)
+    return (parttexts.isViewLaid known: ctx.known tid: vt)
 }
 
 # dottedParentNodeId -- the node a dotted path `n` reads its member of -- its
@@ -165,7 +174,7 @@ emitDottedCall: function {
             vid: baseVid
             facts: bnF
         )
-        if bnA.stringView == bn0 when (textHeldByPtr :prog :ctx vid: baseVid) then {
+        if bnA.stringView == bn0 when (viewHeldByPtr :prog :ctx vid: baseVid) then {
             bn = "(*\{bn})"
             bnF = derefFacts
         }
@@ -1774,9 +1783,8 @@ emitStringFamilyCall: function {
     # its own, written in zerolang, are called as any method is
     if (parttexts.isViewLaid known: ctx.known tid: ownerTid).not then return "".string
     if (
-        textOwnMember
+        memberHasBody
         :prog
-        known: ctx.known
         owner: ownerTid
         nameId: (aliasChildNameId :prog n: (prog.ast.nodes.getView i: call.callable))
     ) then return "".string
@@ -2980,8 +2988,9 @@ emitDottedAtomBase: function {
     eNum: consts.dottedAtomNumericBase lex: baseLex :bn2 :mn2 :ctx
     if eNum.length > 0 then return (stating :facts from: values.literalFacts text: eNum)
     baseNid: n.parent
-    bareTid: chaseStrTypedef :prog known: ctx.known tid: (stampIdOf :prog nid: baseNid)
-    bareSv: viewLaidNative :prog known: ctx.known tid: bareTid :mnId
+    baseT: stampIdOf :prog nid: baseNid
+    bareTid: chaseStrTypedef :prog known: ctx.known tid: baseT
+    bareSv: viewLaidNative :prog known: ctx.known tid: baseT :mnId
     # `.stringView` of a view is the view: a generic body wrote it for a type
     # parameter a StringView fills
     childNameId: aliasOrChildId :prog aliasId: n.nodeid childId: n.child

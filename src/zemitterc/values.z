@@ -792,16 +792,22 @@ unaliasedVid: function {
     return vid
 }
 
-# textViewNativeByPtr -- member `mnId` read off variable `vid` is a view native
-# on a text the C holds through a pointer (textHeldByPtr)
-textViewNativeByPtr: function {
+# viewNativeByPtr -- member `mnId` read off variable `vid` is a view native on
+# a text or a view the C holds through a pointer (memberreads.viewHeldByPtr)
+viewNativeByPtr: function {
     prog: Program.view
     ctx: Ctx.view
     vid: ztypes.vid
     mnId: zast.nameid
 } out bool is {
-    if (memberreads.textHeldByPtr :prog :ctx :vid).not then return false
-    return (memberreads.viewLaidNative :prog known: ctx.known tid: ctx.known.textTid :mnId)
+    if (memberreads.viewHeldByPtr :prog :ctx :vid).not then return false
+    return (
+        memberreads.viewLaidNative
+        :prog
+        known: ctx.known
+        tid: (prog.reg.variableTypeOf id: vid)
+        :mnId
+    )
 }
 
 # aliasOrChild / aliasChildName -- the internal member name a dotted-path node
@@ -1887,8 +1893,8 @@ emitCopyConversion: function {
 }
 
 # emitDottedStringConversion -- `.string` on a receiver that is already a view:
-# a pooled literal and a StringView both become an owned String over the same
-# bytes. Empty when the receiver is neither.
+# a pooled literal and a StringView (or a typedef of one) both become an owned
+# String over the same bytes. Empty when the receiver is neither.
 emitDottedStringConversion: function {
     prog: Program.view
     ctx: Ctx
@@ -1901,8 +1907,12 @@ emitDottedStringConversion: function {
         preludeNeed :ctx memb: "@String_from_view"
         return (stating :facts from: callFacts text: "\{ctx.known.strC}_from_view(\{sclv})")
     }
-    if (stampIsSv :prog known: ctx.known nid: n.parent).not then return "".string
-    baseValue: emitExpr :prog :ctx n: (prog.ast.nodes.getView i: n.parent)
+    # a typedef of a view is the view (memberreads.chaseStrTypedef)
+    bt: memberreads.chaseStrTypedef :prog known: ctx.known tid: (stampIdOf :prog nid: n.parent)
+    if bt != ctx.known.svTid then return "".string
+    # the view is wanted as a value: a receiver held by pointer is loaded
+    bvF: exprfacts
+    baseValue: argforms.valueExprC :prog :ctx n: (prog.ast.nodes.getView i: n.parent) facts: bvF
     preludeNeed :ctx memb: "@String_from_view"
     return (stating :facts from: callFacts text: "\{ctx.known.strC}_from_view(\{baseValue})")
 }
@@ -2380,9 +2390,10 @@ emitDottedMemberRead: function {
     mnId: aliasOrChildId :prog aliasId: n.nodeid childId: n.child
     if bn2.length > 0 then {
         # a Box's fields and methods are its element's, read through the cell;
-        # a text held by pointer is read through its pointee by the view natives
+        # a text or a view held by pointer is read through its pointee by the
+        # view natives
         bxE: boxMemberElem :prog :n
-        if bxE.notZero or (textViewNativeByPtr :prog :ctx vid: bn2v :mnId) then {
+        if bxE.notZero or (viewNativeByPtr :prog :ctx vid: bn2v :mnId) then {
             bn2 = "(*\{bn2})"
             bn2F = memberreads.derefFacts
             bn2v = ztypes.vid

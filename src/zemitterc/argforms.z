@@ -68,9 +68,14 @@ atomVidIfPlain: function {
     }
 }
 
-# svCallOf -- how a call of the StringView native named `nameId` is emitted:
-# its row's `call` (svcall.none when it has no row, or the row says none)
-svCallOf: function {prog: Program.view ctx: Ctx.view nameId: zast.nameid} out svcall is {
+# svCallOf -- how a call of member `nameId` on a receiver of type `recv` is
+# emitted as the StringView native of that name: its row's `call`. svcall.none
+# when it has no row, the row says none, or `recv` writes the member in zerolang
+# (memberreads.memberHasBody): that is called as itself, whatever its name
+svCallOf: function {
+    prog: Program.view ctx: Ctx.view recv: ztypes.tid nameId: zast.nameid
+} out svcall is {
+    if (memberreads.memberHasBody :prog owner: recv :nameId) then return svcall.none
     row: (
         ctx.pieces.rows.ofName
         n: (nativerows.rowNameOfMember :prog pieces: ctx.pieces owner: ctx.known.svTid name: nameId)
@@ -150,9 +155,11 @@ valueExprC: function {
 }
 
 # ptrHeldValtype -- a bare atom that is a C pointer to a value of a BY-VALUE
-# family (passesByValue): a `.view` valtype parameter, a receiver. A String,
-# StringView or container view is a pointer its own legs already spell for,
-# and a class is passed by reference, so its pointer IS the value.
+# family (passesByValue): a `.view` valtype parameter, a receiver. A StringView
+# is one too: its legs read a view as a value, and only the receiver of a method
+# written in zerolang holds one through a pointer. A String or container view is
+# a pointer its own legs already spell for, and a class is passed by reference,
+# so its pointer IS the value.
 # The family is the VARIABLE's declared type, not the node's stamp: a union
 # parameter narrowed by a guard is stamped with its payload record while the
 # C still holds the union pointer. The cheap tests come first so the common
@@ -174,6 +181,9 @@ ptrHeldValtype: function {
     # data type, or a sum's data payload the node is narrowed to
     if (isStaticHandle :prog tid: vt) then return false
     if (isStaticHandle :prog tid: (stampIdOf :prog :nid)) then return false
+    if (
+        (memberreads.chaseStrTypedef :prog known: ctx.known tid: vt) == ctx.known.svTid
+    ) then return true
     return (passesByValue :prog :ctx tid: vt)
 }
 
@@ -244,6 +254,16 @@ heldPointerArgWith: function {
 isStringyTid: function {known: KnownNames.view tid: ztypes.tid} out bool is {
     if tid == known.strTid then return true
     return tid == known.svTid
+}
+
+# svReceives -- a call of member `mnId` on a `btid` receiver reaches a StringView
+# native of that name: the receiver is a String or a view, and its own
+# declaration of the member has no body (memberreads.memberHasBody)
+svReceives: function {
+    prog: Program.view ctx: Ctx.view btid: ztypes.tid mnId: zast.nameid
+} out bool is {
+    if (isStringyTid known: ctx.known tid: btid).not then return false
+    return (memberreads.memberHasBody :prog owner: btid nameId: mnId).not
 }
 
 # isStringOrViewLaid -- tid is String, or laid out as a StringView (isViewLaid):
@@ -598,7 +618,7 @@ emitSvCompareCall: function {
     dcbV: ztypes.vid
     facts: exprfacts.borrow
 } out String is {
-    if (isStringyTid known: ctx.known tid: btid) when mnId == zast.wellKnown.slot.wkCompare then {
+    if (svReceives :prog :ctx :btid :mnId) when mnId == zast.wellKnown.slot.wkCompare then {
         # compare maps to the by-value cmp in the base fragment
         argFacts: bnvF
         bf: svValueForm :prog :ctx expr: bnv isStr: btIsStr vid: dcbV facts: argFacts
@@ -718,7 +738,7 @@ emitSvSplitCall: function {
     btid: ztypes.tid
     facts: exprfacts.borrow
 } out String is {
-    if (isStringyTid known: ctx.known tid: btid) when mnId == zast.wellKnown.slot.wkSplit then {
+    if (svReceives :prog :ctx :btid :mnId) when mnId == zast.wellKnown.slot.wkSplit then {
         nativepieces.needsAddM :ctx uname: "sviter" memb: "sv_split"
         sepx: String
         sa: prog.ast.nodes.getView i: (firstArgId :prog :call)
@@ -748,13 +768,14 @@ emitSvSplitCall: function {
 
 # emitSvLinesCall -- `s.lines`, the no-argument view iterator.
 emitSvLinesCall: function {
+    prog: Program.view
     ctx: Ctx
     bnv: StringView
     mnId: zast.nameid
     btid: ztypes.tid
     facts: exprfacts.borrow
 } out String is {
-    if (isStringyTid known: ctx.known tid: btid) when mnId == zast.wellKnown.slot.wkLines then {
+    if (svReceives :prog :ctx :btid :mnId) when mnId == zast.wellKnown.slot.wkLines then {
         nativepieces.needsAddM :ctx uname: "sviter" memb: "sv_lines"
         el: "\{ctx.known.svC}_lines(&\{bnv})"
         return (stating :facts from: callFacts text: el)
@@ -775,7 +796,13 @@ emitSvArgNativeCall: function {
     btid: ztypes.tid
     facts: exprfacts.borrow
 } out String is {
-    if (isStringyTid known: ctx.known tid: btid) when (svCallOf :prog :ctx nameId: mnId).arg then {
+    if (isStringyTid known: ctx.known tid: btid) when (
+        svCallOf
+        :prog
+        :ctx
+        recv: btid
+        nameId: mnId
+    ).arg then {
         demandSvMember :prog :ctx nameId: mnId
         # the argument is built once, as the native takes it
         if mnId == zast.wellKnown.slot.wkByteAt then {
@@ -846,7 +873,7 @@ emitSvSimpleCall: function {
     facts: exprfacts.borrow
 } out String is {
     svRecvOk: (btid == ctx.known.svTid) or btIsStr
-    if svRecvOk when (svCallOf :prog :ctx nameId: mnId).simple then {
+    if svRecvOk when (svCallOf :prog :ctx recv: btid nameId: mnId).simple then {
         demandSvMember :prog :ctx nameId: mnId
         # a String receiver projects to a view value, like the
         # substring/parse legs (a StringView receiver is one already)
@@ -945,7 +972,7 @@ emitSvCallLegs: function {
     if eSub.length > 0 then return eSub
     eSpl: emitSvSplitCall :prog :ctx :call :bnv :bnvF :mnId :btid :facts
     if eSpl.length > 0 then return eSpl
-    eLin: emitSvLinesCall :ctx :bnv :mnId :btid :facts
+    eLin: emitSvLinesCall :prog :ctx :bnv :mnId :btid :facts
     if eLin.length > 0 then return eLin
     eArg: emitSvArgNativeCall :prog :ctx :call :bnv :bnvF :mnv :mnId :btid :facts
     if eArg.length > 0 then return eArg
@@ -2884,7 +2911,7 @@ nestedOwnMethodCall: function {
     if nmco.some when (prog.reg.typetypeOf typeId: nmco) == ztypes.ztypetype.functionType then {
         # no-arg SV natives on a nested stringy base: the
         # canonical native symbol, not the method-id cname
-        if (svCallOf :prog :ctx nameId: mnId).noarg when (
+        if (svCallOf :prog :ctx recv: nlid nameId: mnId).noarg when (
             isStringyTid
             known: ctx.known
             tid: nlid
@@ -3122,7 +3149,7 @@ methodAutoCallRead: function {
         (isStringyTid known: ctx.known tid: bstamp) or
         (memberreads.viewLaidNative :prog known: ctx.known tid: bstamp :mnId)
     )
-    if (svCallOf :prog :ctx nameId: mnId).noarg when viewNative then {
+    if (svCallOf :prog :ctx recv: bstamp nameId: mnId).noarg when viewNative then {
         demandSvMember :prog :ctx nameId: mnId
         svfaF: bn2F
         svfa: (
@@ -3266,7 +3293,9 @@ emitSvAtomBase: function {
             demandSvMember :prog :ctx nameId: zast.wellKnown.slot.wkCodepoints
             return (stating :facts from: callFacts text: "\{ctx.known.svC}_codepoints(&\{bn2})")
         }
-        if (svCallOf :prog :ctx nameId: mnId).simple then {
+        # bareSv has asked the receiver's own declaration (viewLaidNative), so
+        # the view's row is the one to read
+        if (svCallOf :prog :ctx recv: ctx.known.svTid nameId: mnId).simple then {
             # a no-paren method reference auto-calls
             demandSvMember :prog :ctx nameId: mnId
             return (stating :facts from: callFacts text: "\{ctx.known.svC}_\{mn2}(&\{bn2})")
