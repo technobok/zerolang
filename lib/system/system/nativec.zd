@@ -5744,6 +5744,271 @@ foundation: (
                         )
                     }
                 )
+                # a float to text: the fewest digits that read back as the same value
+                (
+                    c.row
+                    key: "@fmtfloat"
+                    pieces: list {
+                        (
+                            c.piece
+                            text: """
+                                /* A float to decimal text: the fewest significant digits that read back as
+                                   the same value at the float's own width, so `0.1 + 0.2` is written
+                                   0.30000000000000004 and 0.1 is written 0.1. Each width tries 1, 2, ...
+                                   digits ("%.*e") until its own reader (strtod, strtof, strtoflt128) gives
+                                   the value back; the widest count always does. The digits are then laid out
+                                   by z_fmt_float_layout. NaN, the infinities and a negative zero are
+                                   written nan, inf, -inf and -0 on every system. Each answers the length it
+                                   wrote and writes no NUL. Loaded only for a program that writes a float. */
+                                """
+                        )
+                        (
+                            c.piece
+                            name: "fmt_float_layout"
+                            demand: list { "@fmt_float_layout" }
+                            text: """
+                                /* `e` is a float's digits as "%.*e" writes them, [-]d[.ddd]e[+-]dd. They are
+                                   written to `out` as plain digits while the decimal exponent is from -6 to
+                                   20 (1000000, 0.000001, 123456789, with no ".0" after a whole number), and
+                                   otherwise as the digits and the exponent (1e+21, 1.5e-7). */
+                                static int z_fmt_float_layout(char* out, const char* e) {
+                                    int n = 0;
+                                    const char* p = e;
+                                    char dg[48];
+                                    int nd = 0;
+                                    if (*p == '-') { out[n++] = '-'; p++; }
+                                    while (*p != '\0' && *p != 'e' && *p != 'E') {
+                                        if (*p != '.' && nd < 48) dg[nd++] = *p;
+                                        p++;
+                                    }
+                                    int x = (*p != '\0') ? atoi(p + 1) : 0;
+                                    while (nd > 1 && dg[nd - 1] == '0') nd--;
+                                    if (x > -7 && x < 21) {
+                                        if (x < 0) {
+                                            out[n++] = '0';
+                                            out[n++] = '.';
+                                            for (int i = 0; i < -x - 1; i++) out[n++] = '0';
+                                            for (int i = 0; i < nd; i++) out[n++] = dg[i];
+                                        } else if (x + 1 >= nd) {
+                                            for (int i = 0; i < nd; i++) out[n++] = dg[i];
+                                            for (int i = nd; i < x + 1; i++) out[n++] = '0';
+                                        } else {
+                                            for (int i = 0; i < x + 1; i++) out[n++] = dg[i];
+                                            out[n++] = '.';
+                                            for (int i = x + 1; i < nd; i++) out[n++] = dg[i];
+                                        }
+                                        return n;
+                                    }
+                                    out[n++] = dg[0];
+                                    if (nd > 1) {
+                                        out[n++] = '.';
+                                        for (int i = 1; i < nd; i++) out[n++] = dg[i];
+                                    }
+                                    out[n++] = 'e';
+                                    out[n++] = (x < 0) ? '-' : '+';
+                                    if (x < 0) x = -x;
+                                    char xd[8];
+                                    int nx = 0;
+                                    do { xd[nx++] = (char)('0' + x % 10); x /= 10; } while (x != 0);
+                                    while (nx > 0) out[n++] = xd[--nx];
+                                    return n;
+                                }
+                                """
+                        )
+                        (
+                            c.piece
+                            name: "fmt_float_special"
+                            demand: list { "@fmt_float_special" }
+                            text: """
+                                /* nan, inf, -inf, 0 and -0, which have no digits to search: their length,
+                                   or 0 for any other value */
+                                static int z_fmt_float_special(char* out, int isNan, int isInf, int isZero, int negative) {
+                                    const char* t = 0;
+                                    if (isNan) t = "nan";
+                                    else if (isInf) t = negative ? "-inf" : "inf";
+                                    else if (isZero) t = negative ? "-0" : "0";
+                                    if (t == 0) return 0;
+                                    int n = (int)strlen(t);
+                                    memcpy(out, t, (size_t)n);
+                                    return n;
+                                }
+                                """
+                        )
+                        (
+                            c.piece
+                            name: "fmt_digits_up"
+                            demand: list { "@fmt_digits_up" }
+                            text: """
+                                /* The digits of `e` ("%.*e": [-]d[.ddd]e[+-]dd) made one unit larger in their
+                                   last place, away from zero: the next decimal of that many digits. Below an
+                                   exact power of two the values are nearer together than above it, so the
+                                   nearest decimal of a count can fall outside the values that read back as
+                                   it while the next one up is inside. */
+                                static void z_fmt_digits_up(char* e) {
+                                    char* x = strchr(e, 'e');
+                                    char* d = x - 1;
+                                    for (;;) {
+                                        if (*d == '.') { d--; continue; }
+                                        if (*d < '9') { (*d)++; return; }
+                                        *d = '0';
+                                        if (d == e || d[-1] == '-') break;
+                                        d--;
+                                    }
+                                    *d = '1';
+                                    int ex = atoi(x + 1) + 1;
+                                    char* w = x + 1;
+                                    *w++ = (ex < 0) ? '-' : '+';
+                                    if (ex < 0) ex = -ex;
+                                    char t[8];
+                                    int nt = 0;
+                                    do { t[nt++] = (char)('0' + ex % 10); ex /= 10; } while (ex != 0);
+                                    while (nt > 0) *w++ = t[--nt];
+                                    *w = '\0';
+                                }
+                                """
+                        )
+                        (
+                            c.piece
+                            name: "fmt_f64"
+                            demand: list { "@fmt_f64" }
+                            needs: list { "@fmt_float_layout" "@fmt_float_special" "@fmt_digits_up" }
+                            text: """
+                                /* Most values need 16 or 17 digits, so 15 is tried first. A value that 15
+                                   digits do not give back needs 16 or 17: a shorter count that gave it back
+                                   would be a 15-digit number nearer to it than the 15-digit rounding, which
+                                   cannot be. An exact power of two, whose values below are nearer together
+                                   than those above, searches every count, and the next decimal up with each. */
+                                static int z_fmt_f64(char* out, double v) {
+                                    int k = z_fmt_float_special(out, isnan(v), isinf(v), v == 0, signbit(v) != 0);
+                                    if (k > 0) return k;
+                                    char e[48];
+                                    int x2;
+                                    double m = frexp(v, &x2);
+                                    int pow2 = m == 0.5 || m == -0.5;
+                                    if (!pow2) {
+                                        snprintf(e, sizeof(e), "%.14e", v);
+                                        if (strtod(e, NULL) != v) {
+                                            snprintf(e, sizeof(e), "%.15e", v);
+                                            if (strtod(e, NULL) != v) snprintf(e, sizeof(e), "%.16e", v);
+                                            return z_fmt_float_layout(out, e);
+                                        }
+                                    }
+                                    for (int p = 1; p < 17; p++) {
+                                        snprintf(e, sizeof(e), "%.*e", p - 1, v);
+                                        if (strtod(e, NULL) == v) return z_fmt_float_layout(out, e);
+                                        if (pow2) {
+                                            z_fmt_digits_up(e);
+                                            if (strtod(e, NULL) == v) return z_fmt_float_layout(out, e);
+                                        }
+                                    }
+                                    snprintf(e, sizeof(e), "%.16e", v);
+                                    return z_fmt_float_layout(out, e);
+                                }
+                                """
+                        )
+                        (
+                            c.piece
+                            name: "fmt_f32"
+                            demand: list { "@fmt_f32" }
+                            needs: list { "@fmt_float_layout" "@fmt_float_special" "@fmt_digits_up" }
+                            text: """
+                                static int z_fmt_f32(char* out, float v) {
+                                    int k = z_fmt_float_special(out, isnan(v), isinf(v), v == 0, signbit(v) != 0);
+                                    if (k > 0) return k;
+                                    char e[48];
+                                    int x2;
+                                    float m = frexpf(v, &x2);
+                                    int pow2 = m == 0.5f || m == -0.5f;
+                                    for (int p = 1; p < 9; p++) {
+                                        snprintf(e, sizeof(e), "%.*e", p - 1, (double)v);
+                                        if (strtof(e, NULL) == v) return z_fmt_float_layout(out, e);
+                                        if (pow2) {
+                                            z_fmt_digits_up(e);
+                                            if (strtof(e, NULL) == v) return z_fmt_float_layout(out, e);
+                                        }
+                                    }
+                                    snprintf(e, sizeof(e), "%.8e", (double)v);
+                                    return z_fmt_float_layout(out, e);
+                                }
+                                """
+                        )
+                        (
+                            c.piece
+                            name: "fmt_f16"
+                            demand: list { "@fmt_f16" }
+                            needs: list {
+                                "@fmt_float_layout"
+                                "@fmt_float_special"
+                                "@fmt_digits_up"
+                                "@f16_to_f32"
+                                "@f16_from_f32"
+                                "@f16_t"
+                            }
+                            text: """
+                                /* an f16 reads back through float, as the f16 parse reads it */
+                                static int z_fmt_f16(char* out, z_f16 h) {
+                                    float v = z_f16_to_f32(h);
+                                    int k = z_fmt_float_special(out, isnan(v), isinf(v), v == 0, signbit(v) != 0);
+                                    if (k > 0) return k;
+                                    char e[48];
+                                    int x2;
+                                    float m = frexpf(v, &x2);
+                                    int pow2 = m == 0.5f || m == -0.5f;
+                                    for (int p = 1; p < 5; p++) {
+                                        snprintf(e, sizeof(e), "%.*e", p - 1, (double)v);
+                                        if (z_f16_to_f32(z_f16_from_f32(strtof(e, NULL))) == v) return z_fmt_float_layout(out, e);
+                                        if (pow2) {
+                                            z_fmt_digits_up(e);
+                                            if (z_f16_to_f32(z_f16_from_f32(strtof(e, NULL))) == v) {
+                                                return z_fmt_float_layout(out, e);
+                                            }
+                                        }
+                                    }
+                                    snprintf(e, sizeof(e), "%.4e", (double)v);
+                                    return z_fmt_float_layout(out, e);
+                                }
+                                """
+                        )
+                        (
+                            c.piece
+                            name: "fmt_f128"
+                            demand: list { "@fmt_f128" }
+                            needs: list {
+                                "@fmt_float_layout"
+                                "@fmt_float_special"
+                                "@fmt_digits_up"
+                                "@quadmath"
+                                "@quadmath_snprintf"
+                                "@strtoflt128"
+                                "@frexpq"
+                            }
+                            text: """
+                                #if defined(__SIZEOF_FLOAT128__)
+                                static int z_fmt_f128(char* out, __float128 v) {
+                                    int isNan = v != v;
+                                    int isInf = !isNan && (v - v) != (v - v);
+                                    int k = z_fmt_float_special(out, isNan, isInf, v == 0, (v < 0) || (v == 0 && 1 / v < 0));
+                                    if (k > 0) return k;
+                                    char e[64];
+                                    int x2;
+                                    __float128 m = frexpq(v, &x2);
+                                    int pow2 = m == 0.5Q || m == -0.5Q;
+                                    for (int p = 1; p < 36; p++) {
+                                        quadmath_snprintf(e, sizeof(e), "%.*Qe", p - 1, v);
+                                        if (strtoflt128(e, NULL) == v) return z_fmt_float_layout(out, e);
+                                        if (pow2) {
+                                            z_fmt_digits_up(e);
+                                            if (strtoflt128(e, NULL) == v) return z_fmt_float_layout(out, e);
+                                        }
+                                    }
+                                    quadmath_snprintf(e, sizeof(e), "%.35Qe", v);
+                                    return z_fmt_float_layout(out, e);
+                                }
+                                #endif
+                                """
+                        )
+                    }
+                )
                 # integer division and remainder by a run-time divisor: a zero one panics
                 (
                     c.row
@@ -7575,6 +7840,17 @@ foundation: (
                 )
                 (
                     c.piece
+                    name: "frexpq"
+                    demand: list { "@frexpq" }
+                    needs: list { "@quadmath" }
+                    text: """
+                        #if defined(__SIZEOF_FLOAT128__) && defined(__clang__)
+                        extern __float128 frexpq(__float128 x, int *e);
+                        #endif
+                        """
+                )
+                (
+                    c.piece
                     name: "strtoflt128"
                     demand: list { "@strtoflt128" }
                     needs: list { "@quadmath" }
@@ -8694,11 +8970,11 @@ foundation: (
                     c.piece
                     name: "String_from_f64"
                     demand: list { "@String_from_f64" }
-                    needs: list { "@String_new" "@String_t" }
+                    needs: list { "@String_new" "@String_t" "@fmt_f64" }
                     text: """
                         static z_@String@_t z_@String@_from_f64(double n) {
                             char buf[64];
-                            snprintf(buf, sizeof(buf), "%g", n);
+                            buf[z_fmt_f64(buf, n)] = '\0';
                             return z_@String@_new(buf);
                         }
 

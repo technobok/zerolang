@@ -643,37 +643,14 @@ interpScalarPart: function {
             :buf
             :ops
         )
-    } else if nk.has when nk.kind == ztypes.numkind.f128Type then {
-        preludeNeed :ctx memb: "@quadmath"
-        preludeNeed :ctx memb: "@quadmath_snprintf"
-        (
-            appendFormattedNum
-            :ctx
-            :dst
-            :bN
-            size: 64
-            call: "quadmath_snprintf(_b\{bN}, 64, \"%Qg\", \{val})"
-            :expr
-            :ind
-            :buf
-            :ops
-        )
     } else if nk.has when (ztypes.isFloatKind k: nk.kind) then {
-        # an f16 is read as the float it widens to: its value need be no C
-        # arithmetic type
-        fv: val.string
-        if nk.kind == ztypes.numkind.f16Type then {
-            nativepieces.needsAddM :ctx uname: "prelude" memb: "f16"
-            preludeNeed :ctx memb: "@f16_to_f32"
-            fv = "z_f16_to_f32(\{val})"
-        }
         (
             appendFormattedNum
             :ctx
             :dst
             :bN
             size: 64
-            call: "snprintf(_b\{bN}, 64, \"%g\", (double)\{fv})"
+            call: (floatTextCall :ctx k: nk.kind :bN :val)
             :expr
             :ind
             :buf
@@ -683,6 +660,28 @@ interpScalarPart: function {
         return false
     }
     return true
+}
+
+# floatTextCall -- the call that writes a float of kind `k`, the value `val`,
+# into the buffer _b<bN>: the fewest digits that read back as the same value at
+# its own width (the prelude's z_fmt_f16 .. z_fmt_f128), each piece needed
+floatTextCall: function {ctx: Ctx k: ztypes.numkind bN: u64 val: StringView} out String is {
+    nativepieces.needsAddM :ctx uname: "prelude" memb: "fmtfloat"
+    if k == ztypes.numkind.f128Type then {
+        preludeNeed :ctx memb: "@fmt_f128"
+        return "z_fmt_f128(_b\{bN}, \{val})"
+    }
+    if k == ztypes.numkind.f32Type then {
+        preludeNeed :ctx memb: "@fmt_f32"
+        return "z_fmt_f32(_b\{bN}, (float)\{val})"
+    }
+    if k == ztypes.numkind.f16Type then {
+        nativepieces.needsAddM :ctx uname: "prelude" memb: "f16"
+        preludeNeed :ctx memb: "@fmt_f16"
+        return "z_fmt_f16(_b\{bN}, \{val})"
+    }
+    preludeNeed :ctx memb: "@fmt_f64"
+    return "z_fmt_f64(_b\{bN}, (double)\{val})"
 }
 
 # emitInterpPart -- one part of a string interpolation, appended to the String
