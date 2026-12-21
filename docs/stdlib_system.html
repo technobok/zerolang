@@ -540,6 +540,25 @@ value that has its type (<code>255.u8.text base: 16</code>, <code>n.text</code>)
 }</code></pre>
 <pre class="expect"><code>[000000ff] [-00255] [+255]
 [3.14] [3.14e+0] [    3.14]</code></pre>
+<p><strong>A number from text.</strong> <code>parse</code>, a function of every number type, reads one from
+any text -- a <code>String</code>, a view or a literal: <code>(i32.parse line)</code>,
+<code>(u8.parse "ff" base: 16)</code>, <code>(f64.parse "0.1")</code>. An integer is its digits
+in <code>base</code> (2 to 36; another base panics at the caller), after an optional
+<code>+</code> or <code>-</code> for a signed type; a float is what C's <code>strtod</code> reads. Nothing
+may come before or after the number. The answer is the number, or the
+<code>parseerror</code> that says why there is none.</p>
+<pre><code class="language-zerolang">main: function is {
+    line: "1234".string
+    a: i32.parse line
+    b: u8.parse "ff" base: 16
+    c: u8.parse "256"
+    if a.ok then print "\{a}"
+    if b.ok then print "\{b}"
+    if c.err then print "\{c.string}"
+}</code></pre>
+<pre class="expect"><code>1234
+255
+the number does not fit the type</code></pre>
 <p><strong><code>i128</code> / <code>u128</code> on every compiler.</strong> Where the C
 compiler has a 128-bit integer type (gcc, clang) a value is one; where
 it has none (<strong>tcc</strong>) a value is two 64-bit words and each operation a
@@ -845,13 +864,9 @@ for each p: parts loop joined.append p</code></pre>
 <p>Building a string with <code>+</code> in a loop reallocates at every step;
 <code>append</code> -- with <code>reserve</code> when the final size is known -- does
 not.</p>
-<p><strong>Methods: numeric parse.</strong> <code>parseI64</code> / <code>parseU64</code> /
-<code>parseF64</code> consume the whole view (no trailing garbage
-allowed). Optional leading sign on <code>parseI64</code> / <code>parseF64</code>;
-decimal digits only; no underscores, no radix prefixes, no
-whitespace. Failures come back as <code>parseerror</code>: <code>empty</code>,
-<code>invalidDigit</code>, <code>overflow</code>. For more flexible parsing,
-<code>.trim</code> first and split the sign off manually.</p>
+<p><strong>Reading a number.</strong> A view has no parse of its own: each number type
+reads one (<code>i64.parse s</code>, see <a href="#numeric-types">Numeric types</a>). For
+more flexible reading, <code>.trim</code> first and split a sign or a prefix off.</p>
 <p><strong>Ordering.</strong> Same byte-wise lexicographic rule as <code>String</code>.</p>
 <p><strong>Hashing.</strong> <code>.hash</code> returns a 64-bit SipHash-1-3 of the
 viewed bytes using a per-process random seed. Same contract as
@@ -1070,8 +1085,8 @@ long as what it lent:</p>
 <li><code>(ResultVR u64 E: IoError)</code> -- byte-count returns:
     <code>File.read</code> / <code>write</code>, <code>Conn.read</code> / <code>write</code></li>
 <li><code>(ResultRV BigInt e: parseerror)</code> -- <code>math.BigInt.parse</code></li>
-<li><code>(resultval t: i64 e: parseerror)</code> -- numeric parse from
-    <code>StringView.parseI64</code> (a variant: both arms valtypes)</li>
+<li><code>(resultval t: i64 e: parseerror)</code> -- a number read from text by
+    <code>i64.parse</code> (a variant: both arms valtypes)</li>
 </ul>
 <p>Like <code>Option</code>, consumed by exhaustive <code>match</code> whose arms
 narrow the subject.</p>
@@ -1120,17 +1135,15 @@ main: function is {
 }</code></pre>
 <pre class="expect"><code>small: the size is 0</code></pre>
 <h2 id="parseerror"><a href="#parseerror">19. parseerror</a></h2>
-<p>Error variants for the numeric-parse methods on <code>StringView</code>
-(<code>parseI64</code> / <code>parseU64</code> / <code>parseF64</code>). All arms are
-<code>null</code> payloads, so the error fits inline with no heap
-allocation:</p>
+<p>Why a number type's <code>parse</code> refused a text. All arms are <code>null</code> payloads,
+so the error fits inline with no heap allocation:</p>
 <ul>
-<li><code>empty</code> -- view is empty, or (for signed parse) contains
-    only a sign</li>
-<li><code>invalidDigit</code> -- a non-digit byte appeared (other than
-    the leading sign on signed parses, or the decimal point on
-    <code>parseF64</code>)</li>
-<li><code>overflow</code> -- magnitude exceeds the target type's range</li>
+<li><code>empty</code> -- the text is empty, or (for a signed integer) holds only a
+    sign</li>
+<li><code>invalidDigit</code> -- a byte that is no digit of the base appeared (other
+    than the leading sign of a signed integer, or the parts of a float's
+    number)</li>
+<li><code>overflow</code> -- the number is past the target type's range</li>
 </ul>
 <h2 id="utf8error"><a href="#utf8error">20. utf8error</a></h2>
 <p>The error <code>ByteView.stringView</code> gives for bytes that are not UTF-8:
