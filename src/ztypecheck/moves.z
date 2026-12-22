@@ -509,36 +509,42 @@ projectionSourceBorrows: function {
     return (localFieldPath :st :ast n: sn)
 }
 
-# consumeCastFromArg -- a typedef cast CONSUMES its from-argument. A trivial
-# argument invalidates the source name; a non-trivial one hoists to the current
-# scope. Only a REFTYPE source transfers -- a valtype owns no heap, so the cast
-# takes a copy and the name stays live.
+# consumeCastFromArg -- a typedef cast CONSUMES its from-argument, as an arm
+# takes its payload (moveValueInto): a source that may not be moved is refused,
+# and the locks a moved one holds are the built value's. A trivial argument
+# invalidates the source name; a non-trivial one hoists to the current scope.
+# Only a REFTYPE source transfers -- a valtype owns no heap, so the cast takes a
+# copy and the name stays live.
 consumeCastFromArg: function {
     st: zenv.ZSymbolTable
     ast: Ast
-    aOpId: zast.nodeid
+    arg: argref
     vt: ztypes.tid
 } is {
-    if (argIsTrivial :ast op: (ast.nodes.getView i: aOpId)) then {
-        srcId: zast.atomNameIdOf n: (ast.nodes.getView i: aOpId)
-        if (st.reg.isReftypeOf tid: vt) when (st.lookupVarId nameId: srcId).some then {
-            st.invalidate nameId: srcId loc: takenHere
-        }
-    } else {
-        hp: List ztyping.PinPath
-        appendRecordPins :st vp: (valuePinsOf :st nid: aOpId) dst: hp
-        (
-            hoistArg
-            :ast
-            :st
-            argId: aOpId
-            argType: vt
-            paramType: ztypes.tid.zero
-            consumes: true
-            viewParam: false
-            argPins: hp
-        )
-    }
+    op: arg.operation
+    moveValueInto :st :ast :arg :vt into: (takingParameter holdParam: false)
+    if (argIsTrivial :ast op: (ast.nodes.getView i: op)) then return
+    hp: List ztyping.PinPath
+    vp: valuePinsOf :st nid: op
+    appendRecordPins :st :vp dst: hp
+    tnm: (
+        hoistArg
+        :ast
+        :st
+        argId: op
+        argType: vt
+        paramType: ztypes.tid.zero
+        consumes: true
+        viewParam: false
+        argPins: hp
+        ownsStorage: vp.owned
+    )
+    # the temporary's locks go on with its value
+    if vp.owned when (st.reg.isReftypeOf tid: vt) then (
+        takeHeldLocks
+        :st
+        from: (st.typing.declLocalVarOf declId: (st.findLocal nameId: tnm))
+    )
 }
 
 # pinTypedefBorrowSource -- a borrowed typedef locks its source EXCLUSIVELY, by
@@ -4212,6 +4218,13 @@ spelledArgConflict: function {
             ep: String
             argTextAt :ast nid: q.nodeid dst: ep
             if (rp.contains "(...)") or (ep.contains "(...)") then return "".string
+            if me.role.swapside then return (
+                swapConflictText
+                lhs: ep.stringView
+                rhs: rp.stringView
+                same: tail.length == segs.length
+                inner: tail.length > segs.length
+            )
             return (
                 zenv.aliasConflictText
                 rp: rp.stringView
@@ -4223,6 +4236,15 @@ spelledArgConflict: function {
         }
     }
     return "".string
+}
+
+# swapConflictText -- spelledArgConflict's words for the two sides of a swap: one
+# place, or the one side a part of the other, the right one when `inner`.
+swapConflictText: function {lhs: StringView rhs: StringView same: bool inner: bool} out String is {
+    if same then return "Cannot swap '\{lhs}' with itself"
+    said: "Cannot swap '\{lhs}' with '\{rhs}'"
+    if inner then return "\{said}: '\{rhs}' is inside '\{lhs}', and a value cannot be put inside itself"
+    return "\{said}: '\{lhs}' is inside '\{rhs}', and a value cannot be put inside itself"
 }
 
 # argTextAt -- the spelling of the argument a lock was queued at, `nid`: a field
@@ -7954,8 +7976,26 @@ movePayloadIntoArm: function {
         pinPayloadOfArm :st :ast :op :armView :nodeid :lineno :colno
         return
     }
-    if (st.reg.isReftypeOf tid: vt).not then return
     into: movedinto field: zast.nameid arm: armId marker: zast.nameid
+    arg: argref nid: nodeid name: zast.nameid operation: op :lineno :colno
+    moveValueInto :st :ast :arg :vt :into
+}
+
+# moveValueInto -- the value `arg` gives, of type `vt`, moves into the value being
+# built, which owns it: an arm's payload, the value a typedef is built from. A
+# bare name moves whole, its locks with it, and is refused as any move of it is;
+# a borrowed value is refused; a valtype is copied.
+moveValueInto: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    # the argument that gives the value
+    arg: argref
+    vt: ztypes.tid
+    # where it goes, as a refusal names it
+    into: movedinto
+} is {
+    if (st.reg.isReftypeOf tid: vt).not then return
+    op: arg.operation
     carry: List ztyping.PinPath
     bn: zast.atomNameIdOf n: (ast.nodes.getView i: op)
     if bn.notZero then {
@@ -7972,9 +8012,9 @@ movePayloadIntoArm: function {
                 calleePins: true
                 pins: carry
                 :into
-                :nodeid
-                :lineno
-                :colno
+                nodeid: arg.nid
+                lineno: arg.lineno
+                colno: arg.colno
             )
             stampArgDisposition :st :ast :op own: ztypes.zparamownership.takeMode
         }
