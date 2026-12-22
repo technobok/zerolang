@@ -5907,6 +5907,137 @@ nameIsReadonly: function {st: zenv.ZSymbolTable.view name: zast.nameid} out bool
     return (pathIsReadonly :st path: rop)
 }
 
+# queuedPlaceMoveText -- the refusal of a move of `name` while a call made on
+# `place`, or an assignment writing `place`, waits for the value being walked:
+# `place` is `name` itself or a part of it.
+queuedPlaceMoveText: function {
+    name: StringView
+    verb: StringView
+    place: StringView
+    role: zenv.queuedrole
+} out String is {
+    if role.target then return "Cannot move '\{name}' \{verb}: the assignment writes to '\{place}', a part of '\{name}'"
+    if place == name then return "Cannot move '\{name}' \{verb}: the call is made on '\{name}'"
+    return "Cannot move '\{name}' \{verb}: the call is made on '\{place}', a part of '\{name}'"
+}
+
+# queuedPlaceMoveHint -- why queuedPlaceMoveText's move is refused: the value
+# would be put inside itself, or the call would work on a value that has moved.
+queuedPlaceMoveHint: function {
+    name: StringView
+    place: StringView
+    role: zenv.queuedrole
+} out String is {
+    if role.target then return "a value cannot be put inside itself".string
+    if place == name then return "the call would work on '\{name}' after it has moved"
+    return "the call would work on '\{place}' after '\{name}' has moved"
+}
+
+# queuedLockOf -- the queued lock, innermost first, that a move of the local
+# `nameId` meets: an argument of a call whose arguments are still walked, a
+# call's receiver, or an assignment's target. The call starts, or the
+# assignment writes, after anything a later argument or the value does, so it
+# would use the local after a move out of it. A receiver that is a fresh value
+# (a call's result, a value taken out of its place) holds no local and is
+# passed over. None when no queued lock starts at the local.
+queuedLockOf: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    nameId: zast.nameid
+} out optionval u64 is {
+    if st.argLocks.length == 0 then return (optionval.none u64)
+    d: st.findLocal :nameId
+    if d.isZero then return (optionval.none u64)
+    k: st.argLocks.length
+    for k > 0 loop {
+        k = k - 1
+        q: st.argLocks.get i: k
+        if q.declId != d then continue
+        if q.role.receiver when (receiverIsFreshValue :st :ast nid: q.nodeid) then continue
+        return (optionval.some k)
+    }
+    return (optionval.none u64)
+}
+
+# queueCallReceiver -- the receiver of `call` holds still while the call's
+# arguments are walked: an argument that moves the local the receiver's path
+# starts at (`a.kids.append a`, `a.adopt a`) would leave the call working on a
+# value that has moved, or put the value inside itself. It is queued as an
+# argument's lock is, so only a move asks about it, and a read of the receiver
+# in an argument stays legal (`xs.append xs.length`); lockMethodReceiver lays
+# its lock when the call starts. A receiver that is a fresh value (a call's
+# result, a value taken out of its place) holds no local: queuedLockOf passes
+# it over when a move meets it. Answers the queue's length before it, for
+# dropArgLocks once the arguments are walked.
+queueCallReceiver: function {st: zenv.ZSymbolTable ast: Ast.view call: callref} out u64 is {
+    mark: st.argLocks.length
+    rn: dottedReceiverNodeId :ast n: (ast.nodes.getView i: call.callable)
+    if rn.isZero then return mark
+    root: pathRootName :ast nid: rn
+    if root.isZero then return mark
+    queuePlace :st callId: call.nid :root place: rn role: zenv.queuedrole.receiver
+    return mark
+}
+
+# queueAssignTarget -- the place an assignment writes holds still while its
+# value is walked: a value that moves the local the place is a part of
+# (`a.next = (Option Node).some a`) would be put inside itself. A bare name is
+# no part of anything, and `a = wrap n: a` hands the old value on before the
+# new one lands. Answers the queue's length before it, for dropArgLocks once
+# the value is walked.
+queueAssignTarget: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    asgn: zast.nodeid
+    target: zast.nodeid
+} out u64 is {
+    mark: st.argLocks.length
+    if (ast.nodes.getView i: target).dottedpath.not then return mark
+    root: pathRootName :ast nid: target
+    if root.isZero then return mark
+    queuePlace :st callId: asgn :root place: target role: zenv.queuedrole.target
+    return mark
+}
+
+# queuePlace -- queue the receiver or target `place`, rooted at `root`, by its
+# root alone: a move asks only which local a queued lock starts at, and is
+# refused where it is written, the place spelled from its node. A root that is
+# no local queues a lock no move matches.
+queuePlace: function {
+    st: zenv.ZSymbolTable
+    callId: zast.nodeid
+    root: zast.nameid
+    place: zast.nodeid
+    role: zenv.queuedrole
+} is {
+    none: ListVal zast.nameid
+    (
+        st.queueArgLock
+        :callId
+        :root
+        tail: none.listView
+        mutable: role.target
+        nodeid: place
+        lineno: 0
+        colno: 0
+        :role
+    )
+}
+
+# pathRootName -- the name the dotted path `nid` starts at (`a` of
+# `a.kids.first`), zero when it starts at no name: a call, a literal, a
+# construction.
+pathRootName: function {ast: Ast.view nid: zast.nodeid} out zast.nameid is {
+    root: nid
+    for root.notZero loop {
+        n: ast.nodes.getView i: root
+        if n.dottedpath.not then break
+        root = n.parent
+    }
+    if root.isZero then return zast.nameid
+    return (zast.atomNameIdOf n: (ast.nodes.getView i: root))
+}
+
 # pinnedMoveError -- a move out of a binding ANOTHER holder has locked is
 # refused: the holder reads or writes through that value, and a move frees it
 # out from under them (a StringView over a moved String reads freed memory).
@@ -5930,7 +6061,8 @@ pinnedMoveError: function {
     # the variable that locks it, and how; zero when a call does
     reader: ztypes.vid
     plsn: String
-    if (st.argLockQueued nameId: pnid).not then {
+    queued: queuedLockOf :st :ast nameId: pnid
+    if queued.none then {
         held: st.findLockHeldByOther nameId: pnid self: ztypes.zlockholder.var pvo
         if held.none then return (
             selfReferenceMoveError
@@ -5953,6 +6085,16 @@ pinnedMoveError: function {
     # would read it beside the moved-out copy
     pm: "Cannot move '\{name}' \{verb}: this call already passes '\{name}'"
     pht: "the callee would hold '\{name}' beside the value moved out of it; bind or copy the value first"
+    if queued.some then {
+        qr: st.argLocks.get i: queued
+        if qr.role.argument.not then {
+            # the receiver or the target as written: `a.kids`, `a.next`
+            qt: String
+            exprTextOf :ast n: (ast.nodes.getView i: qr.nodeid) dst: qt
+            pm = queuedPlaceMoveText :name verb: verb.stringView place: qt.stringView role: qr.role
+            pht = queuedPlaceMoveHint :name place: qt.stringView role: qr.role
+        }
+    }
     if reader.notZero then {
         php: st.varHolderPhrase pool: ast.names vid: reader
         pm = "Cannot move '\{name}' \{verb}: \{plsn} lock held by \{php}"
@@ -7708,6 +7850,7 @@ checkResolvedMethodCall: function {
     rvPins: List ztyping.PinPath
     rvTake: takeValueReceiver :st :ast :unitDecl :call funcId: dro pins: rvPins
     rvT: rvTake.tid
+    rqMark: queueCallReceiver :st :ast :call
     pins: (
         callchecks.walkCallArgsHoist
         :st
@@ -7719,6 +7862,7 @@ checkResolvedMethodCall: function {
         reportUnknown: false
         recvImplicit: recvVal
     )
+    st.dropArgLocks mark: rqMark
     callchecks.checkMissingCallArgs :ast :st :call funcId: dro isCtor: false recvImplicit: recvVal
     callchecks.reportDottedNoParameters :st :ast :call funcId: dro
     # The receiver locks for the call's duration too, after
@@ -7948,7 +8092,9 @@ checkGenericFnCall: function {
     rvTG: rvTakeG.tid
     pinsG: List ztyping.PinPath
     errG: st.typing.reportCount
+    rqMarkG: queueCallReceiver :st :ast :call
     gfr: conform.checkGenericCall :st :unitDecl :ast :call funcId: dro pins: pinsG
+    st.dropArgLocks mark: rqMarkG
     if gfr.notZero then {
         setgf: gfr
         stampGate :st nid: call.nid tid: setgf

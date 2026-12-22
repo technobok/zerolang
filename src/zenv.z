@@ -42,6 +42,7 @@ public: unit {
     :zlockstateNameLower
     :pathsOverlap
     :aggsource
+    :queuedrole
 }
 
 ZVariable: ztypes.ZVariable
@@ -447,11 +448,27 @@ ZEntryDumpRow: class {
     excludedSubtypes: ListVal zast.nameid
 }
 
+# queuedrole -- what a queued lock holds still while a call's arguments, or an
+# assignment's value, are walked: an argument the call passes, the receiver the
+# call is made on, or the place an assignment writes. A move of the local its
+# path starts at is refused for each, in words that name which.
+queuedrole: variant {
+    # an argument the call passes; layArgLocks lays it when the call starts
+    argument: null
+    # the receiver of a method call; lockMethodReceiver lays its lock
+    receiver: null
+    # the place an assignment writes; nothing is laid for it
+    target: null
+}
+
 # queuedarglock -- the lock one argument of a call holds for the call's
 # duration, asked for while the call's arguments are walked. A call's pins start
 # when the call starts, after every argument is evaluated: a call nested in a
 # later argument has finished by then, so it never meets them. The checker lays
-# the queue once the argument walk ends (layArgLocks).
+# the queue once the argument walk ends (layArgLocks). A call's receiver and an
+# assignment's target are queued the same way for their walk, by their root
+# alone, so that a move of the root asks about them; neither is laid from the
+# queue.
 queuedarglock: record {
     # the call that holds the lock
     callId: zast.nodeid
@@ -464,10 +481,13 @@ queuedarglock: record {
     segTo: u64
     # the callee may write through the reference
     mutable: bool
-    # where the argument is, for the report
+    # where the argument is, for the report; a receiver or a target keeps only
+    # its node, which spells it in the refusal of a move
     nodeid: zast.nodeid
     lineno: u32
     colno: u32
+    # what the queued path is: an argument, a receiver or an assignment's target
+    role: queuedrole
 }
 
 # ValueDraft -- what the value whose walk is running keeps locked so far.
@@ -3234,6 +3254,7 @@ ZSymbolTable: class {
         nodeid: zast.nodeid
         lineno: u32
         colno: u32
+        role: queuedrole.argument
     } is {
         segFrom: t.argLockSegs.length
         t.argLockSegs.extendView from: tail
@@ -3250,6 +3271,7 @@ ZSymbolTable: class {
                 :nodeid
                 :lineno
                 :colno
+                :role
             )
         )
     }
@@ -3260,19 +3282,6 @@ ZSymbolTable: class {
         if t.argLocks.length <= mark then return
         t.argLockSegs.resize to: (t.argLocks.get i: mark).segFrom
         t.argLocks.resize to: mark
-    }
-
-    # argLockQueued -- an argument of a call whose arguments are still being
-    # walked passes the local `nameId`: the call starts after anything a later
-    # argument does, so it would read the local after a move out of it.
-    argLockQueued: function {t: this.view nameId: zast.nameid} out bool is {
-        if t.argLocks.length == 0 then return false
-        d: t.findLocal :nameId
-        if d.isZero then return false
-        for each q: t.argLocks loop {
-            if q.declId == d then return true
-        }
-        return false
     }
 
     # Holder of the innermost lock on `name` (for the .drop-of-locked check).
