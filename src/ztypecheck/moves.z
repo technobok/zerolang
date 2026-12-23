@@ -425,8 +425,40 @@ projectedValueTemp: function {
     unitDecl: ztypes.declid
     base: zast.nodeid
 } out zast.nameid is {
-    if (receiverIsValue :st :ast :unitDecl nid: base).not then return zast.nameid
-    return (mintReceiverTemp :st :ast recvT: (walkTypeOf :st nid: base) recvNid: base)
+    if (isUnnamedValue :st :ast :unitDecl nid: base) then return (
+        mintReceiverTemp
+        :st
+        :ast
+        recvT: (walkTypeOf :st nid: base)
+        recvNid: base
+    )
+    # a field read off such a value is part of it: the whole value is held, and
+    # the field's path starts there (fieldPlacePin)
+    fields: ListVal zast.nameid
+    whole: fieldChainBase :st :ast nid: base :fields
+    if whole != base when (isUnnamedValue :st :ast :unitDecl nid: whole) then (
+        mintReceiverTemp
+        :st
+        :ast
+        recvT: (walkTypeOf :st nid: whole)
+        recvNid: whole
+    )
+    return zast.nameid
+}
+
+# isUnnamedValue -- the value at `nid` is held by no variable: receiverIsValue,
+# or the `.copy` of a plain value type, whose bytes are read where they are used.
+isUnnamedValue: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    nid: zast.nodeid
+} out bool is {
+    if (receiverIsValue :st :ast :unitDecl :nid) then return true
+    if (memberaccess.dottedChildNameId :ast n: (ast.nodes.getView i: nid)) != (
+        zast.wellKnown.slot.wkCopy
+    ) then return false
+    return (valuechecks.isPlainValue :st :ast tid: (walkTypeOf :st :nid))
 }
 
 # readBorrowedField -- a read of the field `cnId` of `bt` off a VALUE no

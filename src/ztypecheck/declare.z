@@ -2798,6 +2798,14 @@ recordMarkerTyperef: function {
     st.walk.bounds.markerDecl = mkPrev
 }
 
+# isReleasingMarker -- `tid` is system's `Releasing`. Its name is asked first, so
+# a program that implements other interfaces resolves nothing for it.
+isReleasingMarker: function {st: zenv.ZSymbolTable ast: Ast tid: ztypes.tid} out bool is {
+    wk: zast.wellKnown.slot.tyReleasing
+    if (st.typing.declNameOf declId: (st.typing.declIdOfType typeId: tid)) != wk then return false
+    return tid == (stdTid :ast :st :wk)
+}
+
 # asItemMayMark -- an `as` item with the value `opId` may be an implementation: a method
 # and the `public:` block are none, and are asked nothing more.
 asItemMayMark: function {ast: Ast.view opId: zast.nodeid} out bool is {
@@ -2808,8 +2816,9 @@ asItemMayMark: function {ast: Ast.view opId: zast.nodeid} out bool is {
 # attachMarkers -- resolve an as-block's implementations (`m:
 # measurable.implement`, `r: io.Reader.implement`) as children of `parentId`,
 # run AFTER the methods so markers take later positions; an item naming a type
-# bare is refused (asItemMarkerTarget). Returns whether any marker target owns a
-# destructor (a protocol), so a class holder keeps its own.
+# bare is refused (asItemMarkerTarget). Returns whether the type implements
+# `Releasing`: its runtime releases something at its end that no field shows.
+# Implementing any other interface owns nothing.
 attachMarkers: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -2818,7 +2827,7 @@ attachMarkers: function {
     parentId: ztypes.tid
     objId: zast.nodeid
 } out bool is {
-    needsDtor: false
+    releases: false
     orf: objRefAt :ast nid: objId
     ptdecl: st.typing.declIdOfType typeId: parentId
     kMiter: u64
@@ -2896,7 +2905,7 @@ attachMarkers: function {
                 # here is the tag spec, which names the tag's storage type
                 if implemented then {
                     mlbl: zast.nameTextCopy :ast ref: mmName
-                    if (st.reg.needsDestructor typeId: mtid) then needsDtor = true
+                    if (isReleasingMarker :st :ast tid: mtid) then releases = true
                     (
                         conform.recordImplementation
                         :st
@@ -2911,7 +2920,7 @@ attachMarkers: function {
             }
         }
     }
-    return needsDtor
+    return releases
 }
 
 # recordIsTypedef -- true when a definition is a `typedef`. Such a type gets no
