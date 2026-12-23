@@ -153,6 +153,8 @@
 </li>
 <li><a href="#borrow-scoped-locking">Borrow-scoped Locking</a>
 </li>
+<li><a href="#the-order-values-end-in">The Order Values End In</a>
+</li>
 <li><a href="#lock-enforcement">Lock Enforcement</a>
 </li>
 <li><a href="#lock-release-on-scope-exit">Lock Release on Scope Exit</a>
@@ -974,7 +976,7 @@ as an argument or reassigned as <code>x = Option.some w</code>) or an <code>outx
 The new owner must be able to hold them: a destination
 bound in an <em>enclosing</em> scope is refused (within one scope the lock keeps
 the source alive and unwritten until the scope closes, whatever the
-declaration order), as is a destination that is a parameter (its locks would
+declaration order, unless ending the value can read the source: see <a href="#the-order-values-end-in">The Order Values End In</a>), as is a destination that is a parameter (its locks would
 leave with the callee unseen), a destination that is a <em>reference</em> -- a
 <code>with</code> alias, a <code>getMut</code> result, a <code>.borrow</code> binding, or a field reached
 through one (the value lands in storage the reference's owner holds, while the
@@ -985,10 +987,12 @@ lends, say -- and the locks would not follow it there; a native function's
 body is the runtime's, which keeps nothing it does not hand back). <code>return
 w</code> from an <code>outx</code> function carries them to the caller's binding when every
 source is a parameter or the receiver.</p>
-<p><code>swap</code> moves no lock, so neither side may hold one: <code>x swap y</code> is refused
-while <code>x</code> or <code>y</code> holds a lock, and <code>p swap c.part</code> while <code>c</code> does, since
-the part may be what refers to the source. A number, a record and a String refer
-to nothing, and swap whatever their owner holds.</p>
+<p><code>swap</code> moves no lock, so the type it exchanges must refer to nothing the value
+does not own. A view, a class with a <code>.borrow</code> or <code>.view</code> field, an iterator, a
+lock guard, a protocol value -- which hides what it holds -- and any type with
+such a part, at any depth (<code>Option Inner</code>, <code>List StringView</code>), are refused
+whatever the two sides hold. Any other type swaps, even out of a value that holds
+a lock: a number, a String, a <code>List String</code>, a class of these.</p>
 <p>A typedef built where its value is owned (<code>return (Name w)</code>) takes the value
 it is built from, as a <code>.take</code> parameter does, and holds that value's locks.</p>
 <p>A value one of whose parts refers to another part of it (<code>w.f = mk b: w.g</code>,
@@ -1435,7 +1439,23 @@ at once. <code>w.split at: k</code> answers a <code>SpanPair</code> whose <code>
 are two fields, so <code>(p, lo)</code> and <code>(p, hi)</code> are sibling paths: both
 may be passed <code>.borrow</code> to one call. The pair holds its exclusive lock
 on <code>w</code>, and <code>w</code> holds its own on the list it was lent by.</p>
-<h3 id="lock-enforcement"><a href="#lock-enforcement">8.6. Lock Enforcement</a></h3>
+<h3 id="the-order-values-end-in"><a href="#the-order-values-end-in">8.6. The Order Values End In</a></h3>
+<p>Locals end in the reverse of the order they are
+declared in, and the parts of one object in the order of its fields. For most
+values that refer to something the order does not matter: ending a
+<code>StringView</code> reads nothing. Ending some of them does read what they refer to --
+a thread's handle joins a thread that reads its task's sources, a
+<code>sqlite.Transaction</code> rolls back in its database, a lock's guard unlocks its
+mutex -- and a protocol value may hold any of them. Such a value is moved only
+into a place that ends before everything it refers to, directly or through
+another value: a name declared after them all, or a field declared before the
+field it refers to.</p>
+<pre><code class="language-zerolang">  main: function is {
+      kept: (Option (sync.MutexGuardVal i64)).none
+      m: (sync.MutexVal i64) value: 5
+      kept = (Option (sync.MutexGuardVal i64)).some m.lock
+  }</code></pre>
+<h3 id="lock-enforcement"><a href="#lock-enforcement">8.7. Lock Enforcement</a></h3>
 <p>While an exclusive Borrow-scoped Lock is outstanding on some path <code>P</code>,
 every operation whose target path overlaps <code>P</code> is rejected -- both
 reads and writes. Overlap means <code>P</code> is a prefix of the target path
@@ -1483,12 +1503,12 @@ assignment semantics of <code>name: value</code> and to operations inside <code>
 take their own locks via the function-call algorithm. When <code>name</code> falls out
 of scope at the end of <code>with</code>, any locks it holds -- including those
 transferred from non-owned fields of the bound value -- are released.</p>
-<h3 id="lock-release-on-scope-exit"><a href="#lock-release-on-scope-exit">8.7. Lock Release on Scope Exit</a></h3>
+<h3 id="lock-release-on-scope-exit"><a href="#lock-release-on-scope-exit">8.8. Lock Release on Scope Exit</a></h3>
 <p>When a variable falls out of scope, every pin it holds ends: all locks it
 holds on other variables are
 released. If the variable is borrowed, the borrow ends. If the variable is
 owned, it is destroyed (reftypes) or forgotten (valtypes).</p>
-<h3 id="lock-release-on-one-path"><a href="#lock-release-on-one-path">8.8. Lock Release on One Path</a></h3>
+<h3 id="lock-release-on-one-path"><a href="#lock-release-on-one-path">8.9. Lock Release on One Path</a></h3>
 <p>A <code>.drop</code>, a <code>.take</code> or a reassignment of a variable releases the locks the
 variable holds. When the release is in an arm of an <code>if</code> or a <code>match</code>, or
 in the body of a loop, it releases them on that path only. The other arms still
@@ -1528,7 +1548,7 @@ pick: function {k: bool} is {
 <p>After the statement, the locks end when the variable was moved out on some
 path, because the program cannot read it again. They also end when every arm
 that reaches the end of the statement released them.</p>
-<h3 id="temporary-expressions-in-lock-context"><a href="#temporary-expressions-in-lock-context">8.9. Temporary Expressions in Lock Context</a></h3>
+<h3 id="temporary-expressions-in-lock-context"><a href="#temporary-expressions-in-lock-context">8.10. Temporary Expressions in Lock Context</a></h3>
 <p>A value no name holds -- a call's result -- is a <em>temporary</em>. An ownership
 marker on one (<code>.borrow</code>, <code>.take</code>, <code>.hold</code>) is refused: a marker states
 what happens to a named place, and a temporary's disposition is already fixed.</p>
@@ -1606,7 +1626,7 @@ w: {
     (mk k: 3).p                            # so does the block's
 }
 print "\{b.s} \{w.s}"</code></pre>
-<h3 id="binding-aliases"><a href="#binding-aliases">8.10. Binding Aliases</a></h3>
+<h3 id="binding-aliases"><a href="#binding-aliases">8.11. Binding Aliases</a></h3>
 <p>Certain bindings do not produce a new storage location at all — the
 compiler emits the new name as an alias for the source expression. The
 existing Borrow-scoped Lock guarantees the source slot stays valid and

@@ -1,0 +1,95 @@
+# reader_ends_before_source.z -- a value whose end reads what it refers to, moved
+# into a place that ends first: a name declared after its source, or in a scope
+# inside it; a field declared before the one it refers to; and a value whose end
+# reads nothing, moved into a name declared before its source.
+Summer: class {
+    xs: (ListVal i64).view
+} as {
+    task: (thread.TaskVal i64).implement
+    call: function {:this} out i64 is {
+        total: 0.i64
+        for each x: this.xs loop total = total + x
+        print "sum \{total}"
+        return total
+    }
+}
+
+HandleFirst: class {
+    h: Option (thread.JoinHandleVal i64)
+    xs: ListVal i64
+}
+
+Wrap: class {
+    v: StringView
+}
+
+Reader: class {
+    w: Wrap.view
+} as {
+    task: (thread.TaskVal i64).implement
+    call: function {:this} out i64 is {
+        print "read \{this.w.v}"
+        return 1
+    }
+}
+
+numbers: function {n: i64} out ListVal i64 is {
+    xs: ListVal i64
+    xs.append n
+    xs.append n
+    return xs
+}
+
+after: function is {
+    xs: numbers n: 1
+    h: (Option (thread.JoinHandleVal i64)).none
+    h = (Option (thread.JoinHandleVal i64)).some (thread.spawnVal task: (Summer :xs))
+}
+
+inside: function is {
+    xs: numbers n: 2
+    {
+        h: (Option (thread.JoinHandleVal i64)).none
+        h = (Option (thread.JoinHandleVal i64)).some (thread.spawnVal task: (Summer :xs))
+    }
+    print "inside \{xs.length}"
+}
+
+parts: function is {
+    k: HandleFirst h: (Option (thread.JoinHandleVal i64)).none xs: (numbers n: 3)
+    k.h = (Option (thread.JoinHandleVal i64)).some (thread.spawnVal task: (Summer xs: k.xs))
+}
+
+throughAnother: function is {
+    w: Wrap v: "".stringView
+    s: "a text long enough to be on the heap".string
+    h: (Option (thread.JoinHandleVal i64)).none
+    w.v = s.stringView
+    h = (Option (thread.JoinHandleVal i64)).some (thread.spawnVal task: (Reader :w))
+}
+
+rolledBack: function is {
+    m: sqlite.openMemory
+    if m.err then return
+    kept: (Option sqlite.Transaction).none
+    tx: m.transaction
+    if tx.err then return
+    kept = (Option sqlite.Transaction).some tx.take
+    print "transaction \{kept.some}"
+}
+
+endReadsNothing: function is {
+    kept: (Option Wrap).none
+    s: "a text".string
+    kept = (Option Wrap).some (Wrap v: s.stringView)
+    if kept.some then print kept.v
+}
+
+main: function is {
+    after
+    inside
+    parts
+    throughAnother
+    rolledBack
+    endReadsNothing
+}

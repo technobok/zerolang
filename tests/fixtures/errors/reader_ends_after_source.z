@@ -1,0 +1,111 @@
+# reader_ends_after_source.z -- a value whose end can read what it refers to -- a
+# thread's handle, which joins; a transaction, which rolls back; a lock's guard,
+# which unlocks; a protocol value, which hides what it holds -- goes only where it
+# ends before everything it refers to. Locals end in the reverse of their
+# declaration order, and the parts of one object in the order of its fields.
+Summer: class {
+    xs: (ListVal i64).view
+} as {
+    task: (thread.TaskVal i64).implement
+    call: function {:this} out i64 is {
+        return this.xs.length.i64.orPanic
+    }
+}
+
+
+numbers: function out ListVal i64 is {
+    xs: ListVal i64
+    xs.append 1
+    return xs
+}
+
+# the handle ends after the list its thread reads
+handle: function is {
+    h: (Option (thread.JoinHandleVal i64)).none
+    xs: numbers
+    h = (Option (thread.JoinHandleVal i64)).some (thread.spawnVal task: (Summer :xs))
+}
+
+transaction: function is {
+    kept: (Option sqlite.Transaction).none
+    m: sqlite.openMemory
+    if m.err then return
+    tx: m.transaction
+    if tx.err then return
+    kept = (Option sqlite.Transaction).some tx.take
+}
+
+guard: function is {
+    kept: (Option (sync.MutexGuardVal i64)).none
+    m: (sync.MutexVal i64) value: 5
+    kept = (Option (sync.MutexGuardVal i64)).some m.lock
+}
+
+# the parts of one object
+ListFirst: class {
+    xs: ListVal i64
+    h: Option (thread.JoinHandleVal i64)
+}
+
+parts: function is {
+    k: ListFirst xs: numbers h: (Option (thread.JoinHandleVal i64)).none
+    k.h = (Option (thread.JoinHandleVal i64)).some (thread.spawnVal task: (Summer xs: k.xs))
+}
+
+# through another value: the wrapper ends in time, what it refers to does not
+Wrap: class {
+    v: StringView
+}
+
+Reader: class {
+    w: Wrap.view
+} as {
+    task: (thread.TaskVal i64).implement
+    call: function {:this} out i64 is {
+        return this.w.v.length.i64.orPanic
+    }
+}
+
+throughAnother: function is {
+    w: Wrap v: "".stringView
+    h: (Option (thread.JoinHandleVal i64)).none
+    s: "a text long enough to be on the heap".string
+    w.v = s.stringView
+    h = (Option (thread.JoinHandleVal i64)).some (thread.spawnVal task: (Reader :w))
+}
+
+Sized: protocol {
+    size: function {:this} out u64
+}
+
+Over: class {
+    xs: (ListVal i64).view
+} as {
+    sized: Sized.implement
+    size: function {:this} out u64 is {
+        return this.xs.length
+    }
+}
+
+hidden: function is {
+    kept: (Option Sized).none
+    xs: numbers
+    kept = (Option Sized).some (Sized (Over :xs))
+}
+
+# two objects, each holding what the other's reader refers to
+crossed: function is {
+    a: HandleFirst h: (Option (thread.JoinHandleVal i64)).none xs: numbers
+    b: HandleFirst h: (Option (thread.JoinHandleVal i64)).none xs: numbers
+    b.h = (Option (thread.JoinHandleVal i64)).some (thread.spawnVal task: (Summer xs: a.xs))
+    a.h = (Option (thread.JoinHandleVal i64)).some (thread.spawnVal task: (Summer xs: b.xs))
+}
+
+HandleFirst: class {
+    h: Option (thread.JoinHandleVal i64)
+    xs: ListVal i64
+}
+
+main: function is {
+    print "main"
+}

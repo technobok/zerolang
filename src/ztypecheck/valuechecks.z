@@ -2898,7 +2898,7 @@ checkRepoint: function {
     st.walk.value.draft.marker = ztypes.zparamownership.noneMode
     if (refuseRepointReadonly :st :ast :rasgn :xVid :lvt :ro) then return
     if owned then {
-        repointOwned :st :ast :rasgn :xVid pins: bpins :isView
+        repointOwned :st :ast :rasgn :xVid pins: bpins :isView :header
         return
     }
     # a REFERENCE that dies before `x` -- a borrowed local of an arm `x` is
@@ -3076,6 +3076,8 @@ repointOwned: function {
     pins: (List ztyping.PinPath).view
     # `v` is a view
     isView: bool
+    # `v` is a protocol value made over a place, which owns nothing of it
+    header: bool
 } is {
     cv: (st.typing.repointCompanion.get key: xVid).or d: ztypes.vid
     if cv.isZero then cv = mintRepointCompanion :st :ast borrowVid: xVid
@@ -3084,6 +3086,17 @@ repointOwned: function {
         return
     }
     if (refuseRepointOutlives :st :ast :rasgn :xVid :pins) then return
+    # one that owns nothing runs nothing when it ends
+    if header.not when (
+        refuseEndsAfterSource
+        :st
+        :ast
+        :rasgn
+        held: pins
+        fromNm: ""
+        movedT: (walkTypeOf :st nid: rasgn.value)
+        to: xVid
+    ) then return
     releaseCascade :st holder: ztypes.zlockholder.var cv
     kept: List ztyping.PinPath
     if isView then {
@@ -3362,14 +3375,11 @@ installReassignPins: function {
         refuseLockHolder
         :st
         :ast
+        :rasgn
         held: kept
         fromNm: movedNm.stringView
         movedT: rvt
         :to
-        verb: "by reassignment"
-        nodeid: rasgn.nid
-        lineno: rasgn.lineno
-        colno: rasgn.colno
     ) then return
     # the old value's locks go before the new value's are laid, and a
     # temporary nothing holds after both lets go: one the new value views
@@ -4549,29 +4559,35 @@ varNameText: function {st: zenv.ZSymbolTable.view ast: Ast.view vid: ztypes.vid}
 # it is not a name (a construction).
 refuseLockHolder: function {
     st: zenv.ZSymbolTable
-    ast: Ast.view
+    ast: Ast
+    # the reassignment that moves it
+    rasgn: reasgref
     held: (List ztyping.PinPath).view
     fromNm: StringView
     # the moving value's type, which says what would hold no lock
     movedT: ztypes.tid
+    # the variable the place it moves into starts at
     to: ztypes.vid
-    verb: StringView
-    nodeid: zast.nodeid
-    lineno: u32
-    colno: u32
 } out bool is {
-    what: "the value".string
-    if fromNm.length > 0 then what = "'\{fromNm}'"
+    what: movingText :fromNm
     rem: moves.lockFreeRemedy :st :ast tid: movedT
     toNm: varNameText :st :ast vid: to
     firstRoot: moves.lockRootPhrase :st :ast nameId: (pinRootAt pins: held i: 0)
     if (st.reg.variableOriginOf id: to) == ztypes.zvarorigin.param then {
-        mp: "Cannot move \{what} \{verb}: it holds a lock on \{firstRoot}, and '\{toNm}' is a parameter, so the value would reach the caller without that lock\{rem}"
-        addError :st :nodeid :lineno :colno e: zast.err.ownerError msg: mp
+        mp: "Cannot move \{what} by reassignment: it holds a lock on \{firstRoot}, and '\{toNm}' is a parameter, so the value would reach the caller without that lock\{rem}"
+        (
+            addError
+            :st
+            nodeid: rasgn.nid
+            lineno: rasgn.lineno
+            colno: rasgn.colno
+            e: zast.err.ownerError
+            msg: mp
+        )
         return true
     }
     if (moves.isBorrowedVar :st vid: to) then {
-        mr: "Cannot move \{what} \{verb}: it holds a lock on \{firstRoot}, and '\{toNm}' is a reference, so the value would land in storage it does not own, and the lock would end with it\{rem}"
+        mr: "Cannot move \{what} by reassignment: it holds a lock on \{firstRoot}, and '\{toNm}' is a reference, so the value would land in storage it does not own, and the lock would end with it\{rem}"
         hr: String
         ow: st.reg.variableBorrowOriginOf id: to
         if ow.notZero then {
@@ -4581,9 +4597,7 @@ refuseLockHolder: function {
         (
             reportLockHolder
             :st
-            :nodeid
-            :lineno
-            :colno
+            :rasgn
             msg: mr.stringView
             hint: hr.stringView
             width: fromNm.length
@@ -4591,23 +4605,37 @@ refuseLockHolder: function {
         return true
     }
     outlived: outlivedSource :st :held :to
-    if outlived.isZero then return false
+    if outlived.isZero then return (
+        refuseEndsAfterSource
+        :st
+        :ast
+        :rasgn
+        :held
+        :fromNm
+        :movedT
+        :to
+    )
     rn: zast.nameTextAt :ast ref: outlived
-    mo: "Cannot move \{what} \{verb}: it holds a lock on '\{rn}', and '\{toNm}' outlives '\{rn}'"
+    mo: "Cannot move \{what} by reassignment: it holds a lock on '\{rn}', and '\{toNm}' outlives '\{rn}'"
     mo.append s: rem
     ho: "keep '\{toNm}' inside '\{rn}'s scope"
     if fromNm.length > 0 then ho = "\{ho}, or end '\{fromNm}' before '\{rn}' does"
     (
         reportLockHolder
         :st
-        :nodeid
-        :lineno
-        :colno
+        :rasgn
         msg: mo.stringView
         hint: ho.stringView
         width: fromNm.length
     )
     return true
+}
+
+# movingText -- how a report names the moving value: by its name, or "the value"
+# when it has none.
+movingText: function {fromNm: StringView} out String is {
+    if fromNm.length == 0 then return "the value".string
+    return "'\{fromNm}'"
 }
 
 # outlivedSource -- the first local `held` locks that `to` would outlive: one
@@ -4634,13 +4662,128 @@ outlivedSource: function {
     return zast.nameid
 }
 
+# refuseEndsAfterSource -- ending the moving value, of type `movedT`, runs code
+# that can read what it refers to (conform.endReadsSource), so everything it
+# refers to must end after it. Locals end in the reverse of the order they are
+# declared in, and the parts of one object in the order of its fields. Reported,
+# and true, when a source, or what a source itself refers to, ends first.
+refuseEndsAfterSource: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    # the reassignment that moves it
+    rasgn: reasgref
+    held: (List ztyping.PinPath).view
+    # the moving value's name, empty when it has none
+    fromNm: StringView
+    movedT: ztypes.tid
+    # the variable the place it moves into starts at
+    to: ztypes.vid
+} out bool is {
+    if held.length == 0 then return false
+    seenT: IdSet ztypes.tid
+    if (conform.endReadsSource :st :ast tid: movedT seen: seenT).not then return false
+    place: ListVal zast.nameid
+    moves.appendValueTuple :st :ast n: (ast.nodes.getView i: rasgn.topath) dst: place
+    seen: ListVal ztypes.vid
+    first: endsBefore :st :held :to :place :seen
+    if first.length == 0 then return false
+    placeTx: String
+    moves.exprTextOf :ast n: (ast.nodes.getView i: rasgn.topath) dst: placeTx
+    src: zenv.formatPath pool: ast.names path: first.listView
+    hint: "declare '\{src}' before '\{placeTx}'"
+    root: (st.lookupVarId nameId: (first.get i: 0)).or d: ztypes.vid
+    if root == to then {
+        hint = "declare the field '\{placeTx}' before '\{src}': the parts of one object end in the order of its fields"
+    }
+    msg: "Cannot move \{(
+        movingText
+        :fromNm
+    )} by reassignment: ending it may still read '\{src}', and '\{src}' ends before '\{placeTx}'"
+    reportLockHolder :st :rasgn msg: msg.stringView hint: hint.stringView width: fromNm.length
+    return true
+}
+
+# endsBefore -- the path of the first source of the pins `held` that ends before
+# the place `place`, rooted at `to`, does (sourceEndsBefore). Empty when there is
+# none. The variables in `seen` were followed before.
+endsBefore: function {
+    st: zenv.ZSymbolTable.view
+    held: (List ztyping.PinPath).view
+    to: ztypes.vid
+    place: (ListVal zast.nameid).view
+    seen: ListVal ztypes.vid
+} out ListVal zast.nameid is {
+    for each hp: held loop {
+        first: sourceEndsBefore :st path: hp.path :to :place :seen
+        if first.length > 0 then return first
+    }
+    return (ListVal zast.nameid)
+}
+
+# sourceEndsBefore -- endsBefore of the one source `path`: a local declared after
+# `to` in its scope or in one inside it, a later part of `to` itself, or one of
+# these that the source holds a lock on in its turn. A parameter's source is the
+# caller's.
+sourceEndsBefore: function {
+    st: zenv.ZSymbolTable.view
+    path: (ListVal zast.nameid).view
+    to: ztypes.vid
+    place: (ListVal zast.nameid).view
+    seen: ListVal ztypes.vid
+} out ListVal zast.nameid is {
+    none: ListVal zast.nameid
+    src: (st.lookupVarId nameId: (path.get i: 0)).or d: ztypes.vid
+    if src.isZero then return none
+    if src == to then {
+        if (partEndsAfter :st :to part: path.listView :place) then return none
+        return path.copy
+    }
+    if (seen.contains item: src) then return none
+    seen.append src
+    if (st.reg.variableOriginOf id: src) == ztypes.zvarorigin.param then return none
+    if (localEndsAfter :st :src :to).not then return path.copy
+    inner: List ztyping.PinPath
+    st.heldLockPaths holder: ztypes.zlockholder.var src dst: inner
+    return (endsBefore :st held: inner :to :place :seen)
+}
+
+# localEndsAfter -- the local `src` ends after the local `to`: it is bound in a
+# scope around `to`'s, or before it in the same one.
+localEndsAfter: function {st: zenv.ZSymbolTable.view src: ztypes.vid to: ztypes.vid} out bool is {
+    srcScope: st.scopeOfVar vid: src
+    toScope: st.scopeOfVar vid: to
+    if srcScope == toScope then return (st.declOfVar vid: src) < (st.declOfVar vid: to)
+    return (st.scopeEncloses outer: srcScope inner: toScope)
+}
+
+# partEndsAfter -- the part `part` of the variable `to` ends after its part
+# `place`, both paths from `to`: where they part ways, `place` goes through a
+# field declared first. One inside the other ends with it.
+partEndsAfter: function {
+    st: zenv.ZSymbolTable.view
+    to: ztypes.vid
+    part: (ListViewVal zast.nameid).view
+    place: (ListVal zast.nameid).view
+} out bool is {
+    owner: st.reg.variableTypeOf id: to
+    i: 1.u64
+    for i < part.length loop {
+        if i >= place.length then return false
+        a: st.typing.memberDeclaringLink tid: owner nameId: (place.get :i)
+        pd: st.typing.declMemberIdOf parentTypeId: a nameId: (place.get :i)
+        sd: st.typing.declMemberIdOf parentTypeId: a nameId: (part.get :i)
+        if pd != sd then return pd < sd
+        owner = st.typing.declTypeOf declId: pd
+        i = i + 1
+    }
+    return false
+}
+
 # reportLockHolder -- refuseLockHolder's report, underlining the moving value
 # (`width` 0 when it has no name)
 reportLockHolder: function {
     st: zenv.ZSymbolTable
-    nodeid: zast.nodeid
-    lineno: u32
-    colno: u32
+    rasgn: reasgref
     msg: StringView
     hint: StringView
     width: u64
@@ -4649,9 +4792,9 @@ reportLockHolder: function {
     (
         addErrorWithHint
         :st
-        :nodeid
-        :lineno
-        :colno
+        nodeid: rasgn.nid
+        lineno: rasgn.lineno
+        colno: rasgn.colno
         e: zast.err.ownerError
         msg: msg.string
         note: no

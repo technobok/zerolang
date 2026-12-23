@@ -5017,12 +5017,9 @@ typeRefers: function {
     tt: st.reg.typetypeOf typeId: tid
     if tt == ztypes.ztypetype.functionType then return false
     if tt == ztypes.ztypetype.protocolType then return true
-    mk: stdTid :ast :st wk: zast.wellKnown.slot.tyReferring
-    if (typeImplements :st impl: tid spec: mk) then return true
+    if (ownPartRefers :st :ast :tid) then return true
     held: ListVal ztypes.tid
     heldTypes :st :ast :tid :held
-    # asked once the fields are resolved, which heldTypes does
-    if (moves.hasBorrowedField :st :tid) then return true
     # an instance over a parameter still unset has its fields on the template
     if (st.reg.isPartialOf :tid) when (
         typeRefers
@@ -5033,6 +5030,38 @@ typeRefers: function {
     ) then return true
     for each h: held loop if (typeRefers :st :ast tid: h :seen) then return true
     return false
+}
+
+# endReadsSource -- ending a value of `tid` can read something the value refers
+# to: a part of it, at any depth, both refers and runs code when it ends -- its
+# runtime's release (`Releasing`). A protocol value hides which it holds, so it
+# counts. `seen` ends a walk that meets a type again.
+endReadsSource: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    tid: ztypes.tid
+    seen: IdSet ztypes.tid
+} out bool is {
+    if tid.isZero or (seen.has item: tid) then return false
+    seen.add item: tid
+    tt: st.reg.typetypeOf typeId: tid
+    if tt == ztypes.ztypetype.functionType then return false
+    if tt == ztypes.ztypetype.protocolType then return true
+    rel: stdTid :ast :st wk: zast.wellKnown.slot.tyReleasing
+    if (typeImplements :st impl: tid spec: rel) when (ownPartRefers :st :ast :tid) then return true
+    held: ListVal ztypes.tid
+    heldTypes :st :ast :tid :held
+    for each h: held loop if (endReadsSource :st :ast tid: h :seen) then return true
+    return false
+}
+
+# ownPartRefers -- a value of `tid` refers to something itself, not through a part
+# of its own: its runtime does (`Referring`), or a field of it.
+ownPartRefers: function {st: zenv.ZSymbolTable ast: Ast tid: ztypes.tid} out bool is {
+    mk: stdTid :ast :st wk: zast.wellKnown.slot.tyReferring
+    if (typeImplements :st impl: tid spec: mk) then return true
+    forceAllFields :st :ast :tid
+    return (moves.hasBorrowedField :st :tid)
 }
 
 # sharedReadsHolder -- the first type, `tid` itself or one it holds at any

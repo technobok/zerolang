@@ -788,7 +788,8 @@ as an argument or reassigned as [~ x = Option.some w]) or an [~ outx] result.
 The new owner must be able to hold them: a destination
 bound in an [__ enclosing] scope is refused (within one scope the lock keeps
 the source alive and unwritten until the scope closes, whatever the
-declaration order), as is a destination that is a parameter (its locks would
+declaration order, unless ending the value can read the source: see [> to:
+the-order-values-end-in The Order Values End In]), as is a destination that is a parameter (its locks would
 leave with the callee unseen), a destination that is a [__ reference] -- a
 [~ with] alias, a [~ getMut] result, a [~ .borrow] binding, or a field reached
 through one (the value lands in storage the reference's owner holds, while the
@@ -1316,6 +1317,27 @@ at once. [~ w.split at: k] answers a [~ SpanPair] whose [~ lo] and [~ hi]
 are two fields, so [~ (p, lo)] and [~ (p, hi)] are sibling paths: both
 may be passed [~ .borrow] to one call. The pair holds its exclusive lock
 on [~ w], and [~ w] holds its own on the list it was lent by.
+
+[=== The Order Values End In]
+
+Locals end in the reverse of the order they are
+declared in, and the parts of one object in the order of its fields. For most
+values that refer to something the order does not matter: ending a
+[~ StringView] reads nothing. Ending some of them does read what they refer to --
+a thread's handle joins a thread that reads its task's sources, a
+[~ sqlite.Transaction] rolls back in its database, a lock's guard unlocks its
+mutex -- and a protocol value may hold any of them. Such a value is moved only
+into a place that ends before everything it refers to, directly or through
+another value: a name declared after them all, or a field declared before the
+field it refers to.
+
+[code language: zerolang error: E0200 """
+  main: function is {
+      kept: (Option (sync.MutexGuardVal i64)).none
+      m: (sync.MutexVal i64) value: 5
+      kept = (Option (sync.MutexGuardVal i64)).some m.lock
+  }
+"""]
 
 [=== Lock Enforcement]
 
