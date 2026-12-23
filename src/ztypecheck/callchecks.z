@@ -1753,6 +1753,22 @@ markValtypeBorrowArg: function {
     moves.markVarMutated :st nameId: rn
 }
 
+# literalSlotType -- the type a literal of type `vt` takes from the parameter it
+# binds to; zero for any other argument, and for a generic parameter, whose type
+# is the argument's own: inference already gave the literal its default.
+literalSlotType: function {
+    st: zenv.ZSymbolTable.view
+    funcId: ztypes.tid
+    pnId: zast.nameid
+    vt: ztypes.tid
+} out ztypes.tid is {
+    if (valuechecks.isAnyLiteralTid :st tid: vt).not then return ztypes.tid
+    po: st.typing.declChildOfId parentTypeId: funcId nameId: pnId
+    if po.none then return ztypes.tid
+    if (st.reg.typetypeOf typeId: po) == ztypes.ztypetype.genericParam then return ztypes.tid
+    return po
+}
+
 # argOwnershipOf -- what the call does to this argument's source, read off the
 # parameter it binds to: take it, lock it, or read it through a view. A
 # constructor reads the FIELD's ownership instead, since a borrowed field locks
@@ -1769,20 +1785,15 @@ argOwnershipOf: function {
     isLockish: false
     isViewArg: false
     isHold: false
+    own: ztypes.zparamownership.noneMode
     pt: ztypes.tid
     if funcId.notZero when pnId.notZero then {
-        if (valuechecks.isAnyLiteralTid :st tid: vt) then {
-            po: st.typing.declChildOfId parentTypeId: funcId nameId: pnId
-            # a generic parameter's type is the argument's own: inference
-            # already gave the literal its default
-            if po.some when (
-                (st.reg.typetypeOf typeId: po) != ztypes.ztypetype.genericParam
-            ) then pt = po
-        }
+        pt = literalSlotType :st :funcId :pnId :vt
         oo: st.typing.declOwnershipOfId parentTypeId: funcId nameId: pnId
         match (
             oo
         ) case some then {
+            own = oo
             if oo == ztypes.zparamownership.takeMode then isTake = true
             if oo == ztypes.zparamownership.borrowMode then isLockish = true
             if oo == ztypes.zparamownership.viewMode then {
@@ -1806,7 +1817,7 @@ argOwnershipOf: function {
             }
         }
     }
-    return (argownership :isTake :isLockish :isViewArg :isHold :pt)
+    return (argownership :isTake :isLockish :isViewArg :isHold :own :pt)
 }
 
 # reportDottedNoParameters -- reportNoParameters for a call through a dotted
@@ -1930,12 +1941,12 @@ reportSurplusPositional: function {
 }
 
 # takeDestination -- where a taken argument goes: the field a construction
-# fills, or a taking parameter, `.hold` when `holdParam`.
+# fills, or a parameter marked `own`. `call` is the call.
 takeDestination: function {
-    fieldFill: bool pnId: zast.nameid holdParam: bool
+    fieldFill: bool pnId: zast.nameid own: ztypes.zparamownership call: zast.nodeid
 } out moves.movedinto is {
-    if fieldFill then return (moves.movedinto field: pnId arm: zast.nameid marker: zast.nameid)
-    return (moves.takingParameter :holdParam)
+    if fieldFill then return (moves.movedinto field: pnId :call)
+    return (moves.movedinto :own :call)
 }
 
 # refuseViewArg -- an argument written `x.view` is lent read-only, so only a
@@ -2074,7 +2085,7 @@ checkTypedCallArg: function {
     }
     # a field handed to a taking parameter or to a field a construction fills is
     # refused as a borrowed value
-    into: takeDestination fieldFill: ownCtor :pnId holdParam: isHold
+    into: takeDestination fieldFill: ownCtor :pnId own: aow.own call: call.nid
     if dispHit when isTake then (
         moves.refuseMovingField
         :st
@@ -5140,7 +5151,7 @@ lockGenericValueArg: function {
         :calleePins
         # a generic call builds nothing: a taken value goes to a taking
         # parameter
-        into: (moves.takingParameter holdParam: aow.isHold)
+        into: (moves.movedinto own: aow.own call: call.nid)
         :arg
     )
     conform.refuseUnshareablePins :st :ast :arg :pins from: pinMark

@@ -455,7 +455,8 @@ isUnnamedValue: function {
     nid: zast.nodeid
 } out bool is {
     if (receiverIsValue :st :ast :unitDecl :nid) then return true
-    if (memberaccess.dottedChildNameId :ast n: (ast.nodes.getView i: nid)) != (
+    if (
+        (memberaccess.dottedChildNameId :ast n: (ast.nodes.getView i: nid)) !=
         zast.wellKnown.slot.wkCopy
     ) then return false
     return (valuechecks.isPlainValue :st :ast tid: (walkTypeOf :st :nid))
@@ -561,7 +562,7 @@ consumeCastFromArg: function {
     vt: ztypes.tid
 } is {
     op: arg.operation
-    moveValueInto :st :ast :arg :vt into: (takingParameter holdParam: false)
+    moveValueInto :st :ast :arg :vt into: movedinto
     if (argIsTrivial :ast op: (ast.nodes.getView i: op)) then return
     hp: List ztyping.PinPath
     vp: valuePinsOf :st nid: op
@@ -996,7 +997,7 @@ checkMoveMarkerVar: function {
     rootVid: ztypes.vid
 } out bool is {
     root: zast.nameTextAt :ast ref: rootId
-    into: movedinto field: zast.nameid arm: zast.nameid marker: cnId
+    into: movedinto marker: cnId
     # Readonly first: a `view` parameter is both readonly and
     # non-owned, and readonly is the rule the author has to
     # satisfy. A `hold` binding IS owned, so only this leg
@@ -3786,7 +3787,7 @@ checkComprehensionValue: function {
                 keeper: fornode.nid
                 calleePins: false
                 pins: noPins
-                into: (takingParameter holdParam: false)
+                into: movedinto
                 nodeid: valueNid
                 lineno: (nodeLine n: vn9)
                 colno: (nodeCol n: vn9)
@@ -3816,7 +3817,7 @@ checkComprehensionValue: function {
         movedT: elemT
         keeper: fornode.nid
         calleePins: false
-        slot: (takingParameter holdParam: false)
+        slot: movedinto
         nodeid: valueNid
         lineno: (nodeLine n: vn9)
         colno: (nodeCol n: vn9)
@@ -4524,7 +4525,7 @@ moveHeldLocksIntoSlot: function {
     colno: u32
 } is {
     if calleePins when keeper.isZero then {
-        carryHeldLocks :st from: vid :pins
+        carryHeldLocks :st from: vid :pins call: slot.call
         return
     }
     held: List ztyping.PinPath
@@ -4986,6 +4987,9 @@ carryHeldLocks: function {
     from: ztypes.vid
     # the call's pending pins the carried locks join
     pins: List ztyping.PinPath
+    # the call, which holds the locks until it returns: the arguments after the
+    # value run while it is on its way. Zero when the value goes to no call
+    call: zast.nodeid.zero
 } out bool is {
     held: List ztyping.PinPath
     holder: ztypes.zlockholder.var from
@@ -5002,6 +5006,7 @@ carryHeldLocks: function {
         )
         st.walk.value.carriedRoots.append (hp.path.get i: 0)
     }
+    if call.notZero then st.relayHeldLocks :holder to: ztypes.zlockholder.call call
     st.releaseHeldLocks :holder
     return true
 }
@@ -6279,7 +6284,7 @@ moveMarkerOnField: function {st: zenv.ZSymbolTable ast: Ast.view dp: dpref marke
     if (movedFieldPath :st :ast n: fieldN) then {
         bt: borrowedValueText :st :ast n: fieldN vt: (walkTypeOf :st nid: dp.parent)
         if bt.length > 0 then {
-            verb: movedIntoText :ast into: (movedinto field: zast.nameid arm: zast.nameid :marker)
+            verb: movedIntoText :ast into: (movedinto :marker)
             borrowedMoveError :st :ast n: fieldN text: bt.stringView verb: verb.stringView
             return
         }
@@ -8034,7 +8039,7 @@ movePayloadIntoArm: function {
         pinPayloadOfArm :st :ast :op :armView :nodeid :lineno :colno
         return
     }
-    into: movedinto field: zast.nameid arm: armId marker: zast.nameid
+    into: movedinto arm: armId
     arg: argref nid: nodeid name: zast.nameid operation: op :lineno :colno
     moveValueInto :st :ast :arg :vt :into
 }
@@ -8327,7 +8332,7 @@ genericArgPreHoist: function {
     }
     keeper: zast.nodeid
     if aow.isTake.not then return keeper
-    into: takingParameter holdParam: aow.isHold
+    into: movedinto own: aow.own call: call.nid
     if bnId.isZero then refuseMovingField :st :ast n: opN :vt :into
     keeper = callchecks.methodKeeperOf :st :call :funcId
     moveArmLeavesInto :st :ast nid: arg.operation :keeper :calleePins :pins :into
@@ -8336,20 +8341,16 @@ genericArgPreHoist: function {
 
 # movedinto -- where a moved value goes, as a refusal names it: the field a
 # construction fills, the arm a union value is built with, or the move marker
-# written on it (`with '.take'`); none of them, a taking parameter -- `.hold`
-# when `holdParam`, else `.take`. A record, so the words are made only when a
-# refusal is.
+# written on it (`with '.take'`); none of them, a parameter that owns what it is
+# given, marked `own`. A record, so the words are made only when a refusal is.
 movedinto: record {
-    field: zast.nameid
-    arm: zast.nameid
-    marker: zast.nameid
-    holdParam: false
-}
-
-# takingParameter -- a parameter that takes what it is given, as movedinto
-# names one: `.hold` when `holdParam`, `.take` otherwise
-takingParameter: function {holdParam: bool} out movedinto is {
-    return (movedinto field: zast.nameid arm: zast.nameid marker: zast.nameid :holdParam)
+    field: zast.nameid.zero
+    arm: zast.nameid.zero
+    marker: zast.nameid.zero
+    own: ztypes.zparamownership.takeMode
+    # the call the value is an argument of, whose later arguments run while the
+    # value is on its way; zero for none
+    call: zast.nodeid.zero
 }
 
 # refuseMovingField -- the value `n` moved into storage that owns what it holds
@@ -8411,8 +8412,7 @@ movedIntoText: function {ast: Ast.view into: movedinto} out String is {
     if into.field.notZero then return "into field '\{zast.nameTextAt :ast ref: into.field}'"
     if into.arm.notZero then return "into arm '\{zast.nameTextAt :ast ref: into.arm}'"
     if into.marker.notZero then return "with '.\{zast.nameTextAt :ast ref: into.marker}'"
-    if into.holdParam then return "into a `.hold` parameter".string
-    return "into a `.take` parameter".string
+    return "into a `.\{conform.markerText o: into.own}` parameter"
 }
 
 # appendValuePin -- a copy of pin `p` onto the value-pin arena, with the variable

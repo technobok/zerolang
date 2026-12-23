@@ -29,6 +29,7 @@ public: unit {
     :divkind
     :walkjob
     :LateInstance
+    :nativepin
     :looprun
     :sumArmNames
     :sumArmNameIds
@@ -1052,6 +1053,9 @@ WalkState: class {
     staticLiteralTyperefs: IdSet zast.nodeid
     # every value placed where a spec value is expected, checked at the end
     specStandIns: ListVal ztyping.specstandin
+    # every native declared `outx` in a signature the program resolved, asked at
+    # the end whether its result refers to anything (declare.checkNativesRefer)
+    pinningNatives: ListVal nativepin
     # every unmet bound reported so far: one error per refused instance
     unmetBounds: ListVal ztyping.unmetbound
     # the node id of the value a binding takes whole, or 0. An `if` or a
@@ -1255,6 +1259,7 @@ newWalkState: function out WalkState is {
         tagSourceDecls: (IdMapV ztypes.tid v: ztypes.declid)
         staticLiteralTyperefs: IdSet zast.nodeid
         specStandIns: ListVal ztyping.specstandin
+        pinningNatives: ListVal nativepin
         unmetBounds: ListVal ztyping.unmetbound
         formValueNid: zast.nodeid
         defNodeIndexBuilt: false
@@ -3481,6 +3486,32 @@ ZSymbolTable: class {
         }
     }
 
+    # relayHeldLocks -- lay every lock `holder` holds again, in the innermost
+    # open scope, as `to`'s. `holder` keeps its own.
+    relayHeldLocks: function {t: this holder: ztypes.zlockholder to: ztypes.zlockholder} is {
+        n: t.entries.length
+        i: u64
+        for i < n loop {
+            if (t.rowHeldBy :i :holder) then {
+                d: ztypes.declid
+                tail: ListVal zast.nameid
+                lockType: ztypes.zlockstate.shared
+                lockScope: ztypes.zlockscope.target
+                mutable: false
+                {
+                    e: t.entries.get :i
+                    d = e.declId
+                    tail.extendView from: e.lockTail.listView
+                    lockType = e.lockType
+                    lockScope = e.lockScope
+                    mutable = e.lockMutable
+                }
+                t.layLockRow :d tail: tail.listView :lockType :lockScope holder: to :mutable
+            }
+            i = i + 1
+        }
+    }
+
     # rowHeldBy -- the row at `i` is a lock `holder` holds.
     rowHeldBy: function {t: this.view i: u64 holder: ztypes.zlockholder} out bool is {
         e: t.entries.get :i
@@ -4335,6 +4366,14 @@ walkjob: record {
     scope: ztypes.declid
     unitDecl: ztypes.declid
     mono: ztypes.tid
+}
+
+# nativepin -- a native function declared `outx`: its type, its definition node
+# and the name it is declared under
+nativepin: record {
+    fid: ztypes.tid
+    nid: zast.nodeid
+    nameId: zast.nameid
 }
 
 # looprun -- where one open loop's runs start in the symbol table's shared
