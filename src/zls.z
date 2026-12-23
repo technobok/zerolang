@@ -3334,6 +3334,7 @@ ownershipSuffix: function {
         if oo == ztypes.zparamownership.borrowMode then return ".borrow"
         if oo == ztypes.zparamownership.viewMode then return ".view"
         if oo == ztypes.zparamownership.holdMode then return ".hold"
+        if oo == ztypes.zparamownership.dropMode then return ".drop"
     }
     return ""
 }
@@ -3996,24 +3997,24 @@ locationAtFileTop: function {
 # dispositionNote -- a call argument's disposition (from the argDisposition
 # stamp) as a one-line prose note, or "".
 dispositionNote: function {o: (Option zenv.ZSymbolTable).view nid: zast.nodeid} out String is {
-    if o.some then {
-        d: o.typing.argDisposition.get key: nid
-        if d.some then {
-            if d == ztypes.zparamownership.takeMode then {
-                return "Moved into the call (a taking parameter).".string
-            }
-            if d == ztypes.zparamownership.borrowMode then {
-                return "Borrowed for the duration of the call.".string
-            }
-            if d == ztypes.zparamownership.viewMode then {
-                return "Read through a view for the duration of the call.".string
-            }
-            if d == ztypes.zparamownership.holdMode then {
-                return "Held: moved in and frozen, the caller keeps the storage.".string
-            }
-        }
+    if o.none then return "".string
+    d: o.typing.argDisposition.get key: nid
+    if d.none then return "".string
+    match (
+        d
+    ) case takeMode then {
+        return "Moved into the call (a taking parameter).".string
+    } case borrowMode then {
+        return "Borrowed for the duration of the call.".string
+    } case viewMode then {
+        return "Read through a view for the duration of the call.".string
+    } case holdMode then {
+        return "Held: moved in and frozen, the caller keeps the storage.".string
+    } case dropMode then {
+        return "Ended by the call (a `.drop` parameter).".string
+    } case noneMode then {
+        return "".string
     }
-    return "".string
 }
 
 # inferredGenericLines -- concrete generic bindings inferred for the call
@@ -7575,6 +7576,9 @@ dotsite: record {
     stmtStart: bool
     # the path is the value of a statement-level binding, `b: p.`
     binding: bool
+    # the path follows a name or a label, as an argument does: `f p.`,
+    # `f x: p.`, so `.drop` may end it with the call
+    argument: bool
 }
 
 # placeOpenedBy -- the block a `{` opens, named by the token before it; an
@@ -7771,11 +7775,13 @@ dotSiteOf: function {docText: StringView line: u32 col: u32} out dotsite is {
     if sc.prevCode.outxTok then place = dotplace.outxReturn
     if sc.prevCode.outTok then place = dotplace.unmarked
     inParen: sc.inParen
+    binding: inParen.not and sc.prev.labelTok and (opensStatement tt: sc.prev2)
     return (
         dotsite
         :place
         stmtStart: inParen.not and (opensStatement tt: sc.prev)
-        binding: inParen.not and sc.prev.labelTok and (opensStatement tt: sc.prev2)
+        :binding
+        argument: binding.not and (sc.prev.labelTok or sc.prev.refIdTok)
     )
 }
 
@@ -8224,7 +8230,7 @@ markerDetail: function {k: zast.markerkind} out StringView is {
     } case holdMarker then {
         return "owned and readonly: moved in, then frozen"
     } case dropMarker then {
-        return "ends the name now: destroys what it owns, releases what it borrows"
+        return "ends the value: here, or, on a parameter or an argument, when the call returns"
     } case privateMarker then {
         return "the friend handle: reaches the type's non-public members"
     } case genericBound then {
@@ -8245,6 +8251,7 @@ addTypeMarkers: function {place: dotplace marks: ListVal zast.markerkind} is {
         marks.append zast.markerkind.borrowMarker
         marks.append zast.markerkind.viewMarker
         marks.append zast.markerkind.holdMarker
+        marks.append zast.markerkind.dropMarker
         marks.append zast.markerkind.privateMarker
     } case classFields then {
         marks.append zast.markerkind.borrowMarker
@@ -8342,8 +8349,8 @@ leafMarkerOf: function {prog: Ast.view base: StringView} out zast.markerkind is 
 
 # addValueCompletions -- what may follow a `.` in a body, by what the base
 # names: a type's members; a value's members, and `copy` on a valtype; storage
-# may also be moved, lent, held or -- opening a statement -- dropped, but a
-# valtype is never borrowed into a binding; a function's name only copies.
+# may also be moved, lent, held or -- opening a statement, or an argument --
+# dropped, but a valtype is never borrowed into a binding; a function's name only copies.
 addValueCompletions: function {
     snap: zcheck.CheckResult
     db: dotbase
@@ -8376,7 +8383,7 @@ addValueCompletions: function {
     if (valtype and site.binding).not then marks.append zast.markerkind.borrowMarker
     marks.append zast.markerkind.viewMarker
     marks.append zast.markerkind.holdMarker
-    if db.single when site.stmtStart then marks.append zast.markerkind.dropMarker
+    if db.single when site.stmtStart or site.argument then marks.append zast.markerkind.dropMarker
 }
 
 # tagCarrier -- a type whose `.tag` names a discriminator type: a list's

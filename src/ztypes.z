@@ -221,8 +221,16 @@ zparamownership: variant {
     viewMode: null
     # `.hold` -- owned and readonly: moved in, then frozen
     holdMode: null
+    # `.drop` -- owned, and ended by the call it is given to: a parameter's alone
+    dropMode: null
 } as {
     tag: u8.tag
+
+    # owns -- the slot owns what it is given: `.take`, `.hold` or `.drop`
+    owns: function {m: this.view} out bool is {
+        if m == zparamownership.takeMode then return true
+        return (m == zparamownership.holdMode) or (m == zparamownership.dropMode)
+    }
 
     # isReference -- not owned: `.borrow` or `.view`, a reference into what it
     # was taken from
@@ -474,6 +482,8 @@ zparamownershipName: function {t: zparamownership} out String is {
         return "VIEW".string
     } case holdMode then {
         return "HOLD".string
+    } case dropMode then {
+        return "DROP".string
     }
 }
 
@@ -491,6 +501,8 @@ zparamownershipInt: function {t: zparamownership} out u64 is {
         return 4
     } case holdMode then {
         return 5
+    } case dropMode then {
+        return 6
     }
 }
 
@@ -1043,6 +1055,9 @@ zvarorigin: variant {
     local: null
     # a function parameter
     param: null
+    # what the values given to a function's `.drop` parameters may refer to: no
+    # variable, but the root of the lock such a parameter holds in the body
+    caller: null
 } as { tag: u8.tag }
 
 # what the checker synthesised a variable for.
@@ -1877,6 +1892,14 @@ ZTypeRegistry: class {
         if tid >= t.nextTid then return false
         got: t.typeById.get i: tid
         return got.isNative
+    }
+
+    # isNativeFunction -- the function `tid`, or the template it is an instance of,
+    # is native.
+    isNativeFunction: function {t: this.view :tid} out bool is {
+        if (t.isNativeOf :tid) then return true
+        from: t.genericOriginOf :tid
+        return from.notZero and (t.isNativeOf tid: from)
     }
 
     # isStaticOf -- the type's values are static (a `data` type)

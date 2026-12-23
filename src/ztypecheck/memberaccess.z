@@ -3048,6 +3048,7 @@ resolveNamedFieldSlot: function {
     needsDtor: false
     if (refuseParamAmongFields :st :ast :fm kind: "class") then return needsDtor
     refuseMarkedFunctionType :st :ast :unitDecl :scope typeNid: fm.operation
+    declare.refuseDropMarker :st :ast nid: fm.operation what: "a field"
     refuseBuiltArm :st :ast what: "field" ownerTid: cid dm: fm
     fieldOwn: declare.pathOwnership :ast n: (ast.nodes.getView i: fm.operation)
     # THE VALUE DECLARES THE TYPE, when the declaration is a value. A field
@@ -3218,6 +3219,8 @@ ownershipOfParam: function {o: optionval ztypes.zparamownership} out ztypes.zown
         } case viewMode then {
             return ztypes.zownership.borrowed
         } case holdMode then {
+            return ztypes.zownership.owned
+        } case dropMode then {
             return ztypes.zownership.owned
         }
     } case none then {
@@ -6834,6 +6837,31 @@ lockReadonlyParam: function {
     }
 }
 
+# lockDropParam -- a `.drop` parameter's value may hold locks of the caller's,
+# which end with the call. The body does not know them, so the parameter holds
+# one lock that stands for them all, rooted at a variable of its own that no name
+# reaches and that ends with the body: the rules for a value that holds a lock
+# then keep the value, and what it refers to, inside the call.
+lockDropParam: function {st: zenv.ZSymbolTable ast: Ast tid: ztypes.tid paramVid: ztypes.vid} is {
+    if tid.isZero or (st.reg.isReftypeOf :tid).not then return
+    rootVid: (
+        st.reg.newVariable
+        ztypeId: (stdTid :ast :st wk: zast.wellKnown.slot.tyI64)
+        ownership: ztypes.zownership.owned
+    )
+    st.reg.setVariableOrigin id: rootVid origin: ztypes.zvarorigin.caller
+    root: st.newTempName pool: ast.names
+    st.defineTemp nameId: root vid: rootVid
+    (
+        st.tryLockLocal
+        pool: ast.names
+        :root
+        lockType: ztypes.zlockstate.shared
+        holder: ztypes.zlockholder.var paramVid
+        mutable: false
+    )
+}
+
 # refuseNullTyped -- `null` is NOT a runtime value: it spells "no value" in a
 # sum type's arm and undefines a member (`create: null`, `==: null`), and that
 # is all. A parameter or field typed by it would be a slot holding something
@@ -6999,6 +7027,9 @@ bindFunctionParam: function {
     pnId: pm.name
     st.defineVar nameId: pnId vid: paramVid
     if isRoP then lockReadonlyParam :st :ast :pm :pnid :pnId boundVid: paramVid
+    if hasOwn when ownMode == ztypes.zparamownership.dropMode then {
+        lockDropParam :st :ast tid: ptid :paramVid
+    }
     st.typing.setDefVariable nid: pnid vid: paramVid
     st.reg.setVariableOrigin id: paramVid origin: ztypes.zvarorigin.param
 }
@@ -7239,6 +7270,7 @@ validateGeneratorDef: function {
         if callId.notZero then {
             np: refuseCallReceiver :st :ast :defName :callId
             cf: ast.nodes.get i: callId
+            refuseDropPerCall :st :ast :defName :callId
             if cf.functiondef when np > 1 then {
                 m1: "'\{defName}' declares \{np} parameters on `call` -- a generator receives at most one value per call"
                 h1: "keep the one the call sites hand it; read it as `yield`'s own value, not as a binding".string
@@ -7258,6 +7290,22 @@ validateGeneratorDef: function {
             }
             refuseYieldlessCall :st :ast :defName :callId
         }
+    }
+}
+
+# refuseDropPerCall -- a generator's `call` marks the value a call hands it
+# `.drop`: it arrives at a `yield`, which the next one continues, so it does not
+# end with the call that gave it.
+refuseDropPerCall: function {
+    st: zenv.ZSymbolTable ast: Ast defName: StringView callId: zast.nodeid
+} is {
+    cf: ast.nodes.get i: callId
+    if cf.functiondef.not then return
+    for each pId: (zast.kidsOf :ast span: cf.parameters) loop {
+        p: argRefAt :ast nid: pId
+        if p.nid.isZero then continue
+        what: "a value handed to generator '\{defName}'"
+        declare.refuseDropMarker :st :ast nid: p.operation what: what.stringView
     }
 }
 

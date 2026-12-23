@@ -2023,6 +2023,21 @@ labelArgText: function {
         return (colArgWith :prog :ctx :call :label consumes: false :facts)
     } case labelled then {
         return (ctorArgByLabelWith :prog :ctx :call :label :facts)
+    } case lent then {
+        lF: exprfacts
+        lv: ctorArgByLabelWith :prog :ctx :call :label facts: lF
+        nid: boundArgNode :prog :call param: label
+        if nid.isZero then return (stating :facts from: lF text: lv)
+        return (
+            nativeValueArg
+            :prog
+            :ctx
+            av: lv.stringView
+            avF: lF
+            pid: (stampIdOf :prog :nid)
+            argNid: (interpStorageNid :prog n: (prog.ast.nodes.getView i: nid))
+            :facts
+        )
     } case addressed then {
         avF: exprfacts
         av: ctorArgByLabelWith :prog :ctx :call :label facts: avF
@@ -2050,6 +2065,8 @@ labelArgNode: function {
     match (
         form
     ) case labelled then {
+        if (argWrittenLabelled :prog :aId).not then return zast.nodeid
+    } case lent then {
         if (argWrittenLabelled :prog :aId).not then return zast.nodeid
     } case addressed then {
         if (argWrittenLabelled :prog :aId).not then return zast.nodeid
@@ -3812,26 +3829,20 @@ markedValtypeRefParam: function {
 }
 
 # paramTakesArg -- whether the parameter `pname` of `fid` takes ownership of
-# its argument: a `.take`, or a `.hold`, which is moved in as `.take` is and
-# then frozen. Readonly is the checker's to enforce, so the two pass, and are
-# destroyed, alike.
+# its argument: a `.take`, a `.hold`, which is moved in as `.take` is and then
+# frozen, or a `.drop`, which the callee ends. Readonly, and what a body may do
+# with the value, are the checker's to enforce, so the three pass, and are
+# destroyed, alike. A native is lent a `.drop` argument, and its caller ends it
+# (callchecks.endLentArg).
 paramTakesArg: function {
     prog: Program.view
     fid: ztypes.tid
     pnameId: zast.nameid
 } out bool is {
-    if (
-        prog.typing.declOwnershipIs
-        parentTypeId: fid
-        nameId: pnameId
-        own: ztypes.zparamownership.takeMode
-    ) then return true
-    return (
-        prog.typing.declOwnershipIs
-        parentTypeId: fid
-        nameId: pnameId
-        own: ztypes.zparamownership.holdMode
-    )
+    own: prog.typing.declOwnershipOfId parentTypeId: fid nameId: pnameId
+    if own.none then return false
+    if own == ztypes.zparamownership.dropMode then return (prog.reg.isNativeFunction tid: fid).not
+    return own.owns
 }
 
 # paramTypeIsPointer -- is a parameter's C type `T*`? A non-owning user class
@@ -4108,6 +4119,65 @@ nativeCreateArg: function {
     return (stating :facts from: constFacts text: "0".string)
 }
 
+# lowerNativeViewArg -- lowerNativeArg for a parameter that is a view of a text,
+# passed by value.
+lowerNativeViewArg: function {
+    prog: Program.view ctx: Ctx op: astnode.view facts: exprfacts.borrow
+} out String is {
+    avh: emitColInterpArg :prog :ctx n: op consumes: false
+    if avh.length > 0 then {
+        # the interpolation's hoisted temp, viewed
+        stateFacts :facts from: pathFacts
+        return (
+            svValueForm
+            :prog
+            :ctx
+            expr: avh.stringView
+            isStr: true
+            vid: ztypes.vid.zero
+            :facts
+        )
+    }
+    av0F: exprfacts
+    av0: emitExprWith :prog :ctx n: op facts: av0F
+    if (stampIsStr :prog known: ctx.known nid: (interpPartNodeId n: op)) then {
+        hb: (
+            hoistBorrowValArgWith
+            :prog
+            :ctx
+            argNid: (zast.nodeIdOf n: op)
+            av: av0.stringView
+            avF: av0F
+            pid: ctx.known.strTid
+            paramTake: false
+        )
+        if hb.length > 0 then {
+            av0 = hb.take
+            av0F = pathFacts
+        }
+        av0q: atomVidIfPlain :prog :ctx n: op text: av0.stringView
+        stateFacts :facts from: av0F
+        return (
+            svValueForm
+            :prog
+            :ctx
+            expr: av0.stringView
+            isStr: true
+            vid: av0q
+            :facts
+        )
+    }
+    # a view held through a pointer -- a method's receiver handed on -- is
+    # passed as the view it points at
+    if (pathIsPointer :prog :ctx n: op) then return (
+        stating
+        :facts
+        from: av0F
+        text: "(*\{av0})"
+    )
+    return (stating :facts from: av0F text: av0)
+}
+
 # lowerNativeArg -- lower one native-call argument from the DECLARED
 # parameter: StringView / StringLike-generic params take a by-value view
 # (String args project, interpolations hoist to a view); class and
@@ -4126,64 +4196,21 @@ lowerNativeArg: function {
         (pid == ctx.known.svTid) or
         ((prog.reg.typetypeOf typeId: pid) == ztypes.ztypetype.genericParam)
     )
-    if isViewP then {
-        avh: emitColInterpArg :prog :ctx n: op consumes: false
-        if avh.length > 0 then {
-            # the interpolation's hoisted temp, viewed
-            stateFacts :facts from: pathFacts
-            return (
-                svValueForm
-                :prog
-                :ctx
-                expr: avh.stringView
-                isStr: true
-                vid: ztypes.vid.zero
-                :facts
-            )
-        }
-        av0F: exprfacts
-        av0: emitExprWith :prog :ctx n: op facts: av0F
-        if (stampIsStr :prog known: ctx.known nid: (interpPartNodeId n: op)) then {
-            hb: (
-                hoistBorrowValArgWith
-                :prog
-                :ctx
-                argNid: (zast.nodeIdOf n: op)
-                av: av0.stringView
-                avF: av0F
-                pid: ctx.known.strTid
-                paramTake: false
-            )
-            if hb.length > 0 then {
-                av0 = hb.take
-                av0F = pathFacts
-            }
-            av0q: atomVidIfPlain :prog :ctx n: op text: av0.stringView
-            stateFacts :facts from: av0F
-            return (
-                svValueForm
-                :prog
-                :ctx
-                expr: av0.stringView
-                isStr: true
-                vid: av0q
-                :facts
-            )
-        }
-        # a view held through a pointer -- a method's receiver handed on -- is
-        # passed as the view it points at
-        if (pathIsPointer :prog :ctx n: op) then return (
-            stating
-            :facts
-            from: av0F
-            text: "(*\{av0})"
-        )
-        return (stating :facts from: av0F text: av0)
-    }
+    if isViewP then return (lowerNativeViewArg :prog :ctx :op :facts)
     iv: emitInterpArgExpr :prog :ctx n: op
-    # an interpolation built where it is evaluated, as a call's result is
-    if iv.length > 0 then return (stating :facts from: callFacts text: iv)
     isTake: paramTakesArg :prog :fid :pnameId
+    # an interpolation built where it is evaluated, as a call's result is
+    if iv.length > 0 when isTake then return (stating :facts from: callFacts text: iv)
+    if iv.length > 0 then return (
+        nativeValueArg
+        :prog
+        :ctx
+        av: iv.stringView
+        avF: callFacts
+        :pid
+        argNid: (interpStorageNid :prog n: op)
+        :facts
+    )
     needAmp: false
     if isTake.not then {
         if (isReftypeParam :prog :ctx tid: pid) then needAmp = true
@@ -4215,7 +4242,34 @@ lowerNativeArg: function {
             :facts
         )
     }
-    return (stating :facts from: av1F text: av1)
+    if isTake then return (stating :facts from: av1F text: av1)
+    return (
+        nativeValueArg
+        :prog
+        :ctx
+        av: av1.stringView
+        avF: av1F
+        :pid
+        argNid: (zast.nodeIdOf n: op)
+        :facts
+    )
+}
+
+# nativeValueArg -- the argument `av` a native takes by value and does not own.
+# One made here is bound to a temporary, which frees it, as an ordinary
+# function's is (hoistBorrowValArgWith).
+nativeValueArg: function {
+    prog: Program.view
+    ctx: Ctx
+    av: StringView
+    avF: exprfacts
+    pid: ztypes.tid
+    argNid: zast.nodeid
+    facts: exprfacts.borrow
+} out String is {
+    held: hoistBorrowValArgWith :prog :ctx :av :avF :pid paramTake: false :argNid
+    if held.length > 0 then return (stating :facts from: pathFacts text: held)
+    return (stating :facts from: avF text: av.string)
 }
 
 # emitNativeArg -- the native call's argument that binds `pnameId`

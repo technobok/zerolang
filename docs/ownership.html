@@ -133,6 +133,8 @@
 </li>
 <li><a href="#drop">.drop</a>
 </li>
+<li><a href="#the-marker-of-an-argument">The Marker of an Argument</a>
+</li>
 </ul>
 </li>
 <li><a href="#ownership-and-generic-types">Ownership and Generic Types</a>
@@ -268,7 +270,7 @@ suggesting how to fix the problem.</p>
 <h2 id="ownership-overview"><a href="#ownership-overview">2. Ownership Overview</a></h2>
 <p>Every variable in Zerolang has an ownership state tracked by the compiler at
 compile time. Two axes -- owned vs borrowed, and writable vs readonly --
-give the four markers (<code>.take</code> / <code>.hold</code> on the owned side,
+give four markers (<code>.take</code> / <code>.hold</code> on the owned side,
 <code>.borrow</code> / <code>.view</code> on the borrowed side). On the ownership axis there
 are exactly two states:</p>
 <ul>
@@ -414,7 +416,7 @@ names no storage: '.take' applies to a variable or a field</code>). A marker aft
 callable path applies to the path itself, not to a call of it; parentheses
 force the call, so <code>(mk).copy</code> copies what <code>mk</code> returns.</p>
 <p>The defaults can be overridden by explicitly specifying <code>.take</code>,
-<code>.borrow</code>, <code>.view</code> or <code>.hold</code>. A valtype <code>.borrow</code> parameter the body
+<code>.borrow</code>, <code>.view</code>, <code>.hold</code> or <code>.drop</code>. A valtype <code>.borrow</code> parameter the body
 never writes pays for a reference it does not use, and lint L030 says so.</p>
 <h3 id="passing-conventions"><a href="#passing-conventions">2.3. Passing Conventions</a></h3>
 <ul>
@@ -456,14 +458,15 @@ never writes pays for a reference it does not use, and lint L030 says so.</p>
 <li>Store in a field of an object</li>
 <li>Swap with another owned variable of the same type</li>
 <li>Return from a function (as <code>.take</code> or <code>.borrow</code>)</li>
-<li>Destroy explicitly via <code>.take</code> as an unused expression</li>
+<li>Pass to a <code>.drop</code> parameter, or as <code>p.drop</code> to one that borrows -- the value ends with the call</li>
+<li>End with <code>p.drop</code>, a statement of its own</li>
 </ul>
 <h3 id="implicit-take"><a href="#implicit-take">3.2. Implicit take</a></h3>
 <p>A destination that declares ownership takes an unmarked variable: the
 compiler applies <code>.take</code> even when the source does not write it. The
 destinations are:</p>
 <ul>
-<li>an explicitly declared <code>.take</code> or <code>.hold</code> parameter (<code>xs.append d</code>)</li>
+<li>an explicitly declared <code>.take</code>, <code>.hold</code> or <code>.drop</code> parameter (<code>xs.append d</code>)</li>
 <li>a constructor's field fill (<code>H f: d</code>)</li>
 <li>a sum type's arm (<code>U.a d</code>)</li>
 <li><code>return d</code> (return values default to <code>.take</code>) and <code>yield d</code></li>
@@ -473,7 +476,9 @@ typedef <code>P</code>) follows the projection: handed to one of these destinati
 the projection takes its source, and anywhere else -- bound to a new name,
 handed to a borrowing parameter, used as a receiver -- it borrows it, as
 <code>Rd d.borrow</code> does.</p>
-<p>The programmer can write <code>.take</code> explicitly to make the transfer visible.
+<p>The programmer can write the marker explicitly to make the transfer visible;
+an argument's marker is its parameter's (see <a href="#the-marker-of-an-argument">The Marker of an Argument</a>).
+A <code>return</code> or a <code>yield</code> needs none: <code>return d</code> says as much as <code>return d.take</code>.
 After the transfer a reftype source name is invalidated. A valtype has no
 owner, so <code>.take</code> of one copies its bytes and its source stays as it was;
 a projection copies a valtype source too. Note that <code>.take</code> must be
@@ -591,8 +596,9 @@ to a <code>.take</code> parameter in a function call, they are destroyed at the 
 the current statement.</p>
 <h2 id="the-ownership-methods"><a href="#the-ownership-methods">6. The Ownership Methods</a></h2>
 <p>Ownership is two independent axes, not one: <em>who owns the value</em> and
-<em>may it be written</em>. Crossing them gives the four markers, and every
-parameter, field and local sits in exactly one cell.</p>
+<em>may it be written</em>. Crossing them gives four markers, and every field and
+local sits in exactly one cell. A parameter has a fifth, <code>.drop</code>, for a value
+that ends with the call.</p>
 <ul>
 <li><code>.take</code> -- owned and mutable. The callee takes the value from the
   caller and may do anything with it.</li>
@@ -602,12 +608,15 @@ parameter, field and local sits in exactly one cell.</p>
   through; the caller keeps ownership.</li>
 <li><code>.view</code> -- not owned and readonly. A reference the callee may only
   read.</li>
+<li><code>.drop</code> -- on a parameter only: owned and mutable, as <code>.take</code> is, but the
+  value ends when the call returns, so nothing may keep it. See
+  <a href="#drop">.drop</a>.</li>
 </ul>
 <p><em>Mutable is the default.</em> An unmarked reftype parameter behaves as
 <code>.borrow</code>. Readonly is opt-in, which is what makes <code>.view</code> worth writing.</p>
 <p>There are no compound specifiers -- a marker names one cell and nothing else.</p>
 <p><em>Returns</em> are declared <code>out</code> or <code>outx</code>, and the type after either takes
-one of the four markers (<code>.take</code> is the default and is never written). The
+one of the first four markers (<code>.take</code> is the default and is never written). The
 keyword says whether the result keeps the call's inputs locked; the marker says
 what the result is:</p>
 <table>
@@ -829,7 +838,7 @@ in the loop and is refused as one.</p>
 
 a: Crate label: "a".string value: 1
 for each i: 3.times loop {
-    a.take              # ERROR: outer-scope variable, next iteration reached
+    a.drop              # ERROR: outer-scope variable, next iteration reached
     b: Crate label: "b".string value: 2
     c: b.take           # OK: b is body-local
 }
@@ -1089,25 +1098,22 @@ already enforce. A reftype's only copy is the one its author writes, in the
 binding of one borrows it, as for any reference type. <code>.string</code> allocates an
 owned <code>String</code> from it.</p>
 <h3 id="drop"><a href="#drop">6.8. .drop</a></h3>
-<p>An inline method only (not a parameter or return attribute). <code>x.drop</code> ends
-the lifetime of variable <code>x</code> immediately, as if it fell out of scope at that
-point. The name <code>x</code> is invalidated and any subsequent use is a compile error.</p>
+<p><code>.drop</code> ends a value. It is written in three places: as a statement, on an
+argument, and on a parameter's type.</p>
+<p>As a statement, <code>x.drop</code> ends the lifetime of the variable <code>x</code> immediately, as
+if it fell out of scope at that point. The name <code>x</code> is invalidated and any
+subsequent use is a compile error.</p>
 <ul>
-<li>For owned reftypes (classes, unions, strings): the destructor runs and the
-  pointer is set to <code>NULL</code> (scope-exit cleanup becomes a safe no-op).</li>
+<li>For owned reftypes (classes, unions, strings): the value is destroyed.</li>
 <li>For owned valtypes (records, enums, integers): just invalidates the name. No destructor call is needed.</li>
 <li>For borrowed variables (any type): ends the borrow and releases any locks the
   variable holds on other variables. The source variable becomes unlocked and
   available again. No destructor is called (the owner is responsible for cleanup).</li>
 </ul>
-<ul>
-<li><code>.drop</code> is always a statement, never a value expression.</li>
-<li><code>y: x.drop</code> is a compile error.</li>
-<li>Use <code>.take</code> when you need to transfer the value to a new name.</li>
-<li>Use <code>.drop</code> when you want to end a lifetime without producing a value.</li>
-</ul>
 <p>Error conditions:</p>
 <ul>
+<li>It gives no value: <code>y: x.drop</code> is a compile error. Use <code>.take</code> to move
+  the value to a new name.</li>
 <li>Cannot drop a variable that has active locks held by another variable.</li>
 <li>Cannot drop a top-level definition (static lifetime).</li>
 <li>Cannot use <code>.drop</code> on a non-variable path like <code>x.field.drop</code>.</li>
@@ -1115,14 +1121,94 @@ point. The name <code>x</code> is invalidated and any subsequent use is a compil
 <p>Example -- early cleanup without nesting:</p>
 <pre><code class="language-zerolang">Crate: class { label: String value: i64 }
 
-h: Crate label: "hotel".string value: 8
-print "h alive: \{h.label}"
-h.drop
-print "h dropped -- no 'with' nesting needed"</code></pre>
-<p>Comparison with <code>.take</code>: both coexist. Standalone <code>x.take</code> continues to work
-for destroying an owned value. <code>.drop</code> additionally works on borrowed
-variables (ending the borrow), whereas <code>.take</code> on a borrowed variable is always
-an error.</p>
+main: function is {
+    h: Crate label: "hotel".string value: 8
+    print "h alive: \{h.label}"
+    h.drop
+    print "h dropped -- no 'with' nesting needed"
+}</code></pre>
+<p><code>x.take</code> and <code>x.hold</code> are no statements: they move a value to whatever
+receives it, and alone on a line nothing does ("'x.take' moves a value, and
+nothing on this line receives it").</p>
+<h4 id="drop-on-an-argument"><a href="#drop-on-an-argument">6.8.1. .drop on an Argument</a></h4>
+<p><code>f x.drop</code> ends <code>x</code> with the call: the parameter borrows it, or copies a
+number, as it would the plain name, and when the call returns <code>x</code> is ended and
+what it kept locked is free. It is refused where the call's result may still
+refer to <code>x</code>.</p>
+<h4 id="drop-parameters"><a href="#drop-parameters">6.8.2. .drop Parameters</a></h4>
+<p>A parameter marked <code>.drop</code> owns what it is given and ends it when the call
+returns. The caller gives it an owned variable, written <code>x</code> or <code>x.drop</code>, or a
+value no name holds. Because the value ends with the call, what it refers to is
+kept locked only until then, and may be written on the next line; a value given
+to a <code>.take</code> parameter keeps its sources locked for as long as something may
+hold it.</p>
+<p>The body may read the value, change it, hold it in something that itself ends
+with the call, exchange a part of it, end it early, or hand it to another
+<code>.drop</code> parameter. It may not let the value outlive the call: returning it,
+storing it in a parameter, and giving it to a <code>.take</code> parameter are refused,
+and so is a value built from it ("Cannot return 'lid': its value was given to a
+`.drop` parameter, and ends with this call").</p>
+<pre><code class="language-zerolang">Lid: class { label: String.view }
+
+show: function {lid: Lid.drop} is {
+    print "lid \{lid.label}"
+}
+
+main: function is {
+    s: "jar".string
+    a: Lid label: s
+    show lid: a             # a ends here, and s is free again
+    s.append " of jam"
+    show lid: (Lid label: s)
+    s.append ", empty"
+    print s
+}</code></pre>
+<p>A spec's <code>.drop</code> parameter is <code>.drop</code> in every implementation, and the other
+way about. A field, an arm of a union, a result and the value handed to a
+generator end with what holds them, and none is marked <code>.drop</code>.</p>
+<h3 id="the-marker-of-an-argument"><a href="#the-marker-of-an-argument">6.9. The Marker of an Argument</a></h3>
+<p>An argument with no marker goes to any parameter: the parameter's own marker says
+what becomes of it. An argument may repeat that marker, so that the call shows
+it, and may write no other ("Cannot pass 'b.take' to 'p', which only borrows its
+argument"):</p>
+<table>
+<colgroup>
+<col style="width: 25%">
+<col style="width: 75%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">argument</th>
+<th style="text-align: left">the parameter it may be given to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>x</code></td>
+<td>any</td>
+</tr>
+<tr>
+<td><code>x.take</code></td>
+<td>one marked <code>.take</code>, a field or an arm that owns its value</td>
+</tr>
+<tr>
+<td><code>x.hold</code></td>
+<td>one marked <code>.hold</code></td>
+</tr>
+<tr>
+<td><code>x.borrow</code></td>
+<td>an unmarked one, or one marked <code>.borrow</code></td>
+</tr>
+<tr>
+<td><code>x.view</code></td>
+<td>one marked <code>.view</code></td>
+</tr>
+<tr>
+<td><code>x.drop</code></td>
+<td>one marked <code>.drop</code>, or any that borrows or copies it: <code>x</code> ends with the call</td>
+</tr>
+</tbody>
+</table>
 <h2 id="ownership-and-generic-types"><a href="#ownership-and-generic-types">7. Ownership and Generic Types</a></h2>
 <p>A type argument names a type and nothing more: it carries no ownership
 marker. Write <code>(List T: String)</code>; a marked argument such as
@@ -2047,7 +2133,7 @@ consume a                        # a is implicitly taken (ownership transferred)
 
 # Explicit .take to destroy
 b: Crate label: "beta".string value: 2
-b.take                           # destroys b immediately
+b.drop                           # destroys b immediately
 
 # Borrow with lock: return a reference into the locked parameter
 peek_label: function {b: Crate.borrow} outx String.borrow is {

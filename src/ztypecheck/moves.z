@@ -43,10 +43,11 @@ callReadsReceiver: function {
 
 # isMoveMarkerId -- a value-position ownership-transfer marker, by id. `.hold`
 # moves its source exactly as `.take` does; the two differ only in whether the
-# destination is frozen afterwards.
+# destination is frozen afterwards. `.drop` on an argument moves its source into
+# the call, which ends it.
 isMoveMarkerId: function {nameId: zast.nameid} out bool is {
     k: zast.markerKindOfName id: nameId
-    return k.takeMarker or k.holdMarker
+    return k.takeMarker or k.holdMarker or k.dropMarker
 }
 
 # isLendMarker -- the marker `cnId`, read at `nid`, lends a value: `.borrow`
@@ -56,11 +57,10 @@ isLendMarker: function {st: zenv.ZSymbolTable.view nid: zast.nodeid cnId: zast.n
     return (cnId == zast.wellKnown.slot.wkView) and (nid == st.walk.value.callArgNode)
 }
 
-# isDropMarkerId -- the early-lifetime marker, by id. A statement-only sibling
-# of the move markers: it ends a lifetime and hands back nothing, where `.take`
-# moves the value on. One predicate so the spelling lives in one place -- four
-# hardcoded compares is how member-guard came to be watching a spelling that
-# had moved.
+# isDropMarkerId -- the marker that ends a name's lifetime, by id: as a statement
+# there and then, on an argument when the call returns. One predicate so the
+# spelling lives in one place -- four hardcoded compares is how member-guard
+# came to be watching a spelling that had moved.
 isDropMarkerId: function {nameId: zast.nameid} out bool is {
     return (zast.markerKindOfName id: nameId).dropMarker
 }
@@ -1158,7 +1158,8 @@ refuseMarkerWithoutStorage: function {
     cnId: zast.nameid
 } out bool is {
     isMarker: (isMoveMarkerId nameId: cnId) or (isLendMarker :st nid: dp.nid :cnId)
-    if isMarker.not then return false
+    # a `.drop` ends a variable, and says so itself (checkTransferMarker)
+    if isMarker.not or (isDropMarkerId nameId: cnId) then return false
     btt: st.reg.typetypeOf typeId: bt
     isFn: btt == ztypes.ztypetype.functionType
     # a function with no reference form at all is refused in those words
@@ -1328,20 +1329,21 @@ checkTransferMarker: function {
     bt: ztypes.tid
     cnId: zast.nameid
 } out callleg is {
-    moving: isMoveMarkerId nameId: cnId
+    if (isMoveMarkerId nameId: cnId).not then return (callleg handled: false tid: ztypes.tid.zero)
     dropping: isDropMarkerId nameId: cnId
-    if (moving or dropping).not then return (callleg handled: false tid: ztypes.tid.zero)
+    moving: dropping.not
+    # `f x.drop`: x goes to the call, and ends with it
+    ends: dropping and (dp.nid == st.walk.value.callArgNode)
     if moving when (refuseBoundMethodReference :st :ast :dp :bt :cnId) then {
         return (callleg handled: true tid: ztypes.tid.zero)
     }
-    # `.drop` is a statement, not a value: it ends a lifetime and hands
-    # back nothing, so a binding, an argument or an operand has nothing to
-    # take from it. Legal only on the node that IS the statement.
+    # `.drop` hands nothing back, so a binding or an operand has nothing to take
+    # from it. Legal only on the node that IS the statement, or an argument.
     # a line whose value is used -- a block's value line, a function's implied
     # return -- is no statement for this purpose: `x.drop` there yields nothing
     dropIsValue: (dp.nid != st.walk.value.stmtExprNid) or st.mode.stmtDiscarded.not
-    if dropping when dropIsValue then {
-        mvs: "'.drop' is a statement, not a value -- it ends a lifetime and produces nothing; use '.take' to move the value into a new name".string
+    if dropping when ends.not when dropIsValue then {
+        mvs: "'.drop' ends a variable and gives no value: it is a statement of its own, or marks an argument; use '.take' to move the value into a new name".string
         (
             addError
             :st
@@ -1351,6 +1353,12 @@ checkTransferMarker: function {
             e: zast.err.ownerError
             msg: mvs
         )
+    }
+    if moving when dp.nid == st.walk.value.stmtExprNid when st.mode.stmtDiscarded then {
+        reportUnkeptTake :st :ast :dp
+        endAsWritten :st :ast :dp :bt
+        stampGate :st nid: dp.nid tid: bt
+        return (callleg handled: true tid: bt)
     }
     # A VALUE IS TAKEN BY COPYING ITS BYTES: a valtype -- a number, a
     # record, a variant, a function reference -- has no owner, so `.take` or
@@ -1383,28 +1391,7 @@ checkTransferMarker: function {
         match (
             mvo
         ) case some then {
-            blocked: if moving then (
-                checkMoveMarkerVar
-                :st
-                :ast
-                :dp
-                :cnId
-                rootId: mkRootId
-                rootVid: mvo
-            ) else checkDropMarkerVar :st :ast :dp rootId: mkRootId rootVid: mvo
-            if blocked.not then {
-                # a `.take` hands the locks to the value it makes
-                # (takeHeldLocks), whose record the place it moves into
-                # installs; a `.drop` releases them
-                if moving then {
-                    takeHeldLocks :st from: mvo
-                } else {
-                    valuechecks.releaseCascade :st holder: ztypes.zlockholder.var mvo
-                    noteDropReleasedTemps :st dropNid: dp.nid
-                    st.recordNamedDestroy nid: dp.nid nameId: mkRootId
-                }
-                st.invalidate nameId: mkRootId loc: takenHere
-            }
+            endOrMoveVar :st :ast :dp :bt :cnId rootId: mkRootId rootVid: mvo
         } case none then {
             if dropping then {
                 dfo: walkLookupTyperefById :st scope: st.curScope :ast :unitDecl baseId: mkRootId
@@ -1426,6 +1413,85 @@ checkTransferMarker: function {
     }
     stampGate :st nid: dp.nid tid: bt
     return (callleg handled: true tid: bt)
+}
+
+# endOrMoveVar -- checkTransferMarker for the variable `rootVid`, named `rootId`,
+# that the marker `cnId` is written on.
+endOrMoveVar: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    dp: dpref
+    bt: ztypes.tid
+    cnId: zast.nameid
+    rootId: zast.nameid
+    rootVid: ztypes.vid
+} is {
+    dropping: isDropMarkerId nameId: cnId
+    ends: dropping and (dp.nid == st.walk.value.callArgNode)
+    blocked: if dropping then (
+        checkDropMarkerVar
+        :st
+        :ast
+        :dp
+        :rootId
+        :rootVid
+    ) else checkMoveMarkerVar :st :ast :dp :cnId :rootId :rootVid
+    if blocked then return
+    # an argument that ends a value type, or a borrow, passes what the plain name
+    # does, and the name ends after it (endDroppedArg)
+    if ends when (st.reg.isReftypeOf tid: bt).not or (isBorrowedVar :st vid: rootVid) then return
+    # a `.take`, and an argument's `.drop`, hands the locks to the value it makes
+    # (takeHeldLocks), whose record the place it moves into installs; a `.drop`
+    # statement releases them
+    if dropping.not or ends then {
+        takeHeldLocks :st from: rootVid
+    } else {
+        valuechecks.releaseCascade :st holder: ztypes.zlockholder.var rootVid
+        noteDropReleasedTemps :st dropNid: dp.nid
+        st.recordNamedDestroy nid: dp.nid nameId: rootId
+    }
+    st.invalidate nameId: rootId loc: takenHere
+}
+
+# endAsWritten -- a refused `x.take` still ends an owned x, as its author meant:
+# what x kept locked is free below the line, so the mistake is reported once.
+endAsWritten: function {st: zenv.ZSymbolTable ast: Ast dp: dpref bt: ztypes.tid} is {
+    if (st.reg.isReftypeOf tid: bt).not then return
+    rootId: zast.atomNameIdOf n: (ast.nodes.getView i: dp.parent)
+    if rootId.isZero then return
+    mvo: st.lookupVarId nameId: rootId
+    match (
+        mvo
+    ) case some then {
+        if (isBorrowedVar :st vid: mvo) then return
+        valuechecks.releaseCascade :st holder: ztypes.zlockholder.var mvo
+        st.invalidate nameId: rootId loc: takenHere
+    } case none then null
+}
+
+# reportUnkeptTake -- `x.take` or `x.hold` alone on a line: the marker moves the
+# value to what receives it, and nothing does.
+reportUnkeptTake: function {st: zenv.ZSymbolTable ast: Ast dp: dpref} is {
+    marked: String
+    exprTextOf :ast n: (ast.nodes.getView i: dp.nid) dst: marked
+    from: String
+    exprTextOf :ast n: (ast.nodes.getView i: dp.parent) dst: from
+    hint: "remove the line".string
+    if (zast.atomNameIdOf n: (ast.nodes.getView i: dp.parent)).notZero then {
+        hint = "write '\{from}.drop' to end '\{from}' here"
+    }
+    (
+        addErrorWithHint
+        :st
+        nodeid: dp.nid
+        lineno: dp.lineno
+        colno: dp.colno
+        e: zast.err.ownerError
+        msg: "'\{marked}' moves a value, and nothing on this line receives it"
+        note: String
+        :hint
+        width: marked.length
+    )
 }
 
 # composeBaseRecord -- a member read takes what its base `base` keeps
@@ -2076,6 +2142,9 @@ reportReturnKeepsDyingStorage: function {
     if deadNm.isZero then return false
     dn: lockRootPhrase :st :ast nameId: deadNm
     m4: "Cannot return this value: it keeps \{dn} locked, which dies with this call"
+    if (isCallerRoot :st nameId: deadNm) then {
+        m4 = "Cannot return this value: it holds what a `.drop` parameter was given, which ends with this call".string
+    }
     (
         addError
         :st
@@ -2155,8 +2224,7 @@ reportReturnedLocalLocks: function {
     # storage that dies with the call is the reason whatever the `out`: `outx`
     # would not keep it
     if deadSrc.notZero then {
-        sn: lockRootPhrase :st :ast nameId: deadSrc
-        msg = "Cannot return '\{wn}': it holds locks on \{sn}, which dies with this call"
+        msg = "Cannot return '\{wn}': \{whyLockDies :st :ast nameId: deadSrc}"
     } else if st.walk.fn.currentFnPins.not then {
         fnNm: declWrittenName :st :ast tid: st.walk.fn.currentFnTid
         msg = "Cannot return '\{wn}': it holds locks on \{rootPhrase}, which the caller cannot see because '\{fnNm}' is `out`, not `outx`"
@@ -4529,6 +4597,12 @@ moveHeldLocksIntoSlot: function {
     lineno: u32
     colno: u32
 } is {
+    if slot.own == ztypes.zparamownership.dropMode then {
+        # the callee ends the value: nothing keeps its locks past the call
+        ended: List ztyping.PinPath
+        carryHeldLocks :st from: vid pins: ended call: slot.call
+        return
+    }
     if calleePins when keeper.isZero then {
         carryHeldLocks :st from: vid :pins call: slot.call
         return
@@ -4587,6 +4661,11 @@ reportHeldIntoSlot: function {
     } else if keeper.notZero when keptByCall.not then {
         into: keeperText :ast :keeper
         msg = "Cannot move \{what} into \{into}: it holds a lock on \{root}, and a value stored there could later be taken out without that lock\{rem}"
+    }
+    if (isCallerRoot :st nameId: (valuechecks.pinRootAt pins: held i: 0)) then {
+        place: slotText.copy
+        if keeper.notZero then place = "into \{keeperText :ast :keeper}"
+        msg = "Cannot move \{what} \{place}, which could keep it: its value was given to a `.drop` parameter, and ends with this call"
     }
     # a value handed to another thread by a call that keeps nothing: nothing
     # waits for that thread, so nothing keeps the lock while it runs
@@ -5151,6 +5230,27 @@ movedReaderHint: function {phn: StringView name: StringView temporary: bool} out
     return "'\{phn}' reads '\{name}' -- moving it would leave '\{phn}' pointing at freed memory; end its scope first, or copy with '.copy'"
 }
 
+# whyLockDies -- why a value locking `nameId`, which dies with this call, may not
+# be returned.
+whyLockDies: function {st: zenv.ZSymbolTable.view ast: Ast.view nameId: zast.nameid} out String is {
+    if (
+        isCallerRoot
+        :st
+        :nameId
+    ) then return "its value was given to a `.drop` parameter, and ends with this call".string
+    return "it holds locks on \{lockRootPhrase :st :ast :nameId}, which dies with this call"
+}
+
+# isCallerRoot -- the root of a lock is what a `.drop` parameter's value may refer
+# to in the caller (memberaccess.lockDropParam)
+isCallerRoot: function {
+    st: zenv.ZSymbolTable.view nameId: zast.nameid rootVid: ztypes.vid.zero
+} out bool is {
+    vid: rootVid
+    if vid.isZero then vid = (st.lookupVarId :nameId).or d: ztypes.vid
+    return (st.reg.variableOriginOf id: vid) == ztypes.zvarorigin.caller
+}
+
 # lockRootPhrase -- how a diagnostic names the root of a lock: the variable
 # quoted, or "a temporary" for an unnamed local no source line declares.
 lockRootPhrase: function {
@@ -5163,6 +5263,7 @@ lockRootPhrase: function {
 } out String is {
     vid: rootVid
     if vid.isZero then vid = (st.lookupVarId :nameId).or d: ztypes.vid
+    if (isCallerRoot :st :nameId rootVid: vid) then return "a value of the caller's".string
     if (st.holderIsTemporary :vid) then return "a temporary".string
     return "'\{zast.nameTextAt :ast ref: nameId}'"
 }
@@ -5484,13 +5585,15 @@ receiverIsValue: function {
 }
 
 # isTakenValue -- the path `nid` moves its value out of the place it names
-# (`a.take`, `h.p.take`): the value is then held by no variable.
+# (`a.take`, `h.p.take`, an argument's `a.drop`): the value is then held by no
+# variable.
 isTakenValue: function {ast: Ast.view nid: zast.nodeid} out bool is {
     n: ast.nodes.getView i: nid
     match (
         n
     ) case dottedpath then {
-        return (zast.markerKindOfLeaf :ast leaf: n.child).takeMarker
+        mk: zast.markerKindOfLeaf :ast leaf: n.child
+        return mk.takeMarker or mk.dropMarker
     } else {
         return false
     }

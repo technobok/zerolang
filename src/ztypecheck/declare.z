@@ -1174,7 +1174,7 @@ registerUnitParamsOn: function {
 
 # pathOwnership -- the ownership a param/field/return type expr declares via a
 # dotted-path marker leaf, or none. Fields take the non-owned markers (which make
-# the slot static) or `take`/`hold`; params take any of the four grid markers.
+# the slot static) or `take`/`hold`; params take any marker, `drop` included.
 pathOwnership: function {ast: Ast.view n: astnode.view} out optionval ztypes.zparamownership is {
     match (
         n
@@ -1192,10 +1192,33 @@ pathOwnership: function {ast: Ast.view n: astnode.view} out optionval ztypes.zpa
         if (
             cid == zast.wellKnown.slot.wkHold
         ) then return (optionval.some ztypes.zparamownership.holdMode)
+        if (
+            cid == zast.wellKnown.slot.wkDrop
+        ) then return (optionval.some ztypes.zparamownership.dropMode)
         return (optionval.none ztypes.zparamownership)
     } else {
         return (optionval.none ztypes.zparamownership)
     }
+}
+
+# refuseDropMarker -- `T.drop` declares a parameter, whose value ends with its call:
+# `what`, at `nid`, ends with what holds it.
+refuseDropMarker: function {
+    st: zenv.ZSymbolTable ast: Ast.view nid: zast.nodeid what: StringView
+} is {
+    n: ast.nodes.getView i: nid
+    m: pathOwnership :ast :n
+    if m.none then return
+    if m != ztypes.zparamownership.dropMode then return
+    (
+        addError
+        :st
+        nodeid: nid
+        lineno: (nodeLine :n)
+        colno: (nodeCol :n)
+        e: zast.err.typeError
+        msg: "\{what} cannot be marked `.drop`: the marker is a parameter's, whose value ends with the call"
+    )
 }
 
 # baseTypeNameId -- the underlying base type name of a type expr, as its name
@@ -3671,6 +3694,7 @@ attachRecordField: function {
     if (refuseDefaultForm :st :ast what: "field" nameId: fm.name :fm) then return
     refuseSelfNamedMember :st :ast ownerTid: rid :fm
     memberaccess.refuseMarkedFunctionType :st :ast :unitDecl :scope typeNid: fm.operation
+    refuseDropMarker :st :ast nid: fm.operation what: "a field"
     memberaccess.refuseBuiltArm :st :ast what: "field" ownerTid: rid dm: fm
     ftnR: fieldHeadNameId :ast n: (ast.nodes.getView i: fm.operation)
     # a field's type-ref can name a SIBLING function (an fn-ptr
@@ -4660,6 +4684,7 @@ attachUnionArm: function {
     # An arm's marker is the payload's, not the union's: the shell
     # resolve above strips it, so record it per member the way a class
     # field does. `view` / `hold` are what a match arm reads back.
+    refuseDropMarker :st :ast nid: fm.operation what: "an arm"
     alk: pathOwnership :ast n: (ast.nodes.getView i: fm.operation)
     if alk.some then {
         (
@@ -5775,7 +5800,7 @@ refuseBodylessMethod: function {
             :ast
             ref: defNameId
         )}' has no body: only a spec is declared without one -- a function at unit level, a member of a protocol or a facet, or a function-typed field"
-        note: note.take
+        :note
         hint: "give it a body (`is { ... }`)".string
         width: mname.length
     )

@@ -663,6 +663,7 @@ recordReturnType: function {
 } is {
     if oId.isZero then return
     memberaccess.refuseMarkedFunctionType :st :ast :unitDecl :scope typeNid: oId
+    declare.refuseDropMarker :st :ast nid: oId what: "a result"
     # the return still types as the interface the misplaced marker names
     refuseMisplacedImplement :st :ast nid: oId
     # an alias of the enclosing type is stamped now (typeAsMemberTid): the
@@ -806,8 +807,8 @@ reportPathNamesNoType: function {
     rdc: declOfUnitDef :st :unitDecl :scope nameId: parentId
     child: ztypes.declid
     if rdc.notZero then child = st.typing.declFindChild parentDeclId: rdc nameId: memberId
-    if (memberId == zast.wellKnown.slot.wkDrop) or child.isZero then {
-        reportPeeledLeaf :st :scope :ast :unitDecl :nid leafId: memberId
+    if child.isZero then {
+        reportMissingTypeMember :st :scope :ast :unitDecl op: nid
         return
     }
     pT: zast.nameTextCopy :ast ref: parentId
@@ -949,7 +950,6 @@ numericParamTyperef: function {
     if (
         (leafNamesNoMember :leafId) or (memberaccess.isScalarNameId id: leafId)
     ) then return ztypes.tid
-    if leafId == zast.wellKnown.slot.wkDrop then return ztypes.tid
     kept: st.walk.singletonPaths.get key: nid
     if kept.some then return kept
     r: numericParamTyperefOf :st :scope :ast :unitDecl :nid :parentId :leafId :thisName
@@ -1056,36 +1056,6 @@ numericParamTyperefOf: function {
     return bound
 }
 
-# reportPeeledLeaf -- a dotted type-ref about to peel to its parent: `.drop` is
-# a statement and declares nothing (`h: Bag.drop`), and a leaf that is neither
-# a marker nor a member of the parent names nothing (`h: Bag.bogus`).
-reportPeeledLeaf: function {
-    st: zenv.ZSymbolTable
-    scope: ztypes.declid
-    ast: Ast
-    unitDecl: ztypes.declid
-    nid: zast.nodeid
-    leafId: zast.nameid
-} is {
-    if leafId != zast.wellKnown.slot.wkDrop then {
-        reportMissingTypeMember :st :scope :ast :unitDecl op: nid
-        return
-    }
-    n: ast.nodes.getView i: nid
-    (
-        addErrorWithHint
-        :st
-        nodeid: nid
-        lineno: (nodeLine :n)
-        colno: (nodeCol :n)
-        e: zast.err.typeError
-        msg: "`.drop` is a statement, not a declaration marker".string
-        note: "".string
-        hint: "".string
-        width: 1
-    )
-}
-
 # peeledTyperef -- the type a dotted type-ref peels to, its parent's. The
 # parent is the type only when the leaf is a marker or a member of it (an arm
 # default); any other leaf names nothing, and is reported before the peel so
@@ -1121,22 +1091,20 @@ peeledTyperef: function {
         if rootU.isZero then (
             reportPathLeaf
             :st
-            :scope
             :ast
-            :unitDecl
             :nid
             :leafId
             parentTid: pathTid
         )
         return pathTid
     }
-    reportPeeledLeaf :st :scope :ast :unitDecl :nid :leafId
+    reportMissingTypeMember :st :scope :ast :unitDecl op: nid
     pt: resolveTyperefShell :st :scope :ast :unitDecl nid: parentId :thisName
     reportAppliedLeaf :st :scope :ast :nid :parentId :leafId tid: pt
     return pt
 }
 
-# reportAppliedLeaf -- reportPeeledLeaf's missing-member half for a parent that
+# reportAppliedLeaf -- reportMissingTypeMember for a parent that
 # is an application (`(ListVal i64).zork`): reportMissingTypeMember reads a
 # parent by its name, and an application has none, so the leaf went unasked.
 # `tid` is what the parent resolved to.
@@ -1173,23 +1141,17 @@ reportAppliedLeaf: function {
     )
 }
 
-# reportPathLeaf -- reportPeeledLeaf for a dotted type-ref whose parent is
+# reportPathLeaf -- reportMissingTypeMember for a dotted type-ref whose parent is
 # itself a path (`shade.hue.green`): the leaf is asked of the type the parent
 # resolved to, which no root name reaches.
 reportPathLeaf: function {
     st: zenv.ZSymbolTable
-    scope: ztypes.declid
     ast: Ast
-    unitDecl: ztypes.declid
     nid: zast.nodeid
     leafId: zast.nameid
     # the type the parent path resolved to, 0 when it resolved to none
     parentTid: ztypes.tid
 } is {
-    if leafId == zast.wellKnown.slot.wkDrop then {
-        reportPeeledLeaf :st :scope :ast :unitDecl :nid :leafId
-        return
-    }
     if parentTid.isZero or (leafNamesNoMember :leafId) then return
     if (st.reg.typetypeOf typeId: parentTid) == ztypes.ztypetype.unitType then return
     td: templateDeclOf reg: st.reg typing: st.typing tid: parentTid

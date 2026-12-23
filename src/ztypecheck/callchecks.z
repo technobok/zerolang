@@ -1753,6 +1753,57 @@ markValtypeBorrowArg: function {
     moves.markVarMutated :st nameId: rn
 }
 
+# endLentArg -- a native is lent what its `.drop` parameter is given, and the
+# caller ends it: an owned name `x` is spelled `x.drop` in the tree, and one an
+# arm of the argument yields `x.take`, so that the value is in a temporary, which
+# ends when the call returns. Any other value is in one already.
+endLentArg: function {st: zenv.ZSymbolTable ast: Ast op: zast.nodeid} is {
+    markOwnedName :st :ast nid: op marker: zast.wellKnown.slot.wkDrop
+    takeArmNames :st :ast nid: op
+}
+
+# isLentToEnd -- the function `funcId` is a native and its parameter of the mode
+# `own` is `.drop`: it is lent its argument, which the caller ends (endLentArg).
+isLentToEnd: function {
+    st: zenv.ZSymbolTable.view funcId: ztypes.tid own: ztypes.zparamownership
+} out bool is {
+    if own != ztypes.zparamownership.dropMode then return false
+    return (st.reg.isNativeFunction tid: funcId)
+}
+
+# takeArmNames -- each arm of the `if`, `match`, block or `with` at `nid` that
+# yields an owned name moves it out (markOwnedName). Read off the tree, before the
+# value is walked.
+takeArmNames: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid} is {
+    if (moves.isControlValue :ast :nid).not then return
+    blocks: ListVal zast.nodeid
+    valuechecks.controlArmBlocks :ast :nid into: blocks
+    for each blk: blocks loop {
+        last: blk
+        if (ast.nodes.getView i: blk).statement then last = moves.lastStmtLineIdAt :ast oId: blk
+        ln: ast.nodes.get i: last
+        if ln.statementline then last = ln.statementline
+        takeArmNames :st :ast nid: last
+        markOwnedName :st :ast nid: last marker: zast.wellKnown.slot.wkTake
+    }
+}
+
+# markOwnedName -- the node `nid`, when it is the bare name `x` of a variable that
+# owns a reftype, becomes `x.marker`.
+markOwnedName: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid marker: zast.nameid} is {
+    n: ast.nodes.get i: nid
+    nm: zast.atomNameIdOf :n
+    if nm.isZero then return
+    vid: (st.lookupVarId nameId: nm).or d: ztypes.vid
+    if vid.isZero or (moves.isBorrowedVar :st :vid) then return
+    if (st.reg.isReftypeOf tid: (st.reg.variableTypeOf id: vid)).not then return
+    line: nodeLine :n
+    col: nodeCol :n
+    parent: valuechecks.freshAtom :ast from: nid name: nm :line :col
+    child: valuechecks.madeAtom :ast from: nid name: marker :line :col
+    valuechecks.setPath :ast id: nid :parent :child :line :col
+}
+
 # literalSlotType -- the type a literal of type `vt` takes from the parameter it
 # binds to; zero for any other argument, and for a generic parameter, whose type
 # is the argument's own: inference already gave the literal its default.
@@ -1781,43 +1832,44 @@ argOwnershipOf: function {
     pnId: zast.nameid
     vt: ztypes.tid
 } out argownership is {
-    isTake: false
-    isLockish: false
-    isViewArg: false
-    isHold: false
     own: ztypes.zparamownership.noneMode
     pt: ztypes.tid
+    isTake: false
+    isLockish: false
     if funcId.notZero when pnId.notZero then {
         pt = literalSlotType :st :funcId :pnId :vt
-        oo: st.typing.declOwnershipOfId parentTypeId: funcId nameId: pnId
-        match (
-            oo
-        ) case some then {
-            own = oo
-            if oo == ztypes.zparamownership.takeMode then isTake = true
-            if oo == ztypes.zparamownership.borrowMode then isLockish = true
-            if oo == ztypes.zparamownership.viewMode then {
-                isLockish = true
-                isViewArg = true
-            }
-            if oo == ztypes.zparamownership.holdMode then {
-                isHold = true
-                # a `.hold` parameter or field owns what it is given: the call
-                # or the construction moves a reftype argument in, then
-                # freezes it
-                if (st.reg.isReftypeOf tid: vt) then isTake = true
-            }
-        } case none then {
-            # unmarked: a parameter borrows; a constructor FIELD owns what it
-            # is given, so a reftype argument moves in and a valtype one copies
-            if isCtor then {
-                if (st.reg.isReftypeOf tid: vt) then isTake = true
-            } else {
-                isLockish = true
-            }
+        own = (st.typing.declOwnershipOfId parentTypeId: funcId nameId: pnId).or d: own
+        # unmarked: a parameter borrows; a constructor FIELD owns what it is
+        # given, so a reftype argument moves in and a valtype one copies
+        if own == ztypes.zparamownership.noneMode then {
+            isTake = isCtor and (st.reg.isReftypeOf tid: vt)
+            isLockish = isCtor.not
+        } else {
+            # a native's `.drop` parameter is lent what the caller then ends
+            isLockish = own.owns.not or (isLentToEnd :st :funcId :own)
+            isTake = isLockish.not and (moveIsTake :st :own :vt)
         }
     }
-    return (argownership :isTake :isLockish :isViewArg :isHold :own :pt)
+    return (
+        argownership
+        :isTake
+        :isLockish
+        isViewArg: own == ztypes.zparamownership.viewMode
+        isHold: own == ztypes.zparamownership.holdMode
+        :own
+        :pt
+    )
+}
+
+# moveIsTake -- an argument of type `vt` moves into a parameter or a field marked
+# `own`, which owns what it is given: any does into a `.take` one, and a reftype
+# into a `.hold` one, which the callee then freezes, or a `.drop` one, which it
+# ends.
+moveIsTake: function {
+    st: zenv.ZSymbolTable.view own: ztypes.zparamownership vt: ztypes.tid
+} out bool is {
+    if own == ztypes.zparamownership.takeMode then return true
+    return (st.reg.isReftypeOf tid: vt)
 }
 
 # reportDottedNoParameters -- reportNoParameters for a call through a dotted
@@ -1949,20 +2001,177 @@ takeDestination: function {
     return (moves.movedinto :own :call)
 }
 
+# refuseMarkedArg -- an argument's marker is its parameter's own: `x.take` goes
+# to a `.take` parameter or an owned field, `x.hold` to a `.hold` one, `x.view` to
+# a `.view` one, and `x.borrow` to a `.borrow` or an unmarked parameter. `x.drop`
+# ends x with the call, so it goes to a `.drop` parameter, or to one that borrows
+# in a call whose result keeps nothing of x. An argument without a marker goes to
+# any. Reported, and true, when the marker is another's.
+refuseMarkedArg: function {
+    st: zenv.ZSymbolTable ast: Ast.view slot: argslot arg: argref
+} out bool is {
+    mk: zast.markerKindOf :ast n: (ast.nodes.getView i: arg.operation)
+    toDrop: slot.aow.own == ztypes.zparamownership.dropMode
+    if mk.unmarked then {
+        # a native's: one with a body refuses it as a move (moves.refuseMovingField)
+        if slot.aow.isTake or toDrop.not then return false
+        return (refuseLentDrop :st :ast vt: slot.vt :arg)
+    }
+    if mk.viewMarker then {
+        if slot.aow.isViewArg then return false
+        refuseViewArg :st :ast :slot :arg
+        return true
+    }
+    if slot.pnId.isZero then return false
+    if mk.dropMarker when toDrop then return (refuseLentDrop :st :ast vt: slot.vt :arg)
+    if (markerFits :st :slot :mk) then return false
+    reportMarkedArg :st :ast :slot :arg
+    return true
+}
+
+# markerFits -- the marker `mk` of an argument is one its parameter, which is not
+# `.view` when `mk` is and not `.drop` when `mk` is, may be given.
+markerFits: function {st: zenv.ZSymbolTable.view slot: argslot mk: zast.markerkind} out bool is {
+    own: slot.aow.own
+    match (
+        mk
+    ) case takeMarker then {
+        if own == ztypes.zparamownership.holdMode then return false
+        return slot.owned and (own != ztypes.zparamownership.dropMode)
+    } case holdMarker then {
+        return own == ztypes.zparamownership.holdMode
+    } case borrowMarker then {
+        # one lent to a slot that owns what it holds is refused as a move of a
+        # borrowed value (moves.refuseMovingField)
+        if slot.owned then return (st.reg.isReftypeOf tid: slot.vt)
+        return slot.aow.isViewArg.not
+    } case dropMarker then {
+        return slot.owned.not and slot.calleePins.not
+    } else {
+        return true
+    }
+}
+
+# refuseLentDrop -- a `.drop` parameter given a borrow, `x` or `x.drop` where x
+# only borrows, or a field: the call would end a value something else owns.
+# Reported, and true, when it is.
+refuseLentDrop: function {
+    st: zenv.ZSymbolTable ast: Ast.view vt: ztypes.tid arg: argref
+} out bool is {
+    if (st.reg.isReftypeOf tid: vt).not then return false
+    n: ast.nodes.getView i: arg.operation
+    nm: zast.atomNameIdOf :n
+    if nm.isZero then nm = droppedName :ast :arg
+    if nm.isZero then {
+        errs: st.typing.reportCount
+        into: moves.movedinto own: ztypes.zparamownership.dropMode
+        moves.refuseMovingField :st :ast :n :vt :into
+        return st.typing.reportCount != errs
+    }
+    vid: (st.lookupVarId nameId: nm).or d: ztypes.vid
+    if vid.isZero or (moves.isBorrowedVar :st :vid).not then return false
+    x: zast.nameTextAt :ast ref: nm
+    (
+        addError
+        :st
+        nodeid: arg.operation
+        lineno: (nodeLine :n)
+        colno: (nodeCol :n)
+        e: zast.err.ownerError
+        msg: "Cannot give '\{x}' to a `.drop` parameter: '\{x}' only borrows its value, and the call would end it"
+    )
+    return true
+}
+
+# reportMarkedArg -- refuseMarkedArg's report: what the parameter does with its
+# argument, and how to write this one.
+reportMarkedArg: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    slot: argslot
+    arg: argref
+} is {
+    n: ast.nodes.getView i: arg.operation
+    written: String
+    moves.exprTextOf :ast :n dst: written
+    lent: String
+    match (
+        n
+    ) case dottedpath then {
+        moves.exprTextOf :ast n: (ast.nodes.getView i: n.parent) dst: lent
+    } else null
+    drops: (zast.markerKindOf :ast :n).dropMarker
+    keeps: slot.owned.not and slot.calleePins
+    p: zast.nameTextAt :ast ref: slot.pnId
+    msg: "Cannot pass '\{written}' to '\{p}', which \{slotDoes :st :slot}"
+    if drops when keeps then {
+        msg = "Cannot end '\{lent}' with this call: the call's result may refer to it"
+    }
+    hint: "write '\{lent}' without a marker"
+    if drops.not when slot.owned.not when keeps.not then {
+        hint = "write '\{lent}' without a marker, or '\{lent}.drop' to end it when the call returns"
+    }
+    (
+        addErrorWithHint
+        :st
+        nodeid: arg.operation
+        lineno: (nodeLine :n)
+        colno: (nodeCol :n)
+        e: zast.err.ownerError
+        :msg
+        note: String
+        :hint
+        width: written.length
+    )
+}
+
+# slotDoes -- what a parameter or a field does with its argument, for a report.
+slotDoes: function {st: zenv.ZSymbolTable.view slot: argslot} out StringView is {
+    own: slot.aow.own
+    if own == ztypes.zparamownership.dropMode then return "ends its argument with the call"
+    if own == ztypes.zparamownership.holdMode then return "is a `.hold` parameter"
+    if slot.owned then return "owns its argument and may keep it"
+    if slot.aow.isViewArg then return "only reads its argument"
+    if (st.reg.isReftypeOf tid: slot.vt) then return "only borrows its argument"
+    return "copies its argument"
+}
+
+# endDroppedArg -- the argument `x.drop` was lent to its call as x is -- x is a
+# value type, or a borrow -- and x ends with it: no name from here on, its
+# locks held until the line ends (flow.releaseEndedArgs). One that owns its value
+# moved into the call where it was read.
+endDroppedArg: function {st: zenv.ZSymbolTable ast: Ast.view arg: argref} is {
+    nm: droppedName :ast :arg
+    if nm.isZero then return
+    vo: st.lookupVarId nameId: nm
+    if vo.none then return
+    st.walk.value.endedArgs.append vo
+    st.invalidate nameId: nm loc: moves.takenHere
+}
+
+# droppedName -- the name `x` of an argument written `x.drop`, zero for any other.
+droppedName: function {ast: Ast.view arg: argref} out zast.nameid is {
+    n: ast.nodes.getView i: arg.operation
+    match (
+        n
+    ) case dottedpath then {
+        if (zast.markerKindOfLeaf :ast leaf: n.child).dropMarker.not then return zast.nameid
+        return (zast.atomNameIdOf n: (ast.nodes.getView i: n.parent))
+    } else {
+        return zast.nameid
+    }
+}
+
 # refuseViewArg -- an argument written `x.view` is lent read-only, so only a
-# `.view` parameter, or a `.view` field a construction fills, may receive it.
-# Reported, and true, when what it binds to may write it or keeps it.
+# `.view` parameter, or a `.view` field a construction fills, may receive it:
+# the report for any other.
 refuseViewArg: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
-    aow: argownership
-    pnId: zast.nameid
-    vt: ztypes.tid
+    slot: argslot
     arg: argref
-} out bool is {
+} is {
     n: ast.nodes.getView i: arg.operation
-    if (zast.markerKindOf :ast :n).viewMarker.not then return false
-    if aow.isViewArg then return false
     lent: String
     match (
         n
@@ -1970,14 +2179,14 @@ refuseViewArg: function {
         moves.exprTextOf :ast n: (ast.nodes.getView i: n.parent) dst: lent
     } else null
     msg: "Cannot lend '\{lent}' read-only here: this position takes no `.view`"
-    if pnId.notZero then {
+    if slot.pnId.notZero then {
         does: "may write it"
-        if (st.reg.isReftypeOf tid: vt).not then does = "takes no `.view`"
-        if aow.isTake then does = "owns what it is given"
+        if (st.reg.isReftypeOf tid: slot.vt).not then does = "takes no `.view`"
+        if slot.aow.isTake then does = "owns what it is given"
         msg = "Cannot lend '\{lent}' read-only to '\{(
             zast.nameTextAt
             :ast
-            ref: pnId
+            ref: slot.pnId
         )}', which \{does}"
     }
     (
@@ -1992,7 +2201,6 @@ refuseViewArg: function {
         hint: "write '\{lent}' without a marker"
         width: lent.length + 5
     )
-    return true
 }
 
 # lentReceiver -- the receiver of `T.m v`, of type `tt`, given as `recvArg`: `v`
@@ -2010,7 +2218,15 @@ lentReceiver: function {
     op: recvArg.operation
     if (zast.markerKindOf :ast n: (ast.nodes.getView i: op)).viewMarker.not then return op
     aow: argOwnershipOf :st funcId: dro isCtor: false pnId: rn vt: tt
-    if (refuseViewArg :st :ast :aow pnId: rn vt: tt arg: recvArg) then return zast.nodeid
+    slot: (
+        argslot
+        :aow
+        fieldFill: false
+        calleePins: (moves.resultPins :st funcId: dro)
+        pnId: rn
+        vt: tt
+    )
+    if (refuseMarkedArg :st :ast :slot arg: recvArg) then return zast.nodeid
     return (statics.dpRefAt :ast nid: op).parent
 }
 
@@ -2047,7 +2263,8 @@ checkTypedCallArg: function {
     ownFn: ownershipCallee :st :effId :funcId :isCtor
     ownCtor: isCtor and (ownFn == funcId)
     aow: argOwnershipOf :st funcId: ownFn isCtor: ownCtor :pnId :vt
-    if (refuseViewArg :st :ast :aow :pnId :vt :arg) then return
+    slot: argslot :aow fieldFill: ownCtor :calleePins :pnId :vt
+    if (refuseMarkedArg :st :ast :slot :arg) then return
     if aow.isTake then markSpecStandInOwned :st nid: arg.nid
     refusePlainPrivateArg :st :ast funcId: ownFn :isCtor :pnId :vt :arg
     conform.refuseCrossingParamArg :st :ast funcId: ownFn :pnId :arg :vt fieldCtor: ownCtor
@@ -2128,6 +2345,7 @@ checkTypedCallArg: function {
         :arg
     )
     conform.refuseUnshareablePins :st :ast :arg :pins from: pinMark
+    endDroppedArg :st :ast :arg
 }
 
 # ctorEffectiveTid -- for a constructor call, the type whose FIELDS are the
@@ -2217,7 +2435,7 @@ walkOneCallArg: function {
             # the view marker an argument's check reads is its own value's: one
             # an earlier argument left would make a plain field read a view
             st.walk.value.draft.marker = ztypes.zparamownership.noneMode
-            if (argSlotOwns :st :effId :funcId :isCtor :arg) then {
+            if (slotOwnsArg :st :ast :effId :funcId :isCtor :arg) then {
                 vt = (
                     valuechecks.checkMovedValueAt
                     :st
@@ -2400,27 +2618,50 @@ ownershipCallee: function {
     return funcId
 }
 
-# argSlotOwns -- the parameter or field the argument binds to owns what it is
-# handed: a `.take` or `.hold` parameter, or an owned field of a synthesised
-# construction. Asked before the argument is walked, so that an unmarked
-# projection there takes its source (checkOwnedValueAt).
-argSlotOwns: function {
-    st: zenv.ZSymbolTable.view
+# slotOwnsArg -- the parameter or field the argument binds to owns what it is
+# given. One lent to a native that ends with the call is made ready for its end
+# (endLentArg).
+slotOwnsArg: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
     effId: ztypes.tid
     funcId: ztypes.tid
     isCtor: bool
     arg: argref
 } out bool is {
+    own: argSlotMode :st :effId :funcId :isCtor :arg
+    if (
+        isLentToEnd
+        :st
+        funcId: (ownershipCallee :st :effId :funcId :isCtor)
+        :own
+    ).not then return own.owns
+    endLentArg :st :ast op: arg.operation
+    return false
+}
+
+# argSlotMode -- the marker of the parameter or field the argument binds to,
+# `.take` for an owned field of a synthesised construction. Asked before the
+# argument is walked, so that an unmarked projection a slot owns takes its source
+# (checkOwnedValueAt).
+argSlotMode: function {
+    st: zenv.ZSymbolTable.view
+    effId: ztypes.tid
+    funcId: ztypes.tid
+    isCtor: bool
+    arg: argref
+} out ztypes.zparamownership is {
     pnId: (st.typing.argBindOf nid: arg.nid).param
-    if pnId.isZero then return false
+    if pnId.isZero then return ztypes.zparamownership.noneMode
     ownFn: ownershipCallee :st :effId :funcId :isCtor
     oo: st.typing.declOwnershipOfId parentTypeId: ownFn nameId: pnId
     match (
         oo
     ) case some then {
-        return (oo == ztypes.zparamownership.takeMode) or (oo == ztypes.zparamownership.holdMode)
+        return oo
     } case none then {
-        return isCtor and (ownFn == funcId)
+        if isCtor and (ownFn == funcId) then return ztypes.zparamownership.takeMode
+        return ztypes.zparamownership.noneMode
     }
 }
 
@@ -5043,15 +5284,16 @@ interpAppendsInPlace: function {
 }
 
 # checkArgValueAt -- walk an argument whose type a generic call or construction
-# is inferred from. One written `x.view` is walked as an argument, where alone
-# that marker may stand.
+# is inferred from. One written `x.view` or `x.drop` is walked as an argument,
+# where alone those markers may stand.
 checkArgValueAt: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
     ast: Ast
     nid: zast.nodeid
 } out ztypes.tid is {
-    if (zast.markerKindOf :ast n: (ast.nodes.getView i: nid)).viewMarker.not then return (
+    mk: zast.markerKindOf :ast n: (ast.nodes.getView i: nid)
+    if (mk.viewMarker or mk.dropMarker).not then return (
         checkValueAt
         :st
         :unitDecl
@@ -5087,7 +5329,11 @@ lockGenericValueArg: function {
 } is {
     if pnId.isZero then return
     aow: argOwnershipOf :st :funcId isCtor: false :pnId :vt
-    if (refuseViewArg :st :ast :aow :pnId :vt :arg) then return
+    # the TEMPLATE answers: `copyReturnMarkers` gives the instance the same
+    # `outx` / borrow-return markers when it is minted
+    calleePins: moves.resultPins :st :funcId
+    slot: argslot :aow fieldFill: false :calleePins :pnId :vt
+    if (refuseMarkedArg :st :ast :slot :arg) then return
     conform.refuseCrossingParamArg :st :ast :funcId :pnId :arg :vt
     # an interpolation appended where its parts can go straight into the
     # receiver is no value of its own: nothing to hold, lock or free
@@ -5100,10 +5346,10 @@ lockGenericValueArg: function {
     vow: valtypeArgOwn :st :funcId :pnId :vt
     valByPtr: vow == ztypes.zparamownership.borrowMode
     if vow == ztypes.zparamownership.viewMode then valByPtr = true
-    if (st.reg.isReftypeOf tid: vt).not when valByPtr.not then return
-    # the TEMPLATE answers: `copyReturnMarkers` gives the instance the same
-    # `outx` / borrow-return markers when it is minted
-    calleePins: moves.resultPins :st :funcId
+    if (st.reg.isReftypeOf tid: vt).not when valByPtr.not then {
+        endDroppedArg :st :ast :arg
+        return
+    }
     opN: ast.nodes.get i: arg.operation
     bnId: atomNameId :ast n: opN
     pinMark: pins.length
@@ -5155,6 +5401,7 @@ lockGenericValueArg: function {
         :arg
     )
     conform.refuseUnshareablePins :st :ast :arg :pins from: pinMark
+    endDroppedArg :st :ast :arg
 }
 
 # reportArgGivenTwice -- an argument binds a parameter an earlier one of the call
@@ -5235,6 +5482,15 @@ inferGenericCallSubs: function {
         errG: st.typing.reportCount
         # `_` is the parameter's type here too: this walk is the argument's first
         spellArgUnderscore :st :ast :unitDecl effId: funcId :arg
+        own: (
+            (
+                st.typing.declOwnershipOfId
+                parentTypeId: funcId
+                nameId: b.param
+            ).or
+            d: ztypes.zparamownership.noneMode
+        )
+        if (isLentToEnd :st :funcId :own) then endLentArg :st :ast op: arg.operation
         avt: checkArgValueAt :st :unitDecl :ast nid: arg.operation
         if wantTypes then recordArgType :argTypes at: kAiter - 1 tid: avt
         reportUntypedGenericArg :st :unitDecl :ast :arg :avt :errG

@@ -69,7 +69,7 @@ suggesting how to fix the problem.
 
 Every variable in Zerolang has an ownership state tracked by the compiler at
 compile time. Two axes -- owned vs borrowed, and writable vs readonly --
-give the four markers ([~ .take] / [~ .hold] on the owned side,
+give four markers ([~ .take] / [~ .hold] on the owned side,
 [~ .borrow] / [~ .view] on the borrowed side). On the ownership axis there
 are exactly two states:
 
@@ -190,7 +190,7 @@ callable path applies to the path itself, not to a call of it; parentheses
 force the call, so [~ (mk).copy] copies what [~ mk] returns.
 
 The defaults can be overridden by explicitly specifying [~ .take],
-[~ .borrow], [~ .view] or [~ .hold]. A valtype [~ .borrow] parameter the body
+[~ .borrow], [~ .view], [~ .hold] or [~ .drop]. A valtype [~ .borrow] parameter the body
 never writes pays for a reference it does not use, and lint L030 says so.
 
 
@@ -239,7 +239,8 @@ An owned (taken) variable has full permission over its value.
   [* Store in a field of an object]
   [* Swap with another owned variable of the same type]
   [* Return from a function (as [~ .take] or [~ .borrow])]
-  [* Destroy explicitly via [~ .take] as an unused expression]
+  [* Pass to a [~ .drop] parameter, or as [~ p.drop] to one that borrows -- the value ends with the call]
+  [* End with [~ p.drop], a statement of its own]
 
 [=== Implicit take]
 
@@ -248,7 +249,7 @@ compiler applies [~ .take] even when the source does not write it. The
 destinations are:
 
 [ul]:
-  [* an explicitly declared [~ .take] or [~ .hold] parameter ([~ xs.append d])]
+  [* an explicitly declared [~ .take], [~ .hold] or [~ .drop] parameter ([~ xs.append d])]
   [* a constructor's field fill ([~ H f: d])]
   [* a sum type's arm ([~ U.a d])]
   [* [~ return d] (return values default to [~ .take]) and [~ yield d]]
@@ -259,7 +260,9 @@ the projection takes its source, and anywhere else -- bound to a new name,
 handed to a borrowing parameter, used as a receiver -- it borrows it, as
 [~ Rd d.borrow] does.
 
-The programmer can write [~ .take] explicitly to make the transfer visible.
+The programmer can write the marker explicitly to make the transfer visible;
+an argument's marker is its parameter's (see [> to: the-marker-of-an-argument The Marker of an Argument]).
+A [~ return] or a [~ yield] needs none: [~ return d] says as much as [~ return d.take].
 After the transfer a reftype source name is invalidated. A valtype has no
 owner, so [~ .take] of one copies its bytes and its source stays as it was;
 a projection copies a valtype source too. Note that [~ .take] must be
@@ -401,8 +404,9 @@ the current statement.
 [== The Ownership Methods]
 
 Ownership is two independent axes, not one: [__ who owns the value] and
-[__ may it be written]. Crossing them gives the four markers, and every
-parameter, field and local sits in exactly one cell.
+[__ may it be written]. Crossing them gives four markers, and every field and
+local sits in exactly one cell. A parameter has a fifth, [~ .drop], for a value
+that ends with the call.
 
 [ul]:
   [* [~ .take] -- owned and mutable. The callee takes the value from the
@@ -413,6 +417,9 @@ parameter, field and local sits in exactly one cell.
   through; the caller keeps ownership.]
   [* [~ .view] -- not owned and readonly. A reference the callee may only
   read.]
+  [* [~ .drop] -- on a parameter only: owned and mutable, as [~ .take] is, but the
+  value ends when the call returns, so nothing may keep it. See
+  [> to: drop .drop].]
 
 [__ Mutable is the default.] An unmarked reftype parameter behaves as
 [~ .borrow]. Readonly is opt-in, which is what makes [~ .view] worth writing.
@@ -420,7 +427,7 @@ parameter, field and local sits in exactly one cell.
 There are no compound specifiers -- a marker names one cell and nothing else.
 
 [__ Returns] are declared [~ out] or [~ outx], and the type after either takes
-one of the four markers ([~ .take] is the default and is never written). The
+one of the first four markers ([~ .take] is the default and is never written). The
 keyword says whether the result keeps the call's inputs locked; the marker says
 what the result is:
 
@@ -618,7 +625,7 @@ in the loop and is refused as one.
 
   a: Crate label: "a".string value: 1
   for each i: 3.times loop {
-      a.take              # ERROR: outer-scope variable, next iteration reached
+      a.drop              # ERROR: outer-scope variable, next iteration reached
       b: Crate label: "b".string value: 2
       c: b.take           # OK: b is body-local
   }
@@ -923,27 +930,25 @@ owned [~ String] from it.
 
 [=== .drop]
 
-An inline method only (not a parameter or return attribute). [~ x.drop] ends
-the lifetime of variable [~ x] immediately, as if it fell out of scope at that
-point. The name [~ x] is invalidated and any subsequent use is a compile error.
+[~ .drop] ends a value. It is written in three places: as a statement, on an
+argument, and on a parameter's type.
+
+As a statement, [~ x.drop] ends the lifetime of the variable [~ x] immediately, as
+if it fell out of scope at that point. The name [~ x] is invalidated and any
+subsequent use is a compile error.
 
 [ul]:
-  [* For owned reftypes (classes, unions, strings): the destructor runs and the
-  pointer is set to [~ NULL] (scope-exit cleanup becomes a safe no-op).]
+  [* For owned reftypes (classes, unions, strings): the value is destroyed.]
   [* For owned valtypes (records, enums, integers): just invalidates the name. No destructor call is needed.]
   [* For borrowed variables (any type): ends the borrow and releases any locks the
   variable holds on other variables. The source variable becomes unlocked and
   available again. No destructor is called (the owner is responsible for cleanup).]
 
-[ul]:
-  [* [~ .drop] is always a statement, never a value expression.]
-  [* [~ "y: x.drop"] is a compile error.]
-  [* Use [~ .take] when you need to transfer the value to a new name.]
-  [* Use [~ .drop] when you want to end a lifetime without producing a value.]
-
 Error conditions:
 
 [ul]:
+  [* It gives no value: [~ "y: x.drop"] is a compile error. Use [~ .take] to move
+  the value to a new name.]
   [* Cannot drop a variable that has active locks held by another variable.]
   [* Cannot drop a top-level definition (static lifetime).]
   [* Cannot use [~ .drop] on a non-variable path like [~ x.field.drop].]
@@ -953,16 +958,78 @@ Example -- early cleanup without nesting:
 [code language: zerolang """
   Crate: class { label: String value: i64 }
 
-  h: Crate label: "hotel".string value: 8
-  print "h alive: \{h.label}"
-  h.drop
-  print "h dropped -- no 'with' nesting needed"
+  main: function is {
+      h: Crate label: "hotel".string value: 8
+      print "h alive: \{h.label}"
+      h.drop
+      print "h dropped -- no 'with' nesting needed"
+  }
   """]
 
-Comparison with [~ .take]: both coexist. Standalone [~ x.take] continues to work
-for destroying an owned value. [~ .drop] additionally works on borrowed
-variables (ending the borrow), whereas [~ .take] on a borrowed variable is always
-an error.
+[~ x.take] and [~ x.hold] are no statements: they move a value to whatever
+receives it, and alone on a line nothing does ("'x.take' moves a value, and
+nothing on this line receives it").
+
+[==== .drop on an Argument]
+
+[~ f x.drop] ends [~ x] with the call: the parameter borrows it, or copies a
+number, as it would the plain name, and when the call returns [~ x] is ended and
+what it kept locked is free. It is refused where the call's result may still
+refer to [~ x].
+
+[==== .drop Parameters]
+
+A parameter marked [~ .drop] owns what it is given and ends it when the call
+returns. The caller gives it an owned variable, written [~ x] or [~ x.drop], or a
+value no name holds. Because the value ends with the call, what it refers to is
+kept locked only until then, and may be written on the next line; a value given
+to a [~ .take] parameter keeps its sources locked for as long as something may
+hold it.
+
+The body may read the value, change it, hold it in something that itself ends
+with the call, exchange a part of it, end it early, or hand it to another
+[~ .drop] parameter. It may not let the value outlive the call: returning it,
+storing it in a parameter, and giving it to a [~ .take] parameter are refused,
+and so is a value built from it ("Cannot return 'lid': its value was given to a
+`.drop` parameter, and ends with this call").
+
+[code language: zerolang """
+  Lid: class { label: String.view }
+
+  show: function {lid: Lid.drop} is {
+      print "lid \{lid.label}"
+  }
+
+  main: function is {
+      s: "jar".string
+      a: Lid label: s
+      show lid: a             # a ends here, and s is free again
+      s.append " of jam"
+      show lid: (Lid label: s)
+      s.append ", empty"
+      print s
+  }
+  """]
+
+A spec's [~ .drop] parameter is [~ .drop] in every implementation, and the other
+way about. A field, an arm of a union, a result and the value handed to a
+generator end with what holds them, and none is marked [~ .drop].
+
+[=== The Marker of an Argument]
+
+An argument with no marker goes to any parameter: the parameter's own marker says
+what becomes of it. An argument may repeat that marker, so that the call shows
+it, and may write no other ("Cannot pass 'b.take' to 'p', which only borrows its
+argument"):
+
+[table cols: "2 6"]:
+  argument        |the parameter it may be given to
+  [~ x]           |any
+  [~ x.take]      |one marked [~ .take], a field or an arm that owns its value
+  [~ x.hold]      |one marked [~ .hold]
+  [~ x.borrow]    |an unmarked one, or one marked [~ .borrow]
+  [~ x.view]      |one marked [~ .view]
+  [~ x.drop]      |one marked [~ .drop], or any that borrows or copies it: [~ x] ends with the call
 
 
 [== Ownership and Generic Types]
@@ -2054,7 +2121,7 @@ that cover most code.
 
   # Explicit .take to destroy
   b: Crate label: "beta".string value: 2
-  b.take                           # destroys b immediately
+  b.drop                           # destroys b immediately
 
   # Borrow with lock: return a reference into the locked parameter
   peek_label: function {b: Crate.borrow} outx String.borrow is {

@@ -1,0 +1,154 @@
+# A `.drop` parameter ends what it is given when the call returns, and a value
+# that refers to something lets go of it there, so the source may be written on
+# the next line. What it is given is a name, a name marked `.drop`, a value no
+# name holds, or what an `if` picks. The body may read it, change it, hold it in
+# something that ends with the call, end it early, exchange a part of it, give it
+# a new value, or hand it to another `.drop` parameter. Each value is freed once
+# (the leak kind).
+Lid: class {
+    v: StringView
+    n: i64
+}
+
+Box: class {
+    lid: Lid
+}
+
+Bag: class {
+    n: i64
+    s: String
+}
+
+mkBag: function {n: i64} out Bag is {
+    return (Bag :n s: "a text long enough for the heap".string)
+}
+
+show: function {lid: Lid.drop} is {
+    print "show \{lid.v} \{lid.n}"
+}
+
+number: function {bag: Bag.drop} out i64 is {
+    return bag.n
+}
+
+# what the body may do with it
+held: function {lid: Lid.drop} out i64 is {
+    b: Box :lid
+    return b.lid.n
+}
+
+handedOn: function {lid: Lid.drop} is {
+    show :lid
+}
+
+handedOnMarked: function {lid: Lid.drop} is {
+    show lid: lid.drop
+    print "handed on"
+}
+
+early: function {lid: Lid.drop} is {
+    lid.drop
+    print "ended early"
+}
+
+changed: function {lid: Lid.drop} is {
+    lid.n = lid.n + 1
+    print "changed \{lid.n}"
+    lid = Lid v: "new" n: 9
+    print "replaced \{lid.v} \{lid.n}"
+}
+
+exchanged: function {bag: Bag.drop with9: Bag} is {
+    bag.s swap with9.s
+}
+
+onOnePath: function {bag: Bag.drop c: bool} out i64 is {
+    if c then bag.drop
+    return 3
+}
+
+# generic, a function's type, a method and a protocol's
+anyKind: function {v: T.drop} out i64 as { T: AnyRef.generic } is { return 7 }
+
+numberOf: function {v: t.drop} out t as { t: anynumber.generic } is { return v }
+
+ender: function {bag: Bag.drop} out i64
+
+through: function {f: ender bag: Bag.take} out i64 is {
+    return (f :bag)
+}
+
+Finisher: protocol {
+    finish: function {:this bag: Bag.drop} out i64
+}
+
+Adds: class {
+    k: i64
+} as {
+    finisher: Finisher.implement
+
+    finish: function {:this bag: Bag.drop} out i64 is {
+        return bag.n + this.k
+    }
+}
+
+names: function is {
+    s: "a text the lids refer to".string
+    a: Lid v: s.stringView n: 1
+    show lid: a
+    s.append "."
+    b: Lid v: s.stringView n: 2
+    show lid: b.drop
+    s.append "."
+    show lid: (Lid v: s.stringView n: 3)
+    s.append "."
+    print "held \{held lid: (Lid v: s.stringView n: 4)}"
+    handedOn lid: (Lid v: s.stringView n: 5)
+    handedOnMarked lid: (Lid v: s.stringView n: 6)
+    early lid: (Lid v: s.stringView n: 7)
+    changed lid: (Lid v: s.stringView n: 7)
+    s.append "."
+    print s
+}
+
+bags: function is {
+    a: mkBag n: 1
+    print "number \{number bag: a} \{number bag: (mkBag n: 2)}"
+    b: mkBag n: 3
+    c: mkBag n: 4
+    b.s.append ", exchanged"
+    exchanged bag: b with9: c
+    print c.s
+    d: mkBag n: 5
+    e: mkBag n: 6
+    print "picked \{number bag: (if d.n == 5 then d else e)}"
+    f: mkBag n: 7
+    print "picked \{number bag: (if f.n == 5 then f else mkBag n: 8)}"
+    print "path \{onOnePath bag: (mkBag n: 1) c: true} \{onOnePath bag: (mkBag n: 1) c: false}"
+    i: 0
+    for i < 2 loop {
+        g: mkBag n: i
+        if i == 0 then print "turn \{number bag: g}"
+        i = i + 1
+    }
+    l: List Bag
+    l.append (mkBag n: 9)
+    print "popped \{number bag: l.pop}"
+}
+
+kinds: function is {
+    print "any \{anyKind v: (mkBag n: 1)} \{anyKind v: "text".string}"
+    n: 6
+    print "number \{numberOf v: 5} \{numberOf v: n} \{numberOf v: n.drop}"
+    print "through \{through f: number.copy bag: (mkBag n: 11)}"
+    a: Adds k: 10
+    p: a.finisher
+    b: mkBag n: 1
+    print "finish \{p.finish bag: b} \{p.finish bag: (mkBag n: 2)}"
+}
+
+main: function is {
+    names
+    bags
+    kinds
+}
