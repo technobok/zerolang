@@ -1,0 +1,128 @@
+# A method that owns its receiver: `.take` moves the object into the call, `.drop`
+# ends it there. The receiver is a name, a value no name holds, the result of
+# another such call, or one arm's; it is evaluated before the arguments, and each
+# object is destroyed once.
+Bag: class { n: i64 s: String } as {
+    spend: function {t: this.take} out i64 is { return t.n }
+    send: function {t: this.take k: i64} out i64 is { return t.n + k }
+    opt: function {t: this.take k: 7} out i64 is { return t.n + k }
+    done: function {t: this.drop} is { print "done \{t.n}" }
+    next: function {t: this.take} out Bag is { return (mk n: t.n + 1) }
+    same: function {t: this.take} out Bag is { return t }
+    +: function {l: this.take r: i64} out Bag is { return (Bag n: l.n + r s: l.s.copy) }
+}
+
+Sack: typedef Bag
+
+mk: function {n: i64} out Bag is {
+    return (Bag :n s: "a text long enough for the heap".string)
+}
+
+# a union's method
+Un: union { one: Bag two: i64 } as {
+    val: function {t: this.take} out i64 is {
+        match (
+            t
+        ) case one then {
+            return t.n
+        } case two then {
+            return t
+        }
+    }
+}
+
+# what the body may do with an owned receiver: write it, exchange a part, end it
+# early, hand it on
+Case: class { b: Bag n: i64 } as {
+    early: function {t: this.drop} out i64 is {
+        n: t.n
+        t.drop
+        return n
+    }
+    hand: function {t: this.drop} out i64 is { return t.early }
+    part: function {t: this.take} out Bag is {
+        b: mk n: 0
+        b swap t.b
+        return b
+    }
+    write: function {t: this.drop} out i64 is {
+        t.n = t.n + 1
+        return t.n + t.b.n
+    }
+}
+
+# Lid -- a class that refers to the caller's: a `.drop` receiver may hold the lock,
+# which ends with the call
+Lid: class { v: Bag.borrow n: i64 } as {
+    shut: function {t: this.drop} out i64 is { return t.n + t.v.n }
+}
+
+# say -- shows when an argument is evaluated
+say: function {k: i64} out i64 is {
+    print "arg \{k}"
+    return k
+}
+
+made: function {n: i64} out Bag is {
+    print "receiver \{n}"
+    return (mk :n)
+}
+
+maybe: function {c: bool} out i64 is {
+    a: mk n: 1
+    r: 0
+    if c then r = a.spend
+    a = mk n: 7
+    return r + a.spend
+}
+
+early: function {c: bool} out i64 is {
+    a: mk n: 1
+    if c then return a.spend
+    a.done
+    return 0
+}
+
+main: function is {
+    a: mk n: 1
+    print "\{a.spend} \{(mk n: 2).spend} \{(mk n: 3).next.next.same.spend}"
+    b: mk n: 4
+    print "\{b.send k: 5} \{(made n: 1).send k: (say k: 2)} \{(made n: 3).send (say k: 4)}"
+    c: mk n: 5
+    print "\{c.opt} \{(mk n: 1).opt k: 2} \{(mk n: 1).opt 3}"
+    d: mk n: 6
+    d.done
+    (mk n: 7).done
+    e: mk n: 8
+    Bag.done e
+    print "\{Bag.spend (mk n: 9)} \{Bag.send t: (mk n: 9) k: 1}"
+    f: mk n: 10
+    g: f + 1 + 2
+    print "\{g.n}"
+    h: Sack from: (mk n: 11)
+    print "\{h.spend}"
+    print "\{(Un.one (mk n: 12)).val} \{(Un.two 13).val}"
+    i: Case b: (mk n: 1) n: 14
+    print "\{i.hand} \{(Case b: (mk n: 1) n: 15).early} \{(Case b: (mk n: 16) n: 1).part.n}"
+    print "\{(Case b: (mk n: 1) n: 16).write}"
+    j: mk n: 17
+    l: Lid v: j n: 1
+    print "\{l.shut}"
+    j.done
+    print "\{maybe c: true} \{maybe c: false} \{early c: true} \{early c: false}"
+    k: if j2 then (mk n: 18).spend else (mk n: 19).spend
+    print "\{k}"
+    spender: Bag.spend.copy
+    m: mk n: 20
+    print "\{spender m}"
+    xs: List Bag
+    xs.append from: (mk n: 21)
+    xs.append from: (mk n: 22)
+    for xs.length > 0 loop {
+        top: xs.pop
+        print "\{top.spend}"
+    }
+}
+
+# j2 -- which arm main reads
+j2: function out bool is { return true }

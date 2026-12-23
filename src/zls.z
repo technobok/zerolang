@@ -2330,6 +2330,10 @@ Spans: class {
             t.memberRow :ast dpid: n.nodeid c: (ast.nodes.getView i: n.child)
             return
         } case call then {
+            # `x.m a` whose m owns its receiver is checked as m's call with x as an
+            # argument: the path to m is read beside it
+            wm: ast.writtenAs.get key: n.callable
+            if wm.some then t.walkOwningCall :ast args: n.arguments path: wm
             t.noteArguments :ast callId: n.nodeid args: n.arguments
             t.walkRange :ast nodeid: n.nodeid startPos: pos :kids kind: rangekind.call
             return
@@ -2381,7 +2385,7 @@ Spans: class {
             # navAnswer so it can only fill an answer, never displace one.
             isSub: zast.unitOpKindIs :ast opId: n.operation k: zast.unitkind.subunit
             if isSub when t.wholeProgram.not then return
-            if n.name.notZero when isSub.not then {
+            if n.name.notZero when isSub.not when (ast.made.has item: n.nodeid).not then {
                 # keyed by the OPERATION node, not the arm: the arm carries
                 # the name and the position, the operation carries the
                 # definition's stamps. Same split memberRow makes.
@@ -2399,12 +2403,29 @@ Spans: class {
         t.walkIds :ast ids: kids
     }
 
+    # walkOwningCall -- the row of the method that `path` names, and the type it was
+    # reached through where that is no argument of the call (`T.m x`)
+    walkOwningCall: function {t: this ast: Ast.view args: zast.kidspan path: zast.nodeid} is {
+        p: ast.nodes.getView i: path
+        match (
+            p
+        ) case dottedpath then {
+            given: false
+            for each armId: (zast.kidsOf :ast span: args) loop {
+                arm: ast.nodes.getView i: armId
+                if arm.namedoperation when arm.operation == p.parent then given = true
+            }
+            if given.not then t.walkAt :ast nId: p.parent
+            t.memberRow :ast dpid: path c: (ast.nodes.getView i: p.child)
+        } else null
+    }
+
     # noteArguments -- record call `callId` against each of its labelled
     # arguments
     noteArguments: function {t: this ast: Ast.view callId: zast.nodeid args: zast.kidspan} is {
         for each armId: (zast.kidsOf :ast span: args) loop {
             arm: ast.nodes.getView i: armId
-            if arm.namedoperation when arm.name.notZero then (
+            if arm.namedoperation when arm.name.notZero when (ast.made.has item: armId).not then (
                 t.argCall.set
                 key: arm.operation
                 value: callId
@@ -4003,7 +4024,7 @@ dispositionNote: function {o: (Option zenv.ZSymbolTable).view nid: zast.nodeid} 
     match (
         d
     ) case takeMode then {
-        return "Moved into the call (a taking parameter).".string
+        return "Moved into the call (a `.take` parameter).".string
     } case borrowMode then {
         return "Borrowed for the duration of the call.".string
     } case viewMode then {
@@ -5481,8 +5502,10 @@ hoverCallNotes: function {
         wantFsno: (snap.prog.fsnoForNode nodeid: hit.argNode)
     )
     if callId.isZero then return
+    note: dispositionNote o: snap.st nid: hit.argNode
     callPos: nodePosOf prog: snap.prog nid: callId
-    if callPos == hpos then {
+    # the call starts at its callee, or at a receiver that is an argument (`x.m`)
+    if note.length == 0 when callPos == hpos then {
         gl: inferredGenericLines o: snap.st prog: snap.prog :callId :site
         if gl.length > 0 then {
             body.append "\n"
@@ -5490,7 +5513,6 @@ hoverCallNotes: function {
         }
         return
     }
-    note: dispositionNote o: snap.st nid: hit.argNode
     appendNote :docBody note: note.stringView
 }
 
@@ -8272,6 +8294,38 @@ addTypeMarkers: function {place: dotplace marks: ListVal zast.markerkind} is {
     } else null
 }
 
+# inReftypeDef -- the cursor is in the definition of a class or a union
+inReftypeDef: function {snap: zcheck.CheckResult docRel: StringView l1u: u32} out bool is {
+    unitOp: docUnitOp r: snap rel: docRel
+    if unitOp.isZero then return false
+    throwaway: MapRV String v: u8
+    ds: enclosingDefStart prog: snap.prog :unitOp :l1u sink: throwaway
+    ud: snap.prog.nodes.getView i: unitOp
+    match (
+        ud
+    ) case unitdef then {
+        for each memberId: (zast.kidsOf ast: snap.prog span: ud.body) loop {
+            m: snap.prog.nodes.getView i: memberId
+            if m.namedoperation when m.lineno == ds then {
+                def: snap.prog.nodes.getView i: m.operation
+                if def.objectdef then return def.kind.classDef or def.kind.unionDef
+                return false
+            }
+        }
+    } else null
+    return false
+}
+
+# addReceiverMarkers -- the markers a receiver's type, `this`, may carry: one that
+# owns the object only where a method can be given it (`owns`), not a value type's
+addReceiverMarkers: function {owns: bool marks: ListVal zast.markerkind} is {
+    marks.append zast.markerkind.borrowMarker
+    marks.append zast.markerkind.viewMarker
+    if owns.not then return
+    marks.append zast.markerkind.takeMarker
+    marks.append zast.markerkind.dropMarker
+}
+
 # addMemberCompletions -- what may follow the `.` after `base`: members, and
 # the markers the place allows. A path that ends in a marker ends there, but
 # for `private.`, which a `borrow` or `view` narrows. A unit lists its
@@ -8325,6 +8379,17 @@ addMemberCompletions: function {
             :sink
             :marks
         )
+        return
+    }
+    if site.place.params when (
+        (
+            zast.poolFind
+            pool: snap.prog.names
+            text: base
+        ) ==
+        zast.wellKnown.slot.wkThis
+    ) then {
+        addReceiverMarkers owns: (inReftypeDef :snap :docRel :l1u) :marks
         return
     }
     addTypeMarkers place: site.place :marks

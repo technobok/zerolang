@@ -28,6 +28,25 @@ methodReceiverIsView: function {st: zenv.ZSymbolTable.view mid: ztypes.tid} out 
     }
 }
 
+# methodOwnsReceiver -- the method declares its receiver `.take` or `.drop`: a call
+# hands its receiver over as it does an argument of such a parameter. A value type's
+# is refused where it is declared (memberaccess.checkReceiverOwnership), and moves
+# nothing.
+methodOwnsReceiver: function {st: zenv.ZSymbolTable.view mid: ztypes.tid} out bool is {
+    rpn: st.reg.thisParamNameIdOf tid: mid
+    if rpn.isZero then return false
+    rpo: st.typing.declOwnershipOfId parentTypeId: mid nameId: rpn
+    match (
+        rpo
+    ) case some then {
+        if rpo.movesOut.not then return false
+        rt: st.typing.declChildOfId parentTypeId: mid nameId: rpn
+        return (st.reg.isReftypeOf tid: (rt.or d: ztypes.tid.zero))
+    } case none then {
+        return false
+    }
+}
+
 # callReadsReceiver -- the call at the dotted path `nid` only READS its receiver,
 # so the receiver lock is shared: the method declares its receiver `.view`, or
 # the path names a function STORED IN A FIELD that declares no receiver, which
@@ -663,6 +682,34 @@ readsMethodThroughInstance: function {
     return (instantiate.dottedBaseIsValue :st :ast :unitDecl n: (ast.nodes.get i: dp.nid))
 }
 
+# refuseWriteOfViewResult -- `dp` reads a method, which only reads its receiver or
+# (`reads` false) may write it: a receiver that is a `.view` result is read-only,
+# written as a member read (`(xs.get i: 0).pop`) exactly as written as a call
+refuseWriteOfViewResult: function {
+    st: zenv.ZSymbolTable ast: Ast unitDecl: ztypes.declid dp: dpref reads: bool
+} is {
+    if reads then return
+    bnid: dottedReceiverNodeId :ast n: (ast.nodes.getView i: dp.nid)
+    if bnid.isZero then return
+    if (valuePinsOf :st nid: bnid).marker != ztypes.zparamownership.viewMode then return
+    if (
+        instantiate.dottedBaseIsValue
+        :st
+        :ast
+        :unitDecl
+        n: (ast.nodes.get i: dp.nid)
+    ).not then return
+    (
+        addError
+        :st
+        nodeid: dp.nid
+        lineno: dp.lineno
+        colno: dp.colno
+        e: zast.err.ownerError
+        msg: "a method that writes its receiver cannot be called on a `.view` result: a view converts to no other ownership".string
+    )
+}
+
 # checkMemberAutoCall -- a FUNCTION member read in value position auto-calls: it
 # takes the receiver lock a reader takes, answers the method's return type, and
 # routes the pins its result keeps. Answers the path's type.
@@ -689,34 +736,15 @@ checkMemberAutoCall: function {
     suppressed: st.mode.suppressFnAutoCall
     if suppressed then suppressed = (readsMethodThroughInstance :st :ast :unitDecl :dp :bt :mo).not
     if coerce when suppressed.not when (valuechecks.fnAutoCallable :st mid: mo) then {
+        if (methodOwnsReceiver :st mid: mo) then {
+            return (callchecks.callOwningReceiver :st :unitDecl :ast nid: dp.nid :dp mid: mo)
+        }
         # the read's value is the method's result, not the base's: what the
         # base's record gave the read goes, and the receiver's record is read
         # where the call needs it (valueReceiverPins)
         st.walk.value.draft.clear
         aShr: callReadsReceiver :st mid: mo nid: dp.nid
-        # a receiver that is a `.view` result is read-only, written as a member
-        # read (`(xs.get i: 0).pop`) exactly as written as a call
-        bnid: dottedReceiverNodeId :ast n: (ast.nodes.getView i: dp.nid)
-        bro: (
-            bnid.notZero and ((valuePinsOf :st nid: bnid).marker == ztypes.zparamownership.viewMode)
-        )
-        if aShr.not when bro when (
-            instantiate.dottedBaseIsValue
-            :st
-            :ast
-            :unitDecl
-            n: (ast.nodes.get i: dp.nid)
-        ) then {
-            (
-                addError
-                :st
-                nodeid: dp.nid
-                lineno: dp.lineno
-                colno: dp.colno
-                e: zast.err.ownerError
-                msg: "a method that writes its receiver cannot be called on a `.view` result: a view converts to no other ownership".string
-            )
-        }
+        refuseWriteOfViewResult :st :ast :unitDecl :dp reads: aShr
         valuechecks.noteStatementAutoCall :st nid: dp.nid
         lockAutoCallReceiver :ast :st :dp shared: aShr
         landedA: (
@@ -1538,6 +1566,16 @@ boxMemberDelegates: function {nameId: zast.nameid} out bool is {
     return (nameId == zast.wellKnown.slot.wkCopy).not
 }
 
+# checkValueOnce -- the type of the value `nid`, checked here unless it is a
+# receiver that was walked and is an argument now, which evaluates once
+# (callchecks.callOwningReceiver)
+checkValueOnce: function {
+    st: zenv.ZSymbolTable unitDecl: ztypes.declid ast: Ast nid: zast.nodeid
+} out ztypes.tid is {
+    if nid == st.walk.value.walkedReceiver then return (walkTypeOf :st :nid)
+    return (checkValueAt :st :unitDecl :ast :nid)
+}
+
 # dottedBaseTid -- type the base a dotted path hangs off. The base is a REFERENCE,
 # so a name-shaped one must not construct and a marker child must not auto-call
 # it; an unresolved bare name may still be a unit, and a literal materialises to
@@ -1577,7 +1615,7 @@ dottedBaseTid: function {
     errsBase: st.typing.reportCount
     outerBase: st.walk.value.memberBaseNid
     st.walk.value.memberBaseNid = dp.parent
-    bt: checkValueAt :st :unitDecl :ast nid: dp.parent
+    bt: checkValueOnce :st :unitDecl :ast nid: dp.parent
     st.walk.value.memberBaseNid = outerBase
     # a member read off a value keeps what the value keeps; a method a call
     # calls makes a value of its own, and reads its receiver's record itself
@@ -3436,9 +3474,16 @@ exprTextOf: function {ast: Ast.view n: astnode.view dst: String} is {
             infixTextOf :ast call: n :dst
             return
         }
-        exprTextOf :ast n: (ast.nodes.getView i: n.callable) :dst
+        # a method that owns its receiver is written `x.m a`, and checked with x as
+        # an argument (callchecks.callOwningReceiver)
+        path: (ast.writtenAs.get key: n.callable).or d: n.callable
+        recv: dottedReceiverNodeId :ast n: (ast.nodes.getView i: path)
+        exprTextOf :ast n: (ast.nodes.getView i: path) :dst
         for each argId: (zast.kidsOf :ast span: n.arguments) loop {
-            argTextOf :ast arg: (argRefAt :ast nid: argId) :dst
+            arg: argRefAt :ast nid: argId
+            if arg.operation == recv then continue
+            if (ast.made.has item: argId) then arg.name = zast.nameid
+            argTextOf :ast :arg :dst
         }
     } else {
         dst.append "(...)"
@@ -3485,8 +3530,8 @@ argTextOf: function {ast: Ast.view arg: argref dst: String} is {
 }
 
 # borrowedValueText -- the spelling of `n` when it is read out of storage
-# something else owns -- a field read through names (`h.p`), or a value a call
-# hands back pinned to its source (`l.get i: 0`) -- and its type has something to
+# something else owns -- a field read through names (`h.p`) or off a value
+# (`(mk).p`), or a value a call hands back pinned to its source (`l.get i: 0`) -- and its type has something to
 # destroy; "" otherwise. Moving such a value gives its storage a second owner.
 borrowedValueText: function {
     st: zenv.ZSymbolTable
@@ -3501,7 +3546,7 @@ borrowedValueText: function {
     if (st.reg.needsDestructor typeId: vt).not then return none
     if (isMarkedMove :ast :n) then return none
     txt: String
-    if (localFieldPath :st :ast :n) then {
+    if (localFieldPath :st :ast :n) or (valueFieldPath :st :ast :n) then {
         exprTextOf :ast :n dst: txt
         return txt
     }
@@ -3724,6 +3769,39 @@ refuseBorrowedMove: function {
     if bt.length > 0 then borrowedMoveError :st :ast :n text: bt.stringView :verb
 }
 
+# valueFieldPath -- `n` is a field read off a value no name holds (`(mk).b`), which
+# ends with its line and takes its fields with it.
+valueFieldPath: function {st: zenv.ZSymbolTable ast: Ast.view n: astnode.view} out bool is {
+    match (
+        n
+    ) case dottedpath then {
+        mem: dottedMemberId :st :ast nid: n.nodeid child: n.child
+        if (memberReadIsField :st parentNid: n.parent nameId: mem).not then return false
+        return (pathStartsAtValue :st :ast nid: n.parent)
+    } else {
+        return false
+    }
+}
+
+# pathStartsAtValue -- the path `nid` starts at a value: a call, a function a bare
+# name calls, or any other expression that is no name
+pathStartsAtValue: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid
+} out bool is {
+    cur: nid
+    for cur.notZero loop {
+        n: ast.nodes.getView i: cur
+        rd: (st.typing.refDecl.get key: cur).or d: ztypes.declid
+        if rd.notZero when (
+            (st.reg.typetypeOf typeId: (st.typing.declTypeOf declId: rd)) ==
+            ztypes.ztypetype.functionType
+        ) then return true
+        if n.dottedpath.not then return (zast.atomNameIdOf :n).isZero
+        cur = n.parent
+    }
+    return false
+}
+
 # borrowedMoveError -- the refusal of moving the borrowed value `n`, spelt `text`,
 # `verb` into storage that owns what it holds. A field, a value a call lends
 # and any other expression (a field read off a call's result) are not borrowed
@@ -3735,6 +3813,16 @@ borrowedMoveError: function {
     mbv: "Cannot move borrowed variable '\{text}' \{verb} — borrowed names stay bound to their source for the full scope\{mbvKeep}"
     if (localFieldPath :st :ast :n) then {
         mbv = "Cannot move field '\{text}' \{verb}: a field stays in its owner for as long as the owner lives; copy it (`.copy`), or exchange it for another value with `swap`"
+    } else if (valueFieldPath :st :ast :n) when (
+        (
+            valuePinsOf
+            :st
+            nid: (zast.nodeIdOf :n)
+        ).len ==
+        0
+    ) then {
+        # its owner is this line's own, not one a call lends (`(xs.get i: 0).s`)
+        mbv = "Cannot move field '\{text}' \{verb}: a field stays in its owner, and this owner has no name and ends with the line; copy the field (`.copy`), or name the owner and exchange the field for another value with `swap`"
     } else if (callHandsBackBorrow :st :n) then {
         mbv = "Cannot move '\{text}' \{verb}: the call lends a value that its source still owns; copy it (`.copy`)"
     } else if (zast.atomNameIdOf :n).isZero then {
@@ -5760,6 +5848,30 @@ mintReceiverTemp: function {
     return tnId
 }
 
+# valueUnder -- the value no name holds that the path `nid` is, or is read off
+# (`(mk).b`); zero for a path that starts at a name
+valueUnder: function {
+    st: zenv.ZSymbolTable ast: Ast unitDecl: ztypes.declid nid: zast.nodeid
+} out zast.nodeid is {
+    cur: nid
+    for cur.notZero loop {
+        if (receiverIsValue :st :ast :unitDecl nid: cur) then return cur
+        n: ast.nodes.getView i: cur
+        up: zast.nodeid
+        if n.dottedpath then up = n.parent
+        cur = up
+    }
+    return cur
+}
+
+# releaseReceiverTemp -- the receiver at `recvNid` moves into its call: the
+# temporary its dotted path made for it holds nothing.
+releaseReceiverTemp: function {st: zenv.ZSymbolTable recvNid: zast.nodeid} is {
+    tnId: st.walk.value.tempNameOf.get key: recvNid
+    if tnId.none then return
+    st.invalidate nameId: tnId loc: takenHere
+}
+
 # ownedReceiverTemp -- a receiver that is a value and owns its storage is held
 # by a temporary of the checker's WHETHER OR NOT the call's result keeps it
 # locked. The emitter hoists and frees it either way, and every value it
@@ -6384,10 +6496,12 @@ readonlyMoveError: function {
 # moveMarkerOnField -- `h.p.take` or `h.p.hold`, the move marker `marker`. A
 # field is borrowed from its owner whatever owns the owner, and changes only by
 # `swap`, so a move of one that owns what it holds moves a borrowed value and is
-# refused in the words a borrowed name's move gets, naming the marker written. A
-# field that owns nothing -- a number, a record, a view -- hands on its value,
-# and answers to checkFieldMove.
-moveMarkerOnField: function {st: zenv.ZSymbolTable ast: Ast.view dp: dpref marker: zast.nameid} is {
+# refused in the words a borrowed name's move gets, naming the marker written, and
+# so is one that only refers to an object (fieldRefers). A field that owns
+# nothing -- a number, a record, a view -- hands on its value, and answers to
+# checkFieldMove.
+moveMarkerOnField: function {st: zenv.ZSymbolTable ast: Ast dp: dpref marker: zast.nameid} is {
+    refers: fieldRefers :st :ast nid: dp.parent
     fieldN: ast.nodes.getView i: dp.parent
     if (movedFieldPath :st :ast n: fieldN) then {
         bt: borrowedValueText :st :ast n: fieldN vt: (walkTypeOf :st nid: dp.parent)
@@ -6396,8 +6510,44 @@ moveMarkerOnField: function {st: zenv.ZSymbolTable ast: Ast.view dp: dpref marke
             borrowedMoveError :st :ast n: fieldN text: bt.stringView verb: verb.stringView
             return
         }
+        if refers then {
+            txt: String
+            exprTextOf :ast n: fieldN dst: txt
+            verb: movedIntoText :ast into: (movedinto :marker)
+            (
+                addError
+                :st
+                nodeid: dp.nid
+                lineno: (nodeLine n: fieldN)
+                colno: (nodeCol n: fieldN)
+                e: zast.err.ownerError
+                msg: "Cannot move field '\{txt}' \{verb}: it refers to a value that something else owns; written '\{txt}', without the marker, it is borrowed by a name and copied into an owner"
+            )
+            return
+        }
     }
     checkFieldMove :st :ast n: (ast.nodes.getView i: dp.nid)
+}
+
+# fieldRefers -- the field that `nid` reads is a reference to an object, `.borrow` or
+# `.view`: its owner has only the reference. Not one that holds a view
+# (isViewFamilyTid), which is a reference itself and is handed on as a value.
+fieldRefers: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid} out bool is {
+    n: ast.nodes.get i: nid
+    match (
+        n
+    ) case dottedpath then {
+        ft: conform.typedefChaseTid typing: st.typing tid: (walkTypeOf :st nid: n.nodeid)
+        if (st.reg.isReftypeOf tid: ft).not then return false
+        if (valuechecks.isViewFamilyTid :ast :st tid: ft) then return false
+        return (
+            st.typing.declIsBorrowedFieldId
+            parentTypeId: (walkTypeOf :st nid: n.parent)
+            nameId: (dottedMemberId :st :ast nid: n.nodeid child: n.child)
+        )
+    } else {
+        return false
+    }
 }
 
 # checkFieldMove -- a move out of a field leaves the field empty, which is a write
@@ -8448,12 +8598,13 @@ genericArgPreHoist: function {
 }
 
 # movedinto -- where a moved value goes, as a refusal names it: the field a
-# construction fills, the arm a union value is built with, or the move marker
-# written on it (`with '.take'`); none of them, a parameter that owns what it is
-# given, marked `own`. A record, so the words are made only when a refusal is.
+# construction fills, the arm a union value is built with, the method whose
+# receiver it is, or the move marker written on it (`with '.take'`); none of them,
+# a parameter that owns what it is given, marked `own`. A record, so the words are made only when a refusal is.
 movedinto: record {
     field: zast.nameid.zero
     arm: zast.nameid.zero
+    method: zast.nameid.zero
     marker: zast.nameid.zero
     own: ztypes.zparamownership.takeMode
     # the call the value is an argument of, whose later arguments run while the
@@ -8519,6 +8670,11 @@ reportLentToOwner: function {
 movedIntoText: function {ast: Ast.view into: movedinto} out String is {
     if into.field.notZero then return "into field '\{zast.nameTextAt :ast ref: into.field}'"
     if into.arm.notZero then return "into arm '\{zast.nameTextAt :ast ref: into.arm}'"
+    if into.method.notZero then return "into '\{(
+        zast.nameTextAt
+        :ast
+        ref: into.method
+    )}', which owns its receiver"
     if into.marker.notZero then return "with '.\{zast.nameTextAt :ast ref: into.marker}'"
     return "into a `.\{conform.markerText o: into.own}` parameter"
 }

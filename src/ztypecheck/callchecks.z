@@ -909,12 +909,15 @@ unlabelledParamOf: function {
 # later hand it out (`xs.pop`) -- through a `.view` receiver too, as a
 # Channel's `send` does; and the call itself of a function with a body, which
 # may store it wherever it can write, `outx` or not. A native function's body
-# is the runtime's, which keeps nothing it does not hand back: zero for one.
+# is the runtime's, which keeps nothing it does not hand back: zero for one,
+# unless it owns its receiver.
 methodKeeperOf: function {
     st: zenv.ZSymbolTable.view
     call: callref
     funcId: ztypes.tid
 } out zast.nodeid is {
+    # a method that owns its receiver may store it, or an argument, elsewhere
+    if (moves.methodOwnsReceiver :st mid: funcId) then return call.nid
     if (moves.methodHasThisReceiver :st mid: funcId) then return call.callable
     fn: funcId
     fo: st.reg.genericOriginOf tid: funcId
@@ -1993,12 +1996,26 @@ reportSurplusPositional: function {
 }
 
 # takeDestination -- where a taken argument goes: the field a construction
-# fills, or a parameter marked `own`. `call` is the call.
+# fills, a method whose receiver it is (`x` in `x.m`), or a parameter marked
+# `own`. `call` is the call.
 takeDestination: function {
-    fieldFill: bool pnId: zast.nameid own: ztypes.zparamownership call: zast.nodeid
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    fieldFill: bool
+    pnId: zast.nameid
+    own: ztypes.zparamownership
+    call: callref
 } out moves.movedinto is {
-    if fieldFill then return (moves.movedinto field: pnId :call)
-    return (moves.movedinto :own :call)
+    if fieldFill then return (moves.movedinto field: pnId call: call.nid)
+    method: zast.nameid
+    if st.walk.value.ownedReceivers.length > 0 when (
+        (
+            (st.walk.value.ownedReceivers.get key: call.nid).or
+            d: zast.nameid
+        ) ==
+        pnId
+    ) then method = zast.atomNameIdOf n: (ast.nodes.getView i: call.callable)
+    return (moves.movedinto :method :own call: call.nid)
 }
 
 # refuseMarkedArg -- an argument's marker is its parameter's own: `x.take` goes
@@ -2230,6 +2247,19 @@ lentReceiver: function {
     return (statics.dpRefAt :ast nid: op).parent
 }
 
+# dispositionOf -- what the call does with a reftype argument of a parameter whose
+# facts are `aow`. A native lent the argument of its `.drop` parameter does not
+# own it, and borrows (endLentArg)
+dispositionOf: function {aow: argownership} out ztypes.zparamownership is {
+    if aow.isTake then {
+        if aow.own == ztypes.zparamownership.dropMode then return aow.own
+        return ztypes.zparamownership.takeMode
+    }
+    if aow.isHold then return ztypes.zparamownership.holdMode
+    if aow.isViewArg then return ztypes.zparamownership.viewMode
+    return ztypes.zparamownership.borrowMode
+}
+
 # checkTypedCallArg -- everything one typed argument goes through: the parameter
 # it binds to, coercion to that parameter's type, the ownership the call takes
 # on it, and the lock a borrowed argument places on its source. A locked source
@@ -2284,11 +2314,7 @@ checkTypedCallArg: function {
     # zero the source of a taken argument, the LSP to word it
     dispHit: isTake or isLockish or isHold
     if dispHit when (st.reg.isReftypeOf tid: vt) then {
-        dispVal: ztypes.zparamownership.borrowMode
-        if isViewArg then dispVal = ztypes.zparamownership.viewMode
-        if isHold then dispVal = ztypes.zparamownership.holdMode
-        if isTake then dispVal = ztypes.zparamownership.takeMode
-        moves.stampArgDisposition :st :ast op: arg.operation own: dispVal
+        moves.stampArgDisposition :st :ast op: arg.operation own: (dispositionOf :aow)
     }
     # a valtype bound to an explicit `.borrow` or `.view` goes by pointer and
     # aliases its source as a reftype argument does, so it takes the same call
@@ -2302,7 +2328,7 @@ checkTypedCallArg: function {
     }
     # a field handed to a taking parameter or to a field a construction fills is
     # refused as a borrowed value
-    into: takeDestination fieldFill: ownCtor :pnId own: aow.own call: call.nid
+    into: takeDestination :st :ast fieldFill: ownCtor :pnId own: aow.own :call
     if dispHit when isTake then (
         moves.refuseMovingField
         :st
@@ -2445,7 +2471,7 @@ walkOneCallArg: function {
                     owning: true
                 )
             } else {
-                vt = checkValueAt :st :unitDecl :ast nid: arg.operation
+                vt = moves.checkValueOnce :st :unitDecl :ast nid: arg.operation
             }
             st.mode = savedMode
             st.walk.value.callArgNode = caPrev
@@ -2620,7 +2646,8 @@ ownershipCallee: function {
 
 # slotOwnsArg -- the parameter or field the argument binds to owns what it is
 # given. One lent to a native that ends with the call is made ready for its end
-# (endLentArg).
+# (endLentArg). Not a receiver that was walked, which is not checked again
+# (moves.checkValueOnce).
 slotOwnsArg: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -2629,6 +2656,7 @@ slotOwnsArg: function {
     isCtor: bool
     arg: argref
 } out bool is {
+    if arg.operation == st.walk.value.walkedReceiver then return false
     own: argSlotMode :st :effId :funcId :isCtor :arg
     if (
         isLentToEnd
@@ -3479,8 +3507,23 @@ fieldBoundGenericConstruction: function {
     return (callleg handled: false tid: ztypes.tid.zero)
 }
 
+# stampTemplateRef -- the callee of a generic call refers to the TEMPLATE's
+# declaration; the instance is the call's stamped type
+stampTemplateRef: function {
+    st: zenv.ZSymbolTable ast: Ast.view call: callref tplId: ztypes.tid
+} is {
+    (
+        memberaccess.stampRefDecl
+        :st
+        nid: (stampNodeId n: (ast.nodes.getView i: call.callable))
+        declId: (templateDeclOf reg: st.reg typing: st.typing tid: tplId)
+    )
+}
+
 # checkBareGenericCall -- a bare-name call to a GENERIC function: infer its type
-# arguments from the call, mint the instance, and answer its return type.
+# arguments from the call, mint the instance, and answer its return type. `cnId`
+# is the name called: zero for a callee the checker wrote (callOwningReceiver),
+# which is no reference in the source.
 checkBareGenericCall: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
@@ -3536,29 +3579,23 @@ checkBareGenericCall: function {
     if gr.notZero then {
         setgc: gr
         stampGate :st nid: call.nid tid: setgc
-        # the callee is the TEMPLATE's declaration; the instance is
-        # the call's stamped type
-        fnDecl: templateDeclOf reg: st.reg typing: st.typing tid: funcId
-        (
-            memberaccess.stampRefDecl
-            :st
-            nid: (stampNodeId n: (ast.nodes.getView i: call.callable))
-            declId: fnDecl
-        )
+        if cnId.notZero then stampTemplateRef :st :ast :call tplId: funcId
     }
-    if cnId == zast.wellKnown.slot.wkPanic then {
-        calleeNodeId: stampNodeId n: (ast.nodes.getView i: call.callable)
-        setpk: funcId
-        stampGate :st nid: calleeNodeId tid: setpk
-        st.typing.callKind.set key: call.nid value: zast.callkind.panicCall
-    }
-    if cnId == zast.wellKnown.slot.wkError then {
-        callableNid: stampNodeId n: (ast.nodes.getView i: call.callable)
-        seter: funcId
-        stampGate :st nid: callableNid tid: seter
-        st.typing.callKind.set key: call.nid value: zast.callkind.errorCall
-    }
+    stampEndingCallee :st :ast :call :funcId :cnId
     return (callleg handled: false tid: result)
+}
+
+# stampEndingCallee -- a call of `panic` or `error`, by the name `cnId`: its callee's
+# type, and its own kind
+stampEndingCallee: function {
+    st: zenv.ZSymbolTable ast: Ast.view call: callref funcId: ztypes.tid cnId: zast.nameid
+} is {
+    kind: zast.callkind.regular
+    if cnId == zast.wellKnown.slot.wkPanic then kind = zast.callkind.panicCall
+    if cnId == zast.wellKnown.slot.wkError then kind = zast.callkind.errorCall
+    if kind.regular then return
+    stampGate :st nid: (stampNodeId n: (ast.nodes.getView i: call.callable)) tid: funcId
+    st.typing.callKind.set key: call.nid value: kind
 }
 
 # reportUntypedCallArg -- an argument that did not type and is itself a call,
@@ -4495,6 +4532,15 @@ checkExplicitConstruction: function {
     return (callleg handled: true tid: (checkTypeConstruction :st :unitDecl :ast :call tid: bt))
 }
 
+# typedCallStays -- `T.m v` is checked as it is written: m has no receiver, or owns
+# it, and so takes v as the argument it is (callOwningReceiver). A native's C is
+# given its receiver through the dot.
+typedCallStays: function {st: zenv.ZSymbolTable mid: ztypes.tid} out bool is {
+    if (moves.methodHasThisReceiver :st :mid).not then return true
+    if (st.reg.isNativeFunction tid: mid) then return false
+    return (moves.methodOwnsReceiver :st :mid)
+}
+
 # rewriteTypedCall -- A METHOD CALLED THROUGH ITS TYPE IS THE CALL ON ITS
 # RECEIVER (docs/spec.pdoc, Calls): `T.m v a` is `v.m a`, and `T.m v`, which
 # passes nothing else, is the read `v.m` when m needs no other argument. The
@@ -4510,7 +4556,7 @@ checkExplicitConstruction: function {
 rewriteTypedCall: function {
     st: zenv.ZSymbolTable ast: Ast call: callref dro: ztypes.tid
 } out typedcall is {
-    if (moves.methodHasThisReceiver :st mid: dro).not then return typedcall.kept
+    if (typedCallStays :st mid: dro) then return typedcall.kept
     rn: receiverParamNameOf :st tid: dro
     if rn.isZero then rn = zast.wellKnown.slot.wkThis
     recvArg: argref nid: zast.nodeid name: zast.nameid operation: zast.nodeid lineno: 0 colno: 0
@@ -4591,6 +4637,132 @@ rewriteTypedCall: function {
     return typedcall.rewrote
 }
 
+# callOwningReceiver -- A METHOD THAT OWNS ITS RECEIVER IS A CALL WITH AN ARGUMENT:
+# `x.m a`, whose `m` declares its receiver `.take` or `.drop`, is checked and
+# emitted as the call of m given x for that parameter, then a. So a receiver moves,
+# ends, is refused and is evaluated as any argument is. `dp` is the path to the
+# method `mid`, which is walked; the row `nid` is its call, or the read of it.
+callOwningReceiver: function {
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    ast: Ast
+    nid: zast.nodeid
+    dp: dpref
+    mid: ztypes.tid
+} out ztypes.tid is {
+    asWritten: ast.nodes.get i: nid
+    line: nodeLine n: asWritten
+    col: nodeCol n: asWritten
+    rn: receiverParamNameOf :st tid: mid
+    if rn.isZero then rn = zast.wellKnown.slot.wkThis
+    args: ListVal zast.nodeid
+    settled: st.walk.value.walkedReceiver
+    dotGives: (st.typing.callBaseNamesType.has item: nid).not
+    if dotGives then {
+        args.append (receiverArg :ast from: dp.nid name: rn recv: dp.parent)
+        # a value was walked, and evaluates once; a name, or the path read off a
+        # value, is walked again, as an argument
+        vn: moves.valueUnder :st :ast :unitDecl nid: dp.parent
+        if vn == dp.parent then moves.releaseReceiverTemp :st recvNid: vn
+        st.walk.value.walkedReceiver = vn
+    }
+    if asWritten.call then {
+        k: u64
+        for k < asWritten.arguments.count loop {
+            aid: zast.callArgAt :ast :nid i: k
+            k = k + 1
+            if dotGives then aid = labelledArg :st :ast :mid :aid
+            args.append aid
+        }
+    }
+    callee: (
+        valuechecks.madeAtom
+        :ast
+        from: dp.child
+        name: (atomNameId :ast n: (ast.nodes.getView i: dp.child))
+        line: dp.lineno
+        col: dp.colno
+    )
+    (
+        valuechecks.setCall
+        :ast
+        id: nid
+        callable: callee
+        arguments: (zast.kidsAdd kids: ast.kids xs: args)
+        :line
+        :col
+    )
+    st.walk.value.ownedReceivers.set key: nid value: rn
+    call: statics.callRefAt :ast :nid
+    # a method with type parameters of its own is a template (one of the type being
+    # walked, generic only through it, is not)
+    t: ztypes.tid
+    if (st.reg.isGenericOf tid: mid) when (ownMethodOfWalkedTemplate :st fid: mid).not then {
+        gl: checkBareGenericCall :st :unitDecl :ast :call funcId: mid cnId: zast.nameid
+        t = gl.tid
+    } else t = checkUserFnCall :st :unitDecl :ast :call funcId: mid isCtor: false cnId: zast.nameid
+    st.walk.value.walkedReceiver = settled
+    # a native's C is given its receiver through the dot: what the argument's check
+    # left at its row. A template's rows go back as written: each instance copies
+    # them, and rewrites its own (checkTypeBaseCall)
+    if st.templateWalk or (st.reg.isNativeFunction tid: mid) then {
+        zast.tableSet :ast id: nid child: asWritten
+    } else ast.writtenAs.set key: callee value: (methodPathOf :st :ast :nid :dp)
+    return t
+}
+
+# methodPathOf -- the path to the method called at `nid`, as written: `dp`, or, where
+# the row of a read became the call, a new row that says what `dp` did
+methodPathOf: function {
+    st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid dp: dpref
+} out zast.nodeid is {
+    if nid != dp.nid then return dp.nid
+    id: (
+        valuechecks.freshPath
+        :ast
+        from: dp.nid
+        parent: dp.parent
+        child: dp.child
+        line: dp.lineno
+        col: dp.colno
+    )
+    rd: (st.typing.refDecl.get key: dp.nid).or d: ztypes.declid
+    if rd.notZero then memberaccess.stampRefDecl :st nid: id declId: rd
+    return id
+}
+
+# receiverArg -- a new argument row that gives the value at `recv` to the parameter
+# `name`, a label nobody wrote (Ast.made)
+receiverArg: function {
+    ast: Ast from: zast.nodeid name: zast.nameid recv: zast.nodeid
+} out zast.nodeid is {
+    line: u32
+    col: u32
+    {
+        n: ast.nodes.getView i: recv
+        line = nodeLine :n
+        col = nodeCol :n
+    }
+    id: zast.tableReserve :ast :from
+    row: zast.namedoperationrow nodeid: id lineno: line colno: col :name operation: recv
+    zast.tableAdd :ast n: astnode.namedoperation row
+    ast.made.add item: id
+    return id
+}
+
+# labelledArg -- the argument row `aid` of a call of `mid` whose receiver the dot
+# gives: an unlabelled one is labelled with the parameter it binds, the first after
+# the receiver, since the receiver is an argument now.
+labelledArg: function {
+    st: zenv.ZSymbolTable ast: Ast mid: ztypes.tid aid: zast.nodeid
+} out zast.nodeid is {
+    arg: argRefAt :ast nid: aid
+    if arg.nid.isZero or arg.name.notZero then return aid
+    pn: unlabelledParamOf :st :ast effId: mid isCtor: false recvImplicit: true
+    if pn.isZero then return aid
+    return (receiverArg :ast from: aid name: pn recv: arg.operation)
+}
+
 # typedcall -- what rewriteTypedCall made of a method called through its type
 typedcall: variant {
     # the call on its receiver now
@@ -4668,6 +4840,20 @@ checkTypeBaseCall: function {
     return (callleg handled: true tid: t)
 }
 
+# checkUntypedCallArgs -- the arguments of a call whose dotted callee resolves to
+# nothing (a list's `.get`): the call stays untyped, but its args are still values,
+# checked so their atoms stamp (atomVariableId / refDecl)
+checkUntypedCallArgs: function {
+    st: zenv.ZSymbolTable unitDecl: ztypes.declid ast: Ast call: callref
+} is {
+    k: u64
+    for k < call.nargs loop {
+        arg: argRefAt :ast nid: (zast.callArgAt :ast nid: call.nid i: k)
+        k = k + 1
+        if arg.nid.notZero then checkValueAt :st :unitDecl :ast nid: arg.operation
+    }
+}
+
 # checkDottedCallableCall -- the callable resolved through a dotted path.
 # An unresolved one (a list's `.get`) still walks its arguments so
 # their atoms stamp; a resolved one dispatches as a method or a value call.
@@ -4686,19 +4872,22 @@ checkDottedCallableCall: function {
         eleg: checkExplicitConstruction :st :unitDecl :ast :call
         if eleg.handled then return eleg
     }
+    if (moves.methodOwnsReceiver :st mid: dro) then return (
+        callleg
+        handled: true
+        tid: (
+            callOwningReceiver
+            :st
+            :unitDecl
+            :ast
+            nid: call.nid
+            dp: (statics.dpRefAt :ast nid: call.callable)
+            mid: dro
+        )
+    )
     result: ztypes.tid
     if dro.isZero then {
-        # unresolved dotted callable (a list's `.get`): the
-        # call stays untyped, but its args are still values -- check
-        # them so their atoms stamp (atomVariableId / refDecl)
-        kU: u64
-        for kU < call.nargs loop {
-            uwa: argRefAt :ast nid: (zast.callArgAt :ast nid: call.nid i: kU)
-            kU = kU + 1
-            if uwa.nid.notZero then {
-                checkValueAt :st :unitDecl :ast nid: uwa.operation
-            }
-        }
+        checkUntypedCallArgs :st :unitDecl :ast :call
         reportUntypedCallBase :st :unitDecl :ast :call
         return (callleg handled: true tid: ztypes.tid.zero)
     } else {

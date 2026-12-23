@@ -6760,34 +6760,100 @@ publicCaseArm: function {
     return written
 }
 
-# checkReceiverOwnership -- a receiver may be `borrow` (the default) or `view` only:
-# an object cannot own itself. Family-independent -- the ownership axis says
-# nothing about valtype or reftype -- and a `lock` receiver is rejected the same
-# way, a lock being a thing a caller holds rather than a thing a method takes.
+# checkReceiverOwnership -- the marker a receiver may have. `.take` and `.drop` own the
+# object the method is called on, which only a class or a union has: a value type's
+# methods are given the caller's own value. An interface's are called through an
+# object whose type is not known (checkSpecReceiver). `.hold` is refused
+# everywhere: an owned receiver that the body only reads is `.drop`'s.
 checkReceiverOwnership: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
     pm: argref
-    pnid: zast.nodeid
-    hasOwn: bool
-    ownMode: ztypes.zparamownership
+    # the receiver's type
+    owner: ztypes.tid
+    own: ztypes.zparamownership
 } is {
-    # A receiver may be `borrow` (the default) or `view` only:
-    # an object cannot own itself. Family-independent -- the
-    # ownership axis says nothing about valtype or reftype.
-    ownRecv: false
-    if hasOwn then {
-        if ownMode == ztypes.zparamownership.takeMode then ownRecv = true
-        if ownMode == ztypes.zparamownership.holdMode then ownRecv = true
+    if own.owns.not or (paramIsThisReceiverId :ast opId: pm.operation).not then return
+    if own == ztypes.zparamownership.holdMode then {
+        (
+            reportReceiverMarker
+            :st
+            :ast
+            :pm
+            :own
+            why: "a method that owns its receiver ends it, or may keep it"
+        )
+        return
     }
-    if ownRecv when (paramIsThisReceiver :ast op: (ast.nodes.getView i: pm.operation)) then {
-        orm: "take".string
-        if hasOwn when ownMode == ztypes.zparamownership.holdMode then orm = "hold".string
-        orln: nodeLine n: (ast.nodes.getView i: pm.operation)
-        orcl: nodeCol n: (ast.nodes.getView i: pm.operation)
-        msg: "Cannot use '.\{orm}' on a receiver — an object cannot own itself; a receiver is 'borrow' (the default) or 'view'"
-        addError :st nodeid: pnid lineno: orln colno: orcl e: zast.err.ownerError :msg
+    if (st.reg.typetypeOf typeId: owner).isUserFamily when (
+        st.reg.isReftypeOf
+        tid: owner
+    ) then return
+    (
+        reportReceiverMarker
+        :st
+        :ast
+        :pm
+        :own
+        why: "only a class or a union can be moved into a call, and a value type's method borrows its value"
+    )
+}
+
+# checkSpecReceiver -- the receiver of the interface spec `fnId` may not own the object:
+# a value of the interface lends it to each call.
+checkSpecReceiver: function {st: zenv.ZSymbolTable ast: Ast.view fnId: zast.nodeid} is {
+    fn: ast.nodes.getView i: fnId
+    match (
+        fn
+    ) case functiondef then {
+        for each pId: (zast.kidsOf :ast span: fn.parameters) loop {
+            pm: argRefAt :ast nid: pId
+            if pm.nid.isZero or (paramNamesReceiver :ast :pId).not then continue
+            own: (
+                (declare.pathOwnership :ast n: (ast.nodes.getView i: pm.operation)).or
+                d: ztypes.zparamownership.noneMode
+            )
+            if own.owns then (
+                reportReceiverMarker
+                :st
+                :ast
+                :pm
+                :own
+                why: "a value of an interface lends its object to each call"
+            )
+        }
+    } else null
+}
+
+# reportReceiverMarker -- the receiver `pm` may not be marked `own`, for the reason
+# `why`
+reportReceiverMarker: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    pm: argref
+    own: ztypes.zparamownership
+    why: StringView
+} is {
+    marker: conform.markerText o: own
+    hint: "write `.borrow` or `.view`".string
+    if own == ztypes.zparamownership.holdMode then {
+        hint = "write `.drop` for a method that ends its receiver, `.take` for one that may keep it".string
     }
+    n: ast.nodes.getView i: pm.operation
+    text: String
+    moves.exprTextOf :ast :n dst: text
+    (
+        addErrorWithHint
+        :st
+        nodeid: (zast.nodeIdOf :n)
+        lineno: (nodeLine :n)
+        colno: (nodeCol :n)
+        e: zast.err.ownerError
+        msg: "a receiver here cannot be `.\{marker}`: \{why}"
+        note: String
+        :hint
+        width: text.length
+    )
 }
 
 # lockReadonlyParam -- a readonly parameter (`view`, not owned, or `hold`, owned) is
@@ -6988,9 +7054,8 @@ paramTidOf: function {
 }
 
 # bindFunctionParam -- bind one declared parameter into the body's scope: its type
-# (paramTidOf), its ownership (a receiver may be `borrow` or `view` only -- an
-# object cannot own itself), its locks, and the readonly and privacy gates its
-# type expression carries.
+# (paramTidOf), its ownership (a receiver's: checkReceiverOwnership), its locks,
+# and the readonly and privacy gates its type expression carries.
 bindFunctionParam: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
@@ -7011,7 +7076,7 @@ bindFunctionParam: function {
         hasOwn = true
         ownMode = pown
     }
-    checkReceiverOwnership :st :ast :pm :pnid :hasOwn :ownMode
+    checkReceiverOwnership :st :ast :pm owner: ptid own: ownMode
     own: ownershipOfParam o: (declare.pathOwnership :ast n: (ast.nodes.getView i: pm.operation))
     isRoP: false
     if pown.some then {

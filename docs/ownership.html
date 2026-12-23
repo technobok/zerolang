@@ -133,6 +133,8 @@
 </li>
 <li><a href="#drop">.drop</a>
 </li>
+<li><a href="#owning-receivers">Owning Receivers</a>
+</li>
 <li><a href="#the-marker-of-an-argument">The Marker of an Argument</a>
 </li>
 </ul>
@@ -459,6 +461,7 @@ never writes pays for a reference it does not use, and lint L030 says so.</p>
 <li>Swap with another owned variable of the same type</li>
 <li>Return from a function (as <code>.take</code> or <code>.borrow</code>)</li>
 <li>Pass to a <code>.drop</code> parameter, or as <code>p.drop</code> to one that borrows -- the value ends with the call</li>
+<li>Call a method that owns its receiver -- <code>p.close</code> takes <code>p</code>, or ends it</li>
 <li>End with <code>p.drop</code>, a statement of its own</li>
 </ul>
 <h3 id="implicit-take"><a href="#implicit-take">3.2. Implicit take</a></h3>
@@ -466,7 +469,7 @@ never writes pays for a reference it does not use, and lint L030 says so.</p>
 compiler applies <code>.take</code> even when the source does not write it. The
 destinations are:</p>
 <ul>
-<li>an explicitly declared <code>.take</code>, <code>.hold</code> or <code>.drop</code> parameter (<code>xs.append d</code>)</li>
+<li>an explicitly declared <code>.take</code>, <code>.hold</code> or <code>.drop</code> parameter (<code>xs.append d</code>), a receiver among them (<code>d.close</code>)</li>
 <li>a constructor's field fill (<code>H f: d</code>)</li>
 <li>a sum type's arm (<code>U.a d</code>)</li>
 <li><code>return d</code> (return values default to <code>.take</code>) and <code>yield d</code></li>
@@ -696,10 +699,11 @@ holds (<code>(mks n: 1).stringView</code>) points at storage that dies with the 
 and returning it is refused (<code>E0200</code>) whether the function is <code>out</code> or
 <code>outx</code>. A view of a parameter or of the receiver is returned through
 <code>outx</code>.</p>
-<p><em>A receiver is <code>.borrow</code> or <code>.view</code>, and nothing else.</em> An object cannot
-own itself, so <code>.take</code> and <code>.hold</code> are meaningless there. A bare <code>:this</code>
-receiver is <code>.borrow</code>; marking one requires an alias, as in
-<code>{t: this.view}</code>, because <code>:this.view</code> is not a spelling the language has.</p>
+<p><em>A receiver</em> is <code>.borrow</code> when it is a bare <code>:this</code>. <code>.view</code> makes it
+readonly, and a class's or a union's method may own its receiver with <code>.take</code>
+or <code>.drop</code>: see <a href="#owning-receivers">Owning Receivers</a>. No receiver is
+<code>.hold</code>. Marking one requires an alias, as in <code>{t: this.view}</code>, because
+<code>:this.view</code> is not a spelling the language has.</p>
 <p>These markers appear in two contexts: as type attributes on function
 parameters, fields and returns, and as inline methods on runtime instances.</p>
 <p>An inline marker applies to <em>storage</em>: a variable, or a field reached through
@@ -809,8 +813,8 @@ variable declared <em><strong>outside</strong></em> the loop on a path that reac
 iteration is therefore always wrong: the first iteration consumes it, and the
 next would find it already consumed.</p>
 <p>The compiler refuses <code>.take</code>, <code>.drop</code>, a reassignment
-(<code>t = m.take</code>), or passing an outer-scope variable to a <code>.take</code> parameter -- in
-a loop condition, a postcondition, or the body -- whenever the path after the
+(<code>t = m.take</code>), passing an outer-scope variable to a <code>.take</code> or <code>.drop</code>
+parameter, or calling a method that owns its receiver on one -- in a loop condition, a postcondition, or the body -- whenever the path after the
 move can reach the next iteration: the body falls through, or ends the
 iteration with <code>continue</code>. A bare binding (<code>b: m</code>) is not among them: it
 borrows, so each iteration takes a fresh reference and consumes nothing. The
@@ -1166,7 +1170,61 @@ main: function is {
 <p>A spec's <code>.drop</code> parameter is <code>.drop</code> in every implementation, and the other
 way about. A field, an arm of a union, a result and the value handed to a
 generator end with what holds them, and none is marked <code>.drop</code>.</p>
-<h3 id="the-marker-of-an-argument"><a href="#the-marker-of-an-argument">6.9. The Marker of an Argument</a></h3>
+<h3 id="owning-receivers"><a href="#owning-receivers">6.9. Owning Receivers</a></h3>
+<p>A method of a class or a union may own the object it is called on. Its receiver is
+marked as a parameter is. <code>t: this.take</code> moves the object into the call, and
+the method may keep it or hand it on; <code>t: this.drop</code> ends it when the call
+returns. The call shows no marker, and the method's declaration is what says that
+<code>x.close</code> is the last use of the variable:</p>
+<pre><code class="language-zerolang">Ticket: class { seat: i64 name: String } as {
+    # torn -- the ticket ends with the call
+    torn: function {t: this.drop} out i64 is { return t.seat }
+
+    # given -- the same ticket, in another name
+    given: function {t: this.take to: String.take} out Ticket is {
+        t.name swap to
+        return t
+    }
+}
+
+main: function is {
+    a: Ticket seat: 4 name: "Ana".string
+    b: a.given to: "Ben".string     # a is gone
+    print b.name
+    print "\{b.torn}"               # so is b
+    print "\{(Ticket seat: 5 name: "Cy".string).torn}"
+}</code></pre>
+<p>The receiver follows every rule of an argument given to such a parameter. It is an
+owned variable or a value no name holds; a borrow, a field, and an element that a
+call lends are refused, and so is a variable that something else is reading. It
+moves before the arguments are evaluated, so none of them may name it. After the
+call it may not be read until it is given a new value, and a loop may not call the
+method on a variable declared outside the loop.</p>
+<p>A receiver marked <code>.take</code> may not hold a lock, because the method may keep it.
+One marked <code>.drop</code> may, and the lock ends with the call.</p>
+<pre><code class="language-zerolang">Ticket: class { seat: i64 name: String } as {
+    torn: function {t: this.drop} out i64 is { return t.seat }
+}
+
+Holder: class { ticket: Ticket }
+
+tearHeld: function {h: Holder} out i64 is {
+    return h.ticket.torn         # E0200: a field stays in its owner
+}
+
+main: function is {
+    a: Ticket seat: 4 name: "Ana".string
+    print "\{a.torn}"
+    print "\{a.seat}"            # E0200: a was given to torn
+    h: Holder ticket: (Ticket seat: 5 name: "Ben".string)
+    print "\{tearHeld h}"
+}</code></pre>
+<p>A value type's method always borrows: calling it on a number or a record leaves the
+caller's value as it was, and <code>.take</code> or <code>.drop</code> on its receiver is refused. A
+protocol's or a facet's spec may not own its receiver either, because a value of
+the interface lends its object to each call. An implementation's receiver has the
+marker its spec has, so a method that owns its receiver implements none.</p>
+<h3 id="the-marker-of-an-argument"><a href="#the-marker-of-an-argument">6.10. The Marker of an Argument</a></h3>
 <p>An argument with no marker goes to any parameter: the parameter's own marker says
 what becomes of it. An argument may repeat that marker, so that the call shows
 it, and may write no other ("Cannot pass 'b.take' to 'p', which only borrows its
@@ -1781,6 +1839,8 @@ numbers: read out of storage something else owns and stored in an owner -- an
 owned local, a field, a taking argument, a union arm that owns its payload -- it
 is copied there and keeps no lock on its source, which can change while the
 copy lives. A view's copy is the exception: it still views what it viewed.
+A field that is itself a reference (<code>v: Nums.view</code>) is copied the same way,
+and takes no <code>.take</code>: what it refers to is not its owner's to move.
 Write <code>.copy</code> to keep the source, put a new value in the slot (<code>h.p = v</code>,
 which destroys the old one), or <code>swap</code> the value out: <code>x: String</code> then
 <code>x swap h.p</code> leaves <code>h.p</code> holding an empty String and <code>x</code> owning what it
@@ -2486,6 +2546,11 @@ the direct form.</p>
 <td><code>f borrowed_var.take</code></td>
 <td>Cannot take a borrowed variable</td>
 <td>Pass as <code>.borrow</code> or restructure ownership</td>
+</tr>
+<tr>
+<td><code>f (mk).part</code> where <code>f</code> owns its parameter</td>
+<td>Cannot move field 'mk.part' into a `.take` parameter: a field stays in its owner, and this owner has no name and ends with the line</td>
+<td>Copy the field (<code>(mk).part.copy</code>), or name the owner and exchange the field with <code>swap</code></td>
 </tr>
 <tr>
 <td><code>limit.take</code> on a constant, a literal or data</td>

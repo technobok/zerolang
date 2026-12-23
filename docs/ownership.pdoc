@@ -240,6 +240,7 @@ An owned (taken) variable has full permission over its value.
   [* Swap with another owned variable of the same type]
   [* Return from a function (as [~ .take] or [~ .borrow])]
   [* Pass to a [~ .drop] parameter, or as [~ p.drop] to one that borrows -- the value ends with the call]
+  [* Call a method that owns its receiver -- [~ p.close] takes [~ p], or ends it]
   [* End with [~ p.drop], a statement of its own]
 
 [=== Implicit take]
@@ -249,7 +250,7 @@ compiler applies [~ .take] even when the source does not write it. The
 destinations are:
 
 [ul]:
-  [* an explicitly declared [~ .take], [~ .hold] or [~ .drop] parameter ([~ xs.append d])]
+  [* an explicitly declared [~ .take], [~ .hold] or [~ .drop] parameter ([~ xs.append d]), a receiver among them ([~ d.close])]
   [* a constructor's field fill ([~ H f: d])]
   [* a sum type's arm ([~ U.a d])]
   [* [~ return d] (return values default to [~ .take]) and [~ yield d]]
@@ -455,10 +456,11 @@ and returning it is refused ([~ E0200]) whether the function is [~ out] or
 [~ outx]. A view of a parameter or of the receiver is returned through
 [~ outx].
 
-[__ "A receiver is [~ .borrow] or [~ .view], and nothing else."] An object cannot
-own itself, so [~ .take] and [~ .hold] are meaningless there. A bare [~ :this]
-receiver is [~ .borrow]; marking one requires an alias, as in
-[~ {t: this.view}], because [~ :this.view] is not a spelling the language has.
+[__ A receiver] is [~ .borrow] when it is a bare [~ :this]. [~ .view] makes it
+readonly, and a class's or a union's method may own its receiver with [~ .take]
+or [~ .drop]: see [> to: owning-receivers Owning Receivers]. No receiver is
+[~ .hold]. Marking one requires an alias, as in [~ {t: this.view}], because
+[~ :this.view] is not a spelling the language has.
 
 These markers appear in two contexts: as type attributes on function
 parameters, fields and returns, and as inline methods on runtime instances.
@@ -589,8 +591,8 @@ iteration is therefore always wrong: the first iteration consumes it, and the
 next would find it already consumed.
 
 The compiler refuses [~ .take], [~ .drop], a reassignment
-([~ t = m.take]), or passing an outer-scope variable to a [~ .take] parameter -- in
-a loop condition, a postcondition, or the body -- whenever the path after the
+([~ t = m.take]), passing an outer-scope variable to a [~ .take] or [~ .drop]
+parameter, or calling a method that owns its receiver on one -- in a loop condition, a postcondition, or the body -- whenever the path after the
 move can reach the next iteration: the body falls through, or ends the
 iteration with [~ continue]. A bare binding ([~ "b: m"]) is not among them: it
 borrows, so each iteration takes a fresh reference and consumes nothing. The
@@ -1014,6 +1016,71 @@ and so is a value built from it ("Cannot return 'lid': its value was given to a
 A spec's [~ .drop] parameter is [~ .drop] in every implementation, and the other
 way about. A field, an arm of a union, a result and the value handed to a
 generator end with what holds them, and none is marked [~ .drop].
+
+[=== Owning Receivers]
+
+A method of a class or a union may own the object it is called on. Its receiver is
+marked as a parameter is. [~ "t: this.take"] moves the object into the call, and
+the method may keep it or hand it on; [~ "t: this.drop"] ends it when the call
+returns. The call shows no marker, and the method's declaration is what says that
+[~ x.close] is the last use of the variable:
+
+[code language: zerolang """
+  Ticket: class { seat: i64 name: String } as {
+      # torn -- the ticket ends with the call
+      torn: function {t: this.drop} out i64 is { return t.seat }
+
+      # given -- the same ticket, in another name
+      given: function {t: this.take to: String.take} out Ticket is {
+          t.name swap to
+          return t
+      }
+  }
+
+  main: function is {
+      a: Ticket seat: 4 name: "Ana".string
+      b: a.given to: "Ben".string     # a is gone
+      print b.name
+      print "\{b.torn}"               # so is b
+      print "\{(Ticket seat: 5 name: "Cy".string).torn}"
+  }
+  """]
+
+The receiver follows every rule of an argument given to such a parameter. It is an
+owned variable or a value no name holds; a borrow, a field, and an element that a
+call lends are refused, and so is a variable that something else is reading. It
+moves before the arguments are evaluated, so none of them may name it. After the
+call it may not be read until it is given a new value, and a loop may not call the
+method on a variable declared outside the loop.
+
+A receiver marked [~ .take] may not hold a lock, because the method may keep it.
+One marked [~ .drop] may, and the lock ends with the call.
+
+[code language: zerolang error: E0200 """
+  Ticket: class { seat: i64 name: String } as {
+      torn: function {t: this.drop} out i64 is { return t.seat }
+  }
+
+  Holder: class { ticket: Ticket }
+
+  tearHeld: function {h: Holder} out i64 is {
+      return h.ticket.torn         # E0200: a field stays in its owner
+  }
+
+  main: function is {
+      a: Ticket seat: 4 name: "Ana".string
+      print "\{a.torn}"
+      print "\{a.seat}"            # E0200: a was given to torn
+      h: Holder ticket: (Ticket seat: 5 name: "Ben".string)
+      print "\{tearHeld h}"
+  }
+  """]
+
+A value type's method always borrows: calling it on a number or a record leaves the
+caller's value as it was, and [~ .take] or [~ .drop] on its receiver is refused. A
+protocol's or a facet's spec may not own its receiver either, because a value of
+the interface lends its object to each call. An implementation's receiver has the
+marker its spec has, so a method that owns its receiver implements none.
 
 [=== The Marker of an Argument]
 
@@ -1689,6 +1756,8 @@ numbers: read out of storage something else owns and stored in an owner -- an
 owned local, a field, a taking argument, a union arm that owns its payload -- it
 is copied there and keeps no lock on its source, which can change while the
 copy lives. A view's copy is the exception: it still views what it viewed.
+A field that is itself a reference ([~ "v: Nums.view"]) is copied the same way,
+and takes no [~ .take]: what it refers to is not its owner's to move.
 Write [~ .copy] to keep the source, put a new value in the slot ([~ h.p = v],
 which destroys the old one), or [~ swap] the value out: [~ "x: String"] then
 [~ x swap h.p] leaves [~ h.p] holding an empty String and [~ x] owning what it
@@ -2513,6 +2582,7 @@ the direct form.
 [table cols: "4 4 4"]:
   What you wrote                                            |Error                                                |Fix
   [~ f borrowed_var.take]                                   |Cannot take a borrowed variable                      |Pass as [~ .borrow] or restructure ownership
+  [~ f (mk).part] where [~ f] owns its parameter              |Cannot move field 'mk.part' into a `.take` parameter: a field stays in its owner, and this owner has no name and ends with the line |Copy the field ([~ (mk).part.copy]), or name the owner and exchange the field with [~ swap]
   [~ limit.take] on a constant, a literal or data            |'limit' names no storage: '.take' applies to a variable or a field |Write the value without the marker
   [~ "b: p.borrow"], [~ P p.borrow] (a typedef) or [~ with w: p.borrow] of a valtype |'pt' is a value type: the binding copies it, so `.borrow` has nothing to borrow |Drop the marker; pass [~ p] to a [~ .borrow] parameter to refer to it, or use a class if identity-based locking is needed
   [~ return localvar] (as [~ outx T.borrow])                |a reference return must point into a [~ .borrow]/[~ .view] parameter; 'localvar' is a local and dies with this call |Return a field of a non-owned parameter, or the receiver
