@@ -5814,9 +5814,9 @@ frozenFieldAt: function {
             if oo == ztypes.zparamownership.viewMode then return i
             if oo == ztypes.zparamownership.holdMode then return i
         }
-        co: st.typing.declChildOfId parentTypeId: cur nameId: seg
-        if co.none then return 0
-        cur = segmentWalkType :st seg: co
+        next: st.typing.memberTypeThrough parentTypeId: cur nameId: seg
+        if next.isZero then return 0
+        cur = segmentWalkType :st seg: next
         i = i + 1
     }
     return 0
@@ -5856,7 +5856,7 @@ pathLeafMethodId: function {
     leaf: ztypes.tid
     i: 1.u64
     for i < path.length loop {
-        leaf = (st.typing.declChildOfId parentTypeId: cur nameId: (path.get :i)).or d: ztypes.tid
+        leaf = st.typing.memberTypeThrough parentTypeId: cur nameId: (path.get :i)
         # an INTERMEDIATE method continues from what it returns: `e.value.copy`
         # walks entry -> value's return (String) -> copy
         cur = segmentWalkType :st seg: leaf
@@ -6306,7 +6306,8 @@ dottedMemberId: function {
 }
 
 # memberReadIsField -- the member `nameId` read off the node `parentNid` is a
-# field its owner stores, by its declaration: not a function, which a read
+# field its owner stores, by its declaration, a typedef's base's among them
+# (declMemberThrough): not a function, which a read
 # calls, nor a unit's constant or list, which no instance stores, nor an
 # `as` constant, nor an implementation label (`fr.closer` converts the owner to the
 # protocol; it reads no field).
@@ -6319,7 +6320,7 @@ memberReadIsField: function {
     if (zenv.isImplementationLabelOf ty: st.typing reg: st.reg tid: pt :nameId) then {
         return false
     }
-    md: st.typing.declMemberIdOf parentTypeId: pt :nameId
+    md: st.typing.declMemberThrough parentTypeId: pt :nameId
     if (st.typing.decls.get i: md).kind.fieldDecl.not then return false
     return (st.typing.isAsConstDecl declId: md).not
 }
@@ -6391,10 +6392,44 @@ reportCallPassesRoot: function {
     )
 }
 
+# reportExclusivelyHeld -- the write to `path` that `n` spells is refused: the
+# variable or call `holder` has an exclusive lock on it.
+reportExclusivelyHeld: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    n: astnode.view
+    verb: StringView
+    moving: bool
+    path: (ListVal zast.nameid).view
+    holder: ztypes.zlockholder
+} is {
+    wr: zast.poolTextAt pool: ast.names ref: (path.get i: 0)
+    wpp: spelledPathText :ast nid: (zast.nodeIdOf :n) :path
+    if holder.call then {
+        reportCallPassesRoot :st :n :verb :moving path: wpp.stringView root: wr.stringView
+        return
+    }
+    hph: st.varHolderPhrase pool: ast.names vid: holder
+    (
+        addErrorWithHint
+        :st
+        nodeid: (zast.nodeIdOf :n)
+        lineno: (nodeLine :n)
+        colno: (nodeCol :n)
+        e: zast.err.ownerError
+        msg: "Cannot \{verb} '\{wpp}': exclusive lock held by \{hph}"
+        note: String
+        hint: (throughHint :st pool: ast.names vid: holder verb: "write")
+        width: wr.length
+    )
+}
+
 # checkWriteLock -- a write is rejected while an EXCLUSIVE lock overlapping its
 # target path is outstanding: the holder reaches through that path, so the write
 # would invalidate what it points at. Sibling paths do not overlap, so a lock on
-# one field leaves the others writable.
+# one field leaves the others writable. A write through a readonly field is
+# rejected; the field itself may be given a new value, which leaves the old one
+# to no other name, unless the write hands the old value on (`handsOn`).
 checkWriteLock: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
@@ -6402,6 +6437,9 @@ checkWriteLock: function {
     verb: StringView
     # the write moves the value out, which the call-holder refusal's hint names
     moving: bool
+    # the value written over goes to another place (a swap), where it could be
+    # written
+    handsOn: false
 } is {
     wp: ListVal zast.nameid
     appendValueTuple :st :ast :n dst: wp
@@ -6409,14 +6447,15 @@ checkWriteLock: function {
     markVarMutated :st nameId: (wp.get i: 0)
     # hoisted: the length read locks wp for its duration, and wp is already
     # an argument to the same call -- one appearance per call.
-    wpn: wp.length
+    frozenTo: wp.length
+    if handsOn.not then frozenTo = frozenTo - 1
     (
         checkFrozenWrite
         :st
         :ast
         path: wp
         :verb
-        upTo: wpn - 1
+        upTo: frozenTo
         spelledAt: (zast.nodeIdOf :n)
         nodeid: (zast.nodeIdOf :n)
         lineno: (nodeLine :n)
@@ -6428,27 +6467,7 @@ checkWriteLock: function {
     wr: zast.poolTextAt pool: ast.names ref: wrn
     wh: st.findExclusiveLock path: wp
     if wh.some then {
-        wpp: spelledPathText :ast nid: (zast.nodeIdOf :n) path: wp
-        if wh.call then {
-            reportCallPassesRoot :st :n :verb :moving path: wpp.stringView root: wr.stringView
-            return
-        }
-        hph: st.varHolderPhrase pool: ast.names vid: wh
-        mw: "Cannot \{verb} '\{wpp}': exclusive lock held by \{hph}"
-        wht: throughHint :st pool: ast.names vid: wh verb: "write"
-        wen: String
-        (
-            addErrorWithHint
-            :st
-            nodeid: (zast.nodeIdOf :n)
-            lineno: (nodeLine :n)
-            colno: (nodeCol :n)
-            e: zast.err.ownerError
-            msg: mw
-            note: wen
-            hint: wht
-            width: wr.length
-        )
+        reportExclusivelyHeld :st :ast :n :verb :moving path: wp holder: wh
         return
     }
     rh: st.findReadBlocker path: wp
@@ -8295,12 +8314,17 @@ takingParameter: function {holdParam: bool} out movedinto is {
 }
 
 # refuseMovingField -- the value `n` moved into storage that owns what it holds
-# (`into`): a borrowed value -- a field, a value a call lends -- is refused, as
-# moving a borrowed name is, and a move out of a field that owns nothing answers
-# to checkFieldMove. A `.take` on a field is checked where the marker is.
+# (`into`): a borrowed value -- a field, a value a call lends, a name marked
+# `.borrow` -- is refused, as moving a borrowed name is, and a move out of a
+# field that owns nothing answers to checkFieldMove. A `.take` on a field is
+# checked where the marker is.
 refuseMovingField: function {
     st: zenv.ZSymbolTable ast: Ast.view n: astnode.view vt: ztypes.tid into: movedinto
 } is {
+    if (zast.markerKindOf :ast :n).borrowMarker then {
+        reportLentToOwner :st :ast :n :into
+        return
+    }
     bt: borrowedValueText :st :ast :n :vt byPins: true
     if bt.length > 0 then {
         verb: movedIntoText :ast :into
@@ -8308,6 +8332,39 @@ refuseMovingField: function {
         return
     }
     if (isMarkedMove :ast :n).not then checkFieldMove :st :ast :n
+}
+
+# reportLentToOwner -- `x.borrow` where the value would move (`into`): the
+# marker lends what the slot must own.
+reportLentToOwner: function {
+    st: zenv.ZSymbolTable ast: Ast.view n: astnode.view into: movedinto
+} is {
+    tx: String
+    exprTextOf :ast :n dst: tx
+    lent: String
+    # a field stays in its owner, so only a name can move instead
+    names: false
+    match (
+        n
+    ) case dottedpath then {
+        parent: ast.nodes.getView i: n.parent
+        exprTextOf :ast n: parent dst: lent
+        names = (zast.atomNameIdOf n: parent).notZero
+    } else null
+    hint: "write '\{lent}.copy' to store a copy"
+    if names then hint = "write '\{lent}' to move it, or '\{lent}.copy' to keep it"
+    (
+        addErrorWithHint
+        :st
+        nodeid: (zast.nodeIdOf :n)
+        lineno: (nodeLine :n)
+        colno: (nodeCol :n)
+        e: zast.err.ownerError
+        msg: "Cannot move '\{lent}' \{movedIntoText :ast :into}: '\{tx}' only lends it"
+        note: String
+        :hint
+        width: tx.length
+    )
 }
 
 # movedIntoText -- `into` as a refusal names it.

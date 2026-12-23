@@ -1968,13 +1968,14 @@ ZTyping: class {
     #
     # `noneMode` is NOT non-owned here: on a field it means unmarked, which is
     # owned. The same slot means "borrows by default" on a PARAMETER, so the
-    # question is only ever asked of a member.
+    # question is only ever asked of a member. Read through a typedef, the
+    # member is its base's (declMemberThrough).
     declIsBorrowedFieldId: function {
         t: this.view
         parentTypeId: ztypes.tid
         nameId: zast.nameid
     } out bool is {
-        md: t.declMemberIdOf :parentTypeId :nameId
+        md: t.declMemberThrough :parentTypeId :nameId
         if md.isZero then return false
         r: ztypes.zparamownership.noneMode
         mo: t.decls.get i: md
@@ -2014,13 +2015,14 @@ ZTyping: class {
     }
 
     # declOwnershipOfId -- a member's recorded parameter ownership, or none
-    # when it has none: an unset declaration reads noneMode.
+    # when it has none: an unset declaration reads noneMode. Read through a
+    # typedef, the member is its base's (declMemberThrough).
     declOwnershipOfId: function {
         t: this.view
         parentTypeId: ztypes.tid
         nameId: zast.nameid
     } out optionval ztypes.zparamownership is {
-        md: t.declMemberIdOf :parentTypeId :nameId
+        md: t.declMemberThrough :parentTypeId :nameId
         if md.isZero then return (optionval.none ztypes.zparamownership)
         r: ztypes.zparamownership.noneMode
         mo: t.decls.get i: md
@@ -2488,6 +2490,46 @@ ZTyping: class {
         od: t.declIdOfType typeId: parentTypeId
         if od.u64 == 0 then return od
         return (t.declFindChild parentDeclId: od :nameId)
+    }
+
+    # memberDeclaringLink -- the type whose member `nameId` a value of `tid`
+    # reads: `tid` itself, or for a typedef that declares none, the first of its
+    # chain of bases that does; 0 when none does.
+    memberDeclaringLink: function {
+        t: this.view
+        tid: ztypes.tid
+        nameId: zast.nameid
+    } out ztypes.tid is {
+        cur: tid
+        for cur.notZero loop {
+            if (t.declMemberIdOf parentTypeId: cur :nameId).notZero then return cur
+            cur = t.typedefBaseTidOf tid: cur
+        }
+        return cur
+    }
+
+    # declMemberThrough -- the declaration of member `nameId` a value of
+    # `parentTypeId` reads (memberDeclaringLink); 0 when there is none.
+    declMemberThrough: function {
+        t: this.view
+        parentTypeId: ztypes.tid
+        nameId: zast.nameid
+    } out ztypes.declid is {
+        link: t.memberDeclaringLink tid: parentTypeId :nameId
+        if link.isZero then return ztypes.declid
+        return (t.declMemberIdOf parentTypeId: link :nameId)
+    }
+
+    # memberTypeThrough -- the type of the member declMemberThrough answers; 0
+    # when there is none, or it has no type yet.
+    memberTypeThrough: function {
+        t: this.view
+        parentTypeId: ztypes.tid
+        nameId: zast.nameid
+    } out ztypes.tid is {
+        md: t.declMemberThrough :parentTypeId :nameId
+        if md.isZero then return ztypes.tid
+        return (t.declTypeOf declId: md)
     }
 
     # declTypedMemberIdOf -- the declaration of member `nameId` under the type

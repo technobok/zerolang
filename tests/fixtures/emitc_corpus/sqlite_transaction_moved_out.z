@@ -1,0 +1,59 @@
+# sqlite_transaction_moved_out.z -- a transaction moved out of the name that
+# held it ends once, where it went: out of the arm of a Result, in one branch
+# only, into an Option that outlives the name, and out of a function.
+opened: function out sqlite.Database is {
+    r: sqlite.openMemory
+    match (r) case ok then return r.take case err then panic msg: "open failed"
+}
+
+said: function {r: (Result null E: sqlite.SqliteError).view} is {
+    match (r) case ok then print "committed" case err then print "failed"
+}
+
+begun: function {db: sqlite.Database} outx sqlite.Transaction is {
+    r: db.transaction
+    match (r) case ok then return r.take case err then panic msg: "no transaction"
+}
+
+outOfTheArm: function {db: sqlite.Database} is {
+    tx: db.transaction
+    if tx.err then return
+    owned: tx.take
+    said r: owned.commit
+}
+
+inOneBranch: function {db: sqlite.Database commit: bool} is {
+    tx: db.transaction
+    if tx.err then return
+    if commit then {
+        owned: tx.take
+        said r: owned.commit
+    }
+    print "after the branch"
+}
+
+intoAnOption: function {db: sqlite.Database} is {
+    kept: (Option sqlite.Transaction).none
+    {
+        tx: db.transaction
+        if tx.err then return
+        kept = (Option sqlite.Transaction).some tx.take
+    }
+    print "kept: \{kept.some}"
+}
+
+main: function is {
+    db: opened
+    outOfTheArm :db
+    print "autocommit \{db.isAutocommit}"
+    inOneBranch :db commit: true
+    inOneBranch :db commit: false
+    print "autocommit \{db.isAutocommit}"
+    intoAnOption :db
+    print "autocommit \{db.isAutocommit}"
+    {
+        last: begun :db
+        said r: last.commit
+    }
+    print "autocommit \{db.isAutocommit}"
+}

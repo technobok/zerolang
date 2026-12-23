@@ -4140,11 +4140,16 @@ demandMethodRow: function {prog: Program.view ctx: Ctx mfid: ztypes.tid} is {
 
 # nativeCallRecvNode -- the node of a native method call's receiver `recv`
 # when it has an address to pass: a variable (`f.close`) or a field path
-# (`this.c.load`); 0 for any other receiver
+# (`this.c.load`); 0 for any other receiver, a function called by its bare name
+# (`made.close`) among them
 nativeCallRecvNode: function {prog: Program.view recv: zast.nodeid} out zast.nodeid is {
     if recv.isZero then return zast.nodeid
     rnode: prog.ast.nodes.getView i: recv
-    if (narrowfacts.atomTextOf :prog n: rnode).length > 0 then return (atomNodeId n: rnode)
+    if (narrowfacts.atomTextOf :prog n: rnode).length > 0 then {
+        an: atomNodeId n: rnode
+        if (atomVid :prog nid: an).isZero then return zast.nodeid
+        return an
+    }
     if rnode.dottedpath.not then return zast.nodeid
     return recv
 }
@@ -4861,6 +4866,10 @@ emitUserIterCall: function {
     )
     recvExpr: "&\{recvC}"
     if (isPtrVid :ctx vid: recvV) then recvExpr = recvC.take
+    # a function called by its bare name: the iterator is its result
+    if recvVid.isZero then {
+        recvExpr = values.nativeValueRecvExpr :prog :ctx cid: iterId recvNid: bnid
+    }
     # `.call` takes at most ONE argument -- the per-call input -- so the first
     # one IS it, whatever the author labelled it.
     for each argId: (zast.kidsOf ast: prog.ast span: call.arguments) loop {

@@ -531,11 +531,32 @@ implementation: (
         )
         (
             c.row
-            key: "@exec_batch"
-            demand: list { "executeBatch" "busyTimeout" "commit" "rollback" "@exec_batch" }
-            needs: list {
-                "sqlite.@SQLITE_MISUSE" "sqlite.@SQLITE_OK" "sqlite.@sqlite3" "sqlite.@sqlite3_exec"
+            key: "@null_misuse"
+            demand: list { "@unit" }
+            pieces: list {
+                (
+                    c.piece
+                    name: "sqlite_null_misuse"
+                    demand: list { "@sqlite_null_misuse" }
+                    needs: list { "@SQLITE_MISUSE" }
+                    text: """
+                        /* the misuse a closed connection or a finished transaction answers */
+                        static z_@Result_null_SqliteError@_t z_sqlite_null_misuse(const char* why) {
+                            z_@Result_null_SqliteError@_t result = {0};
+                            result.tag = @ARM_Result_null_SqliteError.err@;
+                            result.data = z_sqlite_error(NULL, SQLITE_MISUSE, why);
+                            return result;
+                        }
+
+                        """
+                )
             }
+        )
+        (
+            c.row
+            key: "@exec_batch"
+            demand: list { "executeBatch" "@exec_batch" }
+            needs: list { "sqlite.@SQLITE_OK" "sqlite.@sqlite3" "sqlite.@sqlite3_exec" }
             fragments: list {
                 """
                 /* every statement of `sql` on `db` through sqlite3_exec, the first failure
@@ -552,14 +573,6 @@ implementation: (
                     }
                     result.tag = @ARM_Result_null_SqliteError.ok@;
                     result.data = NULL;
-                    return result;
-                }
-
-                /* the misuse a closed connection or a finished transaction answers */
-                static z_@Result_null_SqliteError@_t z_sqlite_null_misuse(const char* why) {
-                    z_@Result_null_SqliteError@_t result = {0};
-                    result.tag = @ARM_Result_null_SqliteError.err@;
-                    result.data = z_sqlite_error(NULL, SQLITE_MISUSE, why);
                     return result;
                 }
 
@@ -627,6 +640,7 @@ implementation: (
         (
             c.row
             key: "Database.executeBatch"
+            needs: list { "sqlite.@sqlite_null_misuse" }
             fragments: list {
                 """
                 /* Database.executeBatch -- every statement of `sql` (z_sqlite_exec_batch); a
@@ -671,7 +685,8 @@ implementation: (
             c.row
             key: "Database.busyTimeout"
             needs: list {
-                "sqlite.@SQLITE_OK" "sqlite.@sqlite3_busy_timeout" "time.@wait_millis"
+                "sqlite.@SQLITE_OK" "sqlite.@sqlite3_busy_timeout" "sqlite.@sqlite_null_misuse"
+                "time.@wait_millis"
             }
             fragments: list {
                 """
@@ -1920,7 +1935,7 @@ implementation: (
                     demand: list { "@sqlite_tx_finish" }
                     needs: list {
                         "@SQLITE_OK" "@sqlite3" "@sqlite3_exec" "@sqlite3_get_autocommit"
-                        "@sqlite_tx_db"
+                        "@sqlite_null_misuse" "@sqlite_tx_db"
                     }
                     text: """
                         static z_@Result_null_SqliteError@_t z_sqlite_tx_finish(z_@Transaction@_t* x, const char* sql) {
@@ -1956,11 +1971,13 @@ implementation: (
             fragments: list {
                 """
                 /* a Transaction's destructor: one that was neither committed nor rolled back
-                   rolls back -- leaving its scope early, by return or by error, undoes it */
+                   rolls back -- leaving its scope early, by return or by error, undoes it.
+                   Zeroed storage is a value that moved out, and has no database */
                 static void z_@Transaction@_destroy(z_@Transaction@_t* p) {
                     if (!p) return;
                     if (p->@MEMBER_Transaction.finished@) return;
                     sqlite3* db = z_sqlite_tx_db(p);
+                    if (db == NULL) return;
                     if (!sqlite3_get_autocommit(db)) sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
                     p->@MEMBER_Transaction.finished@ = true;
                 }
@@ -1972,7 +1989,7 @@ implementation: (
             c.row
             key: "Transaction.executeBatch"
             demand: list { "@tx_executeBatch" }
-            needs: list { "sqlite.@sqlite_tx_db" }
+            needs: list { "sqlite.@sqlite_null_misuse" "sqlite.@sqlite_tx_db" }
             fragments: list {
                 """
                 /* Transaction.executeBatch -- every statement of `sql` inside the transaction */
