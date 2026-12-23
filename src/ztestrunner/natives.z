@@ -1,21 +1,21 @@
 # natives -- the NATIVES kind (in every full run, and `--only natives`):
-# `zc natives show` names where each thing it shows is written. Each row and
-# class `zc emit --mark-natives` marks in examples/io_textreader.z's C, shown,
-# is placed at the file and line its mark names; a row's fragment's C is shown;
-# a unit lists its rows; a name that is none of them is refused.
+# `zc natives show` names where each thing it shows is written. Each row `zc emit
+# --mark-natives` marks in examples/io_textreader.z's C, shown, is placed at the
+# file and line its mark names; a row's fragment's C is shown; a class is placed
+# and its fields shown; a unit lists its rows; a name that is none of them is
+# refused.
 # A subunit of ztestrunner.
 
 # markWord -- how a mark in the emitted C opens and closes, and what parts it
 markWord: list {
     row: "/* nativec: row "
-    klass: "/* nativec: class "
     close: " */"
     # what stands between the name and the place
     comma: ", "
 } out staticlist StringView
 
 # runNativesCases -- mark the natives of io_textreader's C, then ask `zc
-# natives show` about each mark and three fixed names, at once
+# natives show` about each mark and six fixed names, at once
 runNativesCases: function {r: Runner} is {
     dirText: "\{r.tmp}/natives"
     dir: dirText.stringView
@@ -60,6 +60,7 @@ runNativesCases: function {r: Runner} is {
     jobs.append (showJob :r :dir what: "io.nosuch" n: jobs.length)
     jobs.append (showJob :r :dir what: "Atomic" n: jobs.length)
     jobs.append (showJob :r :dir what: "hash.mul128" n: jobs.length)
+    jobs.append (showJob :r :dir what: "io.File" n: jobs.length)
     statuses: ListVal i32
     failSteps: ListVal i64
     zjobs.runJobs :jobs maxJobs: r.jobsMax :statuses :failSteps
@@ -91,7 +92,7 @@ runNativesCases: function {r: Runner} is {
         print "FAIL(natives) zc natives show io.nosuch, a row that does not exist, was shown"
         bad = bad + 1
     }
-    bad = bad + (templateAndPiecesFails :dir from: k + 3)
+    bad = bad + (namedPartsFails :dir from: k + 3)
     if bad > 0 then {
         r.fails = r.fails + bad
         return
@@ -100,10 +101,11 @@ runNativesCases: function {r: Runner} is {
     r.passN = r.passN + 1
 }
 
-# templateAndPiecesFails -- the failures of the two shows from job `from` on:
-# a template is shown by its name, with the unit that declares it (`Atomic`),
-# and a row of a unit's file pieces lists each piece it demands (`hash.mul128`)
-templateAndPiecesFails: function {dir: StringView from: u64} out u64 is {
+# namedPartsFails -- the failures of the three shows from job `from` on: a template
+# is shown by its name, with the unit that declares it (`Atomic`); a row of a
+# unit's file pieces lists each piece it demands (`hash.mul128`); and a class is
+# placed in its unit's file and shows what it sets (`io.File`)
+namedPartsFails: function {dir: StringView from: u64} out u64 is {
     bad: u64
     template: slurp path: (showOut :dir n: from).stringView
     if (template.stringView.startsWith "template Atomic (sync)").not then {
@@ -118,10 +120,20 @@ templateAndPiecesFails: function {dir: StringView from: u64} out u64 is {
         print "FAIL(natives) zc natives show hash.mul128 does not list the piece it demands"
         bad = bad + 1
     }
+    klass: slurp path: (showOut :dir n: from + 2).stringView
+    placed: klass.startsWith "io.File  "
+    if (
+        placed and
+        (klass.contains needle: "/io/nativec.zd:") and
+        (klass.contains needle: "  live: ")
+    ).not then {
+        print "FAIL(natives) zc natives show io.File does not place the class and show what it sets"
+        bad = bad + 1
+    }
     return bad
 }
 
-# marksOf -- each distinct row or class mark of the C at `path`, as
+# marksOf -- each distinct row mark of the C at `path`, as
 # `zc natives show` prints its first line
 marksOf: function {path: StringView} out List String is {
     marks: List String
@@ -133,12 +145,11 @@ marksOf: function {path: StringView} out List String is {
     return marks
 }
 
-# markOf -- the row or class mark `line` as `<name>  <place>`; empty when the
+# markOf -- the row mark `line` as `<name>  <place>`; empty when the
 # line is no such mark
 markOf: function {line: StringView} out String is {
     start: u64
     if line.startsWith markWord.row then start = markWord.row.length
-    if line.startsWith markWord.klass then start = markWord.klass.length
     if start == 0 then return "".string
     if (line.endsWith markWord.close).not then return "".string
     body: (line.substring from: start to: line.length - markWord.close.length).string
