@@ -1418,6 +1418,48 @@ checkPinHonesty: function {
     )
 }
 
+# checkNativesRefer -- a native `outx` function answers a value that refers to an
+# input, and only its result's type can say so: the type has a part that refers
+# (conform.typeRefers) or the declaration is refused. A function with a body
+# shows what its result refers to, and a reference return names it. Asked at the
+# end, when every signature's types are recorded; resolving a result's fields
+# may resolve a further native, which the walk then meets.
+checkNativesRefer: function {st: zenv.ZSymbolTable ast: Ast} is {
+    i: u64
+    for i < st.walk.pinningNatives.length loop {
+        pin: st.walk.pinningNatives.get :i
+        i = i + 1
+        checkNativeRefers :st :ast :pin
+    }
+}
+
+# checkNativeRefers -- checkNativesRefer's question of one native
+checkNativeRefers: function {st: zenv.ZSymbolTable ast: Ast pin: zenv.nativepin} is {
+    fnode: bodies.fnRefAt :ast nid: pin.nid
+    if (returnHasBorrowMarker :ast oId: fnode.returntype) then return
+    retTid: (
+        (conform.methodReturnOf reg: st.reg typing: st.typing mid: pin.fid).or
+        d: ztypes.tid
+    )
+    # none, or refused where it is written
+    if retTid.isZero then return
+    seen: IdSet ztypes.tid
+    if (conform.typeRefers :st :ast tid: retTid :seen) then return
+    tn: specWrittenName :st :ast tid: retTid
+    (
+        addErrorWithHint
+        :st
+        nodeid: fnode.nid
+        lineno: fnode.lineno
+        colno: fnode.colno
+        e: zast.err.ownerError
+        msg: "a native `outx` function answers a value that refers to its input, and '\{tn}' has no part that refers to anything"
+        note: String
+        hint: "a native type that holds a reference implements `Referring`, and any other shows it in a `.view` or `.borrow` field; a result that refers to nothing is `out`".string
+        width: (zast.nameTextAt :ast ref: pin.nameId).length
+    )
+}
+
 # fnHasPinnableInput -- does any parameter (the receiver included) give the
 # result something to keep locked? A `.borrow`/`.view` marker says so; an
 # unmarked parameter is `.borrow` by default when its type is a reftype, and a

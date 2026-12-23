@@ -5002,6 +5002,39 @@ markedTypeIn: function {
     return ztypes.tid.zero
 }
 
+# typeRefers -- a value of `tid` is, or has at any depth, a part that refers to
+# something it does not own: a `.borrow` or `.view` field, or a native type that
+# says so by implementing `Referring`, as every native view does. A protocol value hides what it
+# holds, so it counts as referring. `seen` ends a walk that meets a type again.
+typeRefers: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    tid: ztypes.tid
+    seen: IdSet ztypes.tid
+} out bool is {
+    if tid.isZero or (seen.has item: tid) then return false
+    seen.add item: tid
+    tt: st.reg.typetypeOf typeId: tid
+    if tt == ztypes.ztypetype.functionType then return false
+    if tt == ztypes.ztypetype.protocolType then return true
+    mk: stdTid :ast :st wk: zast.wellKnown.slot.tyReferring
+    if (typeImplements :st impl: tid spec: mk) then return true
+    held: ListVal ztypes.tid
+    heldTypes :st :ast :tid :held
+    # asked once the fields are resolved, which heldTypes does
+    if (moves.typeHasNonOwnedField :st :ast :tid) then return true
+    # an instance over a parameter still unset has its fields on the template
+    if (st.reg.isPartialOf :tid) when (
+        typeRefers
+        :st
+        :ast
+        tid: (st.reg.genericOriginOf :tid)
+        :seen
+    ) then return true
+    for each h: held loop if (typeRefers :st :ast tid: h :seen) then return true
+    return false
+}
+
 # sharedReadsHolder -- the first type, `tid` itself or one it holds at any
 # depth, that implements `sr` -- several threads read its value at once --
 # over a type argument holding the marker `un` at any depth; zero for none

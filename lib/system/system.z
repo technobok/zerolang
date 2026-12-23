@@ -55,6 +55,7 @@ public: unit {
     :valhashable
     :RefHashable
     :Releasing
+    :Referring
     :idkey
     :anyint
     :anyfloat
@@ -2626,7 +2627,7 @@ textliteral: record is native as {
     # Codepoint iterator. Each `.call` yields the next decoded
     # codepoint as a u32. Ill-formed bytes are replaced with
     # U+FFFD and the iterator advances one byte.
-    codepoints: function {t: this.view} out CpIter is native
+    codepoints: function {t: this.view} outx CpIter is native
 
     # SipHash-1-3 of the view bytes using the per-process random
     # seed. NOT deterministic across runs.
@@ -2810,7 +2811,7 @@ String: class is native as {
         return t.stringView.lines
     }
     # its codepoints, decoded from its bytes
-    codepoints: function {t: this.view} out CpIter is {
+    codepoints: function {t: this.view} outx CpIter is {
         return t.stringView.codepoints
     }
     # a copy with its ASCII capitals made small
@@ -2855,6 +2856,7 @@ String: class is native as {
 
 # a borrowed view over UTF-8 text (no ownership).
 StringView: class is native as {
+    referring: Referring.implement
     # the byte count of the viewed range
     length: function {t: this.view} out u64 is native
     # the viewed bytes, read in place as a ByteView over the same memory
@@ -3045,7 +3047,7 @@ StringView: class is native as {
     # Codepoint iterator. Each `.call` yields the next decoded
     # codepoint as a u32. Ill-formed bytes are replaced with
     # U+FFFD and the iterator advances one byte.
-    codepoints: function {t: this.view} out CpIter is native
+    codepoints: function {t: this.view} outx CpIter is native
 
     # SipHash-1-3 of the view bytes using the per-process random
     # seed. NOT deterministic across runs.
@@ -3162,7 +3164,7 @@ text: record is native as {
     # the codepoint count, read as UTF-8; `length` counts bytes
     count: function {t: this.view} out u64 is native
     # the text's codepoints, decoded from UTF-8 one `call` at a time
-    codepoints: function {t: this.view} out CpIter is native
+    codepoints: function {t: this.view} outx CpIter is native
     # -- built at run time: each answers a new owned String
     # the text with ASCII capitals lowered
     toLowerAscii: function {t: this.view} out String is native
@@ -3190,6 +3192,7 @@ text: record is native as {
 
 # Codepoint iterator. Built by `stringView.codepoints`.
 CpIter: class is native as {
+    referring: Referring.implement
     # the iterator step: the next codepoint, or none once the view is exhausted
     call: function {:this} out optionval u32 is native
 }
@@ -3198,6 +3201,7 @@ CpIter: class is native as {
 # managed by the runtime. The call method yields one substring view
 # per iteration and returns `option.none` when exhausted.
 Splitter: class is native as {
+    referring: Referring.implement
     # the iterator step: the next field, or none once the last has been yielded.
     # An empty input still yields one empty field
     call: function {:this} outx Option StringView is native
@@ -3205,6 +3209,7 @@ Splitter: class is native as {
 
 # Line iterator. Built by `stringView.lines`.
 LinesIter: class is native as {
+    referring: Referring.implement
     # the iterator step: the next line without its terminator, or none at the
     # end
     call: function {:this} outx Option StringView is native
@@ -3286,6 +3291,14 @@ RefHashable: protocol {
 # (`releasing: Releasing.implement`). No other interface makes a class one
 # that releases something
 Releasing: protocol {}
+
+# Referring -- a marker: a value of a type that implements it refers to
+# something it does not own. A class the compiler lays out says so through its
+# `.borrow` and `.view` fields; a native class -- whose runtime holds a pointer
+# no field shows -- says so by implementing it (`referring:
+# Referring.implement`). A native `outx` function answers a type with a part
+# that refers, and is refused otherwise
+Referring: protocol {}
 
 # idkey -- the key of an IdMap or IdSet: an unsigned scalar id. Those
 # containers index on the key's own bits instead of on a hash of them, so the
