@@ -3532,7 +3532,7 @@ checkSwap: function {
         )
         return
     }
-    if (refuseLockedSwap :st :ast :swapnode tid: lt) then return
+    if (refuseReferringSwap :st :ast :swapnode tid: lt) then return
     resetSwapNarrowing :st :ast side: swapnode.lhs
     resetSwapNarrowing :st :ast side: swapnode.rhs
 }
@@ -3572,50 +3572,29 @@ queueSwapSide: function {
     )
 }
 
-# refuseLockedSwap -- a swap moves no lock, so neither side's value may keep one:
-# reported, and true, when the variable a side's path starts at holds a lock. A
-# number, a record and a String refer to nothing, so a swap of two is legal
-# whatever their owners hold.
-refuseLockedSwap: function {
+# refuseReferringSwap -- a swap moves no lock, so the type exchanged has no part
+# that refers to something the value does not own (conform.typeRefers): such a
+# value would leave without what keeps its source in place. The type decides,
+# whatever the two sides' owners hold: a part of a parameter is held by a lock
+# the function cannot see. Reported, and true, when the type refers.
+refuseReferringSwap: function {
     st: zenv.ZSymbolTable
     ast: Ast
     swapnode: swapref
     # the type exchanged
     tid: ztypes.tid
 } out bool is {
-    if (isViewFamilyTid :ast :st :tid).not when (
-        (st.reg.isValtypeOf :tid) or
-        (
-            (conform.typedefChaseTid typing: st.typing :tid) ==
-            (stdTid :ast :st wk: zast.wellKnown.slot.tyString)
-        )
-    ) then return false
-    if (refuseLockedSide :st :ast :swapnode side: swapnode.lhs) then return true
-    return (refuseLockedSide :st :ast :swapnode side: swapnode.rhs)
-}
-
-# refuseLockedSide -- refuseLockedSwap for one side.
-refuseLockedSide: function {
-    st: zenv.ZSymbolTable ast: Ast swapnode: swapref side: zast.nodeid
-} out bool is {
-    root: rootNameIdOf :ast n: (ast.nodes.getView i: side)
-    vid: (st.lookupVarId nameId: root).or d: ztypes.vid
-    if root.isZero or vid.isZero then return false
-    held: List ztyping.PinPath
-    seen: ListVal ztypes.vid
-    partLocks :st :vid dst: held :seen
-    if held.length == 0 then return false
+    seen: IdSet ztypes.tid
+    if (conform.typeRefers :st :ast :tid :seen).not then return false
+    tn: specWrittenName :st :ast :tid
     tx: String
-    moves.exprTextOf :ast n: (ast.nodes.getView i: side) dst: tx
-    rn: zast.nameTextAt :ast ref: root
-    locked: moves.lockRootPhrase :st :ast nameId: (pinRootAt pins: held i: 0)
-    who: "it".string
-    if tx != rn then who = "'\{rn}'"
+    moves.exprTextOf :ast n: (ast.nodes.getView i: swapnode.lhs) dst: tx
+    why: "a value of it may refer to something it does not own, and a swap does not move the lock that keeps that in place"
     (
         reportSwap
         :st
         :swapnode
-        msg: "Cannot swap '\{tx}': \{who} holds a lock on \{locked}, which a swap does not move"
+        msg: "Cannot swap '\{tx}', of type '\{tn}': \{why}"
     )
     return true
 }
@@ -3631,30 +3610,6 @@ reportSwap: function {st: zenv.ZSymbolTable swapnode: swapref msg: String} is {
         e: zast.err.ownerError
         :msg
     )
-}
-
-# partLocks -- the locks a value held by the variable `vid`, or by a part of it,
-# may keep, onto `dst`: what the variable holds, and for a reference what the
-# storage it refers to holds, to the chain's end. The variables in `seen` were
-# read before.
-partLocks: function {
-    st: zenv.ZSymbolTable.view
-    vid: ztypes.vid
-    dst: List ztyping.PinPath
-    seen: ListVal ztypes.vid
-} is {
-    if (seen.contains item: vid) then return
-    seen.append vid
-    if (moves.isBorrowedVar :st :vid).not then {
-        st.heldLockPaths holder: ztypes.zlockholder.var vid :dst
-        return
-    }
-    refs: List ztyping.PinPath
-    st.heldLockPaths holder: ztypes.zlockholder.var vid dst: refs
-    for each p: refs loop {
-        rv: st.lookupVarId nameId: (p.path.get i: 0)
-        if rv.some then partLocks :st vid: rv :dst :seen
-    }
 }
 
 # walkSwapSide -- one side of a swap, walked as a write target is: a
