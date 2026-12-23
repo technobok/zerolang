@@ -237,7 +237,6 @@ Row: class {
     handle: u64
 } as {
     unshareable: thread.Unshareable.implement
-    releasing: Releasing.implement
     referring: Referring.implement
     public: unit {
         :integer
@@ -295,7 +294,6 @@ Statement: class {
     bindParam: u64
 } as {
     unshareable: thread.Unshareable.implement
-    releasing: Releasing.implement
     referring: Referring.implement
     public: unit {
         :bindInteger
@@ -396,6 +394,8 @@ Statement: class {
     clearBindings: function {t: this} is native
     # the SQL the statement was compiled from
     sql: function {t: this.view} outx StringView is native
+    # let SQLite free the statement
+    final: function {t: this} is native
 }
 
 # Database -- an open SQLite database connection. Owned: it closes when it goes
@@ -405,12 +405,8 @@ Statement: class {
 Database: class {
     # SQLite's connection pointer
     handle: u64
-    # whether close has run, which makes the destructor and a second close
-    # no-ops
-    closed: bool
 } as {
     unshareable: thread.Unshareable.implement
-    releasing: Releasing.implement
     public: unit {
         :connection
         :executeBatch
@@ -460,24 +456,21 @@ Database: class {
         Transaction
         E: SqliteError
     ) is native
-    # close the connection now, answering what closing reported. Closing an
-    # already closed Database answers ok
-    close: function {t: this} out (Result null E: SqliteError) is native
+    # close the connection now and end the Database, answering what closing
+    # reported
+    close: function {t: this.drop} out (Result null E: SqliteError) is native
+    # close the connection, unless close did
+    final: function {t: this} is native
 }
 
 # Transaction -- an open transaction, pinning its Database exclusively until it
-# goes out of scope: statements run on it, and `commit` or `rollback` ends it.
-# One that ends neither way rolls back when it goes out of scope -- a `return`
-# or an error leaving its `with` undoes it. After it ends, executeBatch,
-# prepare, commit and rollback answer misuse
+# ends: statements run on it, and `commit` or `rollback` ends it. One that ends
+# neither way rolls back -- a `return` or an error leaving its `with` undoes it
 Transaction: class {
     # SQLite's connection pointer, the Database's
     db: u64
-    # whether commit or rollback has run
-    finished: bool
 } as {
     unshareable: thread.Unshareable.implement
-    releasing: Releasing.implement
     referring: Referring.implement
     public: unit {
         :connection
@@ -508,11 +501,13 @@ Transaction: class {
     lastInsertRowid: function {t: this.view} out i64 is native
     # whether no transaction is open: false until this one ends (Connection)
     isAutocommit: function {t: this.view} out bool is native
-    # make the transaction's changes permanent, ending it. A COMMIT that fails
-    # -- busy, a deferred constraint -- leaves it open, to roll back
-    commit: function {t: this} out (Result null E: SqliteError) is native
-    # undo the transaction's changes, ending it
-    rollback: function {t: this} out (Result null E: SqliteError) is native
+    # make the transaction's changes permanent, and end it. A COMMIT that fails
+    # -- busy, a deferred constraint -- undoes them, as `rollback` does
+    commit: function {t: this.drop} out (Result null E: SqliteError) is native
+    # undo the transaction's changes, and end it
+    rollback: function {t: this.drop} out (Result null E: SqliteError) is native
+    # roll back, unless commit or rollback has ended it
+    final: function {t: this} is native
 }
 
 # open -- open the database file at `path`, creating it when `mode` is

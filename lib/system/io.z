@@ -35,7 +35,6 @@ public: unit {
     :seekorigin
     :Reader
     :Writer
-    :Closer
     :Seeker
     :File
     :openmode
@@ -232,7 +231,19 @@ makeTempDir: function {
     # what the directory's name starts with, ahead of letters drawn by chance;
     # it holds no separator
     prefix: ""
-} out (Result TempDir E: IoError) is native
+} out (Result TempDir E: IoError) is {
+    made: newTempDir :prefix
+    match (
+        made
+    ) case ok then {
+        return ((Result TempDir E: IoError).ok (TempDir path: made.take held: true))
+    } case err then {
+        return ((Result TempDir E: IoError).err made.take)
+    }
+}
+
+# newTempDir -- the directory makeTempDir makes: its absolute path
+newTempDir: function {prefix: StringView.view} out (Result String E: IoError) is native
 
 # TempDir -- a directory of the program's own for as long as it needs one,
 # made by `makeTempDir`. The directory and everything in it is removed when the
@@ -247,13 +258,25 @@ TempDir: class {
     held: bool
 } as {
     public: unit { :path :remove :keep }
-    # remove the directory and everything in it now, as removeTree does. Once
-    # it is gone, or kept, a call answers ok and removes nothing
-    remove: function {d: this} out (Result null E: IoError) is native
-    # leave the directory where it is when the TempDir ends, and answer its path
-    keep: function {d: this} out String is {
+    # remove the directory and everything in it now, as removeTree does, and end
+    # the TempDir. Where part of it could not go, the end tries once more
+    remove: function {d: this.drop} out (Result null E: IoError) is {
+        gone: removeTree path: d.path
+        d.held = gone.err
+        return gone
+    }
+    # leave the directory where it is, and answer its path
+    keep: function {d: this.drop} out String is {
         d.held = false
-        return d.path.copy
+        path: String
+        path swap d.path
+        return path
+    }
+    # the directory goes with its TempDir, unless it was removed or kept
+    final: function {d: this} is {
+        if d.held.not then return
+        gone: removeTree path: d.path
+        gone.drop
     }
 }
 
@@ -498,18 +521,6 @@ Writer: protocol {
     flush: function {:this} out (Result null E: IoError)
 }
 
-# `closer.close`
-#   Releases the underlying resource. Errors that surface here
-#   typically indicate a delayed write failure (the kernel buffered
-#   data couldn't be flushed). A second close of a File or Conn
-#   answers ok; the destructor closes whatever close did not.
-Closer: protocol {
-    # release the underlying resource. An error here is usually a DELAYED write
-    # failure -- the kernel buffered data whose write fails only at close -- so
-    # a caller that ignores it can lose the last of its output
-    close: function {:this} out (Result null E: IoError)
-}
-
 # `seeker.seek to: offset from: origin`
 #   Reposition the read/write head. Returns the new absolute position
 #   from the start of the resource, or an IoError.
@@ -520,36 +531,28 @@ Seeker: protocol {
 }
 
 # `file` -- an open OS file handle. Wraps a POSIX-style file
-# descriptor. Single-owner; closed automatically by the destructor on
-# scope exit (RAII). Use `with f: io.open(...) do { ... }` when you
-# need to surface close errors explicitly; otherwise let RAII clean
-# up.
+# descriptor. Single-owner; closed as it ends, wherever that is. Call `close`
+# to see an error that closing meets.
 #
-# `open` makes the destructor idempotent across an explicit close earlier
-# in the scope, and a File whose value moved out (all zeros) release nothing.
-#
-# `close` releases the fd and returns a result so callers can surface
-# a delayed write error (the kernel may have buffered data whose
-# write fails only on close). Calling close twice is not a type
-# error: the second call returns `ok null` because the destructor
-# observes `open = false` and does nothing.
+# `close` releases the fd, ends the File and returns a result, so callers can
+# surface a delayed write error (the kernel may have buffered data whose
+# write fails only on close).
 File: class {
     # the POSIX file descriptor. It is the whole of the handle -- a File owns
     # exactly this
     fd: i32
-    # whether the File holds its fd: false once close has run, and in a File
-    # whose value moved out. It is what makes the destructor idempotent
+    # whether the File holds its fd: false once close has run, and in the zeroed
+    # storage of a File that moved out
     open: bool
 } as {
     reader: Reader.implement
     writer: Writer.implement
-    closer: Closer.implement
     seeker: Seeker.implement
-    releasing: Releasing.implement
-    # release the fd, answering a result so a delayed write error can be
-    # surfaced. Calling it twice is not an error: the second answers ok null,
-    # the destructor having seen `open` false
-    close: function {t: this} out (Result null E: IoError) is native
+    # release the fd and end the File, answering a result so a delayed write
+    # error can be surfaced
+    close: function {t: this.drop} out (Result null E: IoError) is native
+    # release the fd, unless close did
+    final: function {t: this} is native
     # read up to `max` bytes, appending them to `buf`. Returns the
     # actual count read; 0 indicates EOF. The caller owns `buf` and
     # sees the new bytes in place on return. Signature matches the

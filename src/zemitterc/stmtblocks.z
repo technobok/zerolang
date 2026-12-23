@@ -5021,6 +5021,15 @@ emitPlainReturn: function {
     moved: String
     emitValueTakeInvalidations :prog :ctx n: (prog.ast.nodes.getView i: vid) :ind buf: moved
     values.emitNarrowedTakeZero :prog :ctx n: (prog.ast.nodes.getView i: vid) :ind buf: moved
+    # a bare name the return moves (the checker's armLeafMoves) as its `.take`
+    if (prog.typing.armLeafMoves.has item: vid) then (
+        values.emitNarrowedNameZero
+        :prog
+        :ctx
+        n: (prog.ast.nodes.getView i: vid)
+        :ind
+        buf: moved
+    )
     hoist: (
         trivial.not and
         isPtr.not and
@@ -5364,7 +5373,8 @@ emitTailStmt: function {
 # emitBranchAssign -- emit an if/match branch whose final value assigns
 # to a target: a block emits all but its last statement normally, the
 # last as `target = <value>`; a single node assigns directly. A branch that
-# ends by leaving assigns nothing.
+# ends by leaving assigns nothing. A guard among the statements narrows its
+# subject for the rest of the block, as in emitStatementBlock.
 emitBranchAssign: function {
     prog: Program.view
     ctx: Ctx
@@ -5383,10 +5393,13 @@ emitBranchAssign: function {
         # still in C scope
         lL: tmp.listFrees.length
         cnt: n.statements.count.u64
+        seeds: narrowfacts.GuardSeeds
         si: u64
         for (si + 1) < cnt loop {
             sxId: zast.kidAt kids: prog.ast.kids span: n.statements i: si
-            emitStmt :prog :ctx n: (prog.ast.nodes.getView i: sxId) :ind :tmp :buf
+            sx: prog.ast.nodes.getView i: sxId
+            emitStmt :prog :ctx n: sx :ind :tmp :buf
+            narrowfacts.seedPostGuardAlias :prog :ctx n: sx :ind :seeds :buf
             si = si + 1
         }
         dv: false
@@ -5403,6 +5416,7 @@ emitBranchAssign: function {
                 :buf
             )
         }
+        restoreBlockAliases narrow: ctx.narrow :seeds
         closeScopeBlock :prog :ctx :tmp :lL diverged: dv node: scope :ind :buf
     } else {
         if (matchDiverges :prog nid: (zast.nodeIdOf :n)) then {
@@ -5528,23 +5542,17 @@ emitNestedControlAssign: function {
 # restoreBlockAliases -- put back the narrowings the block's post-guard seeds
 # displaced, newest first. A write inside the block does not end a seed early:
 # each read after it is told apart by its own stamp.
-restoreBlockAliases: function {
-    narrow: NarrowState
-    svids: (ListVal ztypes.vid).view
-    prevV: (List String).view
-    prevF: (ListVal exprfacts).view
-    prevT: (ListVal ztypes.tid).view
-} is {
-    zi: svids.length
+restoreBlockAliases: function {narrow: NarrowState seeds: narrowfacts.GuardSeeds.view} is {
+    zi: seeds.vids.length
     for zi > 0 loop {
         zi = zi - 1
-        zv: prevV.get i: zi
-        zt: prevT.get i: zi
+        zv: seeds.vals.get i: zi
+        zt: seeds.tids.get i: zi
         (
             restoreNarrow
             :narrow
-            vid: (svids.get i: zi)
-            prevFacts: (prevF.get i: zi)
+            vid: (seeds.vids.get i: zi)
+            prevFacts: (seeds.facts.get i: zi)
             prevVal: zv.stringView
             prevTid: zt
         )
@@ -5565,11 +5573,7 @@ emitStatementBlock: function {
 } is {
     trTail: ctx.stmt.tailRetActive
     ctx.stmt.tailRetActive = false
-    pgN: List String
-    pgVid: ListVal ztypes.vid
-    pgPrevV: List String
-    pgPrevF: ListVal exprfacts
-    pgPrevT: ListVal ztypes.tid
+    seeds: narrowfacts.GuardSeeds
     i: u64
     nst: stmts.count.u64
     for i < nst loop {
@@ -5586,23 +5590,11 @@ emitStatementBlock: function {
         if handled.not then emitStmt :prog :ctx n: s :ind :tmp :buf
         trunc: false
         if (stmtDiverges :prog :ctx sid: stmtId) then trunc = true
-        (
-            narrowfacts.seedPostGuardAlias
-            :prog
-            :ctx
-            n: s
-            :ind
-            names: pgN
-            svids: pgVid
-            prevV: pgPrevV
-            prevF: pgPrevF
-            prevT: pgPrevT
-            :buf
-        )
+        narrowfacts.seedPostGuardAlias :prog :ctx n: s :ind :seeds :buf
         i = i + 1
         if trunc then i = nst
     }
-    restoreBlockAliases narrow: ctx.narrow svids: pgVid prevV: pgPrevV prevF: pgPrevF prevT: pgPrevT
+    restoreBlockAliases narrow: ctx.narrow :seeds
 }
 
 # emit one statement or expression node of a body.

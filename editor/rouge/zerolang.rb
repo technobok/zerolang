@@ -84,7 +84,7 @@ module Rouge
 
       def self.builtins   # predeclared
         @builtins ||= %w(
-          AnyRef Box ByteView Bytes Closer
+          AnyRef Box ByteView Bytes
           CpIter File IdMapEntryR IdMapEntryV IdMapItemIterR IdMapItemIterV
           IdMapR IdMapV IdSet IdSetIter IoError
           LinesIter List ListIter ListIterVal ListIterMut ListIterMutVal ListRef ListVal

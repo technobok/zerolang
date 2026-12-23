@@ -1,0 +1,55 @@
+# library_used_after_end.z -- a method that ends its object is the last use of the
+# name, and needs a name that owns it.
+
+Count: class { n: i64 } as {
+    task: (thread.TaskVal i64).implement
+    call: function {:this} out i64 is { return this.n }
+}
+
+# Reads -- a task that borrows what it counts
+Reads: class { l: (List String).borrow } as {
+    task: (thread.TaskVal i64).implement
+    call: function {:this} out i64 is { return this.l.length.i64.orPanic }
+}
+
+fileTwice: function is {
+    f: io.open path: "x" mode: io.openmode.write
+    if f.err then return
+    a: f.close
+    b: f.close
+    print "\{a.ok} \{b.ok}"
+}
+
+commitTwice: function {db: sqlite.Database} is {
+    tx: db.transaction
+    if tx.err then return
+    a: tx.commit
+    b: tx.rollback
+    print "\{a.ok} \{b.ok}"
+}
+
+joinTwice: function is {
+    h: thread.spawnVal (Count n: 1)
+    print "\{h.join}"
+    print "\{h.join}"
+}
+
+# the thread may read `l` after this function has ended it
+detachBorrowing: function is {
+    l: List String
+    h: thread.spawnVal (Reads l: l.borrow)
+    h.detach
+}
+
+# orPanic lends what its Result owns
+lentDir: function is {
+    d: (io.makeTempDir prefix: "z-").orPanic
+    print d.keep
+}
+
+main: function is {
+    l: net.listen port: 0
+    if l.err then return
+    a: l.close
+    print "\{a.ok} \{l.port}"
+}

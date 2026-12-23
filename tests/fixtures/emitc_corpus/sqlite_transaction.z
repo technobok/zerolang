@@ -1,7 +1,7 @@
 # sqlite_transaction -- transactions and the connection's counters, their
 # behaviours ported from rusqlite's tests (MIT; transaction.rs and lib.rs): a
 # transaction that goes out of scope rolls back, including one left by an early
-# `return`; commit and rollback end it, and a second ending is misuse; each
+# `return`; commit and rollback end it, and a commit that fails rolls back; each
 # mode begins; autocommit holds outside one only; changes, totalChanges through
 # a trigger and lastInsertRowid; a file database persists across a reopen; a
 # second connection meets `busy` at once with a 0 timeout; a nested BEGIN and a
@@ -40,7 +40,10 @@ main: function is {
             print "open: \{db.text}"
             return
         }
-        setup: db.executeBatch sql: "create table t(x integer not null); create table log(n integer); create trigger tr after insert on t begin insert into log values (new.x); end"
+        setup: (
+            db.executeBatch
+            sql: "create table t(x integer not null); create table log(n integer); create trigger tr after insert on t begin insert into log values (new.x); end"
+        )
         if setup.err then print "setup: \{setup.text}"
         print "autocommit before: \{db.isAutocommit}"
         with tx: db.transaction do {
@@ -57,8 +60,6 @@ main: function is {
             print "rowid \{tx.lastInsertRowid}, changes \{tx.changes}"
             c: tx.commit
             print "committed \{c.ok}"
-            again: tx.commit
-            match (again) case ok then print "unexpected" case err then print "second commit: misuse=\{again.code == sqlite.errorcode.misuse}"
         }
         print "after commit: count \{countOf c: db}"
         with tx: db.transaction do {
@@ -67,24 +68,44 @@ main: function is {
             if r.err then print "insert: \{r.text}"
             b: tx.rollback
             print "rolled back \{b.ok}"
-            nested: tx.executeBatch sql: "select 1"
-            match (nested) case ok then print "unexpected" case err then print "after rollback: misuse=\{nested.code == sqlite.errorcode.misuse}"
         }
         print "after rollback: count \{countOf c: db}"
+        deferred: (
+            db.executeBatch
+            sql: "pragma foreign_keys = on; create table u(id integer primary key); create table v(u integer references u(id) deferrable initially deferred)"
+        )
+        if deferred.err then print "deferred: \{deferred.text}"
+        with tx: db.transaction do {
+            if tx.err then return
+            r: tx.executeBatch sql: "insert into t values (5); insert into v values (7)"
+            if r.err then print "insert: \{r.text}"
+            c: tx.commit
+            match (
+                c
+            ) case ok then print "unexpected" case err then print "commit refused: constraint=\{c.code == sqlite.errorcode.constraint}"
+            print "and rolled back: autocommit \{db.isAutocommit}, count \{countOf c: db}"
+        }
         print "left by return: \{insertThenLeave :db}, count \{countOf c: db}"
         with tx: db.transaction do {
             if tx.err then return
             n: tx.executeBatch sql: "begin"
-            match (n) case ok then print "unexpected" case err then print "nested begin: \{n.text}"
+            match n case ok then print "unexpected" case err then print "nested begin: \{n.text}"
         }
         nn: db.executeBatch sql: "insert into t values (null)"
-        match (nn) case ok then print "unexpected" case err then print "not null: constraint=\{nn.code == sqlite.errorcode.constraint} ext=\{nn.extendedCode}"
+        match (
+            nn
+        ) case ok then print "unexpected" case err then print "not null: constraint=\{nn.code == sqlite.errorcode.constraint} ext=\{nn.extendedCode}"
         print "total changes \{db.totalChanges} (the trigger's included)"
         c: db.close
         print "closed \{c.ok}"
     }
     reopened: sqlite.open :path
-    match (reopened) case ok then print "reopened: count \{countOf c: reopened}" case err then print "reopen: \{reopened.text}"
+    match (
+        reopened
+    ) case ok then print "reopened: count \{(
+        countOf
+        c: reopened
+    )}" case err then print "reopen: \{reopened.text}"
     first: sqlite.open :path
     second: sqlite.open :path
     match (
@@ -98,7 +119,9 @@ main: function is {
             with tx: (first.transaction mode: sqlite.transactionmode.immediate) do {
                 if tx.err then return
                 w: second.executeBatch sql: "insert into t values (9)"
-                match (w) case ok then print "unexpected" case err then print "second connection: busy=\{w.code == sqlite.errorcode.busy}"
+                match (
+                    w
+                ) case ok then print "unexpected" case err then print "second connection: busy=\{w.code == sqlite.errorcode.busy}"
             }
         } case err then print "second: \{second.text}"
     } case err then print "first: \{first.text}"

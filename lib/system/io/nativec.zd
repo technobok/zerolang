@@ -994,7 +994,7 @@ implementation: (
         )
         (
             c.row
-            key: "makeTempDir"
+            key: "newTempDir"
             needs: list {
                 "@temp_dir" "prelude.zwin32" "prelude.@String_new" "prelude.@String_free"
                 "prelude.@xmalloc" "prelude.@win_path?win32" "prelude.@entropy?win32" "@errno"
@@ -1002,16 +1002,16 @@ implementation: (
             }
             fragments: list {
                 """
-                /* makeTempDir -- mkdtemp(3), which gives mode 0700; on Windows a name drawn by
+                /* newTempDir -- mkdtemp(3), which gives mode 0700; on Windows a name drawn by
                    chance in the user's own temporary directory. The path is absolute, so a
                    change of the working directory never turns it into another one. */
-                static z_@Result_TempDir_IoError@_t z_io_makeTempDir(z_@StringView@_t prefix) {
-                    z_@Result_TempDir_IoError@_t result = {0};
+                static z_@Result_String_IoError@_t z_io_newTempDir(z_@StringView@_t prefix) {
+                    z_@Result_String_IoError@_t result = {0};
                     for (uint64_t i = 0; i < prefix.size; i++) {
                         if (prefix.data[i] != '/' && prefix.data[i] != '\\') continue;
                         z_@ioerrorkind@_t kind = {0};
                         kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.invalidpath@;
-                        result.tag = @ARM_Result_TempDir_IoError.err@;
+                        result.tag = @ARM_Result_String_IoError.err@;
                         result.data = z_io_error_boxed(kind, prefix, (z_@StringView@_t){0}, "a prefix holds no separator");
                         return result;
                     }
@@ -1057,13 +1057,12 @@ implementation: (
                     }
                 #endif
                     if (e != 0) {
-                        result.tag = @ARM_Result_TempDir_IoError.err@;
+                        result.tag = @ARM_Result_String_IoError.err@;
                         result.data = z_io_os_error(e, (z_@StringView@_t){ .data = parent.data, .size = parent.size });
                     } else {
-                        z_@TempDir@_t* boxed = (z_@TempDir@_t*)z_xmalloc(sizeof(z_@TempDir@_t));
-                        boxed->@MEMBER_TempDir.path@ = z_@String@_new(made);
-                        boxed->@MEMBER_TempDir.held@ = true;
-                        result.tag = @ARM_Result_TempDir_IoError.ok@;
+                        z_@String@_t* boxed = (z_@String@_t*)z_xmalloc(sizeof(z_@String@_t));
+                        *boxed = z_@String@_new(made);
+                        result.tag = @ARM_Result_String_IoError.ok@;
                         result.data = boxed;
                     }
                     free(made);
@@ -1776,51 +1775,6 @@ implementation: (
         )
         (
             c.row
-            key: "TempDir.remove"
-            demand: list { "tempdir_remove" }
-            needs: list { "@remove_tree" "@wrap_null" }
-            fragments: list {
-                """
-                /* TempDir.remove -- the directory stays the TempDir's when part of it is left,
-                   so another call, or the destructor, tries again */
-                static z_@Result_null_IoError@_t z_@TempDir@_remove(z_@TempDir@_t* d) {
-                    z_io_removal r = {0};
-                    if (d->@MEMBER_TempDir.held@) {
-                        r = z_io_remove_tree(d->@MEMBER_TempDir.path@.data, d->@MEMBER_TempDir.path@.size);
-                        d->@MEMBER_TempDir.held@ = r.code != 0;
-                    }
-                    z_@Result_null_IoError@_t result = z_io_wrap_null_Result(
-                        r.code == 0 ? 0 : -1, r.code, (z_@StringView@_t){ .data = r.failed, .size = r.failed_size }
-                    );
-                    free(r.failed);
-                    return result;
-                }
-                """
-            }
-        )
-        (
-            c.row
-            key: "@temp_dir_destroy"
-            demand: list { "destroys_TempDir" }
-            needs: list { "@remove_tree" "prelude.@String_free" }
-            fragments: list {
-                """
-                /* a TempDir's destructor: the directory goes with it, unless it was removed or
-                   kept, or the value moved out */
-                static void z_@TempDir@_destroy(z_@TempDir@_t* p) {
-                    if (!p) return;
-                    if (p->@MEMBER_TempDir.held@) {
-                        z_io_removal r = z_io_remove_tree(p->@MEMBER_TempDir.path@.data, p->@MEMBER_TempDir.path@.size);
-                        free(r.failed);
-                        p->@MEMBER_TempDir.held@ = false;
-                    }
-                    z_@String@_free(&p->@MEMBER_TempDir.path@);
-                }
-                """
-            }
-        )
-        (
-            c.row
             key: "rename"
             needs: list { "prelude.zwin32" "prelude.@win_path" "@sv_cstr?posix" "@errno_two" }
             fragments: list {
@@ -2016,7 +1970,7 @@ implementation: (
             fragments: list {
                 """
                 /* file.close — explicit close that surfaces delayed write errors.
-                   Marks the file as closed so z_@File@_destroy skips a second close. */
+                   Marks the file as closed, so File.final closes nothing. */
                 static z_@Result_null_IoError@_t z_@File@_close(z_@File@_t* p);
                 static z_@Result_null_IoError@_t z_@File@_close(z_@File@_t* p) {
                     z_@Result_null_IoError@_t result = {0};
@@ -2036,6 +1990,26 @@ implementation: (
                     return z_io_wrap_null_Result(rc, e, (z_@StringView@_t){0});
                 }
 
+
+                """
+            }
+        )
+        (
+            c.row
+            key: "File.final"
+            needs: list { "prelude.zwin32" }
+            fragments: list {
+                """
+                /* file.final -- the close an explicit `close` did not do */
+                static void z_@File@_final(z_@File@_t* p) {
+                    if (!p->@MEMBER_File.open@) return;
+                #if defined(_WIN32)
+                    _close(p->@MEMBER_File.fd@);
+                #else
+                    close(p->@MEMBER_File.fd@);
+                #endif
+                    p->@MEMBER_File.open@ = false;
+                }
 
                 """
             }
@@ -2749,28 +2723,9 @@ implementation: (
         )
     }
     classes: list {
-        # a File is runtime-owned: its struct is its declaration's, its destructor closes
-        # the fd once, and it is live -- its Reader/Writer/Closer/Seeker natives demanded
-        # -- once the byte-buffer monos its read and write take exist
-        # TempDir's destructor is the row @temp_dir_destroy, after the removal it calls
-        (c.classRow key: "TempDir" live: list { "Result_TempDir_IoError" })
-        (
-            c.classRow
-            key: "File"
-            live: list { "ListVal_u8" "ListViewVal_u8" }
-            destroy: """
-                static void z_@File@_destroy(z_@File@_t* p) {
-                    if (!p) return;
-                    if (!p->@MEMBER_File.open@) return;
-                #if defined(_WIN32)
-                    _close(p->@MEMBER_File.fd@);
-                #else
-                    close(p->@MEMBER_File.fd@);
-                #endif
-                    p->@MEMBER_File.open@ = false;
-                }
-                """
-        )
+        # a File is live -- its Reader/Writer/Seeker natives demanded -- once the
+        # byte-buffer monos its read and write take exist
+        (c.classRow key: "File" live: list { "ListVal_u8" "ListViewVal_u8" })
     }
     canons: list {
         (c.canon stem: "Box_filestat" spec: list { "Box" "io.filestat" })
@@ -2779,7 +2734,6 @@ implementation: (
         (c.canon stem: "Result_Bytes_IoError" spec: list { "Result" "Bytes" "IoError" })
         (c.canon stem: "Result_File_IoError" spec: list { "Result" "File" "IoError" })
         (c.canon stem: "Result_null_IoError" spec: list { "Result" "null" "IoError" })
-        (c.canon stem: "Result_TempDir_IoError" spec: list { "Result" "io.TempDir" "IoError" })
         (c.canon stem: "List_WalkEntry" spec: list { "ListRef" "io.WalkEntry" })
         (c.canon stem: "ResultVR_u64_IoError" spec: list { "ResultVR" "u64" "IoError" })
         (c.canon stem: "ResultVR_bool_IoError" spec: list { "ResultVR" "bool" "IoError" })

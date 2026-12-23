@@ -513,43 +513,19 @@ implementation: (
         )
         (
             c.row
-            key: "@destroy"
-            demand: list { "@unit" }
+            key: "Database.final"
+            demand: list { "@db_final" }
             needs: list { "sqlite.@sqlite3_close_v2" }
             fragments: list {
                 """
-                /* a Database's destructor: the close an explicit `close` did not do. */
-                static void z_@Database@_destroy(z_@Database@_t* p) {
-                    if (!p) return;
-                    if (p->@MEMBER_Database.closed@) return;
+                /* Database.final -- the close an explicit `close` did not do: that leaves no
+                   handle, and closing none does nothing */
+                static void z_@Database@_final(z_@Database@_t* p) {
                     sqlite3_close_v2(z_sqlite_db(p));
-                    p->@MEMBER_Database.closed@ = true;
+                    p->@MEMBER_Database.handle@ = 0;
                 }
 
                 """
-            }
-        )
-        (
-            c.row
-            key: "@null_misuse"
-            demand: list { "@unit" }
-            pieces: list {
-                (
-                    c.piece
-                    name: "sqlite_null_misuse"
-                    demand: list { "@sqlite_null_misuse" }
-                    needs: list { "@SQLITE_MISUSE" }
-                    text: """
-                        /* the misuse a closed connection or a finished transaction answers */
-                        static z_@Result_null_SqliteError@_t z_sqlite_null_misuse(const char* why) {
-                            z_@Result_null_SqliteError@_t result = {0};
-                            result.tag = @ARM_Result_null_SqliteError.err@;
-                            result.data = z_sqlite_error(NULL, SQLITE_MISUSE, why);
-                            return result;
-                        }
-
-                        """
-                )
             }
         )
         (
@@ -608,7 +584,6 @@ implementation: (
                     sqlite3_busy_timeout(db, 5000);
                     z_@Database@_t* d = (z_@Database@_t*)z_xmalloc(sizeof(z_@Database@_t));
                     d->@MEMBER_Database.handle@ = (uint64_t)(uintptr_t)db;
-                    d->@MEMBER_Database.closed@ = false;
                     result.tag = @ARM_Result_Database_SqliteError.ok@;
                     result.data = d;
                     return result;
@@ -640,13 +615,10 @@ implementation: (
         (
             c.row
             key: "Database.executeBatch"
-            needs: list { "sqlite.@sqlite_null_misuse" }
             fragments: list {
                 """
-                /* Database.executeBatch -- every statement of `sql` (z_sqlite_exec_batch); a
-                   closed connection answers misuse */
+                /* Database.executeBatch -- every statement of `sql` (z_sqlite_exec_batch) */
                 static z_@Result_null_SqliteError@_t z_@Database@_executeBatch(const z_@Database@_t* t, z_@StringView@_t sql) {
-                    if (t->@MEMBER_Database.closed@) return z_sqlite_null_misuse("the database is closed");
                     return z_sqlite_exec_batch(z_sqlite_db(t), sql);
                 }
 
@@ -659,19 +631,17 @@ implementation: (
             needs: list { "sqlite.@SQLITE_OK" "sqlite.@sqlite3_close_v2" }
             fragments: list {
                 """
-                /* Database.close -- close the connection now, answering what closing reported;
-                   a closed Database answers ok. sqlite3_close_v2 defers the close while a
+                /* Database.close -- close the connection now, answering what closing reported.
+                   sqlite3_close_v2 defers the close while a
                    statement it prepared is alive, which the ownership rules already forbid. */
                 static z_@Result_null_SqliteError@_t z_@Database@_close(z_@Database@_t* t) {
                     z_@Result_null_SqliteError@_t result = {0};
-                    if (!t->@MEMBER_Database.closed@) {
-                        int rc = sqlite3_close_v2(z_sqlite_db(t));
-                        t->@MEMBER_Database.closed@ = true;
-                        if (rc != SQLITE_OK) {
-                            result.tag = @ARM_Result_null_SqliteError.err@;
-                            result.data = z_sqlite_error(NULL, rc, NULL);
-                            return result;
-                        }
+                    int rc = sqlite3_close_v2(z_sqlite_db(t));
+                    t->@MEMBER_Database.handle@ = 0;
+                    if (rc != SQLITE_OK) {
+                        result.tag = @ARM_Result_null_SqliteError.err@;
+                        result.data = z_sqlite_error(NULL, rc, NULL);
+                        return result;
                     }
                     result.tag = @ARM_Result_null_SqliteError.ok@;
                     result.data = NULL;
@@ -685,15 +655,13 @@ implementation: (
             c.row
             key: "Database.busyTimeout"
             needs: list {
-                "sqlite.@SQLITE_OK" "sqlite.@sqlite3_busy_timeout" "sqlite.@sqlite_null_misuse"
-                "time.@wait_millis"
+                "sqlite.@SQLITE_OK" "sqlite.@sqlite3_busy_timeout" "time.@wait_millis"
             }
             fragments: list {
                 """
                 /* Database.busyTimeout -- how long a statement meeting another connection's
                    lock waits before failing with busy; none fails at once */
                 static z_@Result_null_SqliteError@_t z_@Database@_busyTimeout(z_@Database@_t* t, z_@duration@_t wait) {
-                    if (t->@MEMBER_Database.closed@) return z_sqlite_null_misuse("the database is closed");
                     int64_t ms = z_time_wait_millis(wait);
                     int rc = sqlite3_busy_timeout(z_sqlite_db(t), ms > 0x7fffffff ? 0x7fffffff : (int)ms);
                     if (rc != SQLITE_OK) {
@@ -715,8 +683,7 @@ implementation: (
             c.row
             key: "Database.transaction"
             needs: list {
-                "prelude.@xmalloc" "sqlite.@SQLITE_MISUSE" "sqlite.@SQLITE_OK" "sqlite.@sqlite3"
-                "sqlite.@sqlite3_exec"
+                "prelude.@xmalloc" "sqlite.@SQLITE_OK" "sqlite.@sqlite3" "sqlite.@sqlite3_exec"
             }
             fragments: list {
                 """
@@ -725,11 +692,6 @@ implementation: (
                    connection answers SQLite's error */
                 static z_@Result_Transaction_SqliteError@_t z_@Database@_transaction(z_@Database@_t* t, z_@transactionmode@_t mode) {
                     z_@Result_Transaction_SqliteError@_t result = {0};
-                    if (t->@MEMBER_Database.closed@) {
-                        result.tag = @ARM_Result_Transaction_SqliteError.err@;
-                        result.data = z_sqlite_error(NULL, SQLITE_MISUSE, "the database is closed");
-                        return result;
-                    }
                     const char* begin = "BEGIN DEFERRED";
                     switch (mode@TAG_transactionmode@) {
                         case @ARM_transactionmode.immediate@: begin = "BEGIN IMMEDIATE"; break;
@@ -745,7 +707,6 @@ implementation: (
                     }
                     z_@Transaction@_t* x = (z_@Transaction@_t*)z_xmalloc(sizeof(z_@Transaction@_t));
                     x->@MEMBER_Transaction.db@ = t->@MEMBER_Database.handle@;
-                    x->@MEMBER_Transaction.finished@ = false;
                     result.tag = @ARM_Result_Transaction_SqliteError.ok@;
                     result.data = x;
                     return result;
@@ -921,14 +882,13 @@ implementation: (
         )
         (
             c.row
-            key: "@stmt_destroy"
-            demand: list { "destroys_Statement" }
+            key: "Statement.final"
+            demand: list { "@stmt_final" }
             needs: list { "@unit" "sqlite.@sqlite3_finalize" "sqlite.@sqlite_stmt" }
             fragments: list {
                 """
-                /* a Statement's destructor: finalize it. */
-                static void z_@Statement@_destroy(z_@Statement@_t* p) {
-                    if (!p) return;
+                /* Statement.final */
+                static void z_@Statement@_final(z_@Statement@_t* p) {
                     sqlite3_finalize(z_sqlite_stmt(p));
                     p->@MEMBER_Statement.handle@ = 0;
                 }
@@ -1098,18 +1058,11 @@ implementation: (
         (
             c.row
             key: "Database.prepare"
-            needs: list { "sqlite.@SQLITE_MISUSE" }
             fragments: list {
                 """
                 /* Database.prepare -- compile `sql` into a Statement on this connection
-                   (z_sqlite_prepare). A closed connection answers misuse. */
+                   (z_sqlite_prepare) */
                 static z_@Result_Statement_SqliteError@_t z_@Database@_prepare(const z_@Database@_t* t, z_@StringView@_t sql) {
-                    if (t->@MEMBER_Database.closed@) {
-                        z_@Result_Statement_SqliteError@_t result = {0};
-                        result.tag = @ARM_Result_Statement_SqliteError.err@;
-                        result.data = z_sqlite_error(NULL, SQLITE_MISUSE, "the database is closed");
-                        return result;
-                    }
                     return z_sqlite_prepare(z_sqlite_db(t), sql);
                 }
 
@@ -1934,24 +1887,18 @@ implementation: (
                     name: "sqlite_tx_finish"
                     demand: list { "@sqlite_tx_finish" }
                     needs: list {
-                        "@SQLITE_OK" "@sqlite3" "@sqlite3_exec" "@sqlite3_get_autocommit"
-                        "@sqlite_null_misuse" "@sqlite_tx_db"
+                        "@SQLITE_OK" "@sqlite3" "@sqlite3_exec" "@sqlite_tx_db"
                     }
                     text: """
                         static z_@Result_null_SqliteError@_t z_sqlite_tx_finish(z_@Transaction@_t* x, const char* sql) {
-                            if (x->@MEMBER_Transaction.finished@) return z_sqlite_null_misuse("the transaction is already finished");
                             sqlite3* db = z_sqlite_tx_db(x);
                             int rc = sqlite3_exec(db, sql, NULL, NULL, NULL);
                             z_@Result_null_SqliteError@_t result = {0};
                             if (rc != SQLITE_OK) {
                                 result.tag = @ARM_Result_null_SqliteError.err@;
                                 result.data = z_sqlite_error(db, rc, NULL);
-                                /* a failed COMMIT leaves the transaction open: the destructor rolls it
-                                   back, unless SQLite already ended it */
-                                if (sqlite3_get_autocommit(db)) x->@MEMBER_Transaction.finished@ = true;
                                 return result;
                             }
-                            x->@MEMBER_Transaction.finished@ = true;
                             result.tag = @ARM_Result_null_SqliteError.ok@;
                             result.data = NULL;
                             return result;
@@ -1962,24 +1909,22 @@ implementation: (
         )
         (
             c.row
-            key: "@tx_destroy"
-            demand: list { "destroys_Transaction" }
+            key: "Transaction.final"
+            demand: list { "@tx_final" }
             needs: list {
                 "@unit" "sqlite.@sqlite3" "sqlite.@sqlite3_exec" "sqlite.@sqlite3_get_autocommit"
                 "sqlite.@sqlite_tx_db"
             }
             fragments: list {
                 """
-                /* a Transaction's destructor: one that was neither committed nor rolled back
-                   rolls back -- leaving its scope early, by return or by error, undoes it.
-                   Zeroed storage is a value that moved out, and has no database */
-                static void z_@Transaction@_destroy(z_@Transaction@_t* p) {
-                    if (!p) return;
-                    if (p->@MEMBER_Transaction.finished@) return;
+                /* Transaction.final -- one that is still open rolls back: leaving its scope
+                   early, by return or by error, undoes it, and so does a failed commit. Zeroed
+                   storage is a value that moved out, and has no database */
+                static void z_@Transaction@_final(z_@Transaction@_t* p) {
                     sqlite3* db = z_sqlite_tx_db(p);
                     if (db == NULL) return;
+                    p->@MEMBER_Transaction.db@ = 0;
                     if (!sqlite3_get_autocommit(db)) sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
-                    p->@MEMBER_Transaction.finished@ = true;
                 }
 
                 """
@@ -1989,12 +1934,11 @@ implementation: (
             c.row
             key: "Transaction.executeBatch"
             demand: list { "@tx_executeBatch" }
-            needs: list { "sqlite.@sqlite_null_misuse" "sqlite.@sqlite_tx_db" }
+            needs: list { "sqlite.@sqlite_tx_db" }
             fragments: list {
                 """
                 /* Transaction.executeBatch -- every statement of `sql` inside the transaction */
                 static z_@Result_null_SqliteError@_t z_@Transaction@_executeBatch(const z_@Transaction@_t* x, z_@StringView@_t sql) {
-                    if (x->@MEMBER_Transaction.finished@) return z_sqlite_null_misuse("the transaction is already finished");
                     return z_sqlite_exec_batch(z_sqlite_tx_db(x), sql);
                 }
 
@@ -2005,17 +1949,11 @@ implementation: (
             c.row
             key: "Transaction.prepare"
             demand: list { "@tx_prepare" }
-            needs: list { "sqlite.@SQLITE_MISUSE" "sqlite.@sqlite_tx_db" }
+            needs: list { "sqlite.@sqlite_tx_db" }
             fragments: list {
                 """
                 /* Transaction.prepare -- a Statement inside the transaction, pinning it */
                 static z_@Result_Statement_SqliteError@_t z_@Transaction@_prepare(const z_@Transaction@_t* x, z_@StringView@_t sql) {
-                    if (x->@MEMBER_Transaction.finished@) {
-                        z_@Result_Statement_SqliteError@_t result = {0};
-                        result.tag = @ARM_Result_Statement_SqliteError.err@;
-                        result.data = z_sqlite_error(NULL, SQLITE_MISUSE, "the transaction is already finished");
-                        return result;
-                    }
                     return z_sqlite_prepare(z_sqlite_tx_db(x), sql);
                 }
 
@@ -2115,31 +2053,11 @@ implementation: (
         )
     }
     classes: list {
-        # a Database is live once open could answer one. Its destructor calls SQLite,
-        # whose declarations come after the struct, so it is a row of the unit's own,
-        # after them, rather than the class's destroy
+        # each is live once a function that answers one could be called; a Row once a
+        # Step can hold one, so its struct and helpers are there before step's C
         (c.classRow key: "Database" live: list { "Result_Database_SqliteError" })
-        # a Statement finalizes once and is live once prepare could answer one; its
-        # helpers load with the type, its destructor after them as the Database's does,
-        # when written C calls it
         (c.classRow key: "Statement" live: list { "Result_Statement_SqliteError" })
-        # a Row reads its statement's current row and owns nothing; it is live once a
-        # Step can answer one, so its struct and helpers are there before step's C
-        (
-            c.classRow
-            key: "Row"
-            live: list { "Step" }
-            destroy: """
-                /* a Row's destructor: a row owns nothing -- it reads its statement's current
-                   row, which the statement keeps. */
-                static void z_@Row@_destroy(z_@Row@_t* p) {
-                    (void)p;
-                }
-
-                """
-        )
-        # a Transaction rolls back unless it ended; live once transaction could answer
-        # one, its destructor after the unit's declarations as the Database's is
+        (c.classRow key: "Row" live: list { "Step" })
         (c.classRow key: "Transaction" live: list { "Result_Transaction_SqliteError" })
     }
     canons: list {

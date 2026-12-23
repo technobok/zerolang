@@ -1,0 +1,62 @@
+# sqlite_commit_busy.z -- a commit that meets another connection's lock waits as
+# long as `busyTimeout` says, answers `busy`, and has undone the transaction: a
+# reader holds its shared lock while a writer commits. The same commit succeeds
+# once the reader is done.
+
+# add -- `x` added to t in a transaction of its own; whether
+# the commit had to wait is printed
+add: function {db: sqlite.Database x: i64} out bool is {
+    with tx: (db.transaction mode: sqlite.transactionmode.immediate) do {
+        if tx.err then return false
+        ins: "insert into t values (\{x})"
+        r: tx.executeBatch sql: ins.stringView
+        if r.err then return false
+        from: time.instant.now
+        c: tx.commit
+        waited: from.elapsed >= (time.milliseconds 150)
+        match (
+            c
+        ) case ok then {
+            print "committed, waited \{waited}"
+            return true
+        } case err then {
+            print "busy \{c.code == sqlite.errorcode.busy}, waited \{waited}"
+            return false
+        }
+    }
+    return false
+}
+
+count: function {db: sqlite.Database.view} out i64 is {
+    q: db.prepare sql: "select count(*) from t"
+    if q.err then return -1
+    s: q.step
+    match s case row then return ((s.integer column: 0).or d: -2) else return -3
+}
+
+main: function is {
+    path: "sqlite_commit_busy.db"
+    gone: io.remove :path
+    gone.drop
+    {
+        reader: sqlite.open :path
+        if reader.err then return
+        setup: reader.executeBatch sql: "create table t(x integer); insert into t values (1), (2)"
+        if setup.err then return
+        writer: sqlite.open :path
+        if writer.err then return
+        w: writer.busyTimeout (time.milliseconds 200)
+        w.drop
+        {
+            q: reader.prepare sql: "select x from t"
+            if q.err then return
+            s: q.step
+            if s.row then print "reading \{(s.integer column: 0).or d: -1}"
+            print "added \{add db: writer x: 3}, open \{writer.isAutocommit.not}"
+        }
+        print "count \{count db: writer}"
+        print "added \{add db: writer x: 4}, count \{count db: writer}"
+    }
+    done: io.remove :path
+    done.drop
+}

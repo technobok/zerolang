@@ -63,9 +63,8 @@ the core types ([~ Reader], [~ Writer], [~ File], [~ openmode],
     [~ Reader] / [~ Writer] / [~ File] speak [~ Bytes] /
     [~ ByteView]. UTF-8 decoding and line splitting live in the
     text wrappers ([~ TextReader], [~ TextWriter])]
-  [* [b RAII File handles.] [~ File] closes its fd on scope
-    exit unless the caller has already invoked [~ close]
-    explicitly to surface a delayed-write error]
+  [* [b A File closes as it ends.] [~ close] ends it sooner, and
+    answers a delayed write error]
   [* [b Path-scoped locks on adapters.] Buffered wrappers
     ([~ BufWriter], [~ BufReader]) and text wrappers hold a
     [~ .borrow] borrow on their sink / source. The underlying
@@ -139,13 +138,12 @@ calls (UTF-16 Win32, never the C runtime's ANSI ones). Where Windows differs:
 [ul]:
   [* [> to: reader [b Reader]] -- [~ protocol { read: function {:this into: Bytes max: u64} out (ResultVR u64 E: IoError) }]]
   [* [> to: writer [b Writer]] -- [~ protocol { write: ...  flush: ... }]]
-  [* [> to: closer [b Closer]] -- [~ protocol { close: function {:this} out (Result T: null E: IoError) }]]
   [* [> to: seeker [b Seeker]] -- [~ protocol { seek: function {:this to: i64 from: seekorigin} out (ResultVR u64 E: IoError) }]]
 
 [p [b File handle]]
 
 [ul]:
-  [* [> to: file [b File]] -- [~ class { fd: i32  open: bool  ... } as { :Reader :Writer :Closer :Seeker }]]
+  [* [> to: file [b File]] -- [~ class { fd: i32  open: bool  ... } as { :Reader :Writer :Seeker }]]
   [* [> to: open [b io.open]] -- [~ function as { T: StringLike.generic } in {path: T mode: openmode} out (Result T: File E: IoError)]]
 
 [p [b Standard streams]]
@@ -369,17 +367,6 @@ Implementors: [~ File], [~ BufWriter]. Callers should invoke
 not auto-flush on scope exit.
 
 
-[== closer]
-
-
-Explicit resource release. Errors here typically indicate a
-delayed write failure (kernel-buffered data couldn't be
-flushed). Calling [~ close] more than once is rejected at the
-type-check stage by the standard ownership rules.
-
-Implementors: [~ File].
-
-
 [== seeker]
 
 
@@ -394,13 +381,11 @@ Implementors: [~ File].
 
 An open OS file handle. Wraps a file descriptor (on Windows, the C runtime's
 over a Win32 handle).
-Single-owner: scope exit runs the destructor, which closes the
-fd while [~ open] is true -- not after an explicit [~ .close],
-and not in a File whose value moved out.
+Single-owner: the fd is closed as the File ends, wherever that is.
 
-[b Protocol implementation.] [~ File] declares all four stream
+[b Protocol implementation.] [~ File] declares all three stream
 protocols. Project to a specific role via [~ .Reader],
-[~ .Writer], [~ .Closer], [~ .Seeker]; the projection is a
+[~ .Writer], [~ .Seeker]; the projection is a
 borrowed protocol handle dispatching through a static vtable.
 Collection-typed parameters ([~ Bytes], [~ ByteView]) travel
 through the vtable by pointer so in-place mutation stays visible
@@ -413,7 +398,7 @@ such as standard input, is waited on. An interrupted wait reports
 not-ready.
 
 [b Lifetime.] The typical idiom is to hold the [~ File]
-directly and rely on RAII:
+directly and let it close as it ends:
 
 [code language: zerolang """
   fr: io.open path: "in.txt" mode: openmode.read null
@@ -424,10 +409,12 @@ directly and rely on RAII:
   } case err then {
       io.eprintln "cannot open in.txt"
   }
-  # fr's destructor runs here and closes the fd
+  # fr ends here, which closes the fd
 """]
 
-Or make the close error surface explicit:
+A write error can appear as late as the close: the system may have buffered
+data that it cannot write. [~ close] answers it. It ends the [~ File] too, so
+[~ f.close] is the last use of [~ f]\:
 
 [code language: zerolang """
   fr: io.open path: "out.txt" mode: openmode.write
@@ -761,12 +748,21 @@ the end of its block, however the block is left.
 """]
 
 [ul]:
-  [* [~ "remove: function {this} out (Result null E: IoError)"] -- remove it now,
-    as [~ removeTree] does, and say whether that worked: at its end a
-    [~ TempDir] has nobody to tell. Once it is gone, or kept, a call answers
-    ok and removes nothing]
-  [* [~ "keep: function {this} out String"] -- leave the directory where it is,
-    and answer its path]
+  [* [~ "remove: function {this.drop} out (Result null E: IoError)"] -- remove it
+    now, as [~ removeTree] does, and say whether that worked: at its end a
+    [~ TempDir] has nobody to tell]
+  [* [~ "keep: function {this.drop} out String"] -- leave the directory where it
+    is, and answer its path]
+
+Either ends the [~ TempDir], so the program must own it: [~ orPanic] only lends
+what its [~ Result] holds. Give the [~ Result] a name instead:
+
+[code language: zerolang """
+  work: io.makeTempDir prefix: "report-"
+  if work.err then panic msg: work.text
+  place: work.keep
+  print "the report is in \{place}"
+"""]
 
 A copy of [~ path] outlives the [~ TempDir]; the directory does not, unless it
 is kept. A program that ends by a panic or [~ os.exit] ends no values, so its

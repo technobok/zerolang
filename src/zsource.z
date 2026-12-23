@@ -4953,6 +4953,34 @@ Analysis: class {
         )
     }
 
+    # reportUnkeptTake -- L035. A parameter or receiver marked `.take` that the body never
+    # hands on: the caller gives up an object that only ends here. A function that
+    # reads it borrows it; one that is there to end it says `.drop`. The evidence is
+    # `variableMoved`, which the checker records wherever ownership leaves a name. A
+    # method implementing a spec member is not asked: its markers are the spec's.
+    reportUnkeptTake: function {
+        t: this ast: Ast.view st: zenv.ZSymbolTable.view fnOp: zast.nodeid site: zast.namedsite
+    } is {
+        vid: (st.typing.defVariableId.get key: site.operation).or d: ztypes.vid
+        if vid.isZero or (st.typing.variableMoved.has item: vid) then return
+        if (st.reg.isReftypeOf tid: (st.reg.variableTypeOf id: vid)).not then return
+        ftid: ztyping.nodeTypeAt tbl: st.typing.nodeType nid: fnOp
+        if ftid.isZero or (ztypecheck.methodImplementsSpec :st mid: ftid) then return
+        own: st.typing.declOwnershipOfId parentTypeId: ftid nameId: site.name
+        if (
+            (own.or d: ztypes.zparamownership.noneMode) != ztypes.zparamownership.takeMode
+        ) then return
+        pnm: zast.poolTextAt pool: ast.names ref: site.name
+        (
+            t.warn
+            code: "L035"
+            msg: "'\{pnm}' is `.take`, and the function never hands it on -- drop the marker to borrow it, or write `.drop` if the function is there to end it"
+            line: site.line
+            col: site.col
+            width: pnm.length
+        )
+    }
+
     # reportUnmutatedReceiver -- L027. A receiver written `:this` is mutable by
     # default; one the body never mutates should declare `t: this.view`, for
     # the reason L020 gives a parameter. The receiver's variable and the
@@ -5041,6 +5069,7 @@ Analysis: class {
         if isRecv.not then isRecv = ztypecheck.paramIsThisReceiverId ast: prog opId: pOpId
         if isRecv then {
             if (ztypecheck.generatorCallOf typing: st.typing nid: fop).notZero then return
+            t.reportUnkeptTake ast: prog :st fnOp: fop :site
             (
                 t.reportUnmutatedReceiver
                 ast: prog
@@ -5059,32 +5088,33 @@ Analysis: class {
             if (yieldValueUsed ast: prog root: fop).not then t.warnUnreadInput :prog :site
             return
         }
-        if vo.some then {
-            umut: st.typing.variableMutated.has item: vo
-            if (used.has item: vo) when umut.not then {
-                (
-                    t.reportValtypeBorrowParam
-                    ast: prog
-                    :st
-                    fnOp: fop
-                    vid: vo
-                    nameRef: site.name
-                    line: site.line
-                    col: site.col
-                )
-                (
-                    t.reportUnmutatedParam
-                    ast: prog
-                    :st
-                    fnOp: fop
-                    vid: vo
-                    nameRef: site.name
-                    line: site.line
-                    col: site.col
-                )
-            }
-            if (used.has item: vo).not then t.warnUnusedParam :prog :site
+        if vo.none then return
+        if (used.has item: vo).not then {
+            t.warnUnusedParam :prog :site
+            return
         }
+        t.reportUnkeptTake ast: prog :st fnOp: fop :site
+        if (st.typing.variableMutated.has item: vo) then return
+        (
+            t.reportValtypeBorrowParam
+            ast: prog
+            :st
+            fnOp: fop
+            vid: vo
+            nameRef: site.name
+            line: site.line
+            col: site.col
+        )
+        (
+            t.reportUnmutatedParam
+            ast: prog
+            :st
+            fnOp: fop
+            vid: vo
+            nameRef: site.name
+            line: site.line
+            col: site.col
+        )
     }
 
     # reportParamsOf -- every parameter of one function definition.
@@ -5492,7 +5522,9 @@ Analysis: class {
         for j < items.length loop {
             member: zast.namedSiteAt ast: prog nid: (items.get i: j)
             j = j + 1
-            if member.name.notZero then {
+            # only the compiler calls a `final`, so no reference to one is recorded
+            isFinal: member.name == zast.wellKnown.slot.wkFinal
+            if member.name.notZero when isFinal.not then {
                 tmdi: st.typing.declTypedMemberIdOf parentTypeId: typeTid nameId: member.name
                 natField: (
                     natRead and tmdi.notZero and (st.typing.decls.get i: tmdi).kind.fieldDecl
@@ -6978,7 +7010,7 @@ analyzeSource: function {source: String.take path: String.take opts: lintopts} o
     lines: linesOf src: source.stringView
     a: (
         Analysis
-        path: path.copy
+        :path
         source: source.take
         :lines
         lineStart: ListVal u64
@@ -7024,11 +7056,11 @@ analyzeFile: function {path: String.take opts: lintopts} out Analysis is {
     match (
         rd
     ) case ok then {
-        return (analyzeSource source: rd.take path: path.copy :opts)
+        return (analyzeSource source: rd.take :path :opts)
     } case err then {
         a: (
             Analysis
-            path: path.copy
+            :path
             source: "".string
             lines: List String
             lineStart: ListVal u64
@@ -7083,7 +7115,7 @@ analyzeFileFull: function {
         lines: linesOf src: rd.stringView
         a: (
             Analysis
-            path: path.copy
+            :path
             source: rd.take
             :lines
             lineStart: ListVal u64
@@ -7134,7 +7166,7 @@ analyzeFileFull: function {
     } case err then {
         a: (
             Analysis
-            path: path.copy
+            :path
             source: "".string
             lines: List String
             lineStart: ListVal u64

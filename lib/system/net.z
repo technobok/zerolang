@@ -27,16 +27,17 @@ Listener: class {
     # the port it listens on: the one asked for, or the one the system chose
     # when listen was asked for port 0
     port: u16
-    # whether it holds its socket: false once close has run, and in a Listener
-    # whose value moved out, which makes the destructor idempotent
+    # whether it holds its socket: false once close has run, and in the zeroed
+    # storage of a Listener that moved out
     open: bool
 } as {
-    releasing: Releasing.implement
     # block until a peer connects, answering the connection. Each call answers a
     # DIFFERENT one; the listener stays open
     accept: function {t: this} out (Result Conn E: IoError) is native
-    # stop listening and release the socket. Calling it twice answers ok null
-    close: function {t: this} out (Result null E: IoError) is native
+    # stop listening, release the socket and end the Listener
+    close: function {t: this.drop} out (Result null E: IoError) is native
+    # release the socket, unless close did
+    final: function {t: this} is native
     # whether a peer is waiting to be accepted within `timeout`; one of zero or
     # below asks without waiting. An interrupted wait reports not-ready
     pollReadable: function {t: this.view timeout: time.duration} out (
@@ -52,13 +53,12 @@ Listener: class {
 Conn: class {
     # the socket for this connection
     sock: socket
-    # whether it holds its socket: false once close has run, and in a Conn whose
-    # value moved out, which makes the destructor idempotent
+    # whether it holds its socket: false once close has run, and in the zeroed
+    # storage of a Conn that moved out
     open: bool
 } as {
     reader: Reader.implement
     writer: Writer.implement
-    releasing: Releasing.implement
     # read up to `max` bytes into `into`, answering how many arrived. 0 means
     # the peer closed its end, which is this stream's EOF
     read: function {t: this into: Bytes max: u64} out (ResultVR u64 E: IoError) is native
@@ -67,9 +67,10 @@ Conn: class {
     write: function {t: this from: ByteView} out (ResultVR u64 E: IoError) is native
     # push anything buffered to the peer
     flush: function {t: this} out (Result null E: IoError) is native
-    # shut the connection and release the socket. Calling it twice answers ok
-    # null
-    close: function {t: this} out (Result null E: IoError) is native
+    # shut the connection, release the socket and end the Conn
+    close: function {t: this.drop} out (Result null E: IoError) is native
+    # release the socket, unless close did
+    final: function {t: this} is native
     # whether data (or the peer's close, to drain) is waiting within `timeout`;
     # one of zero or below asks without waiting. An interrupted wait reports
     # not-readable

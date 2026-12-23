@@ -1,0 +1,101 @@
+# library_ends.z -- a File, a Listener, a Conn, a Database, a Transaction and a
+# TempDir each end once, wherever that is: `close` and `commit` end theirs, and a
+# descriptor the system then gives to another is not closed under it.
+
+openWrite: function {path: String.view} out io.File is {
+    r: io.open path: path.stringView mode: io.openmode.write
+    match (r) case ok then return r.take case err then panic msg: r.text
+}
+
+# put -- write `text` to `f` and close it, which ends it here; whether both worked
+put: function {f: io.File.drop text: StringView} out bool is {
+    w: f.write from: text.byteView
+    c: f.close
+    return (w.ok and c.ok)
+}
+
+# Log -- a class whose `final` writes to the file it owns, which is open still
+Log: class { to: io.File } as {
+    final: function {l: this} is {
+        w: l.to.write from: "ended".byteView
+        if w.err then print "too late"
+    }
+}
+
+files: function {dir: StringView} is {
+    pa: path.join a: dir b: "a"
+    pb: path.join a: dir b: "b"
+    a: openWrite path: pa
+    first: a.fd
+    c: a.close
+    b: openWrite path: pb
+    print "closed \{c.ok}, its number used again \{b.fd == first}"
+    print "put \{put f: b text: "one"}"
+    {
+        held: List io.File
+        held.append (openWrite path: pa)
+        held.append (openWrite path: pb)
+    }
+    again: openWrite path: pa
+    print "a list's files are closed \{again.fd == first}"
+    again = openWrite path: pb
+    again.drop
+    print "closed by its name \{(openWrite path: pb).fd == first}"
+    { l: Log to: (openWrite path: pa) }
+    print "in its final: \{(io.readText path: pa).orPanic}"
+}
+
+sockets: function out bool is {
+    l: net.listen port: 0
+    if l.err then return false
+    far: net.connect port: l.port
+    if far.err then return false
+    near: l.accept
+    if near.err then return false
+    s: far.write from: "hi".byteView
+    e: far.close
+    buf: Bytes
+    n: near.read into: buf max: 8
+    m: near.read into: buf max: 8
+    if n.ok when m.ok then print "read \{n} then \{m}"
+    print "closed \{e.ok} \{near.close.ok} \{l.close.ok}"
+    return s.ok
+}
+
+database: function {dir: StringView} is {
+    p: path.join a: dir b: "d.db"
+    db: sqlite.open path: p.stringView
+    if db.err then return
+    made: db.executeBatch sql: "create table t(x integer)"
+    if made.err then return
+    {
+        tx: db.transaction
+        if tx.err then return
+        r: tx.executeBatch sql: "insert into t values (1)"
+        c: tx.commit
+        print "committed \{r.ok and c.ok}"
+    }
+    {
+        tx: db.transaction
+        if tx.err then return
+        r: tx.executeBatch sql: "insert into t values (2)"
+        print "inserted \{r.ok}"
+    }
+    {
+        q: db.prepare sql: "select count(*) from t"
+        if q.err then return
+        st: q.step
+        if st.row then print "rows kept \{(st.integer column: 0).or d: -1}"
+    }
+    print "closed \{db.close.ok}"
+}
+
+main: function is {
+    work: io.makeTempDir prefix: "z-ends-"
+    if work.err then panic msg: work.text
+    files dir: work.path.stringView
+    print "sockets \{sockets}"
+    database dir: work.path.stringView
+    where: work.path.copy
+    print "removed \{work.remove.ok} \{(io.exists path: where).not}"
+}

@@ -256,7 +256,7 @@ handle that borrows from another keeps it <strong>pinned</strong> while it lives
   if db.err then return
   q: db.prepare sql: "select 1"
   if q.err then return
-  # refused: close locks db exclusively, and q still holds it shared
+  # refused: close ends db, and q still holds it shared
   c: db.close
   print "\{q.columnCount}"</code></pre>
 <pre><code class="language-zerolang">  db: sqlite.openMemory
@@ -272,10 +272,8 @@ nor a <code>Row</code> somewhere that outlives its <code>Statement</code>; a get
 a <code>step</code> answers.</p>
 <p><strong>Closing.</strong> A <code>Database</code> closes when it goes out of scope, as a <code>File</code>
 does; every <code>Statement</code> prepared on it has gone by then, since each pins
-it. An explicit <code>close</code> is how a program hears
-what closing reported; a second <code>close</code> answers ok, and a <code>Database</code> used
-after it answers <code>misuse</code>. A <code>Statement</code> is finalized when it goes out of
-scope.</p>
+it. <code>close</code> ends it sooner, and is how a program hears what closing
+reported. A <code>Statement</code> is finalized when it goes out of scope.</p>
 <h2 id="transactions"><a href="#transactions">3. Transactions</a></h2>
 <p><code>db.transaction</code> begins one and answers the <code>Transaction</code> that pins the
 <code>Database</code> until it ends. It ends three ways: <code>commit</code>, <code>rollback</code>, or
@@ -306,12 +304,13 @@ going out of scope -- which <strong>rolls back</strong>. So the natural form is 
 <code>db.transaction mode: ...</code> would leave <code>mode:</code> to the <code>with</code>. A call
 with no arguments needs none: <code>with tx: db.transaction do</code>.</p>
 <p>A <code>Statement</code> prepared on the <code>Transaction</code> pins it, so <code>commit</code> waits
-for it -- <code>q.drop</code> above ends it first. A <code>COMMIT</code> that fails (<code>busy</code>,
-a deferred foreign-key violation) leaves the transaction open, to retry or
-roll back; once ended, the <code>Transaction</code>'s <code>executeBatch</code>, <code>prepare</code>,
-<code>commit</code> and <code>rollback</code> answer <code>misuse</code>. A second <code>BEGIN</code> inside one
-is SQLite's error, reported as such. The <a href="#transactionmode">mode</a> says
-when the write lock is taken.</p>
+for it -- <code>q.drop</code> above ends it first. <code>commit</code> and <code>rollback</code> end the
+<code>Transaction</code> whatever they answer, so neither can be called twice: a commit
+that fails (<code>busy</code>, a deferred foreign-key violation) has rolled back. One that
+meets another connection's lock first waits, as long as <code>busyTimeout</code> says;
+to try again after that, run the whole transaction again. A second <code>BEGIN</code>
+inside one is SQLite's error, reported as such. The
+<a href="#transactionmode">mode</a> says when the write lock is taken.</p>
 <p><strong>Code that runs either way.</strong> <code>Database</code> and <code>Transaction</code> both implement
 to the <a href="#connection"><code>Connection</code></a> protocol, so a function written
 against <code>Connection.view</code> runs on either:</p>
@@ -403,7 +402,8 @@ gives it SQLite's extended result codes and a 5 second busy timeout.</p>
     <a href="./stdlib_time.html#duration">duration</a>. <code>open</code> sets 5 seconds; zero fails
     at once</li>
 <li><code>transaction mode:</code> -- begins a <a href="#transaction"><code>Transaction</code></a></li>
-<li><code>close</code> -- closes now and answers what closing reported</li>
+<li><code>close</code> -- closes now, answers what closing reported, and ends the
+    <code>Database</code></li>
 </ul>
 <h2 id="transaction"><a href="#transaction">7. transaction</a></h2>
 <p>An open transaction, pinning its <code>Database</code> exclusively. It runs

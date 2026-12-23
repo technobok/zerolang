@@ -135,7 +135,7 @@ Each of these is refused when it is written, not found at run time:
   if db.err then return
   q: db.prepare sql: "select 1"
   if q.err then return
-  # refused: close locks db exclusively, and q still holds it shared
+  # refused: close ends db, and q still holds it shared
   c: db.close
   print "\{q.columnCount}"
 """]
@@ -157,10 +157,8 @@ a [~ step] answers.
 
 [b Closing.] A [~ Database] closes when it goes out of scope, as a [~ File]
 does; every [~ Statement] prepared on it has gone by then, since each pins
-it. An explicit [~ close] is how a program hears
-what closing reported; a second [~ close] answers ok, and a [~ Database] used
-after it answers [~ misuse]. A [~ Statement] is finalized when it goes out of
-scope.
+it. [~ close] ends it sooner, and is how a program hears what closing
+reported. A [~ Statement] is finalized when it goes out of scope.
 
 
 [== Transactions]
@@ -199,12 +197,13 @@ The parentheses around a [~ transaction] call with arguments are required:
 with no arguments needs none: [~ with tx: db.transaction do].
 
 A [~ Statement] prepared on the [~ Transaction] pins it, so [~ commit] waits
-for it -- [~ q.drop] above ends it first. A [~ COMMIT] that fails ([~ busy],
-a deferred foreign-key violation) leaves the transaction open, to retry or
-roll back; once ended, the [~ Transaction]'s [~ executeBatch], [~ prepare],
-[~ commit] and [~ rollback] answer [~ misuse]. A second [~ BEGIN] inside one
-is SQLite's error, reported as such. The [> to: transactionmode mode] says
-when the write lock is taken.
+for it -- [~ q.drop] above ends it first. [~ commit] and [~ rollback] end the
+[~ Transaction] whatever they answer, so neither can be called twice: a commit
+that fails ([~ busy], a deferred foreign-key violation) has rolled back. One that
+meets another connection's lock first waits, as long as [~ busyTimeout] says;
+to try again after that, run the whole transaction again. A second [~ BEGIN]
+inside one is SQLite's error, reported as such. The
+[> to: transactionmode mode] says when the write lock is taken.
 
 [b Code that runs either way.] [~ Database] and [~ Transaction] both implement
 to the [> to: connection [~ Connection]] protocol, so a function written
@@ -315,7 +314,8 @@ gives it SQLite's extended result codes and a 5 second busy timeout.
     [> to: ./stdlib_time.html#duration duration]. [~ open] sets 5 seconds; zero fails
     at once]
   [* [~ transaction mode:] -- begins a [> to: transaction [~ Transaction]]]
-  [* [~ close] -- closes now and answers what closing reported]
+  [* [~ close] -- closes now, answers what closing reported, and ends the
+    [~ Database]]
 
 
 [== transaction]

@@ -1002,6 +1002,9 @@ checkDropMarkerVar: function {
     # lock something else holds on it stops the drop
     rlk: st.findLockHeldByOther nameId: rootId self: ztypes.zlockholder.var rootVid
     if rlk.none then return false
+    # a marker the checker wrote, on what a native ends: the lock the call takes on
+    # its argument is refused too, and says so (callchecks.endLentArg)
+    if (ast.made.has item: dp.child) then return true
     root: zast.nameTextAt :ast ref: rootId
     rhn: st.holderPhrase pool: ast.names holder: rlk.holder
     lsn: zenv.zlockstateNameLower t: rlk.state
@@ -7836,6 +7839,14 @@ reportReturnedBareField: function {
 # and each arm that yields a bare local returns it on that arm's path.
 returnArmLocals: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid} is {
     refuseReturnedArms :st :ast :nid
+    moveReturnedArms :st :ast :nid
+}
+
+# moveReturnedArms -- each arm of the returned value `nid` that yields a bare local
+# returns it, on that arm's path. The tail of a `with` or `do` block is asked at
+# its own last line, where the locals it declares are still in scope; the
+# function's tail then asks again, and an arm already recorded is not asked twice.
+moveReturnedArms: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid} is {
     # a reference return hands every arm out as the reference it is, and
     # moves nothing: each stays the arm's place, judged where it is rooted
     # (checkReturnRooting)
@@ -7844,6 +7855,7 @@ returnArmLocals: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid} is {
     leaves: ListVal zast.nodeid
     armValueLeaves :st :ast :nid into: leaves
     for each lf: leaves loop {
+        if (st.typing.armLeafMoves.has item: lf) then continue
         from: armLeafLocal :st :ast nid: lf
         if from.notZero then {
             lt: st.reg.variableTypeOf id: from
@@ -7886,7 +7898,17 @@ recordReturnedOwnedLocal: function {
     if (st.reg.isReftypeOf tid: argT).not then return
     if (isControlValue :ast nid: arg.operation) then returnArmLocals :st :ast nid: arg.operation
     vo: st.lookupVarId nameId: (zast.atomNameIdOf n: (ast.nodes.getView i: arg.operation))
-    if vo.some then returnOwnedLocal :st :ast nid: arg.operation vid: vo tid: argT
+    if vo.none then return
+    returnOwnedLocal :st :ast nid: arg.operation vid: vo tid: argT
+    recordNameHandedOut :st nid: arg.operation
+}
+
+# recordNameHandedOut -- the return of the bare name at `nid` moves the value out of
+# its local, as an arm that yields a local does (moveReturnedArms); a reference
+# return moves nothing.
+recordNameHandedOut: function {st: zenv.ZSymbolTable nid: zast.nodeid} is {
+    if st.walk.fn.currentReturnMarker.isReference then return
+    st.typing.armLeafMoves.add item: nid
 }
 
 # refuseReturnedArms -- an arm that yields a field read is refused as a returned
@@ -8838,18 +8860,21 @@ checkImplicitReturn: function {
 # recordTailExit -- what the tail line `lineId` of a value-returning body
 # destroys as it returns its value `valId` (exitDestroy, as a `return` of it
 # records): every scope of the function, but the local it hands back when the
-# value is a bare name. A `with` or `do` line that hands return position to
+# value is a bare name (flow.localHandedBack). A `with` or `do` line that hands return position to
 # its own last line (withForwardsTail, doForwardsTail) records there instead.
 recordTailExit: function {
-    st: zenv.ZSymbolTable ast: Ast.view lineId: zast.nodeid valId: zast.nodeid
+    st: zenv.ZSymbolTable ast: Ast lineId: zast.nodeid valId: zast.nodeid
 } is {
     if valId.isZero then return
-    vn: ast.nodes.getView i: valId
-    if (flow.doForwardsTail n: vn) then return
-    if (flow.withForwardsTail :ast n: vn) then return
-    ret: ztypes.vid
-    rn: zast.atomNameIdOf n: vn
-    if rn.notZero then ret = (st.lookupVarId nameId: rn).or d: ztypes.vid
+    {
+        vn: ast.nodes.getView i: valId
+        if (flow.doForwardsTail n: vn) then return
+        if (flow.withForwardsTail :ast n: vn) then return
+    }
+    if (isControlValue :ast nid: valId) then moveReturnedArms :st :ast nid: valId
+    rn: zast.atomNameIdOf n: (ast.nodes.getView i: valId)
+    if (st.lookupVarId nameId: rn).some then recordNameHandedOut :st nid: valId
+    ret: flow.localHandedBack :st nameId: rn
     st.recordReturnDestroy nid: lineId except: ret
     if st.recording then st.typing.tailExits.add item: lineId
 }

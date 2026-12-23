@@ -3293,12 +3293,21 @@ exprDivKind: function {st: zenv.ZSymbolTable.view valueId: zast.nodeid} out u8 i
     return zenv.divkind.none
 }
 
+# localHandedBack -- the local a return of the bare name `nameId` hands back whole,
+# which that return does not destroy; 0 when the value is no such name. A name
+# narrowed to an arm reads the arm's PAYLOAD: the return hands that back, and still
+# destroys the local itself, the union it came out of.
+localHandedBack: function {st: zenv.ZSymbolTable.view nameId: zast.nameid} out ztypes.vid is {
+    if nameId.isZero then return ztypes.vid
+    if (nameReadsPayload :st :nameId) then return ztypes.vid
+    return ((st.lookupVarId :nameId).or d: ztypes.vid)
+}
+
 # recordControlDestroy -- what the control statement `valueId` destroys as it
 # leaves (exitDestroy): a `return` every scope of its function, but the local it
-# hands back when it returns a bare name; a `break` every scope inside what it
-# leaves, its loop or a `do` block; a `continue` every scope inside its loop. A
-# bare name narrowed to an arm reads the arm's PAYLOAD, a copy the return hands
-# back while the local itself -- an owned union -- is still owed.
+# hands back when it returns a bare name (localHandedBack); a `break` every scope
+# inside what it leaves, its loop or a `do` block; a `continue` every scope inside
+# its loop.
 recordControlDestroy: function {
     st: zenv.ZSymbolTable ast: Ast.view valueId: zast.nodeid kind: u8
 } is {
@@ -3308,10 +3317,10 @@ recordControlDestroy: function {
             vn: ast.nodes.getView i: valueId
             if vn.call when vn.arguments.count == 1 then {
                 a0: argRefAt :ast nid: (zast.kidAt kids: ast.kids span: vn.arguments i: 0)
-                rn: zast.atomNameIdOf n: (ast.nodes.getView i: a0.operation)
-                if rn.notZero when (nameReadsPayload :st nameId: rn).not then {
-                    ret = (st.lookupVarId nameId: rn).or d: ztypes.vid
-                }
+                ret = localHandedBack :st nameId: (
+                    zast.atomNameIdOf
+                    n: (ast.nodes.getView i: a0.operation)
+                )
             }
         }
         st.recordReturnDestroy nid: valueId except: ret

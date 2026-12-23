@@ -392,7 +392,7 @@ implementation: (
             needs: list { "net.@net_boxed_error" "net.@net_close" "net.@net_error" }
             fragments: list {
                 """
-                /* listener.close — close once; double closes no-op. */
+                /* listener.close */
                 static z_@Result_null_IoError@_t z_@Listener@_close(z_@Listener@_t* l) {
                     z_@Result_null_IoError@_t result = {0};
                     if (l->@MEMBER_Listener.open@) {
@@ -407,6 +407,23 @@ implementation: (
                     result.data = NULL;
                     return result;
                 }
+                """
+            }
+        )
+        (
+            c.row
+            key: "Listener.final"
+            demand: list { "listener_final" }
+            needs: list { "net.@net_close" }
+            fragments: list {
+                """
+                /* Listener.final -- the close an explicit `close` did not do */
+                static void z_@Listener@_final(z_@Listener@_t* l) {
+                    if (!l->@MEMBER_Listener.open@) return;
+                    l->@MEMBER_Listener.open@ = false;
+                    z_net_close(l->@MEMBER_Listener.sock@);
+                }
+
                 """
             }
         )
@@ -542,7 +559,7 @@ implementation: (
             needs: list { "@unit" "net.@net_boxed_error" "net.@net_close" "net.@net_error" }
             fragments: list {
                 """
-                /* conn.close — close once; double closes no-op. */
+                /* conn.close */
                 static z_@Result_null_IoError@_t z_@Conn@_close(z_@Conn@_t* c) {
                     z_@Result_null_IoError@_t result = {0};
                     if (c->@MEMBER_Conn.open@) {
@@ -557,6 +574,23 @@ implementation: (
                     result.data = NULL;
                     return result;
                 }
+                """
+            }
+        )
+        (
+            c.row
+            key: "Conn.final"
+            demand: list { "conn_final" }
+            needs: list { "@unit" "net.@net_close" }
+            fragments: list {
+                """
+                /* Conn.final -- the close an explicit `close` did not do */
+                static void z_@Conn@_final(z_@Conn@_t* c) {
+                    if (!c->@MEMBER_Conn.open@) return;
+                    c->@MEMBER_Conn.open@ = false;
+                    z_net_close(c->@MEMBER_Conn.sock@);
+                }
+
                 """
             }
         )
@@ -605,37 +639,11 @@ implementation: (
     classes: list {
         # the socket holders: live once listen, accept or connect minted their Result; a
         # Conn's read and write also dereference the byte-buffer monos
-        (
-            c.classRow
-            key: "Listener"
-            live: list { "Result_Listener_IoError" }
-            needs: list { "net.@net_close" }
-            destroy: """
-                /* written with the struct, ahead of net's socket layer (_Z_NET_SYS) */
-                static int z_net_close(int64_t s);
-                static void z_@Listener@_destroy(z_@Listener@_t* p) {
-                    if (!p) return;
-                    if (!p->@MEMBER_Listener.open@) return;
-                    z_net_close(p->@MEMBER_Listener.sock@);
-                    p->@MEMBER_Listener.open@ = false;
-                }
-                """
-        )
+        (c.classRow key: "Listener" live: list { "Result_Listener_IoError" })
         (
             c.classRow
             key: "Conn"
             live: list { "Result_Conn_IoError" "ListVal_u8" "ListViewVal_u8" }
-            needs: list { "net.@net_close" }
-            destroy: """
-                /* written with the struct, ahead of net's socket layer (_Z_NET_SYS) */
-                static int z_net_close(int64_t s);
-                static void z_@Conn@_destroy(z_@Conn@_t* p) {
-                    if (!p) return;
-                    if (!p->@MEMBER_Conn.open@) return;
-                    z_net_close(p->@MEMBER_Conn.sock@);
-                    p->@MEMBER_Conn.open@ = false;
-                }
-                """
         )
     }
     canons: list {

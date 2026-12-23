@@ -263,18 +263,12 @@ destroyTargetTid: function {
 }
 
 # ownsResources -- a value of `tid` owns something its destructor releases: the
-# checker's verdict from its fields and implementations, or a runtime-owned class
-# (a ClassRow) whose destructor the runtime supplies -- an fd, a database
-# handle -- which no field of its declaration shows, in a program that has
-# the class (live or used, as emitClassRowStructs writes it), or an instance
-# of a templated class. Every question of whether the C must destroy a value
-# asks this.
+# checker's verdict from its fields and its `final`, or an instance of a templated
+# class, whose template supplies the destructor. Every question of whether the C
+# must destroy a value asks this.
 ownsResources: function {prog: Program.view ctx: Ctx.view tid: ztypes.tid} out bool is {
     if (prog.reg.needsDestructor typeId: tid) then return true
-    # an instance of a templated class: its template supplies the destructor
-    if (nativerows.tmplClassRowOf :prog pieces: ctx.pieces :tid) > 0 then return true
-    if (ctx.pieces.classRowTids.contains item: tid).not then return false
-    return (ctx.reach.liveClasses.has item: tid) or (nativepieces.typeIsUsed reach: ctx.reach :tid)
+    return (nativerows.tmplClassRowOf :prog pieces: ctx.pieces :tid) > 0
 }
 
 # destroyFnC -- the C function that frees a value of tid, handed destroyOperand's
@@ -2154,10 +2148,21 @@ memberOfMemberType: function {
     return (io.or d: ztypes.tid.zero)
 }
 
+# emitClassRowDestroy -- the destructor of the runtime-owned class `cid`, which calls
+# its `final` and ends its fields; none for a class with nothing to end.
+emitClassRowDestroy: function {prog: Program.view ctx: Ctx cid: ztypes.tid buf: String.borrow} is {
+    if (prog.reg.needsDestructor typeId: cid).not then return
+    names: List String
+    ids: ListVal ztypes.tid
+    nameIds: ListVal zast.nameid
+    callorder.recFieldLists :prog tid: cid :names :ids :nameIds
+    emitStructDestructor :prog :ctx tid: cid fnames: names fids: ids fnameIds: nameIds :buf
+}
+
 # emitClassRowStructs -- each ClassRow's struct and destructor, in table
 # order, when the C written spells the class (typeReached). The struct is laid
-# out from the declaration as a record's is (emitRecordStructBody); the
-# destructor is the class's `destroy` fragment. The type is marked in
+# out from the declaration as a record's is (emitRecordStructBody), and so is its
+# destructor, which calls the class's `final`. The type is marked in
 # ctx.emittedUserTypes so every other path skips it -- a by-value use would
 # otherwise emit a second struct with a generic destructor -- and it is written
 # here, ahead of the fragments that dereference its fields.
@@ -2177,36 +2182,10 @@ emitClassRowStructs: function {
         if emit then {
             ctx.typeDefs.emittedUserTypes.add item: cid
             emitClassRowStruct :prog :ctx :cid :buf
-            dfr: (ctx.pieces.classRows.get :i).destroy
-            if (destroyWritten :prog :ctx tid: cid) then (
-                emitClassRowDestroy
-                :prog
-                :ctx
-                :cid
-                :dfr
-                :buf
-            )
+            if (destroyWritten :prog :ctx tid: cid) then emitClassRowDestroy :prog :ctx :cid :buf
         }
         i = i + 1
     }
-}
-
-# emitClassRowDestroy -- the destructor of the runtime-owned class `cid`: its row's
-# fragment `dfr`, or for a class that declares `final`, one that calls it and
-# ends the fields. Neither where a row of the unit's own holds it.
-emitClassRowDestroy: function {
-    prog: Program.view ctx: Ctx cid: ztypes.tid dfr: u32 buf: String.borrow
-} is {
-    if dfr != 0 then {
-        nativepieces.writeFragment :prog :ctx fk: (nativepieces.fragmentKey id: dfr) :buf
-        return
-    }
-    if (finalOf :prog tid: cid).isZero then return
-    names: List String
-    ids: ListVal ztypes.tid
-    nameIds: ListVal zast.nameid
-    callorder.recFieldLists :prog tid: cid :names :ids :nameIds
-    emitStructDestructor :prog :ctx tid: cid fnames: names fids: ids fnameIds: nameIds :buf
 }
 
 # recordCreateAlias -- a record's `<rc>_create` is written beside its

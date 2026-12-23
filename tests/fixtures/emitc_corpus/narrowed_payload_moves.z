@@ -1,0 +1,144 @@
+# A union narrowed to one arm hands its payload over by its bare name as it does by
+# `.take`: returned from an arm, an `if` or after a guard, as a tail value, from a
+# parameter it owns, passed on, stored or yielded. The payload ends once each time.
+
+Pad: class { n: i64 s: String } as {
+    final: function {p: this} is { print "end \{p.n} \{p.s}" }
+}
+Shape: union { pad: Pad num: i64 }
+Held: class { p: Pad }
+
+mk: function {n: i64} out Option Pad is {
+    if n < 0 then return (Option Pad).none
+    return (Option.some (Pad :n s: "pad".string))
+}
+other: function out Pad is { return (Pad n: 0 s: "other".string) }
+
+fromArm: function out Pad is {
+    q: mk n: 1
+    match q case some then return q case none then null
+    return other
+}
+fromLoop: function out Pad is {
+    n: -1
+    for true loop {
+        q: mk :n
+        match q case some then return q case none then null
+        n = n + 3
+    }
+}
+fromIf: function {n: i64} out Pad is {
+    q: mk :n
+    if q.some then return q
+    return other
+}
+afterGuard: function out Pad is {
+    q: mk n: 4
+    if q.none then return other
+    return q
+}
+asTail: function out Pad is {
+    q: mk n: 5
+    if q.none then return other
+    q
+}
+owned: function {q: (Option Pad).take} out Pad is {
+    if q.none then return other
+    return q
+}
+fromUnion: function out Pad is {
+    q: Shape.pad (Pad n: 7 s: "shape".string)
+    match q case pad then return q case num then null
+    return other
+}
+fromResult: function out Pad is {
+    q: (Result Pad E: String).ok (Pad n: 8 s: "result".string)
+    match q case ok then return q case err then null
+    return other
+}
+fromWith: function out Pad is {
+    with q: (mk n: 9) do { match q case some then return q case none then null }
+    return other
+}
+stored: function out Held is {
+    q: mk n: 10
+    if q.none then return (Held p: other)
+    return (Held p: q)
+}
+wrapped: function out Option Pad is {
+    q: mk n: 11
+    if q.none then return (Option Pad).none
+    return (Option.some q)
+}
+passed: function out Pad is {
+    q: mk n: 12
+    if q.none then return other
+    return (owned q: (Option.some q))
+}
+appended: function out List Pad is {
+    l: List Pad
+    q: mk n: 13
+    if q.some then l.append q
+    return l
+}
+Yields: generator { from: i64 } as {
+    call: function out Pad is {
+        i: this.from
+        for i < 17 loop {
+            q: mk n: i
+            if q.some then yield q
+            i = i + 1
+        }
+    }
+}
+text: function out String is {
+    q: (Option String).some "a text of its own".string
+    if q.none then return "none".string
+    return q
+}
+texts: function out List String is {
+    l: List String
+    l.append "a text in a list".string
+    q: (Option (List String)).some l
+    if q.none then return (List String)
+    return q
+}
+# a reference handed back moves nothing: the payload stays its owner's
+Box9: class { o: Option Pad } as {
+    get: function {b: this} outx (Pad.borrow) is {
+        q: b.o.borrow
+        if q.none then panic msg: "none"
+        return q
+    }
+}
+
+main: function is {
+    a: fromArm
+    print "a \{a.n}"
+    b: fromLoop
+    print "b \{b.n}"
+    c: fromIf n: 3
+    print "c \{c.n}"
+    c2: fromIf n: -3
+    print "c2 \{c2.n}"
+    d: afterGuard
+    e: asTail
+    f: owned q: (mk n: 6)
+    g: fromUnion
+    h: fromResult
+    i: fromWith
+    print "\{d.n} \{e.n} \{f.n} \{g.n} \{h.n} \{i.n}"
+    j: stored
+    k: wrapped
+    l: passed
+    m: appended
+    print "\{j.p.n} \{l.n} \{m.length}"
+    if k.some then print "k \{k.n}"
+    for each y: (Yields from: 14) loop print "y \{y.n}"
+    print text
+    t: texts
+    print (t.get i: 0)
+    bx: Box9 o: (mk n: 20)
+    print "\{bx.get.s} \{bx.get.n}"
+    print "end of main"
+}

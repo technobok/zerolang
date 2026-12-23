@@ -17,6 +17,7 @@ implementation: (
         (c.row key: "JoinHandleVal.create")
         (c.row key: "spawn" via: "create")
         (c.row key: "spawnVal" via: "create")
+        (c.row key: "start" via: "create")
         (
             c.row
             key: "yieldNow"
@@ -87,7 +88,6 @@ implementation: (
                             Z_ATOMIC(int) done;
                             Z_ATOMIC(uint64_t) tid;
                             bool joined;
-                            bool taken;
                         } z_@@NAME@@_blk;
 
                         typedef struct z_@@NAME@@_t {
@@ -150,18 +150,12 @@ implementation: (
                 (
                     c.section
                     member: "wait"
-                    needs: list {
-                        "prelude.@atomic_store" "prelude.@release" "prelude.@thread_join"
-                        "prelude.@panic_at"
-                    }
+                    needs: list { "prelude.@thread_join" "prelude.@panic_at" }
                     text: """
-                        /* the thread's end, waited for once: a join that fails names the place
-                           `_at` of the call that waits (0 for none) */
+                        /* the thread's end, waited for: a join that fails names the place `_at` of
+                           the call that waits (0 for none) */
                         static void z_@@NAME@@_wait(uint64_t _at, z_@@NAME@@_blk* b) {
-                            if (b->joined) return;
                             if (z_thread_join(&b->th) != 0) z_panic_at(_at, "thread: join failed");
-                            b->joined = true;
-                            Z_ATOMIC_STORE(&b->tid, 0, Z_RELEASE);
                         }
                         """
                 )
@@ -169,14 +163,13 @@ implementation: (
                 (
                     c.section
                     member: "join"
-                    needs: list { "wait" "prelude.@panic_at" }
+                    needs: list { "wait" }
                     place: true
                     text: """
                         /* the result, moved out: destroy then leaves it to its new owner */
                         static @@P0@@ z_@@NAME@@_join(uint64_t _at, z_@@NAME@@_t* h) {
                             z_@@NAME@@_wait(_at, h->b);
-                            if (h->b->taken) z_panic_at(_at, "thread: join called twice on one handle");
-                            h->b->taken = true;
+                            h->b->joined = true;
                             return h->b->result;
                         }
                         """
@@ -234,8 +227,10 @@ implementation: (
                     text: """
                         static void z_@@NAME@@_destroy(z_@@NAME@@_t* h) {
                             if (h->b == NULL) return;
-                            z_@@NAME@@_wait(0, h->b);
-                            if (!h->b->taken) @@P0_DESTROY@@(&h->b->result);
+                            if (!h->b->joined) {
+                                z_@@NAME@@_wait(0, h->b);
+                                @@P0_DESTROY@@(&h->b->result);
+                            }
                             free(h->b);
                             h->b = NULL;
                         }

@@ -98,15 +98,16 @@ JoinHandle: class is native as {
         :id
         :detach
     }
-    # wait for the thread to finish, and answer its result
-    join: function {t: this} out R is native
+    # wait for the thread to finish, end the handle, and answer the result
+    join: function {t: this.drop} out R is native
     # whether the thread has finished its task (join will not wait)
     isFinished: function {t: this.view} out bool is native
-    # the thread's id, as the operating system numbers it; 0 once joined
+    # the thread's id, as the operating system numbers it
     id: function {t: this.view} out u64 is native
-    # let the thread run on without the handle: it destroys its result when it
-    # finishes, and nothing waits for it
-    detach: function {t: this} is native
+    # let the thread run on, and end the handle without waiting: the thread
+    # destroys its result when it finishes. Refused while the handle holds a lock,
+    # which the thread may still need
+    detach: function {t: this.take} is native
     # start `task` on a new thread named `name` with a stack of `stackSize`
     # bytes (0: the default, 8 MiB). It is `spawn`'s C, and private: `spawn`
     # is the one way to start a thread
@@ -126,14 +127,14 @@ JoinHandleVal: class is native as {
         :id
         :detach
     }
-    # wait for the thread to finish, and answer the value it computed
-    join: function {t: this} out r is native
+    # wait for the thread to finish, end the handle, and answer the value
+    join: function {t: this.drop} out r is native
     # whether join would wait no longer
     isFinished: function {t: this.view} out bool is native
-    # the operating system's number for the thread; 0 once joined
+    # the operating system's number for the thread
     id: function {t: this.view} out u64 is native
-    # let the thread run on with no handle
-    detach: function {t: this} is native
+    # let the thread run on, and end the handle without waiting (JoinHandle.detach)
+    detach: function {t: this.take} is native
     # start a value task on a new thread: `spawnVal`'s C, private as
     # JoinHandle's is
     create: function {
@@ -180,12 +181,19 @@ spawnDetached: function {
     name: ""
     stackSize: 0.u64
 } is {
-    h: spawn task: task.take :name :stackSize
+    h: start task: task.take :name :stackSize
     h.detach
 } as {
     R: AnyRef.generic
     T: (Task R).generic
 }
+
+# start -- spawn's C, for spawnDetached: the thread copies `name`, and the task
+# holds no borrow, so the handle keeps nothing locked and may be let go
+start: function {task: T.take name: StringView.view stackSize: u64} out JoinHandle R as {
+    R: AnyRef.generic
+    T: (Task R).generic
+} is native
 
 # yieldNow -- let another thread run
 yieldNow: function is native

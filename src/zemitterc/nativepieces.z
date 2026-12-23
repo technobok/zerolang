@@ -381,7 +381,7 @@ tmplParsed: function {ctx: Ctx key: textkey} out rtid is {
     match (
         po
     ) case some then {
-        id = ctx.pieces.rt.parsePieced x: po.take
+        id = ctx.pieces.rt.parsePieced x: po
     } case none then {
         raw: textOf :ctx :key
         id = ctx.pieces.rt.parse text: raw.stringView
@@ -451,9 +451,8 @@ endDemands: function {
 
 # addRowDemands -- demands `dm` (one, or comma-separated) onto fragment row
 # `r`, whose span ends where the table's demands do. The row's first demand,
-# when it is `uses_<Type>` or `destroys_<Type>`, is its type demand: the row
-# fires where written C spells the type, or calls its destructor, and on any
-# member the rest names.
+# when it is `uses_<Type>`, is its type demand: the row fires where written C
+# spells the type, and on any member the rest names.
 addRowDemands: function {
     pieces: PieceState r: zemitrows.nativerow dm: StringView
 } out zemitrows.nativerow is {
@@ -466,15 +465,6 @@ addRowDemands: function {
                 pieces.demands.names.intern
                 s: (uo.substring from: 0 to: ((uo.indexOf needle: ",").or d: uo.length))
             )
-        } case none then null
-        with dso: (dm.stripPrefix p: "destroys_") do match (
-            dso
-        ) case some then {
-            fr.typeName = (
-                pieces.demands.names.intern
-                s: (dso.substring from: 0 to: ((dso.indexOf needle: ",").or d: dso.length))
-            )
-            fr.destroys = true
         } case none then null
     }
     for each w: (dm.split sep: ",") loop {
@@ -636,7 +626,6 @@ servedUnit: function {
         key: c.key.stringView
         template: c.template.stringView
         live: (servedList xs: c.live)
-        destroy: c.destroy.stringView
         need: (servedList xs: c.needs)
     )
     servedRequirements :w :ctx im: u.implementation owner: u.name.stringView
@@ -837,8 +826,7 @@ RowWalk: class {
     }
 
     # classRow -- a class whose C struct the runtime writes, recorded in the
-    # order read (the order the structs are written in): its destroy fragment,
-    # when it has one, cached under a name of its own
+    # order read (the order the structs are written in)
     classRow: function {
         t: this
         ctx: Ctx
@@ -846,21 +834,8 @@ RowWalk: class {
         key: StringView
         template: StringView
         live: String.take
-        destroy: StringView
         need: String.take
     } is {
-        dn: u32
-        if destroy.length > 0 then {
-            dkey: "\{key}.@destroy"
-            dk: (
-                newFragmentKey
-                pieces: ctx.pieces
-                label: (fragmentLabel :owner key: dkey.stringView).stringView
-            )
-            setText pieces: ctx.pieces key: dk text: "\{destroy}\n"
-            t.markFragment :ctx fk: dk
-            dn = dk.name
-        }
         (
             ctx.pieces.classRows.append
             (
@@ -868,7 +843,6 @@ RowWalk: class {
                 uname: owner.string
                 cls: key.string
                 live: live.take
-                destroy: dn
                 tmpl: template.string
                 need: need.take
             )
@@ -1262,7 +1236,6 @@ checkedClass: function {
         f: u.file
         v: c
     )}"
-    ds: checkedText :u v: c name: "destroy"
     (
         w.classRow
         :ctx
@@ -1270,7 +1243,6 @@ checkedClass: function {
         key: key.stringView
         template: (checkedText :u v: c name: "template").stringView
         live: (checkedTexts :u v: c name: "live")
-        destroy: ds.stringView
         need: (checkedTexts :u v: c name: "needs")
     )
 }
@@ -3166,15 +3138,10 @@ rowCond: function {pieces: PieceState.view row: u64} out Cond is {
 # of that row's unit. A demand list `a,b,c` means ANY OF: a helper several
 # members share is one row naming the members that reach it, so it loads once
 # however many fired. A `uses_<Type>` row fires too when written C spells the
-# type (typeRowDemanded), and a `destroys_<Type>` row when written C calls the
-# type's destructor.
+# type (typeRowDemanded).
 rowDemandFired: function {ctx: Ctx.view row: u64} out bool is {
     r: ctx.pieces.rows.rows.get i: row
-    if r.typeTid.notZero then {
-        if r.destroys then {
-            if (ctx.reach.destroyUsed.has item: r.typeTid) then return true
-        } else if (typeRowDemanded reach: ctx.reach tid: r.typeTid) then return true
-    }
+    if r.typeTid.notZero when (typeRowDemanded reach: ctx.reach tid: r.typeTid) then return true
     k: r.demandFrom
     for k < r.demandTo loop {
         if (ctx.pieces.demands.at key: (ctx.pieces.rows.demandKeys.get i: k)) > 0 then return true
@@ -3578,8 +3545,8 @@ noteBoxUse: function {prog: Program.view ctx: Ctx implTid: ztypes.tid protoTid: 
 
 # demandNativeRow -- what calling the method fragment row `row` implements
 # demands: its unit's runtime, and the row's own demands -- none for a
-# `uses_<Type>` or `destroys_<Type>` row, which loads with its type's use or
-# destructor -- plus the runtime its body needs
+# `uses_<Type>` row, which loads with its type's use -- plus the runtime its body
+# needs
 demandNativeRow: function {ctx: Ctx row: u64} is {
     r: ctx.pieces.rows.rows.get i: row
     needsAddKey :ctx key: (ctx.pieces.demands.unitOf owner: r.owner)
