@@ -101,12 +101,86 @@ noteDestroyUse: function {prog: Program.view ctx: Ctx tid: ztypes.tid} is {
     ctx.reach.destroyUsed.add item: tid
     # an instance's destructor is a member of its template
     noteMemberUse :ctx mono: tid member: memberWord.slot.destroy
+    noteFinalUse :prog :ctx :tid
     parts: ListVal ztypes.tid
     destroyParts :prog :ctx :tid acc: parts
     for each p: parts loop {
         dt: destroyTargetTid :prog :ctx tid: p
         if dt.notZero when dt != ctx.known.strTid then noteDestroyUse :prog :ctx tid: dt
     }
+}
+
+# finalOf -- the `final` of the class `tid`, which the class's destructor calls
+# before it frees the fields; 0 for a type without one.
+finalOf: function {prog: Program.view tid: ztypes.tid} out ztypes.tid is {
+    if (prog.reg.typetypeOf typeId: tid) != ztypes.ztypetype.classType then return ztypes.tid
+    fin: zast.wellKnown.slot.wkFinal
+    if (prog.typing.declIsMethodId parentTypeId: tid nameId: fin).not then return ztypes.tid
+    fo: prog.typing.declChildOfId parentTypeId: tid nameId: fin
+    if fo.none then panic msg: "zemitterc: a class whose `final` was not resolved"
+    return fo
+}
+
+# hasLiveMark -- an object of the class `tid` carries `live`, set by its constructor
+# and cleared where its storage is zeroed as a value moves out, so that the
+# destructor calls `final` for an object and never for the storage one left. A
+# native `final` needs none: it is given either, and does nothing for zeros.
+hasLiveMark: function {prog: Program.view tid: ztypes.tid} out bool is {
+    fin: finalOf :prog :tid
+    if fin.isZero then return false
+    return (prog.reg.isNativeFunction tid: fin).not
+}
+
+# noteFinalUse -- the destructor of `tid` is written, and calls its `final`.
+noteFinalUse: function {prog: Program.view ctx: Ctx tid: ztypes.tid} is {
+    fin: finalOf :prog :tid
+    if fin.isZero then return
+    if (prog.reg.isNativeFunction tid: fin).not then {
+        emitplan.noteFnUse :ctx tid: fin
+        return
+    }
+    row: callorder.methodFragRow :prog pieces: ctx.pieces mfid: fin
+    if row > 0 then nativepieces.demandNativeRow :ctx :row
+}
+
+# appendFinalCall -- the start of the destructor `rc`_destroy of `tid`: `final` called on
+# the object at `p`, once. Nothing for a type without one.
+appendFinalCall: function {
+    prog: Program.view ctx: Ctx tid: ztypes.tid rc: StringView buf: String.borrow
+} is {
+    fin: finalOf :prog :tid
+    if fin.isZero then return
+    fc: "\{rc}_final"
+    if (prog.reg.isNativeFunction tid: fin).not then fc = spelledCname :ctx tid: fin
+    if (hasLiveMark :prog :tid).not then {
+        buf.append "    \{fc}(p);\n"
+        return
+    }
+    buf.append "    if (p->live) {\n"
+    buf.append "        p->live = false;\n"
+    buf.append "        \{fc}(p);\n"
+    buf.append "    }\n"
+}
+
+# appendFinalDecl -- the forward declaration of the `final` of `tid`, whose definition
+# comes after the types.
+appendFinalDecl: function {
+    prog: Program.view ctx: Ctx tid: ztypes.tid rc: StringView buf: String.borrow
+} is {
+    fin: finalOf :prog :tid
+    if fin.isZero then return
+    if (prog.reg.isNativeFunction tid: fin) then {
+        buf.append "static void \{rc}_final(\{rc}_t* p);\n"
+        return
+    }
+    sig: ctx.plan.fnSigs.get key: fin
+    match (
+        sig
+    ) case some then {
+        buf.append "static "
+        buf.append sig
+        buf.append ";\n"
+    } case none then panic msg: "the destructor of \{rc} calls a `final` that is not written"
 }
 
 # destroyParts -- the types whose values a destructor of `tid` frees: an
@@ -1356,13 +1430,13 @@ isCollectionOriginTid: function {ctx: Ctx.view originTid: ztypes.tid} out bool i
 }
 
 # demandWrittenDestroys -- the destructors written whatever calls them call
-# their parts': every reached type's that is not gated (destroyGated: an
+# their parts': every type's of `reached` that is not gated (destroyGated: an
 # instance of List, Box or a templated class), and the impl of each owned
 # protocol box written C makes (emitImplementationImpl's `_owned_destroy`).
-demandWrittenDestroys: function {prog: Program.view ctx: Ctx} is {
-    rs: ListVal ztypes.tid
-    for each r: ctx.reach.reachedTypes loop rs.append r
-    for each m: rs loop {
+demandWrittenDestroys: function {
+    prog: Program.view ctx: Ctx reached: (ListVal ztypes.tid).view
+} is {
+    for each m: reached loop {
         if (destroyGated :prog :ctx tid: m).not when (
             destroyTargetTid
             :prog
@@ -2104,12 +2178,35 @@ emitClassRowStructs: function {
             ctx.typeDefs.emittedUserTypes.add item: cid
             emitClassRowStruct :prog :ctx :cid :buf
             dfr: (ctx.pieces.classRows.get :i).destroy
-            if dfr != 0 when (destroyWritten :prog :ctx tid: cid) then {
-                nativepieces.writeFragment :prog :ctx fk: (nativepieces.fragmentKey id: dfr) :buf
-            }
+            if (destroyWritten :prog :ctx tid: cid) then (
+                emitClassRowDestroy
+                :prog
+                :ctx
+                :cid
+                :dfr
+                :buf
+            )
         }
         i = i + 1
     }
+}
+
+# emitClassRowDestroy -- the destructor of the runtime-owned class `cid`: its row's
+# fragment `dfr`, or for a class that declares `final`, one that calls it and
+# ends the fields. Neither where a row of the unit's own holds it.
+emitClassRowDestroy: function {
+    prog: Program.view ctx: Ctx cid: ztypes.tid dfr: u32 buf: String.borrow
+} is {
+    if dfr != 0 then {
+        nativepieces.writeFragment :prog :ctx fk: (nativepieces.fragmentKey id: dfr) :buf
+        return
+    }
+    if (finalOf :prog tid: cid).isZero then return
+    names: List String
+    ids: ListVal ztypes.tid
+    nameIds: ListVal zast.nameid
+    callorder.recFieldLists :prog tid: cid :names :ids :nameIds
+    emitStructDestructor :prog :ctx tid: cid fnames: names fids: ids fnameIds: nameIds :buf
 }
 
 # recordCreateAlias -- a record's `<rc>_create` is written beside its
@@ -5004,7 +5101,8 @@ emitOneVariant: function {
     }
 }
 
-# structDestroyNontrivial -- the type's destructor frees at least one field.
+# structDestroyNontrivial -- the type's destructor frees at least one field, or calls
+# the type's `final`.
 # Mirrors emitStructDestructor's per-field tests (String, destructible
 # aggregate, heap-ptr collection; borrowed fields never free). Gates call-site
 # destroys for loop-owned iterator instances: an all-borrowed iterator has
@@ -5014,6 +5112,12 @@ structDestroyNontrivial: function {
     ctx: Ctx.view
     tid: ztypes.tid
 } out bool is {
+    if (finalOf :prog :tid).notZero then return true
+    return (anyFieldFreed :prog :ctx :tid)
+}
+
+# anyFieldFreed -- the destructor of `tid` frees a field of it
+anyFieldFreed: function {prog: Program.view ctx: Ctx.view tid: ztypes.tid} out bool is {
     sp: callorder.fieldsOf :prog :tid
     fi: u64
     for fi < sp.count loop {
@@ -5057,9 +5161,11 @@ emitStructDestructor: function {
     rc: spelledCname :ctx :tid
     d0: "static void \{rc}_destroy(\{rc}_t* p);\n"
     buf.append d0
+    appendFinalDecl :prog :ctx :tid rc: rc.stringView :buf
     d1: "static void \{rc}_destroy(\{rc}_t* p) {\n"
     buf.append d1
     buf.append "    if (!p) return;\n"
+    appendFinalCall :prog :ctx :tid rc: rc.stringView :buf
     fi: u64
     fn0: fnames.length
     for fi < fn0 loop {
@@ -5180,6 +5286,7 @@ emitRecordStructBody: function {
         buf.append l1
         fi = fi + 1
     }
+    if (hasLiveMark :prog :tid) then buf.append "    bool live;\n"
 }
 
 # recordCreateArgs -- the meta_create parameter list and the initialiser list it
@@ -5222,6 +5329,7 @@ recordCreateArgs: function {
         inits.append pC
         fj = fj + 1
     }
+    if (hasLiveMark :prog :tid) then inits.append ", true"
 }
 
 # eqGenerated -- `tid` has a generated `==` and so a C `_eq`: its own `==` is

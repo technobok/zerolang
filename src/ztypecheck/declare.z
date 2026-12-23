@@ -3342,6 +3342,20 @@ reportListedNothing: function {
     )
 }
 
+# reportFinalListed -- the entry `al` of a class's `public:` block names its `final`
+reportFinalListed: function {st: zenv.ZSymbolTable al: aliasentry} is {
+    (
+        addResolveErrorAt
+        :st
+        nodeid: al.node
+        lineno: al.line
+        colno: al.col
+        e: zast.err.typeError
+        msg: "'final' cannot be made public: only the compiler calls it, once, as the object ends".string
+        width: 5
+    )
+}
+
 # installRenameAliases -- validate the block's entries against the now-known member
 # set (checkListedMember, checkRenameAlias) and record that the type renames
 # one, which is what turns the rename machinery on.
@@ -3353,6 +3367,8 @@ installRenameAliases: function {
     valtype: bool
     # a typedef, whose block may list what its base declares (checkTypedefListing)
     overBase: bool
+    # a class whose `final` the compiler calls (checkFinal)
+    ends: bool
 } is {
     # each member's public name, its first one
     named: IdMapV zast.nameid v: zast.nameid
@@ -3363,6 +3379,10 @@ installRenameAliases: function {
             continue
         }
         named.set key: al.internal value: al.pub
+        if al.internal == zast.wellKnown.slot.wkFinal when ends then {
+            reportFinalListed :st :al
+            continue
+        }
         if al.pub == al.internal then {
             if overBase.not then checkListedMember :st :ast :al :memberIds :valtype
             continue
@@ -3449,6 +3469,7 @@ scanVisibility: function {
         :memberIds
         :valtype
         overBase: (recordIsTypedef rnode: onode)
+        ends: (onode.kind == zast.objectkind.classDef) and (finalOfDef :ast defn: onode).nid.notZero
     )
 }
 
@@ -5600,6 +5621,17 @@ resolveClass: function {
         needsDtorIn: needsDtor
         pvGrants: pvGrants_ccid
     )
+    useFinal :st :ast :cid :isgen
+}
+
+# useFinal -- an object of a class with a `final` has an end to run, whatever its fields
+# are, and nothing in the source calls the method
+useFinal: function {st: zenv.ZSymbolTable ast: Ast cid: ztypes.tid isgen: bool} is {
+    if (conform.hasFinal :st tid: cid).not then return
+    fin: zast.wellKnown.slot.wkFinal
+    st.reg.setNeedsDestructor typeId: cid
+    stdtypes.markMemberUsed :st ownerTid: cid nameId: fin
+    if isgen.not then forceMemberOf :st :ast parentTypeId: cid nameId: fin
 }
 
 # markInstanceSpecMethod -- every method of a generic interface is its
@@ -5998,6 +6030,138 @@ refuseEmptyObjectDef: function {
     )
 }
 
+# checkFinal -- `final` in the definition `defn` of `nameId`. A class declares it as
+# `final: function {t: this}`, and the compiler calls it as an object ends, just
+# before its fields end; so it is given the object and nothing else, and hands
+# nothing back. No other kind of type declares one.
+checkFinal: function {st: zenv.ZSymbolTable ast: Ast.view nameId: zast.nameid defn: objref} is {
+    at: finalOfDef :ast :defn
+    if at.nid.isZero then {
+        refuseFinalSpec :st :ast :defn
+        return
+    }
+    why: String
+    if defn.kind == zast.objectkind.classDef then {
+        why = finalMismatch :ast opId: at.operation
+        if why.length == 0 when defn.isNative then why = nativeFinalMismatch :ast :defn :at
+    } else if (isFunctionDefOp op: (ast.nodes.getView i: at.operation)) then {
+        why = "only a class declares `final`, and '\{zast.nameTextAt :ast ref: nameId}' is not one"
+    }
+    if why.length > 0 then reportFinal :st :ast :at why: why.stringView
+}
+
+# finalOfDef -- the member of the definition `defn` that its `as` block names `final`; a
+# row of zeros when there is none
+finalOfDef: function {ast: Ast.view defn: objref} out argref is {
+    k: u64
+    for k < defn.nas loop {
+        am: argRefAt :ast nid: (zast.objAsItemAt :ast nid: defn.nid i: k)
+        k = k + 1
+        if am.name == zast.wellKnown.slot.wkFinal then return am
+    }
+    return (
+        argref
+        nid: zast.nodeid
+        name: zast.nameid
+        operation: zast.nodeid
+        lineno: 0
+        colno: 0
+    )
+}
+
+# refuseFinalSpec -- a protocol or a facet asks its implementations for no `final`
+refuseFinalSpec: function {st: zenv.ZSymbolTable ast: Ast.view defn: objref} is {
+    if defn.kind != zast.objectkind.protocolDef when (
+        defn.kind != zast.objectkind.facetDef
+    ) then return
+    k: u64
+    for k < defn.nis loop {
+        sm: argRefAt :ast nid: (zast.objIsItemAt :ast nid: defn.nid i: k)
+        k = k + 1
+        if sm.name == zast.wellKnown.slot.wkFinal when (
+            isFunctionDefOp
+            op: (ast.nodes.getView i: sm.operation)
+        ) then (
+            reportFinal
+            :st
+            :ast
+            at: sm
+            why: "an interface cannot ask for `final`, because only the compiler calls it"
+        )
+    }
+}
+
+# nativeFinalMismatch -- how the `final` at `at` differs from what the native class
+# `defn` can have; "" when it does not
+nativeFinalMismatch: function {ast: Ast.view defn: objref at: argref} out String is {
+    dn: ast.nodes.get i: defn.nid
+    if dn.objectdef when (zast.itemsHaveGenericParam :ast items: dn.asItems) then {
+        return "a native class with type parameters is ended by its template's `destroy`, not by a `final`".string
+    }
+    if (functiondefIsNative op: (ast.nodes.getView i: at.operation)) then return "".string
+    return "a native class is built and ended by its C, so its `final` is native too".string
+}
+
+# finalMismatch -- how the member `opId` that a class names `final` differs from the
+# method the compiler calls; "" when it is one
+finalMismatch: function {ast: Ast.view opId: zast.nodeid} out String is {
+    op: ast.nodes.getView i: opId
+    match (
+        op
+    ) case functiondef then {
+        if (
+            op.asItems.count > 0
+        ) then return "it cannot have type parameters, because nothing gives them".string
+        if op.returntype.notZero then return "it cannot return a value, because nothing receives one".string
+        if op.parameters.count == 0 then return "it needs a receiver, the object that ends".string
+        for each pId: (zast.kidsOf :ast span: op.parameters) loop {
+            why: finalParamMismatch :ast :pId
+            if why.length > 0 then return why
+        }
+        return "".string
+    } else {
+        return "it must be a method".string
+    }
+}
+
+# finalParamMismatch -- why the parameter `pId` is not the receiver of a `final`; ""
+# when it is
+finalParamMismatch: function {ast: Ast.view pId: zast.nodeid} out String is {
+    if (memberaccess.paramNamesReceiver :ast :pId).not then {
+        return "it cannot have a parameter besides its receiver, because nothing gives it an argument".string
+    }
+    pm: argRefAt :ast nid: pId
+    if pm.nid.isZero then return "".string
+    own: (
+        (pathOwnership :ast n: (ast.nodes.getView i: pm.operation)).or
+        d: ztypes.zparamownership.noneMode
+    )
+    if own != ztypes.zparamownership.takeMode when (
+        own != ztypes.zparamownership.dropMode
+    ) then return "".string
+    return "its receiver cannot be `.\{(
+        conform.markerText
+        o: own
+    )}`, because the object ends whether or not the method runs to its last line"
+}
+
+# reportFinal -- the member `at` may not be a `final`, for the reason `why`
+reportFinal: function {st: zenv.ZSymbolTable ast: Ast.view at: argref why: StringView} is {
+    n: ast.nodes.getView i: at.nid
+    (
+        addErrorWithHint
+        :st
+        nodeid: at.nid
+        lineno: (nodeLine :n)
+        colno: (nodeCol :n)
+        e: zast.err.typeError
+        msg: "`final` is the method the compiler calls as an object of a class ends: \{why}"
+        note: "".string
+        hint: "a class declares it as `final: function {t: this} is { ... }`".string
+        width: 5
+    )
+}
+
 # resolveObjectDef -- a record / class / generator / union / variant / facet /
 # protocol / unit definition, routed to its family's resolver. A generic one
 # resolves its constraint bounds first: a bound names a type the body then
@@ -6018,6 +6182,7 @@ resolveObjectDef: function {
     # written as: the error is its report, and a use of it -- through its
     # unit too (`kit.Mark`) -- reads the type rather than a missing member
     refuseEmptyObjectDef :st defName: (zast.nameTextAt :ast ref: nameId).stringView :defn
+    checkFinal :st :ast :nameId :defn
     match (
         defn.kind
     ) case recordDef then {

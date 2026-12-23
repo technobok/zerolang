@@ -5807,10 +5807,48 @@ checkDottedOn: function {
             publicly: aliasViaX
         ) then return ztypes.tid
     }
-    if (refuseTypedefArmRead :st :unitDecl :ast :dp :tdT :bt) then return ztypes.tid
+    if (refuseUnreadable :st :unitDecl :ast :dp :tdT :bt :cnId) then return ztypes.tid
     tacc: checkTagAccessor :st :unitDecl :ast :dp :bt :cnId
     if tacc.handled then return tacc.tid
     return (checkMemberOn :st :unitDecl :ast :dp :bt :cnId :coerce)
+}
+
+# refuseUnreadable -- the path `dp` names a member no program reads there: an arm of the
+# typedef `tdT`'s base (refuseTypedefArmRead), or a class's `final`.
+refuseUnreadable: function {
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    ast: Ast
+    dp: dpref
+    tdT: ztypes.tid
+    bt: ztypes.tid
+    cnId: zast.nameid
+} out bool is {
+    if (refuseTypedefArmRead :st :unitDecl :ast :dp :tdT :bt) then return true
+    return (refuseFinalRead :st :ast :dp :bt :cnId)
+}
+
+# refuseFinalRead -- the path `dp` names the `final` of the class `bt`, which only the
+# compiler calls: refused as a call and as a reference, inside the class too.
+refuseFinalRead: function {
+    st: zenv.ZSymbolTable ast: Ast.view dp: dpref bt: ztypes.tid cnId: zast.nameid
+} out bool is {
+    if cnId != zast.wellKnown.slot.wkFinal then return false
+    if (conform.hasFinal :st tid: bt).not then return false
+    an: ast.nodes.getView i: dp.child
+    (
+        addErrorWithHint
+        :st
+        nodeid: dp.child
+        lineno: (nodeLine n: an)
+        colno: (nodeCol n: an)
+        e: zast.err.typeError
+        msg: "only the compiler calls 'final', once, as the object ends".string
+        note: "".string
+        hint: "end the object early with `.drop`, or put what both need in another method".string
+        width: 5
+    )
+    return true
 }
 
 # checkMemberOn -- checkDottedOn's read of the member `cnId`, by its declared name, on the
