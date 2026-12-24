@@ -739,8 +739,8 @@ kindOf: function {e: converror} out StringView is {
 # accOf -- how the clamped result r compares to x, as Go reports it
 accOf: function {r: math.BigFloat.view x: math.BigFloat.view} out math.accuracy is {
     c: r.compare rhs: x
-    if c < 0 then return math.accuracy.below
-    if c > 0 then return math.accuracy.above
+    if c.less then return math.accuracy.below
+    if c.greater then return math.accuracy.above
     return math.accuracy.exact
 }
 
@@ -1288,9 +1288,9 @@ specialValues: function {t: Tally.borrow} is {
                     truth :t what: "special \\{x} \\{op} \\{y}".stringView ok: (alike x: got y: (math.BigFloat from: z))
                 }
             }
-            want: 0.i32
-            if x < y then want = -1
-            if x > y then want = 1
+            want: ordering.equal
+            if x < y then want = ordering.less
+            if x > y then want = ordering.greater
             truth :t what: "cmp \\{x} \\{y}".stringView ok: (xx.compare rhs: yy) == want
         }
     }

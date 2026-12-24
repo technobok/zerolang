@@ -146,9 +146,10 @@ def main():
         rows.append(f'    precision :t text: {zstr(f)} digits: {m.group(2)} exact: {m.group(3)} shown: {zstr(m.group(4))}')
 
     # Cmp
+    ORDER = {'-1': 'less', '0': 'equal', '1': 'greater'}
     b = block(rat, 'var ratCmpTests = ')
     for m in re.finditer(r'\{"([^"]*)", "([^"]*)", (-?\d)\}', b):
-        rows.append(f'    compares :t x: {zstr(m.group(1))} y: {zstr(m.group(2))} want: {m.group(3)}')
+        rows.append(f'    compares :t x: {zstr(m.group(1))} y: {zstr(m.group(2))} want: ordering.{ORDER[m.group(3)]}')
 
     # the binary operators, both ways, and back
     b = block(rat, 'var ratBinTests = ')
@@ -279,7 +280,7 @@ precision: function {t: Tally.borrow text: StringView digits: u64 exact: bool sh
 }
 
 # compares -- x.compare y
-compares: function {t: Tally.borrow x: StringView y: StringView want: i32} is {
+compares: function {t: Tally.borrow x: StringView y: StringView want: ordering} is {
     truth :t what: x ok: ((rat text: x).compare rhs: (rat text: y)) == want
 }
 

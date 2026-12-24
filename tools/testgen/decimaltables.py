@@ -181,6 +181,13 @@ fold: function {d: u64 h: u64} out u64 is {
     return ((d ^ h).mulWide rhs: 1099511628211).lo
 }
 
+# signOf -- an order as the oracle writes it: -1, 0 or 1
+signOf: function {o: ordering} out i64 is {
+    if o.less then return -1
+    if o.greater then return 1
+    return 0
+}
+
 # digest -- one check: a digest against the oracle's
 digest: function {t: Tally.borrow what: StringView got: u64 want: u64} is {
     t.checks = t.checks + 1
@@ -249,7 +256,7 @@ truth: function {t: Tally.borrow what: StringView ok: bool} is {
                     match rc case overflow then {var} = fold d: {var} h: {INVALID_OVER} case divisionByZero then {var} = fold d: {var} h: {INVALID_DIV0}
                 }}
             }}''')
-        w('''            dCmp = fold d: dCmp h: (a.compare rhs: b).i64.bits
+        w('''            dCmp = fold d: dCmp h: (signOf o: (a.compare rhs: b)).bits
         }''')
         w(f'''        truth :t what: "{fname} text round trip" ok: ({T}.parse text: a.string.stringView).orPanic == a
         truth :t what: "{fname} rat round trip" ok: ({T}.fromRat from: a.rat mode: math.roundingmode.toZero) == a

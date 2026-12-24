@@ -1210,7 +1210,19 @@ demandListElemCalls: function {
         sortCallsWritten
         :prog
         :elem
-    ) then emitplan.noteImpliedCall :prog :ctx fid: (sortCompareFid :prog :elem) given: 2
+    ) then {
+        fid: sortCompareFid :prog :elem
+        emitplan.noteImpliedCall :prog :ctx :fid given: 2
+        # the sort compares a written one's answer with an arm's constant
+        # (sortLessC); text is compared by the runtime
+        runtime: fid.isZero or (prog.reg.isNativeOf tid: fid)
+        if runtime.not then (
+            nativepieces.noteTagConstUse
+            :ctx
+            :prog
+            tid: (prog.reg.returnTypeOf tid: fid)
+        )
+    }
 }
 
 # fnJobUnwritten -- `tid` is a function the program's units could write and
@@ -1937,7 +1949,7 @@ sortCallsWritten: function {prog: Program.view elem: ztypes.tid} out bool is {
 
 # sortLessC -- `_a` sorts before `_b`, by the element's own `compare`: a
 # scalar's C `<`, a str's bytes up to the shorter length and then the
-# lengths, and otherwise the author's `compare` below zero, given the place of
+# lengths, and otherwise the author's `compare` answering `less`, given the place of
 # the sort when it takes its caller's (sortTakesPlace). The checker has
 # refused a `sort` whose element has none.
 sortLessC: function {
@@ -1961,7 +1973,14 @@ sortLessC: function {
     fid: sortCompareFid :prog :elem
     if (argforms.otherSideByPtr :prog :ctx :fid) then rhs = "&_b"
     dflt: callorder.impliedDefaultsC :prog :ctx :fid given: 2 atNid: zast.nodeid at: sortPlace
-    return "\{spelledCname :ctx tid: fid}(&_a, \{rhs}\{dflt}) < 0"
+    less: (
+        types.tagConstOf
+        :prog
+        :ctx
+        tid: (prog.reg.returnTypeOf tid: fid)
+        armId: zast.wellKnown.slot.wkLess
+    )
+    return "\{spelledCname :ctx tid: fid}(&_a, \{rhs}\{dflt}) == \{less}"
 }
 
 # sortPlace -- the parameter of a sort's C functions that holds the place of

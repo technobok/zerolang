@@ -382,40 +382,40 @@ BigFloat: class {
         return (sqrtOf x: t :at)
     }
 
-    # -1, 0 or +1 as this is below, equal to or above rhs; -0 equals 0
-    compare: function {t: this.view rhs: BigFloat.view} out i32 is {
+    # the order of the two; -0 equals 0
+    compare: function {t: this.view rhs: BigFloat.view} out ordering is {
         return (cmpFloat x: t y: rhs)
     }
 
     # whether the two are equal as numbers: -0 equals 0, and the precisions
     # need not agree
     ==: function {t: this.view rhs: BigFloat.view} out bool is {
-        return (cmpFloat x: t y: rhs) == 0
+        return (cmpFloat x: t y: rhs).equal
     }
 
     # whether the two differ
     !=: function {t: this.view rhs: BigFloat.view} out bool is {
-        return (cmpFloat x: t y: rhs) != 0
+        return (cmpFloat x: t y: rhs).equal.not
     }
 
     # whether this is below rhs
     <: function {t: this.view rhs: BigFloat.view} out bool is {
-        return (cmpFloat x: t y: rhs) < 0
+        return (cmpFloat x: t y: rhs).less
     }
 
     # whether this is at most rhs
     <=: function {t: this.view rhs: BigFloat.view} out bool is {
-        return (cmpFloat x: t y: rhs) <= 0
+        return (cmpFloat x: t y: rhs).greater.not
     }
 
     # whether this is above rhs
     >: function {t: this.view rhs: BigFloat.view} out bool is {
-        return (cmpFloat x: t y: rhs) > 0
+        return (cmpFloat x: t y: rhs).greater
     }
 
     # whether this is at least rhs
     >=: function {t: this.view rhs: BigFloat.view} out bool is {
-        return (cmpFloat x: t y: rhs) >= 0
+        return (cmpFloat x: t y: rhs).less.not
     }
 
     # the value as an i64 when it is one exactly -- outOfRange past i64 or for
@@ -1104,10 +1104,9 @@ uquo: function {z: BigFloat.borrow x: BigFloat.view y: BigFloat.view} is {
     setExpAndRound :z exp: e - s :sbit
 }
 
-# ucmp -- -1, 0 or +1 as |x| is below, equal to or above |y|, x and y finite
-ucmp: function {x: BigFloat.view y: BigFloat.view} out i32 is {
-    if x.exp < y.exp then return -1
-    if x.exp > y.exp then return 1
+# ucmp -- the order of |x| and |y|, x and y finite
+ucmp: function {x: BigFloat.view y: BigFloat.view} out ordering is {
+    if x.exp != y.exp then return (x.exp.compare rhs: y.exp)
     i: x.mant.length
     j: y.mant.length
     for (i > 0) or (j > 0) loop {
@@ -1121,10 +1120,9 @@ ucmp: function {x: BigFloat.view y: BigFloat.view} out i32 is {
             j = j - 1
             ym = y.mant.get i: j
         }
-        if xm < ym then return -1
-        if xm > ym then return 1
+        if xm != ym then return (xm.compare rhs: ym)
     }
-    return 0
+    return ordering.equal
 }
 
 # addInto -- z = x + y rounded to z's precision (Go's Add). An exact zero sum is
@@ -1135,7 +1133,7 @@ addInto: function {z: BigFloat.borrow x: BigFloat.view y: BigFloat.view at: syst
         z.negative = x.negative
         if x.negative == y.negative then {
             uadd :z :x :y
-        } else if (ucmp :x :y) > 0 then {
+        } else if (ucmp :x :y).greater then {
             usub :z :x :y
         } else {
             z.negative = z.negative.not
@@ -1168,7 +1166,7 @@ subInto: function {z: BigFloat.borrow x: BigFloat.view y: BigFloat.view at: syst
         z.negative = x.negative
         if x.negative != y.negative then {
             uadd :z :x :y
-        } else if (ucmp :x :y) > 0 then {
+        } else if (ucmp :x :y).greater then {
             usub :z :x :y
         } else {
             z.negative = z.negative.not
@@ -1243,15 +1241,14 @@ ord: function {x: BigFloat.view} out i32 is {
     return m
 }
 
-# cmpFloat -- -1, 0 or +1 as x is below, equal to or above y (Go's Cmp)
-cmpFloat: function {x: BigFloat.view y: BigFloat.view} out i32 is {
+# cmpFloat -- the order of x and y (Go's Cmp)
+cmpFloat: function {x: BigFloat.view y: BigFloat.view} out ordering is {
     mx: ord :x
     my: ord x: y
-    if mx < my then return -1
-    if mx > my then return 1
+    if mx != my then return (mx.compare rhs: my)
     if mx == -1 then return (ucmp x: y y: x)
     if mx == 1 then return (ucmp :x :y)
-    return 0
+    return ordering.equal
 }
 
 # sqrtOf -- the square root of x at x's precision and mode: Newton's method
@@ -1441,7 +1438,7 @@ decidedRounding: function {
     ql: lo.withPrec :prec
     qh: hi.withPrec :prec
     if ql != qh then return (Option BigFloat).none
-    inside: ((ql.compare rhs: lo) >= 0) and ((ql.compare rhs: hi) <= 0)
+    inside: (ql.compare rhs: lo).less.not and (ql.compare rhs: hi).greater.not
     if inside then return (Option BigFloat).none
     return ((Option BigFloat).some ql.take)
 }

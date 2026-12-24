@@ -3124,19 +3124,15 @@ checkImpliedCalls: function {ast: Ast st: zenv.ZSymbolTable} is {
         owner: st.typing.declTypeOf declId: (st.typing.declParentOf declId: md)
         dn: (st.typing.decls.get i: md).node
         isHash: nameId == zast.wellKnown.slot.wkHash
+        if (reportImpliedReturn :ast :st :md) then continue
         given: 1.u64
         if isHash then given = 0
         pn: undefaultedParam :st mid: (st.typing.declTypeOf declId: md) :given
         if pn.isZero then continue
         mn: zast.nameTextAt :ast ref: nameId
         tn: specWrittenName :st :ast tid: owner
-        note: "the generated '==' and '!=' of a type that holds it, and a list's members, call it with the other value only".string
-        if isHash then {
-            note = "the generated 'hash' of a type that holds it calls it with no argument".string
-        }
-        if nameId == zast.wellKnown.slot.wkCompare then {
-            note = "a list's 'sort' calls it with the other value only".string
-        }
+        note: "\{impliedCallerPhrase :nameId} with the other value only"
+        if isHash then note = "\{impliedCallerPhrase :nameId} with no argument"
         mnode: ast.nodes.getView i: dn
         (
             addErrorWithHint
@@ -3155,6 +3151,53 @@ checkImpliedCalls: function {ast: Ast st: zenv.ZSymbolTable} is {
             width: mn.length
         )
     }
+}
+
+# impliedCallerPhrase -- what calls a member named `nameId` that the program
+# only declares
+impliedCallerPhrase: function {nameId: zast.nameid} out StringView is {
+    if nameId == zast.wellKnown.slot.wkHash then {
+        return "the generated 'hash' of a type that holds it calls it"
+    }
+    if nameId == zast.wellKnown.slot.wkCompare then return "a list's 'sort' calls it"
+    return "the generated '==' and '!=' of a type that holds it, and a list's members, call it"
+}
+
+# reportImpliedReturn -- the member `md`, which the program has called for it,
+# returns what such a call reads: `ordering` from `compare`, u64 from `hash` and
+# bool from `==` and `!=`. An error, and true, when it does not.
+reportImpliedReturn: function {ast: Ast st: zenv.ZSymbolTable md: ztypes.declid} out bool is {
+    nameId: st.typing.declNameOf declId: md
+    want: zast.wellKnown.slot.wkBool
+    if nameId == zast.wellKnown.slot.wkHash then want = zast.wellKnown.slot.tyU64
+    if nameId == zast.wellKnown.slot.wkCompare then want = zast.wellKnown.slot.tyOrdering
+    wantT: stdTid :ast :st wk: want
+    rto: methodReturnOf reg: st.reg typing: st.typing mid: (st.typing.declTypeOf declId: md)
+    # one not resolved is not judged
+    rt: rto.or d: wantT
+    if rt == wantT then return false
+    mn: zast.nameTextAt :ast ref: nameId
+    owner: st.typing.declTypeOf declId: (st.typing.declParentOf declId: md)
+    dn: (st.typing.decls.get i: md).node
+    mnode: ast.nodes.getView i: dn
+    (
+        addErrorWithHint
+        :st
+        nodeid: dn
+        lineno: (nodeLine n: mnode)
+        colno: (nodeCol n: mnode)
+        e: zast.err.typeError
+        msg: "'\{mn}' of '\{(specWrittenName :st :ast tid: owner)}' returns '\{(
+            specWrittenName
+            :st
+            :ast
+            tid: rt
+        )}', where '\{(specWrittenName :st :ast tid: wantT)}' is needed"
+        note: (impliedCallerPhrase :nameId).string
+        hint: "".string
+        width: mn.length
+    )
+    return true
 }
 
 # undefaultedParam -- the first parameter of method `mid` after its receiver and
