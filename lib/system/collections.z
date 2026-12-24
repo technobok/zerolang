@@ -27,6 +27,8 @@ public: unit {
     :ListViewVal
     :SpanVal
     :SpanPair
+    :orderRef
+    :orderVal
     :Bytes
     :ByteView
     :MapRR
@@ -174,6 +176,21 @@ staticlist: record is native as {
     create: null
 }
 
+# indexAt -- the position `n` of a list as the type that indexes it
+indexAt: function as { i: idkey.generic } in {n: u64} out i is native
+
+# refuseLonger -- panic when a list of `length` elements is cut to a longer `to`
+refuseLonger: function {length: u64 to: u64 at: system.place} is {
+    if to > length then panic msg: "List truncate: \{to} is past the length (\{length})" :at
+}
+
+# orderRef -- the type of a function that orders two elements of a `ListRef`,
+# as `ListRef.sortBy` has it
+orderRef: function as { T: AnyRef.generic } in {a: T.view b: T.view} out ordering
+
+# orderVal -- `orderRef` for the elements of a `ListVal`
+orderVal: function as { t: anyval.generic } in {a: t b: t} out ordering
+
 # a growable, heap-backed sequence of reference `T` elements. `List` in
 # core is this template's alias.
 ListRef: class is native as {
@@ -191,6 +208,19 @@ ListRef: class is native as {
     # insert one element into a ListRef at `at`, shifting the tail up; it is
     # TAKEN, so the list owns it and the caller's binding is spent
     insert: function {t: this from: T.take at: i} is native
+    # remove the element at `i` of a ListRef and hand back its ownership; the
+    # elements after it move down one place. Out of bounds panics
+    removeAt: function {t: this :i} out T is native
+    # end every element of a ListRef, last to first. It keeps its capacity
+    clear: function {t: this} is {
+        for t.length > 0 loop t.pop
+    }
+    # end the elements of a ListRef past the first `to`, last to first. It keeps its
+    # capacity. Panics when `to` is past the length
+    truncate: function {t: this to: u64 at: system.callerPlace} is {
+        refuseLonger length: t.length :to :at
+        for t.length > to loop t.pop
+    }
     # append every element of another ListRef, which is taken whole rather than
     # element by element
     extend: function {t: this from: type.take} is native
@@ -209,8 +239,38 @@ ListRef: class is native as {
     # a LINEAR scan of the ListRef for an equal element. A list is ordered, not
     # hashed, so this walks it -- a Set is the hashed one
     contains: function {t: this.view item: T.view} out bool is native
+    # the index of the first element of a ListRef equal to `item`, or none. A
+    # linear scan, as `contains` is
+    indexOf: function {t: this.view item: T.view} out optionval i is {
+        for each n: t.length.times loop {
+            at: indexAt :i :n
+            if (t.get i: at) == item then return ((optionval i).some at)
+        }
+        return (optionval.none i)
+    }
     # sort a ListRef in place, ascending by the element type's own ordering
     sort: function {t: this} is native
+    # sort a ListRef in place by the function `order`, which answers how its first
+    # element stands to its second. Elements it calls equal keep their order
+    sortBy: function {t: this order: (orderRef :T)} is native
+    # put the elements of a ListRef in the opposite order, in place
+    reverse: function {t: this} is {
+        if t.length < 2 then return
+        # the last element is lifted out, and is what fills the place of each
+        # one that moves until the first is appended
+        held: t.pop
+        held = t.set i: (indexAt :i n: 0) val: held.take
+        lo: 1.u64
+        hi: t.length - 1
+        for lo < hi loop {
+            low: t.set i: (indexAt :i n: lo) val: held.take
+            high: t.set i: (indexAt :i n: hi) val: low.take
+            held = t.set i: (indexAt :i n: lo) val: high.take
+            lo = lo + 1
+            hi = hi - 1
+        }
+        t.append held.take
+    }
     # how many elements the ListRef holds
     length: function {t: this.view} out u64 is native
     # how many elements fit before the ListRef grows again; `create` takes an
@@ -261,6 +321,17 @@ ListVal: class is native as {
     # insert one element into a ListVal at `at`, shifting the tail up; it is
     # COPIED in -- a valtype has no ownership to transfer
     insert: function {v: this from: t at: i} is native
+    # remove the element at `i` of a ListVal and answer it; the elements after it
+    # move down one place. Out of bounds panics
+    removeAt: function {v: this :i} out t is native
+    # drop every element of a ListVal. It keeps its capacity
+    clear: function {v: this} is { v.resize to: 0 }
+    # drop the elements of a ListVal past the first `to`. It keeps its capacity.
+    # Panics when `to` is past the length, where `resize` adds zeros
+    truncate: function {v: this to: u64 at: system.callerPlace} is {
+        refuseLonger length: v.length :to :at
+        v.resize :to
+    }
     # append every element of another ListVal, which is taken whole rather than
     # element by element
     extend: function {v: this from: type.take} is native
@@ -291,8 +362,29 @@ ListVal: class is native as {
     ==: function {v: this.view rhs: type} out bool is native
     # `==` negated
     !=: function {v: this.view rhs: type} out bool is native
+    # the index of the first element of a ListVal equal to `item`, or none. A
+    # linear scan, as `contains` is
+    indexOf: function {v: this.view item: t} out optionval i is {
+        for each n: v.length.times loop {
+            at: indexAt :i :n
+            if (v.getView i: at) == item then return ((optionval i).some at)
+        }
+        return (optionval.none i)
+    }
     # sort a ListVal in place, ascending by the element type's own ordering
     sort: function {v: this} is native
+    # sort a ListVal in place by the function `order`, which answers how its first
+    # element stands to its second. Elements it calls equal keep their order
+    sortBy: function {v: this order: (orderVal :t)} is native
+    # put the elements of a ListVal in the opposite order, in place
+    reverse: function {v: this} is {
+        for each n: (v.length / 2).times loop {
+            lo: indexAt :i :n
+            hi: indexAt :i n: v.length - 1 - n
+            low: v.set i: lo val: (v.get i: hi)
+            v.set i: hi val: low
+        }
+    }
     # how many elements the ListVal holds
     length: function {v: this.view} out u64 is native
     # how many elements fit before the ListVal grows again; `create` takes an
@@ -808,9 +900,8 @@ SetRef: class is native as {
     add: function {t: this item: K.take} out bool is native
     # membership in the SetRef, by hash rather than by scan
     has: function {t: this.view item: K.view} out bool is native
-    # remove one element from a SetRef; removing one that is absent changes
-    # nothing
-    delete: function {t: this item: K.view} out bool is native
+    # remove one element from a SetRef and answer whether it was there
+    remove: function {t: this item: K.view} out bool is native
     # how many elements the SetRef holds
     length: function {t: this.view} out u64 is native
     # how many elements fit before the SetRef grows again
@@ -824,7 +915,7 @@ SetRef: class is native as {
 # a hash set of unique VALTYPE elements.
 #
 # The valtype twin of `Set`. A valtype has no ownership to transfer and no
-# interior to alias, so `add` copies rather than taking and `has` / `delete`
+# interior to alias, so `add` copies rather than taking and `has` / `remove`
 # take the element by value: there is no view to hand them and nothing for one
 # to point at. Element membership is otherwise identical -- both families hash
 # the element and compare it, and both share one emitted C.
@@ -838,9 +929,8 @@ SetVal: class is native as {
     add: function {t: this item: k} out bool is native
     # membership in the SetVal, by hash rather than by scan
     has: function {t: this.view item: k} out bool is native
-    # remove one element from a SetVal; removing one that is absent changes
-    # nothing
-    delete: function {t: this item: k} out bool is native
+    # remove one element from a SetVal and answer whether it was there
+    remove: function {t: this item: k} out bool is native
     # how many elements the SetVal holds
     length: function {t: this.view} out u64 is native
     # how many elements fit before the SetVal grows again
@@ -1026,7 +1116,7 @@ MapEntryVV: class is native as {
 # IdMap and IdSet are the APPEND-ONLY, id-keyed siblings of Map and Set. Three
 # things follow from that contract and none of them is available to a Map:
 #
-#   * There is no `remove` and no `delete`. The whole table is freed at once,
+#   * There is no `remove`. The whole table is freed at once,
 #     so an entry never dies alone -- which means no tombstone byte and no
 #     compaction pass, and `entries` is a dense insertion-ordered array with no
 #     holes in it.

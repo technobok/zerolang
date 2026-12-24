@@ -1778,8 +1778,29 @@ emitListMono: function {
             nm: nm.stringView
             ect: ect.stringView
             elem: elemT
-            isStr: cmpTid == ctx.known.strTid
-            isSv: (parttexts.isViewLaid known: ctx.known tid: cmpTid)
+            order: (
+                sortorder
+                isStr: cmpTid == ctx.known.strTid
+                isSv: (parttexts.isViewLaid known: ctx.known tid: cmpTid)
+                by: ztypes.tid
+            )
+            :buf
+        )
+    }
+    if (memberUsed reach: ctx.reach mono: monoId member: memberWord.slot.sortBy) then {
+        (
+            emitListSort
+            :prog
+            :ctx
+            nm: nm.stringView
+            ect: ect.stringView
+            elem: elemT
+            order: (
+                sortorder
+                isStr: false
+                isSv: false
+                by: (sortByOrderTid :prog mono: monoId)
+            )
             :buf
         )
     }
@@ -1800,6 +1821,17 @@ emitListMono: function {
 emitListMembersOnDemand: function {
     ctx: Ctx monoId: ztypes.tid nm: StringView ect: StringView buf: String.borrow
 } is {
+    (
+        emitColMethodOnDemand
+        :ctx
+        :monoId
+        member: memberWord.slot.removeAt
+        file: "List_removeAt"
+        :nm
+        hole: "ELEM_T"
+        holeVal: ect
+        :buf
+    )
     # insert and extend are their own fragments, written only for an instance
     # that calls them, so an instance that calls neither carries neither
     (
@@ -2341,7 +2373,88 @@ emitListIterReadonly: function {
     }
 }
 
-# emitListSort -- stable in-place mergesort companion (scalar `<`).
+# sortByOrderTid -- the function type of the `order` parameter of `sortBy` on the
+# list instance `mono`
+sortByOrderTid: function {prog: Program.view mono: ztypes.tid} out ztypes.tid is {
+    fid: (
+        (prog.typing.declChildOfId parentTypeId: mono nameId: zast.wellKnown.slot.wkSortBy).or
+        d: ztypes.tid.zero
+    )
+    sp: callorder.fieldsOf :prog tid: fid
+    return (callorder.fieldAt :prog :sp i: 1).tid
+}
+
+# sortByCallC -- the C call that sorts the list at `recv`, a pointer to an
+# instance `mono`, by the function `order`
+sortByCallC: function {
+    prog: Program.view
+    ctx: Ctx
+    mono: ztypes.tid
+    recv: String.view
+    order: String.view
+    facts: exprfacts.borrow
+} out String is {
+    noteMemberUse :ctx :mono member: memberWord.slot.sortBy
+    # the sort compares the function's answer with `less`
+    by: sortByOrderTid :prog :mono
+    nativepieces.noteTagConstUse :ctx :prog tid: (prog.reg.returnTypeOf tid: by)
+    return (
+        stating
+        :facts
+        from: callFacts
+        text: "\{spelledCname :ctx tid: mono}_sortBy(\{recv}, \{order})"
+    )
+}
+
+# sortByOrderC -- the C parameter `_order`, a pointer to a function of type `by`.
+# Its type is written out, because a list's functions come ahead of the
+# typedefs of the function types
+sortByOrderC: function {prog: Program.view ctx: Ctx by: ztypes.tid} out String is {
+    sp: callorder.fieldsOf :prog tid: by
+    params: String
+    for each i: sp.count.times loop {
+        f: callorder.fieldAt :prog :sp :i
+        if i > 0 then params.append ", "
+        params.append (argforms.fnptrParamTypeC :prog :ctx fid: by pnameId: f.name pid: f.tid)
+    }
+    return "\{values.fnptrRetTypeC :prog :ctx tid: by} (*_order)(\{params})"
+}
+
+# sortByLessC -- the C that compares `_a` with `_b`, two values of the element
+# type `elem`, by a call of `_order`, a function of type `by`
+sortByLessC: function {prog: Program.view ctx: Ctx elem: ztypes.tid by: ztypes.tid} out String is {
+    sp: callorder.fieldsOf :prog tid: by
+    first: callorder.fieldAt :prog :sp i: 0
+    # a Map or a Set is its own pointer
+    amp: ""
+    if (isHeapPtrCollection :prog :ctx tid: elem).not when (
+        argforms.paramTypeIsPointer
+        :prog
+        :ctx
+        fid: by
+        pnameId: first.name
+        pid: first.tid
+    ) then amp = "&"
+    less: (
+        types.tagConstOf
+        :prog
+        :ctx
+        tid: (prog.reg.returnTypeOf tid: by)
+        armId: zast.wellKnown.slot.wkLess
+    )
+    return "_order(\{amp}_a, \{amp}_b) == \{less}"
+}
+
+# sortorder -- how a list's sort orders its elements: as text does (a String's or
+# a view's bytes), by the function type `by` of `sortBy`, or, `by` zero, by the
+# element type's own `compare`
+sortorder: record {
+    isStr: bool
+    isSv: bool
+    by: ztypes.tid
+}
+
+# emitListSort -- the stable merge sort of a list, `sort` or `sortBy`.
 emitListSort: function {
     prog: Program.view
     ctx: Ctx
@@ -2349,38 +2462,50 @@ emitListSort: function {
     ect: StringView
     # the element type, whose `compare` orders the list
     elem: ztypes.tid
-    isStr: bool
-    isSv: bool
+    order: sortorder
     buf: String.borrow
 } is {
-    # the place of the sort call, as each function's first parameter and as
-    # the first argument of its calls
-    pp: ""
+    isStr: order.isStr
+    isSv: order.isSv
+    isBy: order.by.notZero
+    # what the names of the sort's C functions start with
+    fn: "z_\{nm}_sort"
+    if isBy then fn.append "By"
+    # the place of the sort call, or the function of `sortBy`, as each
+    # function's first parameter and as the first argument of its calls
+    pp: String
     pa: ""
-    if isStr.not when isSv.not when (sortTakesPlace :prog :elem) then {
-        pp = "uint64_t _at, "
+    ordC: String
+    if isBy then {
+        ordC = sortByOrderC :prog :ctx by: order.by
+        pp = "\{ordC}, "
+        pa = "_order, "
+    } else if isStr.not when isSv.not when (sortTakesPlace :prog :elem) then {
+        pp = "uint64_t _at, ".string
         pa = "_at, "
     }
-    s0: "static int z_\{nm}_sort_lt(\{pp}\{ect} _a, \{ect} _b)"
+    s0: "static int \{fn}_lt(\{pp}\{ect} _a, \{ect} _b)"
     lt: String
-    if isStr.not when isSv.not then lt = sortLessC :prog :ctx :elem
+    if isBy then {
+        lt = sortByLessC :prog :ctx :elem by: order.by
+    } else if isStr.not when isSv.not then lt = sortLessC :prog :ctx :elem
     if isStr then {
         preludeNeed :ctx memb: "@String_cmp"
         buf.append "\{s0} { return \{ctx.known.strC}_cmp(&_a, &_b) < 0; }\n"
     } else if isSv then {
         preludeNeed :ctx memb: "@StringView_cmp"
         buf.append "\{s0} { return \{ctx.known.svC}_cmp(_a, _b) < 0; }\n"
-    } else if (sortCallsWritten :prog :elem) then {
+    } else if isBy.not when (sortCallsWritten :prog :elem) then {
         buf.append "\{s0};\n"
         ctx.lateDefs.append "\{s0} { return \{lt}; }\n\n"
     } else {
         buf.append "\{s0} { return \{lt}; }\n"
     }
-    s1: "static void z_\{nm}_sort_merge(\{pp}\{ect}* data, \{ect}* scratch, uint64_t lo, uint64_t mid, uint64_t hi) {\n"
+    s1: "static void \{fn}_merge(\{pp}\{ect}* data, \{ect}* scratch, uint64_t lo, uint64_t mid, uint64_t hi) {\n"
     buf.append s1
     buf.append "    uint64_t i = lo, j = mid, k = lo;\n"
     buf.append "    while (i < mid && j < hi) {\n"
-    sm: "        if (!z_\{nm}_sort_lt(\{pa}data[j], data[i])) scratch[k++] = data[i++];\n"
+    sm: "        if (!\{fn}_lt(\{pa}data[j], data[i])) scratch[k++] = data[i++];\n"
     buf.append sm
     buf.append "        else scratch[k++] = data[j++];\n"
     buf.append "    }\n"
@@ -2388,27 +2513,29 @@ emitListSort: function {
     buf.append "    while (j < hi) scratch[k++] = data[j++];\n"
     buf.append "    memcpy(&data[lo], &scratch[lo], (hi - lo) * sizeof(*data));\n"
     buf.append "}\n"
-    s2: "static void z_\{nm}_sort_rec(\{pp}\{ect}* data, \{ect}* scratch, uint64_t lo, uint64_t hi) {\n"
+    s2: "static void \{fn}_rec(\{pp}\{ect}* data, \{ect}* scratch, uint64_t lo, uint64_t hi) {\n"
     buf.append s2
     buf.append "    if (hi - lo <= 1) return;\n"
     buf.append "    uint64_t mid = lo + (hi - lo) / 2;\n"
-    sr1: "    z_\{nm}_sort_rec(\{pa}data, scratch, lo, mid);\n"
+    sr1: "    \{fn}_rec(\{pa}data, scratch, lo, mid);\n"
     buf.append sr1
-    sr2: "    z_\{nm}_sort_rec(\{pa}data, scratch, mid, hi);\n"
+    sr2: "    \{fn}_rec(\{pa}data, scratch, mid, hi);\n"
     buf.append sr2
-    sr3: "    z_\{nm}_sort_merge(\{pa}data, scratch, lo, mid, hi);\n"
+    sr3: "    \{fn}_merge(\{pa}data, scratch, lo, mid, hi);\n"
     buf.append sr3
     buf.append "}\n"
     # written whole: the view guard reads the function's name and its receiver
     # off one literal
     s3: "static void z_\{nm}_sort(z_\{nm}_t* _this) {\n"
-    if pp.length > 0 then s3 = "static void z_\{nm}_sort(uint64_t _at, z_\{nm}_t* _this) {\n"
+    if isBy then {
+        s3 = "static void z_\{nm}_sortBy(z_\{nm}_t* _this, \{ordC}) {\n"
+    } else if pp.length > 0 then s3 = "static void z_\{nm}_sort(uint64_t _at, z_\{nm}_t* _this) {\n"
     buf.append s3
     buf.append "    if (_this->length < 2) return;\n"
     preludeNeed :ctx memb: "@xmalloc"
     sa: "    \{ect}* scratch = (\{ect}*)z_xmalloc(_this->length * sizeof(\{ect}));\n"
     buf.append sa
-    sd: "    z_\{nm}_sort_rec(\{pa}_this->data, scratch, 0, _this->length);\n"
+    sd: "    \{fn}_rec(\{pa}_this->data, scratch, 0, _this->length);\n"
     buf.append sd
     buf.append "    free(scratch);\n"
     buf.append "}\n\n"
