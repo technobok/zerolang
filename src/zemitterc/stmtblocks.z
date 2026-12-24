@@ -713,6 +713,7 @@ pushLoopLabel: function {
         :node
         :postTest
         listMark: tmp.listFrees.length
+        contMark: tmp.listFrees.length
         leftEarly: false
     )
     return id
@@ -1444,14 +1445,16 @@ emitContinueStmt: function {
     if target.notZero then {
         fi: loopFrameOf stmt: ctx.stmt node: target
         if fi > 0 then noteFrameLeft stmt: ctx.stmt idx: fi - 1
-        emitBreakFrees :prog :ctx :tmp :ind :buf
         postId: u64
         post: false
+        from: tmp.listFrees.length
         if ctx.stmt.loops.length > 0 then {
             pf0: ctx.stmt.loops.get i: ctx.stmt.loops.length - 1
             post = pf0.postTest
             postId = pf0.id
+            from = pf0.contMark
         }
+        emitContinueFrees :prog :ctx :tmp :from :ind :buf
         # a C `continue` would skip the postconditions' test
         if post then {
             buf.append "\{ind}goto __zcont_\{postId};\n"
@@ -1679,6 +1682,7 @@ emitForStmt: function {
         :ctx
         m: n
         id: lidW
+        from: tmp.listFrees.length
         diverged: dvG
         ind: bodyInd.stringView
         :tmp
@@ -1792,7 +1796,8 @@ doWhileCondText: function {
 
 # emitIterationEnd -- where one iteration of the loop `m` ends: what the checker
 # recorded the `for` scope's end destroys (scopeDestroy) -- the element an
-# owning binding holds -- and the continue label `id`. A loop without
+# owning binding holds -- with the temporaries registered since `from`, which
+# the binding keeps, and the continue label `id`. A loop without
 # postconditions destroys first, on the path that falls out of its body
 # (`diverged` says there is none): its `continue` destroyed what it listed and
 # jumps past. A loop with postconditions tests them at the label, which every
@@ -1803,19 +1808,27 @@ emitIterationEnd: function {
     ctx: Ctx
     m: zast.forrow.view
     id: u64
+    # the releases owed past here end with the iteration
+    from: u64
     diverged: bool
     ind: StringView
     tmp: FnTemps
     buf: String.borrow
 } is {
+    rows: prog.typing.scopeDestroy.get key: m.nodeid
     if m.postconditions.count.u64 == 0 then {
-        if diverged.not then emitScopeDestroy :prog :ctx node: m.nodeid :ind :buf
+        if diverged.not then emitEnds :prog :ctx :tmp :from :rows :ind :buf
+        dropOwed :tmp :from
         emitContLabel reach: ctx.reach :id :ind :buf
         return
     }
     emitContLabel reach: ctx.reach :id :ind :buf
+    inner: "\{ind}    "
     owed: String
-    emitScopeDestroy :prog :ctx node: m.nodeid :ind buf: owed
+    emitEnds :prog :ctx :tmp :from :rows :ind buf: owed
+    owedLeaving: String
+    emitEnds :prog :ctx :tmp :from :rows ind: inner.stringView buf: owedLeaving
+    dropOwed :tmp :from
     end: (foldedLoopOf :prog nid: m.nodeid).end
     if end == ztyping.loopend.always then {
         buf.append owed
@@ -1851,9 +1864,8 @@ emitIterationEnd: function {
         buf.append "\{ind}if (!\{test}) break;\n"
         return
     }
-    inner: "\{ind}    "
     buf.append "\{ind}if (!\{test}) {\n"
-    emitScopeDestroy :prog :ctx node: m.nodeid ind: inner.stringView :buf
+    buf.append owedLeaving
     buf.append "\{inner}break;\n\{ind}}\n"
     buf.append owed
 }
@@ -3226,10 +3238,10 @@ emitScopedBody: function {
 }
 
 # closeScopeBlock -- the destroys owed where the C block of checker scope `node`
-# closes: the emitter's own temporaries registered since `lL`, newest first -- a
-# local may be what one of them walks -- then the locals the checker recorded
-# the scope's end destroys (emitScopeDestroy). A block that diverges on every
-# path writes nothing, its exits having freed what it held.
+# closes: the emitter's own temporaries registered since `lL`, and the locals the
+# checker recorded the scope's end destroys (scopeDestroy), newest first
+# (emitEnds). A block that diverges on every path writes nothing, its exits
+# having freed what it held.
 closeScopeBlock: function {
     prog: Program.view
     ctx: Ctx
@@ -3241,8 +3253,61 @@ closeScopeBlock: function {
     ind: StringView
     buf: String.borrow
 } is {
-    flushBlockFrees :tmp :lL :diverged :ind :buf
-    if diverged.not then emitScopeDestroy :prog :ctx :node :ind :buf
+    if diverged.not then {
+        rows: prog.typing.scopeDestroy.get key: node
+        emitEnds :prog :ctx :tmp from: lL :rows :ind :buf
+    }
+    dropOwed :tmp from: lL
+}
+
+# dropOwed -- the temporaries registered since `from` are owed no more: their
+# destroys are written, or their block has no end to write them at.
+dropOwed: function {tmp: FnTemps from: u64} is {
+    for tmp.listFrees.length > from loop tmp.listFrees.pop
+}
+
+# emitEnds -- the destroys owed where the code being emitted leaves some scopes:
+# the locals `rows` lists, newest first, and the emitter's own temporaries
+# registered since `from`, each in the place its making has among them. What
+# was made later may read what was made before it as it ends -- a local the
+# temporary its value borrows, a temporary the local it was made from -- and
+# never the other way round. Non-destructive: another path may owe them too.
+emitEnds: function {
+    prog: Program.view
+    ctx: Ctx
+    tmp: FnTemps.view
+    from: u64
+    rows: optionval ztyping.destroyrange
+    ind: StringView
+    buf: String.borrow
+} is {
+    i: tmp.listFrees.length
+    if rows.some then {
+        k: u64
+        for k < rows.len loop {
+            it: prog.typing.destroyItems.get i: rows.start.u64 + k
+            k = k + 1
+            if it.state.moved then continue
+            for i > from while (madeAfter owed: (tmp.listFrees.get i: i - 1) vid: it.vid) loop {
+                i = i - 1
+                appendOwed :buf :ind stmt: (tmp.listFrees.get :i).stmt.stringView
+            }
+            emitLocalDestroy :prog :ctx vid: it.vid :ind :buf
+        }
+    }
+    for i > from loop {
+        i = i - 1
+        appendOwed :buf :ind stmt: (tmp.listFrees.get :i).stmt.stringView
+    }
+}
+
+# madeAfter -- the temporary `owed` was made after the local `vid`: the checker
+# numbers variables as it meets them. A loop's iterator has the number of the
+# loop's variable, which ends before it. One that realises no variable of the
+# checker's lent nothing a local holds, and may itself read one.
+madeAfter: function {owed: OwedFree.view vid: ztypes.vid} out bool is {
+    if owed.vid.isZero then return true
+    return owed.vid > vid
 }
 
 # branchScopeOf -- the checker scope of the `if` or `match` branch whose body
@@ -3318,9 +3383,8 @@ emitLocalDestroy: function {
     buf.append (destroyLineC :prog :ctx :tid nm: nm.stringView :ind)
 }
 
-# emitBreakFrees -- the destroys a `break`, or a `continue` that jumps no
-# `do` block, owes: those of the innermost loop or `do` entry's scopes
-# (emitContinueFrees).
+# emitBreakFrees -- the destroys a `break` owes: those of the innermost loop or
+# `do` entry's scopes (emitContinueFrees).
 emitBreakFrees: function {
     prog: Program.view
     ctx: Ctx
@@ -3329,37 +3393,43 @@ emitBreakFrees: function {
     buf: String.borrow
 } is {
     if ctx.stmt.loops.length == 0 then return
-    emitContinueFrees :prog :ctx :tmp idx: ctx.stmt.loops.length - 1 :ind :buf
+    from: (ctx.stmt.loops.get i: ctx.stmt.loops.length - 1).listMark
+    emitContinueFrees :prog :ctx :tmp :from :ind :buf
 }
 
-# emitContinueFrees -- the destroys owed where an exit leaves the scopes since
-# the mark-stack entry at `idx` (the loop it leaves): the emitter's own
-# temporaries registered since, newest first, then the locals the checker
-# recorded the exit destroys (emitExitDestroy). Non-destructive: the path that
-# does not take the exit still owes them. An exit the checker recorded nothing
-# for (ctx.exitNode 0) is refused.
+# emitContinueFrees -- the destroys owed where an exit leaves the scopes opened
+# since the temporaries' mark `from`: the emitter's own temporaries registered
+# since, and the locals the checker recorded the exit destroys (exitDestroy).
+# Non-destructive: the path that does not take the exit still owes them. An
+# exit the checker recorded nothing for (ctx.exitNode 0) is refused.
 emitContinueFrees: function {
     prog: Program.view
     ctx: Ctx
     tmp: FnTemps.view
-    idx: u64
+    from: u64
     ind: StringView
     buf: String.borrow
 } is {
-    allRows: ctx.stmt.exitNode.isZero
-    if allRows then (
+    if ctx.stmt.exitNode.isZero then (
         emitFail
         :ctx
         what: "an exit whose destroys the checker did not record".string
         line: 0
     )
-    lMark: (ctx.stmt.loops.get i: idx).listMark
-    i: tmp.listFrees.length
-    for i > lMark loop {
-        i = i - 1
-        appendOwed :buf :ind stmt: (tmp.listFrees.get :i).stmt.stringView
-    }
-    if allRows.not then emitExitDestroy :prog :ctx :ind :buf
+    emitExitEnds :prog :ctx :tmp :from :ind :buf
+}
+
+# emitExitEnds -- emitEnds for the exit being emitted (ctx.exitNode).
+emitExitEnds: function {
+    prog: Program.view
+    ctx: Ctx
+    tmp: FnTemps.view
+    from: u64
+    ind: StringView
+    buf: String.borrow
+} is {
+    rows: prog.typing.exitDestroy.get key: ctx.stmt.exitNode
+    emitEnds :prog :ctx :tmp :from :rows :ind :buf
 }
 
 # emitExitDestroy -- what the checker recorded the exit being emitted
@@ -3808,6 +3878,7 @@ emitObjIterLoop: function {
         :itid
         :bareFnId
         itCb: itCb.stringView
+        elemVid: lblV
         :mN
         :ind
         :tmp
@@ -3945,10 +4016,16 @@ emitOptionLoopTail: function {
         :payTid
     )
     lLO: tmp.listFrees.length
+    # a `continue` that jumps to the postconditions' test leaves the binding, and
+    # what it keeps, to the iteration's end
+    if m.postconditions.count.u64 > 0 then {
+        frame: ctx.stmt.loops.getMut i: ctx.stmt.loops.length - 1
+        frame.contMark = lLO
+    }
     # the arms are tested AFTER the payload binds, so one may read the loop
     # variable; the iterator has already advanced, which is the order the
     # conditions are written in
-    forloops.emitForArms :prog :ctx :m ind: bodyInd.stringView :tmp :buf
+    forloops.emitForArms :prog :ctx :m from: condMark ind: bodyInd.stringView :tmp :buf
     dvG: false
     if m.body.notZero then {
         mb: prog.ast.nodes.getView i: m.body
@@ -3956,13 +4033,13 @@ emitOptionLoopTail: function {
         dvG = blockDiverges :prog :ctx n: mb
     }
     closeScopeBlock :prog :ctx :tmp lL: lLO diverged: dvG node: m.body ind: bodyInd.stringView :buf
-    flushBlockFrees :tmp lL: condMark diverged: dvG ind: bodyInd.stringView :buf
     (
         emitIterationEnd
         :prog
         :ctx
         :m
         id: lidO
+        from: condMark
         diverged: dvG
         ind: bodyInd.stringView
         :tmp
@@ -5820,8 +5897,8 @@ ctEndsWithStar: function {ct: StringView} out bool is {
 
 # emitReturnCleanup -- the destroys owed BEFORE a return, on the diverging path
 # the function-end destroys never reach: the emitter's own temporaries
-# registered in the function, then the locals the checker recorded the return
-# destroys (emitExitDestroy). Does NOT pop
+# registered in the function, and the locals the checker recorded the return
+# destroys (emitEnds). Does NOT pop
 # (other returns and the end still owe them). A return the checker recorded
 # nothing for (ctx.exitNode 0) is refused: a local it moved is zeroed only
 # where the checker says a path still destroys it.
@@ -5832,15 +5909,13 @@ emitReturnCleanup: function {
     ind: StringView
     buf: String.borrow
 } is {
-    allRows: ctx.stmt.exitNode.isZero
-    if allRows then (
+    if ctx.stmt.exitNode.isZero then (
         emitFail
         :ctx
         what: "a return whose destroys the checker did not record".string
         line: 0
     )
-    for each owed: tmp.listFrees loop appendOwed :buf :ind stmt: owed.stmt.stringView
-    if allRows.not then emitExitDestroy :prog :ctx :ind :buf
+    emitExitEnds :prog :ctx :tmp from: 0 :ind :buf
 }
 
 # the node an argument's value ultimately comes from, unwrapping the

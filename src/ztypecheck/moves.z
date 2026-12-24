@@ -1706,7 +1706,7 @@ refuseReadUnderPin: function {
         pp: spelledPathText :ast :nid path: rp
         mr: "Cannot read '\{pp}': exclusive lock held by \{hph}"
         hr: "read through '\{hn}' instead, or end '\{hn}'s scope first to release the lock"
-        if (st.lockHolderIsTemporary holder: xh) then hr = temporaryHint
+        if xh.var when (st.holderIsTemporary vid: xh) then hr = temporaryHint :st vid: xh
         nr: String
         (
             addErrorWithHint
@@ -5287,9 +5287,11 @@ heldRootsDieWithCall: function {
     return false
 }
 
-# temporaryHint -- what releases a lock a compiler temporary holds: whatever
-# holds the temporary (the release cascade frees it with that holder).
-temporaryHint: function out String is {
+# temporaryHint -- what releases a lock the compiler temporary `vid` holds:
+# whatever holds the temporary (the release cascade frees it with that holder),
+# or for a loop's iterator the loop's end.
+temporaryHint: function {st: zenv.ZSymbolTable.view vid: ztypes.vid} out String is {
+    if (st.isLoopIterator :vid) then return "do this after the loop ends".string
     return "end what holds the temporary first to release it".string
 }
 
@@ -5298,25 +5300,43 @@ temporaryHint: function out String is {
 throughHint: function {
     st: zenv.ZSymbolTable.view pool: zast.StringPool.view vid: ztypes.vid verb: StringView
 } out String is {
-    if (st.holderIsTemporary :vid) then return temporaryHint
+    if (st.holderIsTemporary :vid) then return (temporaryHint :st :vid)
     hn: st.formatVarHolder :pool :vid
     return "\{verb} through '\{hn}' instead, or end '\{hn}'s scope first to release the lock"
 }
 
-# pathReaderHint -- why a write under the reader `rn`'s shared lock is refused,
+# pathReaderHint -- why a write under the variable `reader`'s shared lock is refused,
 # and its remedy; a temporary is named as one.
-pathReaderHint: function {rn: StringView temporary: bool} out String is {
-    if temporary then {
-        return "a temporary reads this path -- writing it would invalidate what it points at; \{temporaryHint}"
+pathReaderHint: function {
+    st: zenv.ZSymbolTable.view pool: zast.StringPool.view reader: ztypes.vid
+} out String is {
+    if (st.holderIsTemporary vid: reader) then {
+        rp: st.varHolderPhrase :pool vid: reader
+        return "\{rp} reads this path -- writing it would invalidate what it points at; \{(
+            temporaryHint
+            :st
+            vid: reader
+        )}"
     }
+    rn: st.formatVarHolder :pool vid: reader
     return "'\{rn}' reads this path -- writing it would invalidate what '\{rn}' points at; end its scope first"
 }
 
-# movedReaderHint -- why moving `name` out from under the reader `phn` is
+# movedReaderHint -- why moving `name` out from under the variable `reader` is
 # refused, and its remedy; a temporary is named as one.
-movedReaderHint: function {phn: StringView name: StringView temporary: bool} out String is {
-    if temporary then {
-        return "a temporary reads '\{name}' -- moving it would leave the temporary pointing at freed memory; \{temporaryHint}, or copy with '.copy'"
+movedReaderHint: function {
+    st: zenv.ZSymbolTable.view
+    pool: zast.StringPool.view
+    reader: ztypes.vid
+    name: StringView
+} out String is {
+    phn: st.formatVarHolder :pool vid: reader
+    if (st.holderIsTemporary vid: reader) then {
+        rp: st.varHolderPhrase :pool vid: reader
+        rel: temporaryHint :st vid: reader
+        what: "the temporary"
+        if (st.isLoopIterator vid: reader) then what = "the loop"
+        return "\{rp} reads '\{name}' -- moving it would leave \{what} pointing at freed memory; \{rel}, or copy with '.copy'"
     }
     return "'\{phn}' reads '\{name}' -- moving it would leave '\{phn}' pointing at freed memory; end its scope first, or copy with '.copy'"
 }
@@ -5355,7 +5375,7 @@ lockRootPhrase: function {
     vid: rootVid
     if vid.isZero then vid = (st.lookupVarId :nameId).or d: ztypes.vid
     if (isCallerRoot :st :nameId rootVid: vid) then return "a value of the caller's".string
-    if (st.holderIsTemporary :vid) then return "a temporary".string
+    if (st.holderIsTemporary :vid) then return (st.varHolderPhrase pool: ast.names :vid)
     return "'\{zast.nameTextAt :ast ref: nameId}'"
 }
 
@@ -6387,13 +6407,7 @@ pinnedMoveError: function {
     if reader.notZero then {
         php: st.varHolderPhrase pool: ast.names vid: reader
         pm = "Cannot move '\{name}' \{verb}: \{plsn} lock held by \{php}"
-        phn: st.formatVarHolder pool: ast.names vid: reader
-        pht = (
-            movedReaderHint
-            phn: phn.stringView
-            :name
-            temporary: (st.holderIsTemporary vid: reader)
-        )
+        pht = movedReaderHint :st pool: ast.names :reader :name
     }
     pen: String
     (
@@ -6794,7 +6808,7 @@ checkWriteLock: function {
     if refers then mr = "Cannot \{verb} '\{pp}': another part of '\{wr}' refers to it"
     rht: String
     if selfRo.not then {
-        rht = pathReaderHint rn: rn.stringView temporary: (st.holderIsTemporary vid: rh)
+        rht = pathReaderHint :st pool: ast.names reader: rh
     }
     if refers then {
         rht = "store a copy in that part (`.string`, `.copy`), which refers to nothing".string

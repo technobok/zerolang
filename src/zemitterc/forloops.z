@@ -72,6 +72,8 @@ emitForArms: function {
     prog: Program.view
     ctx: Ctx
     m: zast.forrow.view
+    # the releases owed past here are the binding's: a failing arm ends them
+    from: u64
     ind: StringView
     tmp: FnTemps
     buf: String.borrow
@@ -96,38 +98,46 @@ emitForArms: function {
             :tmp
             :buf
         )
-        emitForArmBreak :prog :ctx node: m.nodeid armc: gv.stringView :ind :buf
+        emitForArmBreak owed: (armsOwed :prog :ctx :m :tmp :from :ind) armc: gv.stringView :ind :buf
         return
     }
     armC: forArmCond :prog :ctx n: m
     flushArgHoists :ctx :ind :tmp :buf
-    emitForArmBreak :prog :ctx node: m.nodeid armc: armC.stringView :ind :buf
+    emitForArmBreak owed: (armsOwed :prog :ctx :m :tmp :from :ind) armc: armC.stringView :ind :buf
 }
 
-# emitForArmBreak -- the arms' test `armc` of the loop `node`, as the loop's
-# first statement after its binding: `if (!(c)) break;`, the break after what
-# the checker recorded a failing arm destroys (exitDestroy of the loop): the
-# element the binding answered. Nothing when the loop has no arms.
-emitForArmBreak: function {
+# armsOwed -- the C a failing arm of the loop `m` runs before its break: the ends
+# the checker recorded for it (exitDestroy of the loop), the element the binding
+# answered, and the releases owed past `from`, which are the binding's.
+armsOwed: function {
     prog: Program.view
     ctx: Ctx
-    node: zast.nodeid
-    armc: StringView
+    m: zast.forrow.view
+    tmp: FnTemps.view
+    from: u64
     ind: StringView
-    buf: String.borrow
+} out String is {
+    owed: String
+    inner: "\{ind}    "
+    outerExit: ctx.stmt.exitNode
+    ctx.stmt.exitNode = m.nodeid
+    stmtblocks.emitExitEnds :prog :ctx :tmp :from ind: inner.stringView buf: owed
+    ctx.stmt.exitNode = outerExit
+    return owed
+}
+
+# emitForArmBreak -- the arms' test `armc` of a loop, as its first statement after
+# its binding: `if (!(c)) break;`, the break after what a failing arm owes
+# (armsOwed). Nothing when the loop has no arms.
+emitForArmBreak: function {
+    owed: String.view armc: StringView ind: StringView buf: String.borrow
 } is {
     if armc.length == 0 then return
-    inner: "\{ind}    "
-    owed: String
-    outerExit: ctx.stmt.exitNode
-    ctx.stmt.exitNode = node
-    stmtblocks.emitExitDestroy :prog :ctx ind: inner.stringView buf: owed
-    ctx.stmt.exitNode = outerExit
     if owed.length == 0 then {
         buf.append "\{ind}if (!(\{armc})) break;\n"
         return
     }
-    buf.append "\{ind}if (!(\{armc})) {\n\{owed}\{inner}break;\n\{ind}}\n"
+    buf.append "\{ind}if (!(\{armc})) {\n\{owed}\{ind}    break;\n\{ind}}\n"
 }
 
 # pushPayloadSpill -- a suspending loop's payload is saved to the field the
@@ -258,7 +268,7 @@ emitCountedRangeFor: function {
     lh: "\{ind}for (\{ctR} \{lbl} = 0; \{fn} > 0; \{st1}, \{st2}) {\n"
     buf.append lh
     bodyInd: "\{ind}    "
-    emitForArms :prog :ctx :m ind: bodyInd.stringView :tmp :buf
+    emitForArms :prog :ctx :m from: tmp.listFrees.length ind: bodyInd.stringView :tmp :buf
     # the body is a BLOCK: whatever it registers -- an argument hoisted to an
     # `_ah` temp, an owned local -- is declared per iteration and has to be
     # freed per iteration. Without the mark those frees stayed pending and
@@ -279,6 +289,7 @@ emitCountedRangeFor: function {
         :ctx
         :m
         id: lidR
+        from: tmp.listFrees.length
         diverged: dvR
         ind: bodyInd.stringView
         :tmp
@@ -361,13 +372,6 @@ emitClosedRangeFor: function {
         re: "_re\{mN}"
         fn: "_fn\{mN}"
         cnt: closedRangeStepsExpr from: rs.stringView to: re.stringView :down
-        lidR: (
-            stmtblocks.pushLoopLabel
-            stmt: ctx.stmt
-            :tmp
-            node: m.nodeid
-            postTest: m.postconditions.count.u64 > 0
-        )
         startx: emitExpr :prog :ctx n: (prog.ast.nodes.getView i: startNid)
         flushArgHoists :ctx :ind :tmp :buf
         d0: "\{ind}\{ctR} \{rs} = \{startx};\n"
@@ -376,6 +380,15 @@ emitClosedRangeFor: function {
         flushArgHoists :ctx :ind :tmp :buf
         d1: "\{ind}\{ctR} \{re} = \{tox};\n"
         buf.append d1
+        # past the temporaries of both ends, which the statement around the loop
+        # owes: an exit from the body leaves them to it
+        lidR: (
+            stmtblocks.pushLoopLabel
+            stmt: ctx.stmt
+            :tmp
+            node: m.nodeid
+            postTest: m.postconditions.count.u64 > 0
+        )
         gd: closedRangeCmp :down
         d2: "\{ind}if (\{rs} \{gd} \{re}) {\n"
         buf.append d2
@@ -418,7 +431,7 @@ emitClosedRangeFor: function {
         lh: "\{inner}do {\n"
         buf.append lh
         bodyInd: "\{inner}    "
-        emitForArms :prog :ctx :m ind: bodyInd.stringView :tmp :buf
+        emitForArms :prog :ctx :m from: tmp.listFrees.length ind: bodyInd.stringView :tmp :buf
         dvR: (
             stmtblocks.emitScopedBody
             :prog
@@ -435,6 +448,7 @@ emitClosedRangeFor: function {
             :ctx
             :m
             id: lidR
+            from: tmp.listFrees.length
             diverged: dvR
             ind: bodyInd.stringView
             :tmp

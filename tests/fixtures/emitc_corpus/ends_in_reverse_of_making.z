@@ -1,0 +1,158 @@
+# Everything a block makes ends in the reverse of the order it was made in, a
+# temporary among the locals: an object ends before the temporary it borrows, and a
+# temporary before the local it borrows. At a block's end, a `return`, a `break`, a
+# `continue`, a `with`'s end, and where a loop's condition made the temporary. The
+# iterator a loop owns ends after what the body borrows from it.
+Noisy: class {
+    name: String
+    final: function {n: this} is { print "    end \{n.name}" }
+}
+
+Look: class {
+    of: Noisy.borrow
+    final: function {t: this} is { print "    holder of \{t.of.name}" }
+} as {
+    name: function {t: this.view} outx StringView is { return t.of.name.stringView }
+}
+
+Outer: class {
+    l: Look.borrow
+    final: function {t: this} is { print "    outer of \{t.l.of.name}" }
+}
+
+make: function {name: StringView} out Noisy is { return (Noisy name: name.string) }
+look: function {n: Noisy.borrow} outx Look is { return (Look of: n.borrow) }
+outer: function {l: Look.borrow} outx Outer is { return (Outer l: l.borrow) }
+opt: function {n: Noisy.borrow go: bool} outx Option Look is {
+    if go then return (Option.some (Look of: n.borrow))
+    return (Option.none Look)
+}
+
+lenOf: function {n: Noisy.borrow} out u64 is { return n.name.length }
+
+blockEnd: function is {
+    print "block end"
+    a: look n: (make name: "one")
+    b: look n: (make name: "two")
+    print "  \{a.name} \{b.name}"
+}
+
+nested: function is {
+    print "a temporary over a temporary"
+    o: outer l: (look n: (make name: "nested"))
+    print "  \{o.l.name}"
+}
+
+between: function is {
+    print "a temporary over a local, and locals between"
+    n: make name: "local"
+    v: (look :n).name
+    m: make name: "later"
+    a: look n: (make name: "temporary")
+    print "  \{v} \{m.name} \{a.name}"
+}
+
+returns: function {early: bool} out i64 is {
+    print "return \{early}"
+    a: look n: (make name: "outside")
+    for each i: 0.u64.upto 1 loop {
+        b: look n: (make name: "inside")
+        if early then return 1
+        print "  \{i} \{a.name} \{b.name}"
+    }
+    return 2
+}
+
+exits: function is {
+    print "continue and break"
+    for each i: 0.u64.upto 2 loop {
+        a: look n: (make name: "loop")
+        print "  \{i}"
+        if i == 0 then continue
+        if i == 1 then break
+        print a.name
+    }
+}
+
+withEnd: function is {
+    print "with"
+    with a: (look n: (make name: "with")) do { print "  \{a.name}" }
+    print "  after"
+}
+
+conditions: function is {
+    print "a condition's temporary"
+    k: 0
+    for x: (opt n: (make name: "plain") go: k < 3) loop {
+        k = k + 1
+        if k == 1 then continue
+        if k == 2 then break
+        print x.name
+    }
+    print "an arm that fails"
+    k = 0
+    for x: (opt n: (make name: "arm") go: true) while k < 1 loop {
+        k = k + 1
+        print "  \{x.name}"
+    }
+    print "a test at the end"
+    k = 0
+    for x: (opt n: (make name: "test") go: true) loop {
+        k = k + 1
+        if k == 1 then continue
+        print "  body"
+    } while (x.name == "test") and (k < 3)
+}
+
+range: function is {
+    print "a range's bound"
+    for each i: 0.u64.upto (lenOf n: (make name: "bound")) loop {
+        if i == 2 then break
+    }
+}
+
+Own: class { xs: List Noisy k: u64 } as {
+    call: function {o: this} outx OptionMut Noisy is {
+        o.k = o.k + 1
+        if o.k > o.xs.length then return (OptionMut.none Noisy)
+        return (OptionMut.some (o.xs.getMut i: o.k - 1))
+    }
+}
+
+own: function out Own is {
+    xs: List Noisy
+    xs.append (make name: "first")
+    xs.append (make name: "second")
+    return (Own xs: xs.take k: 0)
+}
+
+ownedIterator: function {early: bool} out i64 is {
+    print "an iterator the loop owns, \{early}"
+    n: make name: "before"
+    for each x: own loop {
+        l: look n: x
+        if early then return 1
+        if l.name == "first" then continue
+        for each y: own loop {
+            m: look n: y
+            print "  \{l.name} \{m.name}"
+            break
+        }
+        print "  \{n.name}"
+    }
+    return 2
+}
+
+main: function is {
+    blockEnd
+    nested
+    between
+    print "\{returns early: true}"
+    print "\{returns early: false}"
+    exits
+    withEnd
+    conditions
+    range
+    print "\{ownedIterator early: true}"
+    print "\{ownedIterator early: false}"
+}

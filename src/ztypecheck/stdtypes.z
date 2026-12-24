@@ -1020,6 +1020,28 @@ bindForIteration: function {
         verb: "iterate"
         dst: hpins
     )
+    # an `each` header's iterator lives as long as the loop, and what it reads
+    # stays locked for as long, whatever becomes of the element: the element
+    # refers to the iterator, as it does to one a name holds
+    itv: ztypes.vid
+    if isEach then itv = bindUnnamedIterator :st :ast :cond :vt pins: hpins
+    bindElement :st :ast :cond :fe :isEach kept: spillFor pins: hpins
+    if isEach then nameIterator :st :cond iterator: itv
+    if spillFor then valuechecks.mintForSpillFields :st :ast :cond :fe :vt :facId :isEach
+}
+
+# bindElement -- the loop's binding, over the element `fe` of the header's value.
+# `pins` is what it holds: what the header's value keeps locked, or for an `each`
+# header the iterator behind it (bindUnnamedIterator).
+bindElement: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    cond: argref
+    fe: forelem
+    isEach: bool
+    kept: bool
+    pins: List ztyping.PinPath
+} is {
     # an element that is itself a view (`split`'s and `lines`' StringView, in a
     # plain Option) is a reference into what the iteration reads, as an
     # OptionView's payload is: it holds the iteration's pins for the body. A
@@ -1027,7 +1049,7 @@ bindForIteration: function {
     # and is the loop's own value, as a lock-free view bound by a let is. Only
     # an `each` header's iterator is a temporary no name holds; a plain `for`
     # over a bound iterator leaves the pins to the binding.
-    pinned: hpins.length > 0
+    pinned: pins.length > 0
     lockedView: isEach and (valuechecks.isViewFamilyTid :ast :st tid: fe.elem) and pinned
     # a plain header whose value is lent -- an option a container stores, handed
     # back by reference -- reads storage the container owns: its element is
@@ -1046,19 +1068,75 @@ bindForIteration: function {
             :cond
             elem: fe.elem
             readonly: ro
-            fpins: hpins
+            fpins: pins
         )
     } else {
-        bindForOwnedElement :st :cond elem: fe.elem kept: spillFor
+        bindForOwnedElement :st :ast :cond elem: fe.elem :kept :pins
     }
-    if spillFor then valuechecks.mintForSpillFields :st :ast :cond :fe :vt :facId :isEach
+}
+
+# nameIterator -- a message names the loop's binding for the `iterator` behind it
+# (bindUnnamedIterator), when there is one
+nameIterator: function {st: zenv.ZSymbolTable cond: argref iterator: ztypes.vid} is {
+    if iterator.isZero then return
+    ev: st.lookupVarId nameId: cond.name
+    if ev.some then st.walk.value.companionOf.set key: iterator value: ev
+}
+
+# bindUnnamedIterator -- the iterator of an `each` header no name holds, as a
+# variable of the loop's scope: it holds what the header's value keeps locked
+# (`pins`), which on return is one shared pin on the iterator itself, for the
+# element to hold. Zero when the header's value keeps nothing locked.
+bindUnnamedIterator: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    cond: argref
+    vt: ztypes.tid
+    pins: List ztyping.PinPath
+} out ztypes.vid is {
+    if pins.length == 0 then return ztypes.vid
+    vid: st.reg.newVariable ztypeId: vt ownership: ztypes.zownership.borrowed
+    nmId: st.newTempName pool: ast.names
+    st.defineTemp nameId: nmId :vid
+    hn: ast.nodes.getView i: cond.operation
+    (
+        valuechecks.installPins
+        :st
+        pool: ast.names
+        :pins
+        :vid
+        forceShared: false
+        nodeid: (zast.nodeIdOf n: hn)
+        lineno: (nodeLine n: hn)
+        colno: (nodeCol n: hn)
+    )
+    mutable: false
+    shared: true
+    for each p: pins loop {
+        if p.mutable then mutable = true
+        if p.shared.not then shared = false
+    }
+    path: ListVal zast.nameid
+    path.append nmId
+    for pins.length > 0 loop pins.pop
+    pins.append (ztyping.PinPath path: path.take :shared :mutable carried: false)
+    return vid
 }
 
 # bindForOwnedElement -- bind a `for` loop name to an element it owns (or
 # copies) for the iteration: a local of the iteration's scope, destroyed where
 # that scope's lists name it, as any local is. `kept` says the loop suspends
-# inside a generator body, which keeps the element in the instance.
-bindForOwnedElement: function {st: zenv.ZSymbolTable cond: argref elem: ztypes.tid kept: bool} is {
+# inside a generator body, which keeps the element in the instance. An element
+# with a part that refers to something holds what the header's value does
+# (`pins`), as a value of its type bound by a name does.
+bindForOwnedElement: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    cond: argref
+    elem: ztypes.tid
+    kept: bool
+    pins: (List ztyping.PinPath).view
+} is {
     evid: st.reg.newVariable ztypeId: elem ownership: ztypes.zownership.owned
     st.reg.setVariableOrigin id: evid origin: ztypes.zvarorigin.local
     st.defineVar nameId: cond.name vid: evid
@@ -1067,6 +1145,21 @@ bindForOwnedElement: function {st: zenv.ZSymbolTable cond: argref elem: ztypes.t
     # frees what it saved when the iterator is abandoned: a move out of the
     # element zeroes it, so the copy saved after the move holds nothing
     if kept then st.typing.zeroOnMove.add item: evid
+    if pins.length == 0 then return
+    seen: IdSet ztypes.tid
+    if (conform.typeRefers :st :ast tid: elem :seen).not then return
+    hn: ast.nodes.getView i: cond.operation
+    (
+        valuechecks.installPins
+        :st
+        pool: ast.names
+        :pins
+        vid: evid
+        forceShared: false
+        nodeid: (zast.nodeIdOf n: hn)
+        lineno: (nodeLine n: hn)
+        colno: (nodeCol n: hn)
+    )
 }
 
 # refuseUnwalkableBinding -- A NAMED `for` BINDING IS WHAT ENDS THE LOOP: an
