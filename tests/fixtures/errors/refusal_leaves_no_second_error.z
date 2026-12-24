@@ -1,0 +1,59 @@
+# One mistake is one error: a value refused where it is given is not reported again for
+# what it would have done there, and a refused end of a value leaves its locks as they
+# were for what follows.
+Bag: class { n: i64 s: String }
+Ref: class { a: Bag.view }
+
+look: function {a: Bag.view} outx Ref is { return (Ref :a) }
+
+# a borrow given to an arm, which would own it
+lentToAnArm: function is {
+    x: Bag n: 1 s: "s".string
+    o: (Option Bag).some x.borrow
+    print "\{x.n}"
+}
+
+# `.take` to a parameter that only reads: not also "it keeps a temporary locked"
+takenByAReader: function {y: Bag.view} outx Ref is {
+    x: Bag n: 1 s: "s".string
+    return (look a: x.take)
+}
+
+# a handle the list still owns, given to a method that ends it
+lentElementEnded: function is {
+    hs: List (thread.JoinHandle String)
+    for each h: hs loop print h.join
+}
+
+# a longer-lived name refers to the database, which then ends by name
+referredToEnds: function is {
+    kept: (Option sqlite.Transaction).none
+    m: sqlite.openMemory
+    if m.err then return
+    {
+        tx: m.transaction
+        if tx.err then return
+        kept = (Option sqlite.Transaction).some tx.take
+    }
+    m.close
+    print "\{kept.some}"
+}
+
+# a field that a later name refers to, given to a method that ends it
+Store: class { m: sqlite.Database }
+fieldEnds: function is {
+    r: sqlite.openMemory
+    if r.err then return
+    s: Store m: r.take
+    t: s.m.transaction
+    if t.err then return
+    s.m.close
+}
+
+main: function is {
+    lentToAnArm
+    r: takenByAReader y: (Bag n: 1 s: "s".string)
+    lentElementEnded
+    referredToEnds
+    fieldEnds
+}
