@@ -1204,20 +1204,11 @@ emitInstanceMethodCall: function {
     )
     rtid: rtidc
     if rtid.isZero then return "".string
-    # Both families reach here: a user record's methods take their receiver by
-    # pointer too, so they need the same receiver-addressing logic below. The
-    # stdlib units are still excluded further down -- they have dedicated
-    # dispatchers.
+    # Every family with methods reaches here, a native collection's included when
+    # the member has a body: each takes its receiver by pointer.
     rttK: prog.reg.typetypeOf typeId: rtid
     isUserObj: isUserStructType tt: rttK
     if isUserObj.not then return "".string
-    monoOrigin: originTidOf :prog tid: rtid
-    if monoOrigin.notZero when (
-        types.isUserGenericMonoTid
-        :prog
-        :ctx
-        tid: rtid
-    ).not then return "".string
     mco: (
         prog.typing.declChildOfId
         parentTypeId: rtid
@@ -1241,10 +1232,10 @@ emitInstanceMethodCall: function {
         )
         if recvExpr.length == 0 then return "".string
         rIsPtr: dottedReceiverIsPtr :prog :ctx callable: callableNode
-        if bxEl.notZero then {
-            rIsPtr = true
-            # a box a call hands back is owned by nothing else: bound to a
-            # temp the scope frees, as a read off it is
+        if bxEl.notZero then rIsPtr = true
+        if rIsPtr then {
+            # a box, a Map or a Set a call hands back is owned by nothing else:
+            # bound to a temp the scope frees, as a read off it is
             bxBase: zast.nodeid
             cbx: prog.ast.nodes.getView i: call.callable
             if cbx.dottedpath then bxBase = cbx.parent
@@ -3234,6 +3225,15 @@ emitMethodDeclCall: function {
     ownerFam: originTidOf :prog tid: ownerTid
     if ownerFam.isZero then ownerFam = ownerTid
     if (ownerIsCollectionFamily :ctx fam: ownerFam) then {
+        # a member written in zerolang is called as any method is, before a leg
+        # here binds its receiver
+        mnId: aliasChildNameId :prog n: (prog.ast.nodes.getView i: call.callable)
+        if (
+            memberreads.memberHasBody
+            :prog
+            owner: ownerTid
+            nameId: mnId
+        ) then return (emitUserMethodLeg :prog :ctx :call :fnptrField :facts)
         rcol: memberreads.emitCollectionMethodCall :prog :ctx :call :facts
         if rcol.length > 0 then return rcol
     }

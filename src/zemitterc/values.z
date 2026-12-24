@@ -1637,6 +1637,27 @@ nestedBaseText: function {
     return b
 }
 
+# colreceiver -- how the C of a collection's native member has its receiver: a
+# list held in place (`stack`), or a Map or a Set, its own heap pointer
+# (`heap`). Neither for any other member
+colreceiver: record {
+    stack: bool
+    heap: bool
+}
+
+# nativeReceiver -- colreceiver for the member `nameId` of the type `owner`. A
+# member written in zerolang has the pointer, as any method has its receiver
+nativeReceiver: function {
+    prog: Program.view ctx: Ctx.view owner: ztypes.tid nameId: zast.nameid
+} out colreceiver is {
+    stack: stackCollectionTid :prog :ctx tid: owner
+    heap: isHeapPtrCollection :prog :ctx tid: owner
+    if stack or heap when (memberreads.memberHasBody :prog :owner :nameId) then {
+        return (colreceiver stack: false heap: false)
+    }
+    return (colreceiver :stack :heap)
+}
+
 # emitDottedNestedBase -- a read whose base is itself a path (`it.target.a`,
 # `this.field.pop`): emit the base expression, then chain `.` or `->` by whether
 # the base resolves to a pointer. The collection legs repeat here because the
@@ -1698,15 +1719,16 @@ emitDottedNestedBase: function {
     nstPtr: nbPtr
     if nstPtr.not then nstPtr = isHeapPtrCollection :prog :ctx tid: nlid
     # a borrowed field (`c.l` on `l: (ListVal t: i64).borrow`) holds a stack
-    # collection by pointer: read through it once, and every leg below sees the
-    # container itself. A Map or a Set is its own heap pointer and a borrowed
+    # collection by pointer: read through it once, and every native leg below
+    # sees the container. A Map or a Set is its own heap pointer and a borrowed
     # field holds just that (borrowedFieldHeldByPointer)
-    if nbPtr when nbPar.dottedpath when (borrowedFieldPath :prog :ctx n: nbPar) when (
-        stackCollectionTid
+    recv: nativeReceiver :prog :ctx owner: nlid nameId: mnId
+    if nbPtr when nbPar.dottedpath when (
+        borrowedFieldPath
         :prog
         :ctx
-        tid: nlid
-    ) then {
+        n: nbPar
+    ) when recv.stack then {
         baseAtom = "(*\{baseAtom})"
         baseAtomF = operandFacts e: baseAtomF place: true
         baseVid = ztypes.vid
@@ -1727,9 +1749,7 @@ emitDottedNestedBase: function {
     # after it -- and read through its deref, as a method call's receiver is. A
     # Set or a Map is held as its pointer, so a reference to one points at that
     # pointer, and its deref is what the legs read
-    if (
-        (stackCollectionTid :prog :ctx tid: nlid) or (isHeapPtrCollection :prog :ctx tid: nlid)
-    ) when (
+    if recv.stack or recv.heap when (
         localnames.nodeIsRefBorrowResult
         :prog
         :ctx
@@ -1738,7 +1758,7 @@ emitDottedNestedBase: function {
         baseAtom = hoistedBorrowDeref :prog :ctx av: baseAtom.stringView tid: nlid
         baseAtomF = memberreads.derefFacts
         baseVid = ztypes.vid
-        nstPtr = isHeapPtrCollection :prog :ctx tid: nlid
+        nstPtr = recv.heap
     }
     cbt: (
         callBaseTemp
