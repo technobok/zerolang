@@ -29,6 +29,7 @@ public: unit {
     :SpanPair
     :orderRef
     :orderVal
+    :searched
     :Bytes
     :ByteView
     :MapRR
@@ -191,6 +192,50 @@ orderRef: function as { T: AnyRef.generic } in {a: T.view b: T.view} out orderin
 # orderVal -- `orderRef` for the elements of a `ListVal`
 orderVal: function as { t: anyval.generic } in {a: t b: t} out ordering
 
+# searched -- where a binary search of a list in ascending order ended
+searched: variant {
+    # the item is in the list, at this index
+    found: i
+    # it is not, and this is where inserting it keeps the order
+    missing: i
+} as {
+    # the list's index type
+    i: idkey.generic
+}
+
+# halving -- a binary search under way: what it looks for is in [lo, hi), or
+# belongs at one end of it
+halving: record {
+    lo: 0.u64
+    hi: u64
+    # the element at `lo` is the one looked for
+    hit: false
+} as {
+    # the list's index type
+    i: idkey.generic
+    # the element to compare next
+    middle: function {h: this.view} out i is {
+        return (indexAt :i n: h.lo + (h.hi - h.lo / 2))
+    }
+    # keep the part that can hold the item, to which the middle element stands as
+    # `order` says
+    narrow: function {h: this order: ordering} is {
+        mid: h.lo + (h.hi - h.lo / 2)
+        h.hit = order.equal
+        if order.less then { h.lo = mid + 1 } else { h.hi = mid }
+        if h.hit then h.lo = mid
+    }
+    # the answer, once nothing is left. The place past the end of a list with an
+    # element for each value of `i` has no index, and nothing can be inserted: it
+    # is answered as the last
+    answer: function {h: this.view} out searched i is {
+        at: indexAt :i n: h.lo
+        if h.hit then return ((searched i).found at)
+        if h.lo > 0 when at == (indexAt :i n: 0) then at = indexAt :i n: h.lo - 1
+        return ((searched i).missing at)
+    }
+}
+
 # a growable, heap-backed sequence of reference `T` elements. `List` in
 # core is this template's alias.
 ListRef: class is native as {
@@ -247,6 +292,14 @@ ListRef: class is native as {
             if (t.get i: at) == item then return ((optionval i).some at)
         }
         return (optionval.none i)
+    }
+    # find `item` in a ListRef that is in ascending order by the element type's own
+    # ordering, by halving: the index of an equal element, or the index where
+    # inserting `item` keeps the order
+    binarySearch: function {t: this.view item: T.view} out searched i is {
+        h: (halving :i) hi: t.length
+        for h.lo < h.hi loop h.narrow order: ((t.get i: h.middle).compare rhs: item)
+        return h.answer
     }
     # sort a ListRef in place, ascending by the element type's own ordering
     sort: function {t: this} is native
@@ -370,6 +423,14 @@ ListVal: class is native as {
             if (v.get i: at) == item then return ((optionval i).some at)
         }
         return (optionval.none i)
+    }
+    # find `item` in a ListVal that is in ascending order by the element type's own
+    # ordering, by halving: the index of an equal element, or the index where
+    # inserting `item` keeps the order
+    binarySearch: function {v: this.view item: t} out searched i is {
+        h: (halving :i) hi: v.length
+        for h.lo < h.hi loop h.narrow order: ((v.get i: h.middle).compare rhs: item)
+        return h.answer
     }
     # sort a ListVal in place, ascending by the element type's own ordering
     sort: function {v: this} is native
