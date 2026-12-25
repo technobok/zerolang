@@ -846,7 +846,8 @@ emitListValLendCall: function {
     if isResize then {
         vr: listArg :prog :ctx :call label: zast.wellKnown.slot.wkTo
         noteMemberUse :ctx mono: bt member: memberWord.slot.resize
-        er: "\{cb}_resize(\{recvR}, \{vr})"
+        rl: "\{cb}_resize(\{recvR}, \{vr})"
+        er: lengthenedList :prog :ctx :call mono: bt what: "resize" pos: rl
         return (stating :facts from: callFacts text: er)
     }
     recvT: "\{cb}_t*"
@@ -876,6 +877,37 @@ narrowListIndex: function {
     pos: String.take
 } out String is {
     idx: stampIdOf :prog nid: call.nodeid
+    return (positionInRange :prog :ctx :call :idx what: "append" :pos answers: true)
+}
+
+# lengthenedList -- a call that lengthens the list `mono` by its member `what`, and
+# whose C answers the list's last position: past the range of the type that
+# indexes the list, the elements would have no index, so it panics as `append` does.
+lengthenedList: function {
+    prog: Program.view
+    ctx: Ctx
+    call: zast.callrow.view
+    mono: ztypes.tid
+    what: StringView
+    pos: String.take
+} out String is {
+    if (prog.reg.genericArgCount specId: mono) < 2 then return pos
+    idx: prog.reg.genericTypeArgAt specId: mono ordinal: 1
+    return (positionInRange :prog :ctx :call :idx :what :pos answers: false)
+}
+
+# positionInRange -- the position `pos`, C that has a list method `what` run, as the
+# list's index type `idx`: a panic past its range, and the index itself where the
+# method `answers` it
+positionInRange: function {
+    prog: Program.view
+    ctx: Ctx
+    call: zast.callrow.view
+    idx: ztypes.tid
+    what: StringView
+    pos: String.take
+    answers: bool
+} out String is {
     nk: (
         ztypecheck.numKindOfTid
         typing: prog.typing
@@ -908,14 +940,10 @@ narrowListIndex: function {
         needle: "@V@"
         repl: v.stringView
     )
-    pnc: (
-        consts.panicCallC
-        :prog
-        :ctx
-        nid: call.callable
-        msg: "\"List append: index past the range of the list's index type\""
-    )
+    msg: "\"List \{what}: index past the range of the list's index type\""
+    pnc: consts.panicCallC :prog :ctx nid: call.callable msg: msg.stringView
     r: "((\{cond}) ? \{pnc} : (void)0, (\{ct})\{v})"
+    if answers.not then r = "((\{cond}) ? \{pnc} : (void)0)"
     return (orderWrap prefix: pre call: r)
 }
 
@@ -1032,7 +1060,8 @@ emitListMethodCall: function {
     if mnId == zast.wellKnown.slot.wkExtendView then {
         vw9: listArg :prog :ctx :call label: zast.wellKnown.slot.wkFrom
         noteMemberUse :ctx mono: bt member: memberWord.slot.extendView
-        e1e: "\{cb}_extendView(\{recvR}, \{vw9})"
+        el: "\{cb}_extendView(\{recvR}, \{vw9})"
+        e1e: lengthenedList :prog :ctx :call mono: bt what: "extendView" pos: el
         return (stating :facts from: callFacts text: e1e)
     }
     if mnId == zast.wellKnown.slot.wkSet then {
@@ -1068,7 +1097,7 @@ emitListMethodCall: function {
         return (nativerows.sortByCallC :prog :ctx mono: bt recv: recvR order: vo :facts)
     }
     if mnId == zast.wellKnown.slot.wkInsert then {
-        return (stating :facts from: callFacts text: (
+        ins: (
             emitOrderedPair
             :prog
             :ctx
@@ -1082,14 +1111,16 @@ emitListMethodCall: function {
             b: zast.wellKnown.slot.wkAt
             bForm: argform.value
         )
-        )
+        put: lengthenedList :prog :ctx :call mono: bt what: "insert" pos: ins
+        return (stating :facts from: callFacts text: put)
     }
     if mnId == zast.wellKnown.slot.wkExtend then {
         eaa: listTakeArgBase :prog :call label: zast.wellKnown.slot.wkFrom
         eaV: atomVid :prog nid: (listTakeArgBaseNid :prog :call label: zast.wellKnown.slot.wkFrom)
         ea: values.emitLocalAtomName :prog :ctx name: eaa vid: eaV
         noteMemberUse :ctx mono: bt member: memberWord.slot.extend
-        e5: "\{cb}_extend(\{recvR}, &\{ea})"
+        ex: "\{cb}_extend(\{recvR}, &\{ea})"
+        e5: lengthenedList :prog :ctx :call mono: bt what: "extend" pos: ex
         return (stating :facts from: callFacts text: e5)
     }
     if mnId == zast.wellKnown.slot.wkContains then {
