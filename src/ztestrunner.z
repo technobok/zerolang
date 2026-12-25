@@ -2385,18 +2385,17 @@ repeatDir: function {r: Runner.view name: StringView} out String is {
 # (0 when it has none)
 matchesGoldens: function {r: Runner name: StringView outPath: StringView status: i32} out bool is {
     gold: goldenFor :r :name ext: ".out"
-    exitFile: goldenFor :r :name ext: ".exit"
     goldC: slurp path: gold.stringView
     outC: slurp path: outPath
-    expStr: "0".string
-    if (io.exists path: exitFile) then {
-        rawx: slurp path: exitFile.stringView
-        rxv: rawx.stringView
-        tvw: rxv.trim
-        expStr = tvw.string
-    }
-    codeStr: "\{status}"
-    return (outC.stringView == goldC) and (codeStr.stringView == expStr)
+    return (outC.stringView == goldC) and ("\{status}" == (exitGolden :r :name))
+}
+
+# exitGolden -- the exit status RUN case `name` ends with: its .exit golden's, 0 when
+# it has none
+exitGolden: function {r: Runner name: StringView} out String is {
+    exitFile: goldenFor :r :name ext: ".exit"
+    if (io.exists path: exitFile).not then return "0".string
+    return (slurp path: exitFile.stringView).stringView.trim.string
 }
 
 # repeatRunCases -- each RUN case of `names`, which passed, run --repeat more
@@ -2594,7 +2593,32 @@ runOutcome: function {
         :name
         :status
     )
+    if why == runWhy.slot.run then showRunFailure :r :name :status
     r.fails = r.fails + 1
+}
+
+# showRunFailure -- how the run of RUN case `name`, which exited with `status`,
+# differs from its goldens: the status, where it is another one, and the first
+# line of its output that is. A failure that does not come back is known only from
+# here.
+showRunFailure: function {r: Runner name: StringView status: i32} is {
+    wanted: exitGolden :r :name
+    if "\{status}" != wanted then print "  exit status \{status}, not \{wanted}"
+    said: slurp path: "\{r.tmp.stringView}/\{name}.out".stringView
+    gold: slurp path: (goldenFor :r :name ext: ".out").stringView
+    given: List String
+    for each ln: said.stringView.lines loop given.append ln.string
+    n: u64
+    for each ln: gold.stringView.lines loop {
+        line: "nothing more".string
+        if n < given.length then line = "'\{given.get i: n}'"
+        n = n + 1
+        if line != "'\{ln}'" then {
+            print "  line \{n} of its output is \{line}, not '\{ln}'"
+            return
+        }
+    }
+    if given.length > n then print "  its output goes on: '\{given.get i: n}'"
 }
 
 # showBuildFailure -- why RUN case `name` did not build: the exit `status` of

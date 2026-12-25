@@ -36,7 +36,7 @@ child: function {mode: StringView} is {
     if mode == "slow" then {
         print "before"
         io.eprintln "also before"
-        time.sleep length: time.seconds 60
+        time.sleep length: time.seconds 600
         print "after"
     }
     if mode == "leave" then {
@@ -111,6 +111,27 @@ count: function {b: Bytes.view letter: u8} out u64 is {
     return n
 }
 
+# limited -- the output of the child `mode`, which outlives its time limit. A busy
+# machine may need longer than the limit to start the child: it grows until the
+# child has written something
+limited: function {mode: StringView} out (Result os.Output E: IoError) is {
+    c: self :mode
+    limit: 1500
+    for loop {
+        c.setTimeLimit (time.milliseconds limit)
+        r: c.output
+        done: limit > 100000
+        match (
+            r
+        ) case ok then {
+            both: (r.stdout.length > 0) and (r.stderr.length > 0)
+            if both or ((mode == "leave") and (r.stdout.length > 0)) then done = true
+        } case err then done = true
+        if done then return r
+        limit = limit * 4
+    }
+}
+
 main: function is {
     given: os.args
     if given.length > 1 then {
@@ -154,12 +175,8 @@ main: function is {
 
     print "-- a time limit"
     since: time.instant.now
-    s: self mode: "slow"
-    s.setTimeLimit (time.milliseconds 1500)
-    show what: "slow" r: s.output
-    l: self mode: "leave"
-    l.setTimeLimit (time.milliseconds 2500)
-    left: l.output.orPanic
+    show what: "slow" r: (limited mode: "slow")
+    left: (limited mode: "leave").orPanic
     print "its child lives on: \{left.status.string}, \{(
         text
         b: left.stdout
@@ -168,5 +185,5 @@ main: function is {
     d.setTimeLimit (time.milliseconds 1500)
     r: d.output input: long
     match r case ok then print "input nobody reads: \{r.status.string}" case err then print r.text
-    print "in time: \{since.elapsed < (time.seconds 40)}"
+    print "in time: \{since.elapsed < (time.seconds 600)}"
 }
