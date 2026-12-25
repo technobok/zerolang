@@ -2783,6 +2783,8 @@ checkKeyMember: function {
     dn: (st.typing.decls.get i: md).node
     mnode: ast.nodes.getView i: dn
     kn: specWrittenName :st :ast tid: owner
+    param: "type"
+    if (st.reg.isReftypeOf tid: owner) then param = "type.view"
     msg: "'\{kn}' cannot be a Map or Set key: "
     msg.append why
     (
@@ -2793,7 +2795,7 @@ checkKeyMember: function {
         colno: (nodeCol n: mnode)
         e: zast.err.typeError
         :msg
-        note: "a key declares `hash: function {t: this.view} out u64` and `==: function {t: this.view rhs: type} out bool`".string
+        note: "a key declares `hash: function {t: this.view} out u64` and `==: function {t: this.view rhs: \{param}} out bool`"
         hint: "".string
         width: 1
     )
@@ -2853,8 +2855,10 @@ keyReceiverMismatch: function {
     return "its '\{mname}' has a receiver that is \{rp}, where a key's is `.view`"
 }
 
-# keyEqParamMismatch -- the parameter of `==`, or of the `!=` it negates, is the key's own type, unmarked, or a
-# generic parameter whose bound admits the key.
+# keyEqParamMismatch -- the parameter of `==`, or of the `!=` it negates, is the
+# key's own type or a generic parameter whose bound admits the key. A reference
+# type's is `.view`, as an unmarked one may be written; a value type's is a copy,
+# and unmarked.
 keyEqParamMismatch: function {
     ast: Ast
     st: zenv.ZSymbolTable
@@ -2865,19 +2869,23 @@ keyEqParamMismatch: function {
     mname: StringView
 } out String is {
     if (st.reg.typetypeOf typeId: pT) == ztypes.ztypetype.genericParam then {
-        if (keyParamAdmits :ast :st :mid :pT key: owner) then return "".string
-        kn: specWrittenName :st :ast tid: owner
-        return "its '\{mname}' is generic, and its bound does not admit a '\{kn}'"
-    }
-    if pT != owner then {
+        if (keyParamAdmits :ast :st :mid :pT key: owner).not then {
+            kn: specWrittenName :st :ast tid: owner
+            return "its '\{mname}' is generic, and its bound does not admit a '\{kn}'"
+        }
+    } else if pT != owner then {
         ptn: specWrittenName :st :ast tid: pT
         return "its '\{mname}' compares with a '\{ptn}', where a key's compares with its own type"
     }
-    pO: implementationParamOwn :st :mid nameId: pnId tid: pT
-    if pO == ztypes.zparamownership.noneMode then return "".string
+    want: ztypes.zparamownership.noneMode
+    if (st.reg.isReftypeOf tid: owner) then want = ztypes.zparamownership.viewMode
+    pO: implementationParamOwn :st :mid nameId: pnId tid: owner
+    if pO == want then return "".string
     pm: markerText o: pO
     pp: implementationMarkerPhrase m: pm.stringView
-    return "its '\{mname}' takes its parameter \{pp}, where a key's is unmarked"
+    wm: markerText o: want
+    wp: implementationMarkerPhrase m: wm.stringView
+    return "its '\{mname}' takes its parameter \{pp}, where a key's is \{wp}"
 }
 
 # keyReturnMismatch -- a key's `hash` returns u64 and its `==` bool, both
@@ -3312,7 +3320,20 @@ refEqComparesItself: function {
     if (typing.declMemberIsSynth parentTypeId: owner :nameId) then {
         nameId = zast.wellKnown.slot.wkOpNe
     }
+    return (refOpComparesItself :ast :reg :typing :owner :nameId)
+}
+
+# refOpComparesItself -- the member `nameId` the reference type `owner` declares
+# is the runtime's or compares the type with itself.
+refOpComparesItself: function {
+    ast: Ast.view
+    reg: ztypes.ZTypeRegistry.view
+    typing: ztyping.ZTyping.view
+    owner: ztypes.tid
+    nameId: zast.nameid
+} out bool is {
     md: typing.declMemberIdOf parentTypeId: owner :nameId
+    if md.isZero then return false
     fnode: valMemberFnNode :ast :typing memberDecl: md
     if (declare.functiondefIsNative op: (ast.nodes.getView i: fnode)) then return true
     return (valRhsIsOwner :ast :reg :typing :owner :fnode)
@@ -3651,7 +3672,7 @@ listElemTid: function {st: zenv.ZSymbolTable ast: Ast.view tid: ztypes.tid} out 
 # whose element type has no `==` of its own, or `sort` on one whose element
 # type has no `compare`: the members use the element's, so for such an
 # element they do not exist, and the read is the ordinary unknown-member
-# error. Checked where the member is used, as a generated `==` is: the list
+# error. The same goes for an operation the list cannot call. Checked where the member is used, as a generated `==` is: the list
 # instance itself is legal. True when it reported.
 refuseListMemberWithoutElemOp: function {
     st: zenv.ZSymbolTable
@@ -3679,11 +3700,13 @@ refuseListMemberWithoutElemOp: function {
         reportHiddenPartOp :st :ast at: dp.child :bt :cnId part: hidden nameId: op
         return true
     }
-    if isCmp when (listElemHasEq :st :ast :elem) then {
+    why: listElemOpUnusable :st :ast :elem nameId: op
+    usable: why.length == 0
+    if isCmp and usable when (listElemHasEq :st :ast :elem) then {
         markValOpUsed :ast :st tid: elem nameId: zast.wellKnown.slot.wkOpEq how: opuse.implied
         return false
     }
-    if isSort when (listElemHasCompare :st :ast :elem) then {
+    if isSort and usable when (listElemHasCompare :st :ast :elem) then {
         markValOpUsed :ast :st tid: elem nameId: zast.wellKnown.slot.wkCompare how: opuse.implied
         return false
     }
@@ -3691,8 +3714,7 @@ refuseListMemberWithoutElemOp: function {
     btn: specWrittenName :st :ast tid: bt
     en: specWrittenName :st :ast tid: elem
     m: "type '\{btn}' has no member '\{cn}'"
-    h: "its element type '\{en}' has no '=='"
-    if isSort then h = "its element type '\{en}' has no 'compare'"
+    if usable then why = "its element type '\{en}' has no '\{zast.nameTextAt :ast ref: op}'"
     cn2: ast.nodes.getView i: dp.child
     (
         addErrorWithHint
@@ -3703,7 +3725,7 @@ refuseListMemberWithoutElemOp: function {
         e: zast.err.typeError
         msg: m
         note: "".string
-        hint: h
+        hint: why
         width: cn.length
     )
     return true
@@ -3724,8 +3746,68 @@ listElemHasCompare: function {st: zenv.ZSymbolTable ast: Ast elem: ztypes.tid} o
         )
         return src.builtin or src.written
     }
-    et: valOpOwner typing: st.typing tid: elem nameId: zast.wellKnown.slot.wkCompare
-    return (st.typing.declIsMethodId parentTypeId: et nameId: zast.wellKnown.slot.wkCompare)
+    owner: valOpOwner typing: st.typing tid: elem nameId: zast.wellKnown.slot.wkCompare
+    return (
+        refOpComparesItself
+        :ast
+        reg: st.reg
+        typing: st.typing
+        :owner
+        nameId: zast.wellKnown.slot.wkCompare
+    )
+}
+
+# listElemOpUnusable -- why a list cannot call the `==` or `compare`, `nameId`,
+# that its element type `elem` has, or "" when it can. The list still holds the
+# elements it compares, so the method only reads them: one that writes the list's
+# element through its receiver or its parameter ends what the list goes on to
+# use. A value type's method has copies. A protocol's own comparison is no part
+# of what is called through it.
+listElemOpUnusable: function {
+    st: zenv.ZSymbolTable ast: Ast elem: ztypes.tid nameId: zast.nameid
+} out String is {
+    if (st.reg.isValtypeOf tid: elem) then return "".string
+    isEq: nameId == zast.wellKnown.slot.wkOpEq
+    owner: valOpOwner typing: st.typing tid: elem :nameId
+    opId: nameId
+    if isEq when (refEqCallee typing: st.typing tid: elem).negated then {
+        opId = zast.wellKnown.slot.wkOpNe
+    }
+    md: st.typing.declMemberIdOf parentTypeId: owner nameId: opId
+    if md.isZero then return "".string
+    # its markers are read below, and nothing else need have asked for it yet
+    forceMemberDecl :st :ast memberDeclId: md
+    mid: (st.typing.declChildOfId parentTypeId: owner nameId: opId).or d: ztypes.tid.zero
+    if mid.isZero then return "".string
+    op: zast.nameTextAt :ast ref: opId
+    if (st.reg.typetypeOf typeId: elem) == ztypes.ztypetype.protocolType then {
+        return "the '\{op}' of a protocol cannot be called through it"
+    }
+    en: specWrittenName :st :ast tid: elem
+    itself: refOpComparesItself :ast reg: st.reg typing: st.typing :owner nameId: opId
+    if itself.not then return "the '\{op}' of '\{en}' does not compare one '\{en}' with another"
+    part: "receiver"
+    if (methodReceiverIsView :st :mid) then {
+        ids: ListVal ztypes.tid
+        nms: ListVal zast.nameid
+        implementationParams :st :mid :ids nameIds: nms
+        if nms.length == 0 then return "".string
+        own: implementationParamOwn :st :mid nameId: nms.get 0 tid: elem
+        if own == ztypes.zparamownership.viewMode then return "".string
+        part = "parameter"
+    }
+    result: "bool"
+    if isEq.not then result = "ordering"
+    form: "`\{op}: function {t: this.view rhs: type.view} out \{result}`"
+    return "the \{part} of the '\{op}' of '\{en}' is not `.view`, so it could write an element: declare \{form}"
+}
+
+# methodReceiverIsView -- method `mid` declares its receiver `.view`
+methodReceiverIsView: function {st: zenv.ZSymbolTable.view mid: ztypes.tid} out bool is {
+    nameId: st.reg.thisParamNameIdOf tid: mid
+    if nameId.isZero then nameId = zast.wellKnown.slot.wkThis
+    own: st.typing.declOwnershipOfId parentTypeId: mid :nameId
+    return (own.or d: ztypes.zparamownership.noneMode) == ztypes.zparamownership.viewMode
 }
 
 # listElemHasEq -- a list element type that has an `==` of its own: a value
