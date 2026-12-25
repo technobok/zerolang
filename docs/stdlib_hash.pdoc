@@ -1,0 +1,130 @@
+[doc.lang en]
+
+[# Zerolang Standard Library: hash]
+
+[doc.title Zerolang Standard Library -- hash]
+[doc.content type: main id: content]
+[doc.heading.number level: 4]
+[doc.heading.anchor level: 4]
+[doc.link rel: stylesheet href: style/zerolang.css]
+[doc.link rel: icon type: image/png sizes: 192x192 href: style/favicon-192x192.png]
+[doc.link rel: icon type: image/x-icon href: style/favicon-48x48.ico]
+[doc.link rel: icon type: image/png sizes: 32x32 href: style/favicon-32x32.png]
+[doc.link rel: icon type: image/png sizes: 16x16 href: style/favicon-16x16.png]
+
+[doc.script src: style/tocbot.min.js]
+[doc.script src: style/init.js]
+[doc.script src: style/prism.min.js]
+[doc.script src: style/prism-zerolang.js]
+[doc.author pw <p@zerolang.org>]
+[doc.datecreated 2026-12-25]
+[doc.version v0.1]
+
+[doc.body class: toc-sidebar]
+[nav id: nav [include literal: true style/nav.html]]
+[header]:
+  [= hash]
+
+[nav id: toc class: toc-sidebar]:
+  [div id: tocfile Table of Contents]
+  [doc.toc]
+
+
+[== Overview]
+
+The declarations themselves live in [~ lib/system/hash/], which is the one
+place they are written, each with its doc comment. This page is the prose.
+
+A hash is a short value worked out from any number of bytes. The same bytes
+always have the same one, so two hashes that differ prove that the bytes do.
+
+[table cols: "2 1 5"]:
+  Unit              |Size     |What it is for
+  [~ hash.crc32]    |32 bits  |Finding accidental damage. It is the checksum of zip, gzip, PNG and Ethernet. Anyone can make other bytes with the same one
+  [~ hash.sha256]   |32 bytes |Naming content, and checking that a file is the one its author published. Nobody can find two inputs with the same one. It is too fast to protect passwords
+
+Each has [~ of], for bytes that are all in memory, and a [~ Hasher], for bytes
+that come in pieces. A text's bytes are its [~ byteView].
+
+[code language: zerolang body: """
+  crc32: hash.crc32
+  sha256: hash.sha256
+
+  main: function is {
+      print "\{crc32.of "123456789".byteView}"
+      print (sha256.of "abc".byteView).string
+  }
+  """ expect: """
+  3421780262
+  ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+  """]
+
+The [~ hash] method of a Map or Set key is another thing: it serves the
+container's own table and differs from one run of a program to the next.
+
+
+[== Index]
+
+[ul]:
+  [* [> to: of [b of]] -- [~ "crc32.of bytes"], [~ "sha256.of bytes"]]
+  [* [> to: hasher [b Hasher]] -- [~ update], [~ value], in either unit]
+  [* [> to: digest [b sha256.digest]] -- [~ string], [~ bytes], [~ ==]]
+
+
+[== of]
+
+[~ "crc32.of bytes"] answers a [~ u32]; [~ "sha256.of bytes"] answers a
+[~ sha256.digest]. Both read a [~ ByteView] and keep nothing.
+
+
+[== Hasher]
+
+A [~ Hasher] is made with no argument. [~ "update bytes"] reads bytes that follow
+the ones it has read before, and [~ value] answers the hash of all of them. How
+the bytes were cut into pieces makes no difference, and more may follow after
+a [~ value] was read:
+
+[code language: zerolang body: """
+  sha256: hash.sha256
+
+  main: function is {
+      h: sha256.Hasher
+      h.update "ab".byteView
+      h.update "c".byteView
+      print "\{h.value == (sha256.of "abc".byteView)}"
+  }
+  """ expect: """
+  true
+  """]
+
+A file is hashed without holding it in memory:
+
+[code language: zerolang """
+  sha256: hash.sha256
+
+  fileDigest: function {path: StringView} out (Result String E: io.IoError) is {
+      opened: io.open :path mode: io.openmode.read
+      match (
+          opened
+      ) case err then return ((Result String E: io.IoError).err opened.take) case ok then {
+          h: sha256.Hasher
+          piece: Bytes
+          for loop {
+              piece.clear
+              n: opened.read into: piece max: 65536
+              if n.err then return ((Result String E: io.IoError).err n.take)
+              if piece.length == 0 then break
+              h.update piece.byteView
+          }
+          return ((Result String E: io.IoError).ok h.value.string)
+      }
+  }
+"""]
+
+
+[== digest]
+
+A [~ sha256.digest] is a value of 32 bytes. [~ string] writes it as 64 hex
+digits, as [~ sha256sum] prints it; [~ bytes] answers the bytes themselves. Two
+digests compare with [~ ==], and a digest can be a [~ Map] key or a [~ Set]
+element.

@@ -1,0 +1,238 @@
+# csv -- rows of fields as text, as spreadsheets exchange them (RFC 4180).
+#
+#     for each r: (csv.rows text: t.stringView) loop { ... }
+#
+# Fields are parted by a comma and a row ends with its line. A field in quotes
+# holds commas, line ends and, written twice, quotes.
+
+# reading, writing, and what a row that is not well formed answers
+public: unit {
+    :rows
+    :Rows
+    :appendRow
+    :rowerror
+    :rowproblem
+}
+
+# rows -- the rows of `text`, one at a time, each a list of its fields. A line's end
+# is `\n`, or `\r\n`; a line with nothing on it is no row, and a byte order mark
+# ahead of the text is no part of it. A row that is not well formed is an error,
+# and the last. A first row of names is a row like the others:
+# `names.indexOf "city".string` finds the place of a column
+rows: function {
+    # all the rows, a file's content for example
+    text: StringView.view
+    # the byte between fields: `;` and a tab are common too. Panics when it is a
+    # quote or a line's end
+    separator: ascii.comma
+    # accept rows with more or fewer fields than the first one has
+    ragged: false
+    at: system.callerPlace
+} outx Rows is {
+    checkSeparator :separator :at
+    from: u64
+    if text.startsWith "\u00feff" then from = 3
+    return (Rows :text at: from line: 1 width: 0 :separator :ragged done: false)
+}
+
+# Rows -- a walk over the rows of a text
+Rows: class {
+    # the whole text
+    text: StringView.view
+    # the byte the next row starts at
+    at: u64
+    # the line `at` is on, the first being 1
+    line: u32
+    # how many fields the first row has; 0 before it
+    width: u64
+    # the byte between fields
+    separator: u8
+    # rows may differ in their number of fields
+    ragged: bool
+    # nothing follows: the text or a row's error ended the walk
+    done: bool
+} as {
+    public: unit { :call }
+
+    # the next row, or what is wrong with it; none at the end
+    call: function {r: this} out Option (ResultRV (List String) e: rowerror) is {
+        r.skipEmptyLines
+        if r.done or (r.at >= r.text.length) then {
+            return (Option.none (ResultRV (List String) e: rowerror))
+        }
+        fields: List String
+        started: r.line
+        for loop {
+            problem: r.readField into: fields
+            if problem.some then return (r.failed line: r.line :problem)
+            if r.at >= r.text.length then break
+            ending: lineEndAt text: r.text at: r.at
+            if ending > 0 then {
+                r.at = r.at + ending
+                r.line = r.line + 1
+                break
+            }
+            # the separator: a field follows, an empty one at the text's end
+            r.at = r.at + 1
+        }
+        if r.width == 0 then r.width = fields.length
+        if r.ragged.not when fields.length != r.width then {
+            return (r.failed line: started problem: rowproblem.otherLength)
+        }
+        return (Option.some ((ResultRV (List String) e: rowerror).ok fields.take))
+    }
+
+    # the walk's last answer: `problem`, on the line `line`
+    failed: function {r: this line: u32 problem: rowproblem} out Option (
+        ResultRV
+        (List String)
+        e: rowerror
+    ) is {
+        r.done = true
+        return (Option.some ((ResultRV (List String) e: rowerror).err (rowerror :line :problem)))
+    }
+
+    # go on to the next line that has something on it
+    skipEmptyLines: function {r: this} is {
+        for loop {
+            ending: lineEndAt text: r.text at: r.at
+            if ending == 0 then return
+            r.at = r.at + ending
+            r.line = r.line + 1
+        }
+    }
+
+    # append the field the walk is at to `into`, and go past it; or what is
+    # wrong with it
+    readField: function {r: this into: List String} out optionval rowproblem is {
+        if ((r.text.byteAt r.at).or d: 0) == ascii.doubleQuote then return (r.readQuoted :into)
+        start: r.at
+        for r.at < r.text.length loop {
+            b: (r.text.byteAt r.at).or d: 0
+            if b == ascii.doubleQuote then return (optionval.some rowproblem.strayQuote)
+            if (b == r.separator) or ((lineEndAt text: r.text at: r.at) > 0) then break
+            r.at = r.at + 1
+        }
+        into.append (r.text.substring from: start to: r.at).string
+        return (optionval.none rowproblem)
+    }
+
+    # `readField` for a field in quotes, the walk at the first of them
+    readQuoted: function {r: this into: List String} out optionval rowproblem is {
+        field: String
+        from: r.at + 1
+        lines: u32
+        for loop {
+            rest: r.text.substring :from to: r.text.length
+            length: rest.indexOf "\""
+            if length.none then return (optionval.some rowproblem.openQuote)
+            part: rest.substring from: 0 to: length
+            field.append part
+            for each b: part.byteView loop {
+                if b == 0c\n then lines = lines + 1
+            }
+            from = from + length + 1
+            if ((r.text.byteAt from).or d: 0) != ascii.doubleQuote then break
+            field.append "\""
+            from = from + 1
+        }
+        r.at = from
+        r.line = r.line + lines
+        into.append field.take
+        if from >= r.text.length then return (optionval.none rowproblem)
+        if ((r.text.byteAt from).or d: 0) == r.separator then return (optionval.none rowproblem)
+        if (lineEndAt text: r.text at: from) > 0 then return (optionval.none rowproblem)
+        return (optionval.some rowproblem.afterQuote)
+    }
+}
+
+# appendRow -- add the row `fields` to `to`, and `\r\n` after it. A field is written
+# in quotes where it needs them. Panics when `separator` is a quote or a line's end
+appendRow: function {
+    fields: (List String).view
+    # the text so far: the rows before this one
+    to: String
+    # the byte between fields, the one `rows` is given
+    separator: ascii.comma
+    at: system.callerPlace
+} is {
+    checkSeparator :separator :at
+    first: true
+    for each f: fields loop {
+        if first.not then to.appendByte separator
+        first = false
+        # an empty field alone would be a line with nothing on it
+        alone: f.isEmpty and (fields.length == 1)
+        if alone or (needsQuotes field: f.stringView :separator) then {
+            to.append "\""
+            to.append (f.replace needle: "\"" replacement: "\"\"")
+            to.append "\""
+        } else to.append f
+    }
+    to.append "\x0d\n"
+}
+
+# checkSeparator -- panic at the caller unless `separator` can part fields
+checkSeparator: function {separator: u8 at: system.place} is {
+    if (separator == ascii.doubleQuote) or (separator == 0c\n) or (separator == ascii.cr) then {
+        panic msg: "a quote or a line's end cannot separate fields" :at
+    }
+}
+
+# rowproblem -- what can be wrong with a row
+rowproblem: variant {
+    # a field starts with a quote that no other one closes
+    openQuote: null
+    # a quote inside a field that does not start with one
+    strayQuote: null
+    # text follows a field's closing quote
+    afterQuote: null
+    # the row has more or fewer fields than the first one
+    otherLength: null
+}
+
+# rowerror -- why a text is not rows, and where
+rowerror: record {
+    # the line of the text, the first being 1
+    line: u32
+    # what is wrong there
+    problem: rowproblem
+} as {
+    inText: stringable.implement
+    # where and why: `line 3: a field's quote is not closed`
+    string: function {e: this.view} out String is {
+        return "line \{e.line}: \{problemText p: e.problem}"
+    }
+}
+
+# problemText -- what `p` says
+problemText: function {p: rowproblem} out StringView is {
+    match (
+        p
+    ) case openQuote then return "a field's quote is not closed" case strayQuote then {
+        return "a quote inside a field that is not in quotes"
+    } case afterQuote then {
+        return "text follows a field's closing quote"
+    } case otherLength then {
+        return "the row has not as many fields as the first one"
+    }
+}
+
+# lineEndAt -- how many bytes the line end at the byte `at` of `text` has: 0 when
+# there is none
+lineEndAt: function {text: StringView at: u64} out u64 is {
+    b: (text.byteAt at).or d: 0
+    if b == 0c\n then return 1
+    if b == ascii.cr when ((text.byteAt at + 1).or d: 0) == 0c\n then return 2
+    return 0
+}
+
+# needsQuotes -- `field` holds a byte that means something else outside quotes
+needsQuotes: function {field: StringView separator: u8} out bool is {
+    for each b: field.byteView loop {
+        if (
+            (b == separator) or (b == ascii.doubleQuote) or (b == 0c\n) or (b == ascii.cr)
+        ) then return true
+    }
+    return false
+}

@@ -1,0 +1,81 @@
+# hex -- bytes as text, two hex digits each (RFC 4648, base 16)
+
+# both ways, and what `decode` answers for a text it refuses
+public: unit {
+    :encode
+    :decode
+    :decodeerror
+    :decodeproblem
+}
+
+# encode -- `bytes` in lower-case digits
+encode: function {bytes: ByteView.view} out String is {
+    text: String
+    for each b: bytes loop {
+        text.appendByte (digit n: b >> 4)
+        text.appendByte (digit n: b & 15)
+    }
+    return text
+}
+
+# decode -- the bytes that `text` writes, in digits of either case. A space or a
+# `0x` ahead of them is no digit
+decode: function {text: StringView.view} out (ResultRV Bytes e: decodeerror) is {
+    bytes: Bytes
+    high: u8
+    at: u64
+    for each b: text.byteView loop {
+        n: valueOf digit: b
+        if n.none then return (failed :at problem: decodeproblem.badDigit)
+        if (at % 2) == 1 then bytes.append high * 16 + n
+        high = n
+        at = at + 1
+    }
+    if (at % 2) == 1 then return (failed :at problem: decodeproblem.oddLength)
+    return ((ResultRV Bytes e: decodeerror).ok bytes.take)
+}
+
+# decodeproblem -- what can be wrong with a text of hex digits
+decodeproblem: variant {
+    # a byte that is no hex digit
+    badDigit: null
+    # the last byte has one digit of its two
+    oddLength: null
+}
+
+# decodeerror -- why a text is not bytes in hex, and where
+decodeerror: record {
+    # the byte of the text the problem is at
+    at: u32
+    # a byte that is no digit, or one that is missing
+    problem: decodeproblem
+} as {
+    inText: stringable.implement
+    # where and why: `byte 5: not a hex digit`
+    string: function {e: this.view} out String is {
+        if e.problem.badDigit then return "byte \{e.at}: not a hex digit"
+        return "byte \{e.at}: the last byte has one digit, not two"
+    }
+}
+
+# failed -- `decode`'s answer for `problem` at the byte `at`
+failed: function {at: u64 problem: decodeproblem} out (ResultRV Bytes e: decodeerror) is {
+    return (
+        (ResultRV Bytes e: decodeerror).err
+        (decodeerror at: (at.u32.or d: 0xffffffff) :problem)
+    )
+}
+
+# digit -- the lower-case digit of `n`, under 16
+digit: function {n: u8} out u8 is {
+    if n < 10 then return n + 48
+    return n + 87
+}
+
+# valueOf -- the number a hex digit of either case writes, or none
+valueOf: function {digit: u8} out optionval u8 is {
+    if digit >= 48 when digit <= 57 then return (optionval.some digit - 48)
+    lower: digit | 32
+    if lower >= 97 when lower <= 102 then return (optionval.some lower - 87)
+    return (optionval.none u8)
+}

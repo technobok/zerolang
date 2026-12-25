@@ -1,0 +1,151 @@
+# base64 -- bytes as text, four characters for each three bytes (RFC 4648)
+
+# both ways, the alphabets, and what `decode` answers for a text it refuses
+public: unit {
+    :encode
+    :decode
+    :charset
+    :decodeerror
+    :decodeproblem
+}
+
+# charset -- the 64 characters of an alphabet: letters, digits and two more
+charset: variant {
+    # `+` and `/`, as mail and most data have them
+    standard: null
+    # `-` and `_`, which a URL and a file name hold as they are
+    urlSafe: null
+}
+
+# encode -- `bytes` in the characters of `alphabet`. `padded` ends the text with
+# `=` until its length is a multiple of 4
+encode: function {bytes: ByteView.view alphabet: charset.standard padded: true} out String is {
+    text: String
+    # the bits read and not yet written, and how many
+    held: u32
+    count: u32
+    for each b: bytes loop {
+        held = (held << 8) | b
+        count = count + 8
+        for count >= 6 loop {
+            count = count - 6
+            text.appendByte (character n: (held >> count) & 63 :alphabet)
+        }
+    }
+    if count > 0 then text.appendByte (character n: (held << (6 - count)) & 63 :alphabet)
+    if padded then {
+        for (text.length % 4) != 0 loop text.append "="
+    }
+    return text
+}
+
+# decode -- the bytes that `text` writes in the characters of `alphabet`. A text
+# has one form only: its `=`s are there when it is `padded` and not otherwise,
+# and no character is ignored, a line's end included
+decode: function {text: StringView.view alphabet: charset.standard padded: true} out (
+    ResultRV
+    Bytes
+    e: decodeerror
+) is {
+    written: text.length
+    if padded then {
+        if (written % 4) != 0 then return (failed at: written problem: decodeproblem.badLength)
+        if text.endsWith "=" then written = written - 1
+        if text.endsWith "==" then written = written - 1
+    }
+    if (written % 4) == 1 then return (failed at: written problem: decodeproblem.badLength)
+    bytes: Bytes
+    held: u32
+    count: u32
+    at: u64
+    for each b: (text.substring from: 0 to: written).byteView loop {
+        n: valueOf character: b :alphabet
+        if n.none then return (failed :at problem: decodeproblem.badCharacter)
+        held = (held << 6) | n & 0xffff
+        count = count + 6
+        if count >= 8 then {
+            count = count - 8
+            bytes.append ((held >> count) & 0xff).u8.orPanic
+        }
+        at = at + 1
+    }
+    # the bits past the last byte say nothing, and are zero
+    if (held & ((1.u32 << count) - 1)) != 0 then {
+        return (failed at: written - 1 problem: decodeproblem.extraBits)
+    }
+    return ((ResultRV Bytes e: decodeerror).ok bytes.take)
+}
+
+# decodeproblem -- what can be wrong with a text of base64
+decodeproblem: variant {
+    # a character the alphabet has not, or a `=` that is not at the end
+    badCharacter: null
+    # the length is one no bytes have: a character or a `=` is missing
+    badLength: null
+    # the last character has bits that belong to no byte
+    extraBits: null
+}
+
+# decodeerror -- why a text is not bytes in base64, and where
+decodeerror: record {
+    # the byte of the text the problem is at
+    at: u32
+    # the character, the length or the last bits
+    problem: decodeproblem
+} as {
+    inText: stringable.implement
+    # where and why: `byte 5: not in the alphabet`
+    string: function {e: this.view} out String is {
+        return "byte \{e.at}: \{problemText p: e.problem}"
+    }
+}
+
+# problemText -- what `p` says
+problemText: function {p: decodeproblem} out StringView is {
+    match (
+        p
+    ) case badCharacter then return "not in the alphabet" case badLength then {
+        return "the text ends too early"
+    } case extraBits then return "the last character has extra bits"
+}
+
+# failed -- `decode`'s answer for `problem` at the byte `at`
+failed: function {at: u64 problem: decodeproblem} out (ResultRV Bytes e: decodeerror) is {
+    return ((ResultRV Bytes e: decodeerror).err (
+        decodeerror
+        at: (at.u32.or d: 0xffffffff)
+        :problem
+    )
+    )
+}
+
+# character -- the character of `alphabet` for `n`, under 64
+character: function {n: u32 alphabet: charset} out u8 is {
+    b: n.u8.orPanic
+    if b < 26 then return b + 0cA
+    if b < 52 then return b - 26 + 0ca
+    if b < 62 then return b - 52 + 0c0
+    if alphabet.urlSafe then {
+        if b == 62 then return 0c-
+        return 0c_
+    }
+    if b == 62 then return 0c+
+    return 0c/
+}
+
+# valueOf -- the number a character of `alphabet` writes, or none
+valueOf: function {character: u8 alphabet: charset} out optionval u32 is {
+    c: character
+    if c >= 0cA when c <= 0cZ then return (optionval.some (c - 0cA).u32)
+    if c >= 0ca when c <= 0cz then return (optionval.some (c - 0ca).u32 + 26)
+    if c >= 0c0 when c <= 0c9 then return (optionval.some (c - 0c0).u32 + 52)
+    plus: 0c+.u8
+    slash: 0c/.u8
+    if alphabet.urlSafe then {
+        plus = 0c-
+        slash = 0c_
+    }
+    if c == plus then return (optionval.some 62.u32)
+    if c == slash then return (optionval.some 63.u32)
+    return (optionval.none u32)
+}

@@ -1,0 +1,170 @@
+[doc.lang en]
+
+[# Zerolang Standard Library: encoding.hex, encoding.base64, encoding.csv]
+
+[doc.title Zerolang Standard Library -- encoding.hex, encoding.base64, encoding.csv]
+[doc.content type: main id: content]
+[doc.heading.number level: 4]
+[doc.heading.anchor level: 4]
+[doc.link rel: stylesheet href: style/zerolang.css]
+[doc.link rel: icon type: image/png sizes: 192x192 href: style/favicon-192x192.png]
+[doc.link rel: icon type: image/x-icon href: style/favicon-48x48.ico]
+[doc.link rel: icon type: image/png sizes: 32x32 href: style/favicon-32x32.png]
+[doc.link rel: icon type: image/png sizes: 16x16 href: style/favicon-16x16.png]
+
+[doc.script src: style/tocbot.min.js]
+[doc.script src: style/init.js]
+[doc.script src: style/prism.min.js]
+[doc.script src: style/prism-zerolang.js]
+[doc.author pw <p@zerolang.org>]
+[doc.datecreated 2026-12-25]
+[doc.version v0.1]
+
+[doc.body class: toc-sidebar]
+[nav id: nav [include literal: true style/nav.html]]
+[header]:
+  [= encoding.hex, encoding.base64, encoding.csv]
+
+[nav id: toc class: toc-sidebar]:
+  [div id: tocfile Table of Contents]
+  [doc.toc]
+
+
+[== Overview]
+
+The declarations themselves live in [~ lib/system/encoding/], which is the one
+place they are written, each with its doc comment. This page is the prose.
+The unit's two other formats have pages of their own:
+[> to: ./stdlib_json.html encoding.json] and [> to: ./stdlib_zd.html encoding.zd].
+
+[table cols: "2 5"]:
+  Unit                  |What it writes and reads
+  [~ encoding.hex]      |Bytes as text, two hex digits each
+  [~ encoding.base64]   |Bytes as text, four characters for each three
+  [~ encoding.csv]      |Rows of fields, as spreadsheets exchange them
+
+[code language: zerolang body: """
+  base64: encoding.base64
+  hex: encoding.hex
+
+  main: function is {
+      print (hex.encode "zero".byteView)
+      print (base64.encode "zero".byteView)
+  }
+  """ expect: """
+  7a65726f
+  emVybw==
+  """]
+
+
+[== Index]
+
+[ul]:
+  [* [> to: hex [b hex]] -- [~ "hex.encode bytes"], [~ "hex.decode text"]]
+  [* [> to: base64 [b base64]] -- [~ "base64.encode bytes"], [~ "base64.decode text"], [~ base64.charset]]
+  [* [> to: csv [b csv]] -- [~ "csv.rows text\: t"], [~ "csv.appendRow fields\: f to\: t"]]
+
+
+[== hex]
+
+[~ encode] writes lower-case digits. [~ decode] reads digits of either case and
+nothing else: a space, or a [~ 0x] ahead of the digits, is an error. A
+[~ hex.decodeerror] has the byte of the text the problem is [~ at] and the
+[~ problem], and its [~ string] says both.
+
+[code language: zerolang body: """
+  hex: encoding.hex
+
+  main: function is {
+      read: hex.decode "7a6g"
+      match (
+          read
+      ) case ok then print "\{read.length} bytes" case err then print read.string
+  }
+  """ expect: """
+  byte 3: not a hex digit
+  """]
+
+
+[== base64]
+
+Both functions have two more parameters. [~ alphabet] is a [~ base64.charset].
+[~ standard], the default, writes [~ +] and [~ /]. [~ urlSafe] writes [~ -] and
+[~ _] in their place, which a URL and a file name hold as they are.
+[~ padded], true by default, ends the text with [~ =] until its length is a
+multiple of 4.
+
+[code language: zerolang body: """
+  base64: encoding.base64
+
+  main: function is {
+      print (base64.encode "<<???>>".byteView)
+      print (base64.encode "<<???>>".byteView alphabet: base64.charset.urlSafe padded: false)
+  }
+  """ expect: """
+  PDw/Pz8+Pg==
+  PDw_Pz8-Pg
+  """]
+
+[~ decode] accepts the one text that [~ encode] writes for some bytes with the
+same arguments, and no other. A line end, a missing or extra [~ =], and a last
+character with bits that belong to no byte are errors, each a
+[~ base64.decodeerror] with the byte it is [~ at].
+
+
+[== csv]
+
+[~ "csv.rows text\: t"] walks over the rows of a text. Each step is a
+[~ ResultRV]: the fields as a [~ (List String)], or a [~ csv.rowerror]. The first
+row, which often names the columns, is a row like the others:
+
+[code language: zerolang body: """
+  csv: encoding.csv
+
+  main: function is {
+      text: "name,city\nAda,London\n\"Hopper, Grace\",New York\n"
+      city: 1.u64
+      for each r: (csv.rows :text) loop {
+          match (
+              r
+          ) case ok then print "\{r.get 0} / \{r.get city}" case err then print r.string
+      }
+  }
+  """ expect: """
+  name / city
+  Ada / London
+  Hopper, Grace / New York
+  """]
+
+A field in quotes holds separators and line ends, and a quote written twice. A
+line ends with [~ \\n] or [~ \\r\\n]. A line with nothing on it is no row,
+and a byte order mark ahead of the text is left out.
+
+[ul]:
+  [* [~ separator] is the byte between fields, a comma by default. A quote or a line's
+    end cannot be one, and panics]
+  [* [~ ragged], false by default, accepts rows with more or fewer fields than
+    the first one. Without it such a row is an error]
+
+An error ends the walk. A [~ csv.rowerror] has the [~ line] of the text and the
+[~ problem], and its [~ string] says both, as in [~ "line 3: a field's quote is not
+closed"].
+
+[~ "csv.appendRow fields\: f to\: text"] adds one row to a [~ String], with
+[~ \\r\\n] after it as RFC 4180 has it, and puts a field in quotes only where it
+needs them. What it writes, [~ rows] reads back field for field:
+
+[code language: zerolang body: """
+  csv: encoding.csv
+
+  main: function is {
+      text: String
+      fields: List String
+      fields.append "7".string
+      fields.append "nuts, bolts".string
+      csv.appendRow :fields to: text
+      print text.trimEnd
+  }
+  """ expect: """
+  7,"nuts, bolts"
+  """]

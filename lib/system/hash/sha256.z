@@ -1,0 +1,188 @@
+# sha256 -- SHA-256 (FIPS 180-4): 32 bytes that stand for any bytes, as nobody can
+# find two inputs with the same ones. For passwords it is too fast to be safe.
+
+# Public interface -- the definitions other units may reference; all other
+# top-level definitions are private to this unit.
+public: unit {
+    :of
+    :digest
+    :Hasher
+}
+
+hex: encoding.hex
+
+# of -- the SHA-256 of `bytes`
+of: function {bytes: ByteView.view} out digest is {
+    h: Hasher
+    h.update bytes
+    return h.value
+}
+
+# digest -- a SHA-256: 32 bytes, compared by `==`
+digest: record {
+    # the 32 bytes, eight 32-bit numbers with the high byte first
+    words: state
+} as {
+    public: unit { :inText :string :bytes :== :hash }
+    inText: stringable.implement
+
+    # the digest as 64 hex digits, as sha256sum prints it
+    string: function {d: this.view} out String is { return (hex.encode d.bytes.byteView) }
+
+    # the 32 bytes
+    bytes: function {d: this.view} out Bytes is {
+        to: Bytes
+        appendNumber n: d.words.a :to
+        appendNumber n: d.words.b :to
+        appendNumber n: d.words.c :to
+        appendNumber n: d.words.d :to
+        appendNumber n: d.words.e :to
+        appendNumber n: d.words.f :to
+        appendNumber n: d.words.g :to
+        appendNumber n: d.words.h :to
+        return to
+    }
+}
+
+# Hasher -- the SHA-256 of bytes that come in pieces
+Hasher: class {
+    # the state after the whole blocks read
+    words: state
+    # what was read after the last whole block, fewer than 64 bytes
+    held: Bytes
+    # how many bytes were read
+    length: u64
+} as {
+    public: unit { :create :update :value }
+
+    # a hasher that has read nothing
+    create: function out type is {
+        held: Bytes
+        return (meta.create words: state held: held.take length: 0)
+    }
+
+    # read `bytes`, which follow all it has read before
+    update: function {h: this bytes: ByteView.view} is {
+        h.length = h.length + bytes.length
+        at: u64
+        if h.held.length > 0 then {
+            at = blockLength - h.held.length
+            if at > bytes.length then at = bytes.length
+            h.held.extendView from: (bytes.slice from: 0 to: at)
+            if h.held.length < blockLength then return
+            h.words = mixed s: h.words bytes: h.held.byteView at: 0
+            h.held.clear
+        }
+        for (bytes.length - at) >= blockLength loop {
+            h.words = mixed s: h.words :bytes :at
+            at = at + blockLength
+        }
+        h.held.extendView from: (bytes.slice from: at to: bytes.length)
+    }
+
+    # the SHA-256 of what it has read. More may follow
+    value: function {h: this.view} out digest is {
+        # the last blocks: what is held, one set bit, zeros, and the length in bits
+        last: Bytes
+        last.extendView from: h.held.listView
+        last.append 0x80
+        for (last.length % blockLength) != (blockLength - 8) loop last.append 0
+        bits: h.length * 8
+        appendNumber n: (bits >> 32).u32.orPanic to: last
+        appendNumber n: (bits & 0xffffffff).u32.orPanic to: last
+        s: mixed s: h.words bytes: last.byteView at: 0
+        if last.length > blockLength then s = mixed :s bytes: last.byteView at: blockLength
+        return (digest words: s)
+    }
+}
+
+# blockLength -- the bytes a step of the hash reads
+blockLength: 64.u64
+
+# state -- the hash of the blocks read so far. It starts as the first 32 bits of the
+# fractions of the square roots of the first 8 primes
+state: record {
+    a: 0x6a09e667.u32
+    b: 0xbb67ae85.u32
+    c: 0x3c6ef372.u32
+    d: 0xa54ff53a.u32
+    e: 0x510e527f.u32
+    f: 0x9b05688c.u32
+    g: 0x1f83d9ab.u32
+    h: 0x5be0cd19.u32
+}
+
+# appendNumber -- add the four bytes of `n` to `to`, the high one first
+appendNumber: function {n: u32 to: Bytes} is {
+    for each i: 4.u32.times loop to.append ((n >> (24 - (i * 8))) & 0xff).u8.orPanic
+}
+
+# mixed -- the state `s` after one block more, the 64 bytes of `bytes` from `at` on
+mixed: function {s: state bytes: ByteView.view at: u64} out state is {
+    w: array u32 to: 64
+    for each i: 16.u64.times loop {
+        n: u32
+        for each k: 4.u64.times loop n = (n << 8) | (bytes.get i: at + (i * 4) + k)
+        w.set :i item: n
+    }
+    for each i: 16.u64.upto 63 loop {
+        early: w.get i: i - 15
+        late: w.get i: i - 2
+        low: (turned n: early by: 7) ^ (turned n: early by: 18) ^ (early >> 3)
+        high: (turned n: late by: 17) ^ (turned n: late by: 19) ^ (late >> 10)
+        w.set :i item: (w.get i: i - 16) + low + (w.get i: i - 7) + high
+    }
+    a: s.a
+    b: s.b
+    c: s.c
+    d: s.d
+    e: s.e
+    f: s.f
+    g: s.g
+    h: s.h
+    for each i: 64.u64.times loop {
+        sumE: (turned n: e by: 6) ^ (turned n: e by: 11) ^ (turned n: e by: 25)
+        picked: e & f ^ (e.not & g)
+        one: h + sumE + picked + (rounds.get :i) + (w.get :i)
+        sumA: (turned n: a by: 2) ^ (turned n: a by: 13) ^ (turned n: a by: 22)
+        most: a & b ^ (a & c) ^ (b & c)
+        h = g
+        g = f
+        f = e
+        e = d + one
+        d = c
+        c = b
+        b = a
+        a = one + sumA + most
+    }
+    return (
+        state
+        a: s.a + a
+        b: s.b + b
+        c: s.c + c
+        d: s.d + d
+        e: s.e + e
+        f: s.f + f
+        g: s.g + g
+        h: s.h + h
+    )
+}
+
+# turned -- `n` with its bits turned right by `by`, the low ones coming in high
+turned: function {n: u32 by: u32} out u32 is { return (n >> by) | (n << (32 - by)) }
+
+# rounds -- a number for each round: the first 32 bits of the fractions of the cube
+# roots of the first 64 primes
+rounds: list {
+    0x428a2f98 0x71374491 0xb5c0fbcf 0xe9b5dba5 0x3956c25b 0x59f111f1
+    0x923f82a4 0xab1c5ed5 0xd807aa98 0x12835b01 0x243185be 0x550c7dc3
+    0x72be5d74 0x80deb1fe 0x9bdc06a7 0xc19bf174 0xe49b69c1 0xefbe4786
+    0x0fc19dc6 0x240ca1cc 0x2de92c6f 0x4a7484aa 0x5cb0a9dc 0x76f988da
+    0x983e5152 0xa831c66d 0xb00327c8 0xbf597fc7 0xc6e00bf3 0xd5a79147
+    0x06ca6351 0x14292967 0x27b70a85 0x2e1b2138 0x4d2c6dfc 0x53380d13
+    0x650a7354 0x766a0abb 0x81c2c92e 0x92722c85 0xa2bfe8a1 0xa81a664b
+    0xc24b8b70 0xc76c51a3 0xd192e819 0xd6990624 0xf40e3585 0x106aa070
+    0x19a4c116 0x1e376c08 0x2748774c 0x34b0bcb5 0x391c0cb3 0x4ed8aa4a
+    0x5b9cca4f 0x682e6ff3 0x748f82ee 0x78a5636f 0x84c87814 0x8cc70208
+    0x90befffa 0xa4506ceb 0xbef9a3f7 0xc67178f2
+} out staticlist u32
