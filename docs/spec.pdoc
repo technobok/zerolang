@@ -1853,372 +1853,162 @@ What follows the name of a field or a parameter is one of these:
 
 [=== Unit Types]
 
-Programs are constructed from one or more units.
+A unit is a named collection of definitions: constants, types, functions and other units. Every source file is a unit, named after the
+file. A unit has no value: it can't be bound to a name in a function or passed (E0100).
 
-A unit is used to hold logically related constant definitions. A unit must have
-a name and creates a new namespace.
-
-Each definition within a unit may or may not be [~ public]. See [> visibility].
-
-A source file is a single unit. The name of that unit is the name of the file
-excluding the file extension. Unit names have additional restrictions over
-standard identifiers so that they can be represented as filenames across
-filesystems of differing capabilities. They must:
-
-[ul]:
-  [* consist only of lowercase ASCII letters, digits and [~ _]]
+[> to: ./units.html Units] explains how a program is made of files, how the compiler finds them, and what a file name can be. This
+section gives the rules of the language.
 
 [==== Toolchain Requirements]
 
-What a unit needs from the host toolchain -- a library to link, a C source to
-build, a compiler or architecture it cannot be built with -- is not written in
-its source. It is part of the unit's implementation for a backend: for the C
-backend, the [~ links], [~ sources] and [~ refusals] of the unit's
-[~ <unit>/nativec.zd] file, typed data under [~ runtime.nativec] (see
-[> to: ./native_units.html Native Units]). Each may speak for one subunit, for some
-operating systems only, or only when a fact holds.
-
-A requirement applies only when the unit it is written for is [_* reached]: a
-program that never uses the unit does not link its library. The standard
-library's units follow the same rule: the C backend links libquadmath for
-[~ system]'s [~ quadfloat] subunit, which holds [~ f128], and refuses a C
-compiler without [~ __float128] -- only for programs that use [~ f128].
+A unit can need something from the machine it is built on: a library, a C file, a certain compiler. That isn't written in the source.
+It is part of the unit's implementation for a backend: see [> to: ./native_units.html native units]. It applies only to programs that use the unit.
 
 [==== Implementation Subunits (Hidden File Units)]
 
-A file unit can have implementation subunits by placing [~ .z] files within a
-directory that has the same name as the parent unit. For example, a unit
-[~ mymod.z] can have implementation subunits in a directory [~ mymod/]. The
-directory is the one beside the parent's file: an entry of the same name in
-another source root does not stand in for it.
+A folder beside a file, with the file's name, holds its [_* subunits]: [~ mymod/helper.z] is a subunit of [~ mymod.z]. The parent uses it by
+its bare name, [~ helper].
 
-Each subunit file in the directory becomes a private member of the parent unit.
-The subunit name is its filename excluding the extension. Subunits are loaded
-on demand: only names explicitly referenced in the parent unit are searched for
-in the subunit directory, and a file is read when a definition the program
-reaches names it. That directory is searched first, before
-any other scope, for every such name -- a core name such as [~ print] included.
-
-Subunits are private to the parent unit by default. External code accesses the
-parent unit's public definitions; the subunit implementations are not directly
-accessible from outside, and reaching past a unit into one is an error (E0101).
-This is the reverse of an inline unit, which is an ordinary top-level
-definition and public by default. One mechanism governs both: with no
-[~ "public:"] block, a unit's surface is every top-level definition except its
-hidden subunits; with a [~ "public:"] block, the surface is exactly what the block
-lists -- and a hidden subunit listed there ([~ "public: unit { :impl }"]) is
-public, and its file is read when another unit uses it. An entry that names
-neither a definition nor a subunit file is an error, used or not.
-
-[code language: zerolang check: none """
-  # File: mymod.z
-  # References 'helper' which is loaded from mymod/helper.z
-  compute: function {n: i64} out i64 is {
-      result: helper.square n
-      return result
-  }
-  """]
-
-[code language: zerolang """
-  # File: mymod/helper.z
-  # This is a private implementation subunit of mymod
-  square: function {n: i64} out i64 is {
-      return n * n
-  }
-  """]
-
-[code language: zerolang check: none """
-  # File: main.z
-  # Uses mymod's public interface; cannot access helper directly
-  main: function is {
-      print "\{mymod.compute 7}"   # prints 49
-  }
-  """]
+[ul]:
+  [* A subunit is private to its parent. Naming it from outside is refused (E0101), unless the parent's [~ "public:"] block lists it.]
+  [* The parent's folder is searched before anything else, so a subunit [~ print] hides the [~ print] of the library.]
+  [* A subunit sees the definitions of its parent.]
+  [* A file is read only if a definition that the program reaches names it.]
+  [* An entry of a [~ "public:"] block that is neither a definition nor a subunit is refused.]
 
 [==== unit]
 
-Named sub-units can be defined inline within a unit file by using the [~ unit]
-keyword after an identifier definition.
+An inline unit is written inside a file, with [~ unit]\:
 
-[table cols: "2 2 4"]:
-  Argument  |Default    |Description
-  as        |Yes        |Block of definitions, generic parameters
+[code language: zerolang body: """
+  shapes: unit {
+      sides: 4
+      box: record { width: i64 height: i64 }
+      inner: unit { depth: 2 }
 
-
-
-[code language: zerolang """
-  myunit: unit {
-      zero: 0
-      one: 1
-      myfunc: function is {
-          print "hello"
-      }
+      area: function {b: box} out i64 is { return b.width * b.height }
   }
 
-  # access a definition from an inline unit
-  zero: myunit.zero
-  """]
-
-Inline units can contain all static definitions: constants, functions, records,
-classes, unions, enums, and nested units.
-
-[code language: zerolang """
-  outer: unit {
-      inner: unit {
-          X: 42
-      }
+  main: function is {
+      b: shapes.box width: 3 height: 5
+      print "\{shapes.area :b} \{shapes.sides} \{shapes.inner.depth}"
   }
-
-  Y: outer.inner.X
+  """ expect: """
+  15 4 2
   """]
 
-Name resolution inside an inline unit follows the chain: local scope, then
-the containing inline unit, then its parent, and so on up to the file unit,
-then [~ core]. Only a name that no scope in this chain declares names another
-unit. A definition anywhere in the chain hides a unit of the same name, from
-the standard library or not: in [~ "au: unit { c: sch }"], [~ c.k] reads
-[~ sch.k] even when a unit [~ c] exists.
+It can hold everything a file can. Its definitions are public unless it has a [~ "public:"] block.
 
-An implementation subunit follows the same chain: its own definitions, then
-its parent's, and so on up to the file unit, then [~ core]. Privacy is the
-downward rule -- only the parent may name the subunit (E0101) -- and does not
-limit what the subunit itself sees.
+A name used in a unit is looked for in this order:
+
+[ol]:
+  [* in the function;]
+  [* in the unit, then in the unit around it, up to the file, and for a subunit on to its parent;]
+  [* in [~ core], the names the library gives to every program;]
+  [* among the units: files and library units.]
+
+The first one found is used. A definition named [~ c] therefore hides a unit [~ c].
 
 [==== Generic Units]
 
-Units can be generic. Generic type parameters are declared in the unit's
-[~ as] body alongside regular definitions:
+A unit can have [> to: generic-types generic parameters], written among its definitions. An application gives an instance of the unit,
+and its members are used through it:
 
-[code language: zerolang name: mathops """
+[code language: zerolang body: """
   mathops: unit {
-      t: anyval.generic
-      add: function {a: t b: t} out t is { return a + b }
-      double: function {v: t} out t is { return v + v }
+      t: anynumber.generic
+      pair: record { a: t b: t }
+      sum: function {p: pair} out t is { return p.a + p.b }
   }
-  """]
 
-To use a generic unit, instantiate it with concrete type arguments. At unit
-level the instantiation names the monomorphized (concrete) unit:
+  ints: (mathops t: i64)
 
-[code language: zerolang after: mathops """
-  # unit-level definitions
-  intmath: (mathops t: i64)
-  i32math: (mathops t: i32)
+  show: function {p: ints.pair} is { print "\{ints.sum :p}" }
 
   main: function is {
-      result: intmath.add a: 3 b: 5
-      r2: i32math.double 16.i32
+      show p: (ints.pair a: 3 b: 5)
+      small: (mathops t: u8).pair a: 1 b: 2
+      print "\{(mathops t: u8).sum p: small}"
   }
+  """ expect: """
+  8
+  3
   """]
 
-Unit instantiation is purely compile-time. No runtime objects are created.
-The instantiation names the monomorphized versions of all functions and
-types in the unit, and the same arguments name the same instance wherever
-they are written -- so an instantiation can also be written in place, in a
-body, in a signature or in another unit-level definition, and reach a
-member of the instance directly. A type the unit declares is named through
-the instance -- [~ ic.entry] -- wherever a type is written:
+[ul]:
+  [* The same arguments give the same instance wherever they are written: [~ ints.pair] and [~ (mathops t: i64).pair] are one type.]
+  [* A member can't be reached through the unit's bare name (E0400), unless every generic parameter has a default. The bare name then
+    stands for the instance of the defaults.]
+  [* Inside the unit, members are used by their bare names.]
+  [* The unit a program starts in can't be generic, as nothing gives it arguments (E0040).]
+  [* A generic parameter that is a number works as in a type: see [> to: generic-types generic types].]
 
-[code language: zerolang after: mathops """
-  cells: unit {
-      t: anyval.generic
-      entry: record {
-          val: t
-      }
-  }
+A generic type or unit inside a generic unit has its own parameters and those of the unit around it. An application gives only its
+own. The others come from the instance it is reached through:
 
-  ic: (cells t: i64)
-  entry5: (cells t: i64).entry
-
-  show: function {c: ic.entry} out i64 is {
-      return c.val
-  }
-
-  main: function is {
-      c: (cells t: i64).entry val: 5
-      r: (mathops t: i64).add a: 1 b: 2
-      print "\{show :c} \{r}"
-  }
-  """]
-
-Here [~ ic.entry], [~ entry5] and [~ (cells t: i64).entry] are one type. An
-instance is a namespace, not a value: a body that binds one --
-[~ "x: (mathops t: i64)"], [~ "x: intmath"] -- is refused (E0100), as binding a
-unit is.
-
-A generic unit's contents are used through an instance of it, which binds
-its parameters: a member read through the unit itself ([~ mathops.add], or
-[~ mathops.entry] in a type position) is refused (E0400), since nothing binds
-them there -- unless every parameter of the unit has a default, when the unit
-named bare is the instance its defaults make, as a generic type named bare is
-(see the defaults of generic parameters). The unit's own body, and a
-unit nested in it, read its members bare. Nothing instantiates the unit a
-program starts in, so a unit with generic parameters holds no [~ main] (E0040),
-and a unit with none takes no arguments (E0400).
-
-A template the unit declares -- a type or a unit with type parameters of its
-own -- is generic over the unit's parameters too, after its own, and an
-application names only its own: the unit's are the instance's. Inside the unit
-they are the instance being checked; outside, the template is reached through
-an instance, and an own parameter may be inferred from a construction's
-arguments as for any generic type:
-
-[code language: zerolang """
+[code language: zerolang body: """
   wrap: unit {
       t: anyval.generic
-      entry: record {
-          a: t
-          b: u
-      } as { u: anyval.generic }
-      pairs: unit {
-          u: anyval.generic
-          both: function {a: t b: u} out t is { return a }
-      }
-      # pairs over f64, with each instance's t
-      pu: (pairs u: f64)
-      mk: function {v: t} out t is {
-          c: entry a: v b: 2.5
-          return (pu.both a: c.a b: c.b)
-      }
+      entry: record { a: t b: u } as { u: anyval.generic }
   }
 
-  wi: (wrap t: i64)
-
-  # the instance wi.pu is
-  wp: (wi.pairs u: f64)
+  ints: (wrap t: i64)
 
   main: function is {
-      c: wi.entry a: 5 b: true
-      print "\{wi.mk v: 4} \{wp.both a: 1 b: 2.5} \{c.b}"
+      e: ints.entry a: 5 b: true  # u is bool, from the value
+      f: (ints.entry u: u8) a: 6 b: 7
+      print "\{e.a} \{e.b} \{f.b}"
   }
-  """]
-
-Writing one of the unit's parameters in such an application
-([~ (entry t: f64 u: f64)]) is refused (E0400), and so is reaching the
-template through the unit itself rather than an instance
-([~ (wrap.pairs t: i64 u: f64)]).
-
-A unit's numeric generic parameter is a singleton type in each instance, as
-a type's is (see [> to: generic-types generic types]). A type or a unit
-written inside the unit inherits the parameter, and in each unit instance it
-is the same type: below, [~ size] and the local [~ c] are both of type
-[~ (wrap n: 3).n]. A definition that reads the parameter ([~ tripled]) is
-evaluated for each instance, and a read through the instance ([~ w3.n]) folds:
-
-[code language: zerolang """
-  wrap: unit {
-      n: u32.generic
-      tripled: n * 3
-      box: record {
-          size: n
-          v: i64
-      }
-      inner: unit {
-          twice: function out u32 is {
-              c: n
-              return c * 2
-          }
-      }
-  }
-
-  w3: (wrap n: 3)
-
-  main: function is {
-      b: w3.box v: 7
-      print "\{b.size} \{w3.tripled} \{w3.inner.twice}"   # 3 9 6
-      if w3.n > 8 then { error msg: "wrap takes at most 8" }
-  }
+  """ expect: """
+  5 true 7
   """]
 
 [==== Tests blocks]
 
-A unit may hold a [~ "tests:"] block: a nested unit named [~ tests] whose
-functions are the unit's tests. Every function written directly in the block
-is a test. [~ zc test] builds the block and calls each test with no arguments,
-so a test takes no parameters, declares no result and has a body
-([b E0043]). Anything else in the block -- a type, a constant, a unit nested in
-it -- is a helper for the tests, and a function in a nested unit is not a test.
-
-The block resolves outward like every unit: a test reads the unit's
-definitions, those its [~ "public:"] block does not list included. Nothing
-outside the block reads into it -- not another unit ([~ geo.tests.Shape]), not
-the unit's own code ([~ tests.checksArea]) ([b E0101]) -- and a [~ "public:"]
-block cannot list it. A normal build therefore never reaches the block; only
-[~ zc test] builds it. A [~ "tests:"] block holds no [~ "tests:"] block of its
-own, and a generic unit holds none ([b E0043]): there is no instance of it to
-run the tests in, so its tests go in another unit's block, through an
-instance. A test checks what it computed with the [~ test] unit
-([~ test.equal], [~ test.isTrue], ...): a check that fails ends the test.
+A unit named [~ tests] inside another holds that unit's tests. [~ zc test] runs them, and an ordinary build leaves them out.
 
 [code language: zerolang """
-  area: function {side: i64} out i64 is {
-      return side * side
-  }
+  area: function {side: i64} out i64 is { return side * side }
 
   tests: unit {
-      Shape: record { side: i64 }
+      ofSquare: function is { test.equal got: (area side: 3) want: 9 }
 
       helpers: unit {
-          square: function {side: i64} out Shape is {
-              return (Shape :side)
-          }
+          big: function out i64 is { return 1000 }
       }
 
-      squaresTheSide: function is {
-          s: helpers.square side: 3
-          test.equal got: (area side: s.side) want: 9
-      }
+      ofLargeSquare: function is { test.equal got: (area side: helpers.big) want: 1000000 }
   }
   """]
 
+[ul]:
+  [* Every function written directly in the block is a test. It has no parameters and no result (E0043). A test ends at the first check of the
+    [> to: ./stdlib_test.html test] unit that fails.]
+  [* Anything else in the block helps the tests: types, constants, and units with functions of their own.]
+  [* The tests see everything in the unit, also what isn't public. Nothing outside the block can name what is in it (E0101).]
+  [* A generic unit can't have one, nor can a [~ tests] block (E0043). Test a generic unit from another unit, through an instance.]
+
 [=== Unit-level Definitions]
 
-A definition at unit level (outside any function body) is one of four
-things, decided by the shape of its value:
+At the top level of a file or in a unit, what follows the name decides what is defined:
+
+[table cols: "3 5"]:
+  Written                                       |Defines
+  [~ "point: record { x: i64 }"]                |a type, a function or a unit
+  [~ "limit: 64"], [~ "full: limit * 2"], [~ "title: \"a\" + name"] |a constant: a literal or a [> to: compile-time-operations constant expression]
+  [~ "primes: list { 2 3 5 }"]                  |[> to: static-data static data]
+  [~ "Text: String"], [~ "node: zast.Node"]     |another name for a type
+  [~ "Names: (List String)"], [~ "ints: (mathops t: i64)"] |a name for an instance of a generic type or unit
+  [~ "quick: mode.fast"]                        |another name for an arm that carries nothing
 
 [ul]:
-  [* a [b type], [b function] or [b unit] definition -- the value is a
-    body ([~ record {...}], [~ function ... is {...}], [~ unit {...}]).]
-  [* a [b constant] -- the value is a literal numeric
-    ([~ "limit: 64"], [~ "width: 8.u32"]), a string literal, escapes included
-    ([~ "product: \"zerolang\""]), a list element ([~ "one: primes.1"]), or a
-    constant expression over them
-    ([~ "total: limit + width"], [~ "full: product + \" compiler\""],
-    [~ "head: (product.substring from: 0 to: 4)"]). Unit constants inline their literal
-    at every reference; they hold no runtime object, so a construction
-    ([~ "origin: point.create x: 0"]) is refused -- construct it inside a
-    function, or make the member a function that returns the value. A
-    typedef over a numeric type applied to one value is the exception: it is
-    that value, typed as the typedef ([~ "noRid: rid 0"] is a [~ rid]), and the
-    value must fit the base as a literal written there would. A value
-    whose head names a [b generic template] is not a construction but an
-    instantiation, the type-alias form below; one whose head names a data
-    type or a choice arm is a static value (Static Data). At unit level a label starts the next definition, even on the same
-    line, so a call with labelled arguments is written in parentheses:
-    [~ "head: product.substring from: 0 to: 4"] is [~ "head: product.substring"]
-    beside two constants named [~ from] and [~ to].]
-  [* a [b type alias] -- the value NAMES a type, dotted
-    ([~ "Nd: zast.Node"]), bare ([~ "Same: Holder"], [~ "Text: String"],
-    [~ "tally: u64"]), or a generic [b instantiation]
-    ([~ "Strs: (List String)"], [~ "Pairs: (Map String V: String)"]).
-    The alias shares the target's canonical id, so it is
-    the same type, usable everywhere the target is; a bare name resolves
-    current-unit-relative, exactly as a type reference does. An alias of an
-    alias is followed to that same id, however many hops and whether or not
-    a hop renames ([~ List] names [~ collections.ListRef]). Mutually
-    recursive aliases are an error.]
-  [* a [b value alias] -- the value names one arm of a tagged type
-    ([~ "false: bool.false"]), which denotes a value of that type.]
-
-A generic unit instantiation ([~ "intmath: (mathops t: i64)"]) is the
-namespace form of the third: purely compile-time, unit level only.
-
-A definition that names something -- another unit's member
-([~ "stream: io.stdout"]), an arm ([~ "quick: mode.fast"], [~ "linux: z.build.oskind.linux"])
-or a bare name ([~ "Text: String"]) -- must name something that exists. A
-missing target is the error the same reference is in a body, reported at the
-definition: [~ E0100] for a unit or a type without that member, [~ E0023]
-for a name nothing declares.
+  [* The order of the definitions doesn't matter. Two that need each other's value are refused.]
+  [* A constant has no place in memory; its value is put where it is used. A record or an object can't be one (E0100): make it in a function.
+    A typedef over a number can: [~ "none: rid 0"].]
+  [* Another name for a type is the same type, everywhere.]
+  [* What is named has to exist (E0100, E0023). A mistake in a definition that nothing uses is reported by [~ zc check].]
+  [* A label starts the next definition, even on the same line. A call with labelled arguments therefore needs parentheses:
+    [~ "head: (title.substring from: 0 to: 4)"].]
 
 [=== Predefined Types and Definitions]
 
