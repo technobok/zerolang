@@ -289,7 +289,9 @@ Allocations on the same source: hello 30,223 to 22,537 (-25.4%), zc 2,620,074 to
 order of the table of file names. zc itself uses nearly all it names, so it pays
 for the walk and saves little. Wall and memory of the self-compile did not move
 beyond the noise of the runs. The wall time here is not to be read against the
-rows of early December: this machine gave the base 1.59s to 1.80s on the day.
+rows of early December: `e809377f` on its own source, recorded at 1.06s, takes 1.36s
+on this day. In instructions it takes 9.29G and this commit 11.14G, 20% more for 10%
+more source: the checks landed between, none more than 0.7%.
 
 <a id="r-e809377f"></a>
 **The dead-code pass: lines that decided nothing, questions asked once** (85
