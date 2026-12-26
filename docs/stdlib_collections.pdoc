@@ -162,6 +162,13 @@ see [> to: ./ownership.html ownership].
   [* [> to: the-set-family [b SetRef] (alias [~ Set])] -- [~ class is native as { K: RefHashable.generic }]]
   [* [> to: the-set-family [b SetVal]] -- [~ class is native as { k: valhashable.generic }]]
 
+[p [b Id-keyed containers]]
+
+[ul]:
+  [* [> to: idmap-and-idset [b IdMapR]] -- [~ class is native as { k: idkey.generic  V: AnyRef.generic }]]
+  [* [> to: idmap-and-idset [b IdMapV]] -- [~ class is native as { k: idkey.generic  v: anyval.generic }]]
+  [* [> to: idmap-and-idset [b IdSet]] -- [~ class is native as { k: idkey.generic }]]
+
 [p [b Byte buffers]]
 
 [ul]:
@@ -181,11 +188,13 @@ see [> to: ./ownership.html ownership].
     [b MapItemIterVV]] -- one entry cursor per Map form]
   [* [> to: iterators-and-entries [b MapEntry] / [b MapEntryRV] / [b MapEntryVR] /
     [b MapEntryVV]] -- the [~ key] / [~ value] pair each entry cursor yields]
+  [* [> to: idmap-and-idset [b IdMapItemIterR] / [b IdMapItemIterV]], [b IdMapEntryR] / [b IdMapEntryV]
+    and [b IdSetIter] -- the cursors and entries of the id-keyed containers]
 
 [p [b Free functions]]
 
 [ul]:
-  [* [> to: string-join [b stringJoin]] -- [~ function as { T: StringLike.generic } in {parts: (ListRef String) sep: T} out String]]
+  [* [> to: stringjoin [b stringJoin]] -- [~ function as { T: StringLike.generic } in {parts: (ListRef String) sep: T} out String]]
 
 
 [== array]
@@ -769,6 +778,63 @@ Like maps, sets are compact dicts: dense entries, separate index
 table, INSERTION-order iteration, and a [~ .view] (shared,
 readonly) [~ iterate] with no mutable twin by design.
 
+[== IdMap and IdSet]
+
+A program often numbers its things from zero and then keeps facts about them
+by number. [~ IdMapR], [~ IdMapV] and [~ IdSet] hold such facts. Each does
+less than a map or a set, and in return is smaller and faster.
+
+[ul]:
+  [* The key is an unsigned number: [~ u8] to [~ u64], [~ c8], [~ c32], or a
+    typedef over one of them. The bound is [~ idkey].]
+  [* Nothing is ever removed. There is no [~ remove]; the container ends whole.]
+  [* An empty one allocates nothing.]
+
+[~ IdMapR] holds reftype values and [~ IdMapV] valtype values, and they
+declare the members of a map: [~ get], [~ getMut], [~ set], [~ has],
+[~ length], [~ capacity] and [~ iterateItems]. [~ IdSet] has [~ add], which
+answers whether the id was new, [~ has], [~ length], [~ capacity] and
+[~ iterate]. Every walk is in insertion order.
+
+[code language: zerolang name: ids body: """
+  names: IdMapR k: u32 V: String
+  names.set key: 7 value: "seven".string
+  names.set key: 3 value: "three".string
+  with n: (names.get key: 7) do if n.some then print n
+  for each e: names.iterateItems loop print "\{e.key} \{e.value}"
+
+  counts: IdMapV k: u32 v: i64
+  counts.set key: 7 value: 10
+  with c: (counts.get key: 7) do if c.some then print "\{c}"
+
+  seen: IdSet k: u32
+  if (seen.add item: 7) then print "new"
+  if (seen.add item: 7).not then print "seen before"
+""" expect: """
+seven
+7 seven
+3 three
+10
+new
+seen before
+"""]
+
+A map can also be read by position. [~ keyAt] and [~ valueAt] answer the entry
+at a position from [~ 0] up to [~ length], in insertion order. Past the end
+[~ keyAt] answers [~ 0] and [~ valueAt] answers [~ none]. No iterator is held
+between two reads, so the loop's body may change the map:
+
+[code language: zerolang after: ids """
+  i: 0.u64
+  for i < names.length loop {
+      print "\{names.keyAt i}"
+      i = i + 1
+  }
+"""]
+
+[~ IdMapV] and [~ IdSet] have a [~ copy]. [~ IdMapR] has none, because a
+reftype is never copied unless its type says how.
+
 [== Iterators and entries]
 
 Each container family has its own iterator template, because the
@@ -794,7 +860,7 @@ creates and drives them implicitly. A
 [~ MapEntry] (any form) presents [~ .key] and [~ .value] as
 borrowed projections into the map's entry storage.
 
-[== string_join]
+[== stringJoin]
 
 
 Concatenate every string in [~ parts] with [~ sep] between each.

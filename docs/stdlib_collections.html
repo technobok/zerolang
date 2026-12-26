@@ -97,9 +97,11 @@
 </li>
 <li><a href="#the-set-family">The Set family</a>
 </li>
+<li><a href="#idmap-and-idset">IdMap and IdSet</a>
+</li>
 <li><a href="#iterators-and-entries">Iterators and entries</a>
 </li>
-<li><a href="#string-join">string_join</a>
+<li><a href="#stringjoin">stringJoin</a>
 </li>
 </ul>
 </li>
@@ -221,6 +223,12 @@ see <a href="./ownership.html">ownership</a>.</p>
 <li><a href="#the-set-family"><strong>SetRef</strong> (alias <code>Set</code>)</a> -- <code>class is native as { K: RefHashable.generic }</code></li>
 <li><a href="#the-set-family"><strong>SetVal</strong></a> -- <code>class is native as { k: valhashable.generic }</code></li>
 </ul>
+<p><strong>Id-keyed containers</strong></p>
+<ul>
+<li><a href="#idmap-and-idset"><strong>IdMapR</strong></a> -- <code>class is native as { k: idkey.generic  V: AnyRef.generic }</code></li>
+<li><a href="#idmap-and-idset"><strong>IdMapV</strong></a> -- <code>class is native as { k: idkey.generic  v: anyval.generic }</code></li>
+<li><a href="#idmap-and-idset"><strong>IdSet</strong></a> -- <code>class is native as { k: idkey.generic }</code></li>
+</ul>
 <p><strong>Byte buffers</strong></p>
 <ul>
 <li><strong>Bytes</strong> -- <code>typedef ListVal u8</code> with a <code>byteView</code> projection</li>
@@ -238,10 +246,12 @@ see <a href="./ownership.html">ownership</a>.</p>
     <strong>MapItemIterVV</strong></a> -- one entry cursor per Map form</li>
 <li><a href="#iterators-and-entries"><strong>MapEntry</strong> / <strong>MapEntryRV</strong> / <strong>MapEntryVR</strong> /
     <strong>MapEntryVV</strong></a> -- the <code>key</code> / <code>value</code> pair each entry cursor yields</li>
+<li><a href="#idmap-and-idset"><strong>IdMapItemIterR</strong> / <strong>IdMapItemIterV</strong></a>, <strong>IdMapEntryR</strong> / <strong>IdMapEntryV</strong>
+    and <strong>IdSetIter</strong> -- the cursors and entries of the id-keyed containers</li>
 </ul>
 <p><strong>Free functions</strong></p>
 <ul>
-<li><a href="#string-join"><strong>stringJoin</strong></a> -- <code>function as { T: StringLike.generic } in {parts: (ListRef String) sep: T} out String</code></li>
+<li><a href="#stringjoin"><strong>stringJoin</strong></a> -- <code>function as { T: StringLike.generic } in {parts: (ListRef String) sep: T} out String</code></li>
 </ul>
 <h2 id="array"><a href="#array">3. array</a></h2>
 <p>Fixed-length, mutable, homogeneous valtype block. Generic over
@@ -721,7 +731,52 @@ changed.</p>
 <p>Like maps, sets are compact dicts: dense entries, separate index
 table, INSERTION-order iteration, and a <code>.view</code> (shared,
 readonly) <code>iterate</code> with no mutable twin by design.</p>
-<h2 id="iterators-and-entries"><a href="#iterators-and-entries">11. Iterators and entries</a></h2>
+<h2 id="idmap-and-idset"><a href="#idmap-and-idset">11. IdMap and IdSet</a></h2>
+<p>A program often numbers its things from zero and then keeps facts about them
+by number. <code>IdMapR</code>, <code>IdMapV</code> and <code>IdSet</code> hold such facts. Each does
+less than a map or a set, and in return is smaller and faster.</p>
+<ul>
+<li>The key is an unsigned number: <code>u8</code> to <code>u64</code>, <code>c8</code>, <code>c32</code>, or a
+    typedef over one of them. The bound is <code>idkey</code>.</li>
+<li>Nothing is ever removed. There is no <code>remove</code>; the container ends whole.</li>
+<li>An empty one allocates nothing.</li>
+</ul>
+<p><code>IdMapR</code> holds reftype values and <code>IdMapV</code> valtype values, and they
+declare the members of a map: <code>get</code>, <code>getMut</code>, <code>set</code>, <code>has</code>,
+<code>length</code>, <code>capacity</code> and <code>iterateItems</code>. <code>IdSet</code> has <code>add</code>, which
+answers whether the id was new, <code>has</code>, <code>length</code>, <code>capacity</code> and
+<code>iterate</code>. Every walk is in insertion order.</p>
+<pre><code class="language-zerolang">  names: IdMapR k: u32 V: String
+  names.set key: 7 value: "seven".string
+  names.set key: 3 value: "three".string
+  with n: (names.get key: 7) do if n.some then print n
+  for each e: names.iterateItems loop print "\{e.key} \{e.value}"
+
+  counts: IdMapV k: u32 v: i64
+  counts.set key: 7 value: 10
+  with c: (counts.get key: 7) do if c.some then print "\{c}"
+
+  seen: IdSet k: u32
+  if (seen.add item: 7) then print "new"
+  if (seen.add item: 7).not then print "seen before"</code></pre>
+<pre class="expect"><code>seven
+7 seven
+3 three
+10
+new
+seen before</code></pre>
+<p>A map can also be read by position. <code>keyAt</code> and <code>valueAt</code> answer the entry
+at a position from <code>0</code> up to <code>length</code>, in insertion order. Past the end
+<code>keyAt</code> answers <code>0</code> and <code>valueAt</code> answers <code>none</code>. No iterator is held
+between two reads, so the loop's body may change the map:</p>
+<pre><code class="language-zerolang">  i: 0.u64
+  for i &lt; names.length loop {
+      print "\{names.keyAt i}"
+      i = i + 1
+  }</code></pre>
+<p><code>IdMapV</code> and <code>IdSet</code> have a <code>copy</code>. <code>IdMapR</code> has none, because a
+reftype is never copied unless its type says how.</p>
+<h2 id="iterators-and-entries"><a href="#iterators-and-entries">12. Iterators and entries</a></h2>
 <p>Each container family has its own iterator template, because the
 emitter names the cursor struct after <code>iterate</code>'s declared
 return -- and within the List family a list and a window into it
@@ -743,7 +798,7 @@ drives.</p>
 creates and drives them implicitly. A
 <code>MapEntry</code> (any form) presents <code>.key</code> and <code>.value</code> as
 borrowed projections into the map's entry storage.</p>
-<h2 id="string-join"><a href="#string-join">12. string_join</a></h2>
+<h2 id="stringjoin"><a href="#stringjoin">13. stringJoin</a></h2>
 <p>Concatenate every string in <code>parts</code> with <code>sep</code> between each.
 Returns a fresh owned <code>String</code>. One allocation, bulk memcpy
 in sequence. <code>sep</code> is any <code>StringLike</code> -- a literal,

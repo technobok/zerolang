@@ -136,7 +136,7 @@ May need to redefine some algorithms:
   passed in reftype 2. can't return an internal part of the object]
 [* easy to tell who owns what at a call site (both before and after the call)
   ie. everything belongs to me (the caller) unless it is to the right of an
-  assignment or passed as a @retained argument]
+  assignment, or passed to a parameter marked [~ .take]]
 
 [== Why no unicode (except in comments and string literals)?]
 
@@ -226,7 +226,7 @@ Comparison:
 [table]:
 |Type                           |Has State           |User definable operations                    |Generic
 |Basic types (int, string etc)  |Yes (the value)     |No, only can attach methods                  |No
-|Signature (spec?)              |No                  |Yes, pass a function that matches            |Can be
+|Spec (a function's signature)  |No                  |Yes, pass a function that matches            |Can be
 |Record of specs                |No                  |Yes, fill record with functions that match   |Can be
 |Protocol                       |Yes (the object)    |Yes, define methods that match               |Can be
 
@@ -332,13 +332,13 @@ Protocols define interfaces only, without implementation.
   [* to handle this, make a typedef over the protocol and add extra functions to
     that]
 
-[== The bottom type (empty type)?]
+[== Is there an empty type?]
 
-[ul]:
-  [* is this required?]
-  [* could be defined as union {}]
+Yes, [~ never]: the type of a call that does not come back, such as [~ panic]
+or [~ return]. It has no values, so such a call may stand where a value of any
+type is expected.
 
-[== Swap/redefinition?]
+[== Why is there a [~ swap]?]
 
 For reference types, reassigning destroys the old value. Use the [~ swap]
 keyword to exchange two reference type variables without destroying either.
@@ -352,107 +352,35 @@ keyword to exchange two reference type variables without destroying either.
   [* modern practise is to use an automatic formatter, will mitigate chance of
     gotofail style errors?]
 
-[== "INFO: Match with clauses that line up"]
+[== Are types compared by name or by structure?]
 
-[code language: zerolang """
-  Shape: union {
-      subpart0: String
-      subpart1: i64
-      subpart2: f64
-      subpart3: bool
-      subpart4: u8
-  }
+By name. Two records with the same fields are two types, and a class answers a
+protocol only when it says so with [~ .implement].
 
-  myexpression: Shape.subpart1 5
-  match (
-      myexpression.take
-  ) case subpart0 then {
-      # x is owned and known to be of this specific type...
-  } case subpart1 then {
-      # x is owned and known to be of this specific type...
-  } case subpart2 then {
-      # x is owned and known to be of this specific type...
-  } case subpart3 then {
-      # x is owned and known to be of this specific type...
-  } else {
-      # x is owned. Type is narrowed (not any of the above)
-      #  but may not know specific type
+A function type is the exception: it is its signature. A parameter of the type
+[~ "function {a: i64 b: i64} out i64"] accepts a reference to any function with
+that signature.
+
+[== Why does a bare type name mean two things?]
+
+Because a unit and a function body hold different things. A unit declares, so
+there the name of a type gives the type a second name. A body computes, so
+there the name of a type is a construction, and every field gets its default:
+
+[code language: zerolang body: """
+  counter: record { n: 1.i64 }
+  tally: counter  # in the unit: a second name for the type
+
+  main: function is {
+      c: tally  # in a body: a new value, whose n is 1
+      print "\{c.n}"
   }
+  """ expect: """
+  1
   """]
 
-If multiple 'case' is allowed before a 'then', how would that be formatted?
-
-
-[== "IDEA: structural vs nominal"]
-
-In general, nominal is preferred.
-
-Structural is used for 'low level' items. They can be used directly in eg
-parameter type definitions and record/class members:
-
-[ul]:
-  [* numeric types: u32 i32 c8 c32]
-  [* array]
-  [* list]
-  [* function spec/function reference (a spec, [~ "binop: function {a: i64 b: i64} out i64"], types a slot; [~ add.copy] is a reference)]
-  [* string? YES]
-
-Nominal requires the type to be defined separately and given a name. That name
-can then be used directly in eg parameter type definitions and record/class
-members:
-
-[ul]:
-  [* class/record/union/variant/protocol definitions]
-  [* 'typedef' definitions (which are very similar to record/class)]
-
-
-[== "NOTE: declarations work differently at top level of unit vs lower levels"]
-
-Take for example a record definition with default values for all fields:
-
-myrec: record {i: 0.u32}
-
-Then at the top level, this will create a simple name alias to myrec:
-
-myrec2: myrec
-
-At lower levels, this will create a myrec instance using default values:
-
-myrecinstance: myrec
-
-Also, you cannot make a new typedefinition at lower (code) levels. Only at top
-(unit) level.
-
-
----
-
-Top level is anything at the unit level or inside a declaration.. anything that
-is NOT inside a function 'is' clause.
-
-Top level:
-
-[ul]:
-  [* declarative]
-  [* order of declaration doesn't matter, forward references allowed but no cycles
-    But, order does specify field order in an object.]
-  [* "immutable: unique names can be declared but then not changed."]
-  [* hierarchical structure?]
-  [* stored in the compiler]
-  [* 'if' is conditional declaration, each arm can be a totally different type.]
-
-'Code' level:
-
-[ul]:
-  [* imperative]
-  [* order matters: execute top to bottom]
-  [* "mutable: names are variables and can be declared and reassigned (=)"]
-  [* stacked structure?]
-  [* stored at runtime in an environment]
-  [* 'if' is a runtime expression. When result is assigned, each arm must be of
-    the same type. Can also be used as a 'statement' ie. solely for side-effects,
-    then return type(s) do not matter.]
-
-
+The two also differ in order. A unit's definitions may stand in any order and
+never change. A body runs from top to bottom, and its names are variables.
 
 [== Instance namespace vs Item namespace]
 
@@ -468,14 +396,11 @@ A protocol or facet cannot name [~ create] among its specs: a constructor is in
 the type's namespace, not on its values, so the [~ create] the compiler makes for
 an implementing type never meets one the interface asks for.
 
-[== How to convert a function into a spec?]
+[== How do I name the type of a function I have?]
 
-Say you have a parameter where you want to have it as the same type as a
-concrete function? If you specify that, then the parameter (or field) will have
-a default value pointing to that function. What if you don't want that, and
-only want a type?
-
-Too bad? Just create a spec with the same signature? Yes.
+Write the function's signature without a body. A parameter or a field of that
+type then has no default. Naming the function itself, [~ "f: add"], makes
+[~ add] the default.
 
 [== with / for]
 

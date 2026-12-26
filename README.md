@@ -215,7 +215,8 @@ its own executable path).
 
 ## Example Programs
 
-The `examples/` directory holds small programs, among them:
+The `examples/` directory holds small programs; [its README](examples/README.md)
+says which to read first. Among them:
 
 | Program | Demonstrates |
 |---------|-------------|
