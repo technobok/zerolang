@@ -4832,6 +4832,11 @@ checkArrayIndexMember: function {
         :bt
         cnId: zast.wellKnown.slot.wkGet
     ) then return (callleg handled: true tid: ztypes.tid.zero)
+    if (refuseIndexPastEnd :st :ast :dp :arr :cnId) then return (
+        callleg
+        handled: true
+        tid: ztypes.tid.zero
+    )
     forceMemberOf :st :ast parentTypeId: arr nameId: zast.wellKnown.slot.wkGet
     go8: st.typing.declChildOfId parentTypeId: arr nameId: zast.wellKnown.slot.wkGet
     if go8.none then return unhandled
@@ -4840,6 +4845,37 @@ checkArrayIndexMember: function {
     stamped: ro8
     stampGate :st nid: dp.nid tid: stamped
     return (callleg handled: true tid: ro8)
+}
+
+# refuseIndexPastEnd -- `a.7`, where the array type `arr` has no element 7: its
+# length is part of the type, so the index is checked here, and no check is left
+# for the program to make. A template's own length is not known; its instances'
+# are. True when it reported.
+refuseIndexPastEnd: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    dp: dpref
+    arr: ztypes.tid
+    # the index as written, interned
+    cnId: zast.nameid
+} out bool is {
+    if (st.reg.hasValueArg specId: arr).not then return false
+    length: st.reg.sizedLength specId: arr
+    written: zast.nameTextAt :ast ref: cnId
+    index: ztypes.parseLiteralValue written.stringView
+    if index.ok when index.ival < length then return false
+    count: "\{length} elements"
+    if length == 1 then count = "1 element".string
+    (
+        addError
+        :st
+        nodeid: dp.nid
+        lineno: (memberLine :ast :dp)
+        colno: (memberCol :ast :dp)
+        e: zast.err.typeError
+        msg: "there is no element \{written}: the array has \{count}, numbered from 0"
+    )
+    return true
 }
 
 # indexedArrayOf -- the array instance a value of `bt` indexes: `bt` itself, or the
