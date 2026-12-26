@@ -190,19 +190,14 @@ validateMonoRefLabels: function {
         arg: argRefAt :ast nid: argVId
         if arg.nid.notZero then {
             pk: arg.name
-            if pk.notZero when (st.reg.isGenericParamOf tdecl: tk name: pk).not then {
-                (
-                    reportBadGenericArgLabel
-                    :ast
-                    :st
-                    :arg
-                    :tplId
-                    :pk
-                    :childNames
-                    tname: tname.stringView
-                    :tk
-                )
-            }
+            if pk.notZero when (st.reg.isGenericParamOf tdecl: tk name: pk).not when (
+                labelNamesField
+                :st
+                :ast
+                :tplId
+                :pk
+                :childNames
+            ).not then reportBadGenericArgLabel :ast :st :arg tname: tname.stringView :tk
         }
     }
 }
@@ -2261,11 +2256,23 @@ finishFunctionSignature: function {
     fnode: fnref
 } is {
     demandReturnType :st scope: rf :ast :unitDecl oId: fnode.returntype
-    typeref.recordReturnType :st scope: rf :ast :unitDecl :thisName oId: fnode.returntype
+    errsBefore: st.typing.reportCount
+    typeref.recordReturnType :st scope: rf :ast :unitDecl :thisName :fid oId: fnode.returntype
     recordFuncReturnNode :st :ast :fid oId: fnode.returntype
     stampGenericParamRef :st :ast enclDecl: receiverEnclDecl oId: fnode.returntype
     recordGenericMarkerReturn :st scope: rf :ast enclDecl: receiverEnclDecl oId: fnode.returntype
     recordFunctionReturn :st :ast :unitDecl :rf :fid :isgen :fnDecl :receiverEnclDecl :fnode
+    # an application that named no type is refused, as any other declared type is, unless
+    # the result is reported already
+    if st.typing.reportCount == errsBefore when (st.reg.returnTypeOf tid: fid).isZero then (
+        typeref.settleAppliedReturn
+        :st
+        scope: rf
+        :ast
+        :unitDecl
+        :thisName
+        oId: fnode.returntype
+    )
     declare.checkReturnPins :st :ast :fnode :fid :defNameId
     # every owned return, through its resolved type: a value holding a
     # reference into an input is declared `outx` or refused
@@ -3183,67 +3190,62 @@ collectGenericTypeArgs: function {
     return anyMiss
 }
 
-# reportBadGenericArgLabel -- a label that names no generic parameter of this
-# template. It may still be a legitimate FIELD label riding the construction
-# sugar, or a builtin container's own create argument, so those are exempted
-# before the error is raised.
-reportBadGenericArgLabel: function {
-    ast: Ast
+# argWritesValue -- the argument `nid` of a construction gives a value: a literal, or a
+# name, a path or an application that names no type.
+argWritesValue: function {
+    st: zenv.ZSymbolTable ast: Ast unitDecl: ztypes.declid nid: zast.nodeid
+} out bool is {
+    if (statics.callRefAt :ast :nid).nid.notZero then {
+        if (statics.operatorPartsAt :ast :nid).found then return true
+        headId: (statics.callRefAt :ast :nid).callable
+        return (valuechecks.nodeNamesType :st :ast :unitDecl nid: headId).not
+    }
+    return (valuechecks.nodeNamesType :st :ast :unitDecl :nid).not
+}
+
+# labelNamesField -- a label that names no generic parameter of the template `tplId`
+# may still be a field's, among `childNames`, riding the construction sugar, or a
+# builtin container's own create argument.
+labelNamesField: function {
     st: zenv.ZSymbolTable
-    arg: argref
+    ast: Ast
     tplId: ztypes.tid
     pk: zast.nameid
     childNames: (ListVal zast.nameid).view
-    tname: StringView
-    tk: ztypes.declid
 } out bool is {
-    ok: true
-    isField: false
-    ci: u64
-    cn: childNames.length
-    for ci < cn loop {
-        if (childNames.get i: ci) == pk then isField = true
-        ci = ci + 1
-    }
+    if (childNames.contains item: pk) then return true
     # `capacity:` on a builtin container construction is a
     # create argument (`Type arg:` is `Type.create arg:`);
     # native create params carry no modeled children, so
     # the label is admitted by template identity.
-    if isField.not when pk == zast.wellKnown.slot.wkCapacity when (
-        templateTakesCapacity
-        :st
-        :ast
-        :tplId
-    ) then isField = true
-    if isField.not then {
-        labelText: zast.nameTextAt :ast ref: pk
-        m2: "unknown type argument '\{labelText}' for generic type '\{tname}'"
-        plist: st.reg.genericParamNamesOf tdecl: tk
-        note: "valid type parameters: ".string
-        pi: u64
-        pn2: plist.length
-        for pi < pn2 loop {
-            if pi > 0 then note.append s: ", "
-            pnmT: zast.nameTextAt :ast ref: (plist.get i: pi)
-            note.append s: pnmT
-            pi = pi + 1
-        }
-        eh2: String
-        (
-            addErrorWithHint
-            :st
-            nodeid: arg.nid
-            lineno: arg.lineno
-            colno: arg.colno
-            e: zast.err.genericError
-            msg: m2
-            :note
-            hint: eh2
-            width: labelText.length
-        )
-        ok = false
+    if pk != zast.wellKnown.slot.wkCapacity then return false
+    return (templateTakesCapacity :st :ast :tplId)
+}
+
+# reportBadGenericArgLabel -- a label that names no generic parameter of this
+# template and none of its fields.
+reportBadGenericArgLabel: function {
+    ast: Ast.view st: zenv.ZSymbolTable arg: argref tname: StringView tk: ztypes.declid
+} is {
+    labelText: zast.nameTextAt :ast ref: arg.name
+    note: "valid type parameters: ".string
+    plist: st.reg.genericParamNamesOf tdecl: tk
+    for each i: plist.length.times loop {
+        if i > 0 then note.append s: ", "
+        note.append s: (zast.nameTextAt :ast ref: (plist.get :i))
     }
-    return ok
+    (
+        addErrorWithHint
+        :st
+        nodeid: arg.nid
+        lineno: arg.lineno
+        colno: arg.colno
+        e: zast.err.genericError
+        msg: "unknown type argument '\{labelText}' for generic type '\{tname}'"
+        :note
+        hint: String
+        width: labelText.length
+    )
 }
 
 # reportDuplicateTypeArg -- the argument `arg` is for a generic parameter the
@@ -3272,6 +3274,7 @@ reportDuplicateTypeArg: function {
 validateOneGenericArg: function {
     ast: Ast
     st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
     arg: argref
     tplId: ztypes.tid
     tk: ztypes.declid
@@ -3290,10 +3293,16 @@ validateOneGenericArg: function {
         } else {
             seen.add item: pk
         }
-    } else {
-        ok = reportBadGenericArgLabel :ast :st :arg :tplId :pk :childNames :tname :tk
+        return ok
     }
-    return ok
+    if (labelNamesField :st :ast :tplId :pk :childNames) then return true
+    # one given a value is no type argument: any call refuses it so
+    if (argWritesValue :st :ast :unitDecl nid: arg.operation) then {
+        callchecks.reportUnknownArgument :st :ast ownerTid: tplId label: pk :arg
+        return false
+    }
+    reportBadGenericArgLabel :ast :st :arg :tname :tk
+    return false
 }
 
 # writtenTemplateName -- the template `tplId` as the call constructing it writes
@@ -3382,6 +3391,7 @@ validateGenericTypeArgs: function {
                 validateOneGenericArg
                 :ast
                 :st
+                :unitDecl
                 :arg
                 :tplId
                 :tk

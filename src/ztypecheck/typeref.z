@@ -650,6 +650,31 @@ stampTypePathAlias: function {
     st.walk.noStampNode.set key: nid value: true
 }
 
+# stampArmDefault -- a parameter declared by an arm of a type its path names through an
+# alias (`a: Cfg.side.near`) is of that type, stamped where the signature resolves
+# it, for the deferred stamp resolves the path's first name. Any other is left.
+stampArmDefault: function {
+    st: zenv.ZSymbolTable ast: Ast scope: ztypes.declid nid: zast.nodeid
+} is {
+    dp: statics.dpRefAt :ast :nid
+    owner: statics.dpRefAt :ast nid: dp.parent
+    if owner.nid.isZero then return
+    t: (
+        memberaccess.typePathAliasTid
+        :st
+        :ast
+        :scope
+        parentNid: owner.parent
+        leafId: (atomNameId :ast n: (ast.nodes.getView i: owner.child))
+        nid: owner.nid
+    )
+    if t.isZero then return
+    leafId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
+    if (zenv.isSumArm ty: st.typing reg: st.reg tid: t nameId: leafId).not then return
+    ztyping.nodeTypeSet tbl: st.typing.nodeType :nid tid: t
+    st.walk.noStampNode.set key: nid value: true
+}
+
 # recordReturnType -- record a function's `out T` return type-ref (mirrors
 # demandReturnType's extraction). A parameterized return (out (Result ...)) yields no
 # bare base name and is skipped (its mono is NULL-defined, filtered out anyway).
@@ -659,6 +684,8 @@ recordReturnType: function {
     unitDecl: ztypes.declid
     scope: ztypes.declid
     thisName: zast.nameid
+    # the function's type
+    fid: ztypes.tid
     oId: zast.nodeid
 } is {
     if oId.isZero then return
@@ -691,9 +718,53 @@ recordReturnType: function {
         :thisName
         nid: oId
     )
-    if (refuseLiteralType :st :ast nid: oId what: "an `out` type") then return
+    what: "an `out` type"
+    if (refuseValueType :st :ast ownerTid: fid nid: oId :what) then return
     recordTyperef :st :scope :ast :unitDecl :thisName nid: oId
-    checkPathNamesType :st :scope :ast :unitDecl :thisName nid: oId what: "an `out` type"
+    checkPathNamesType :st :scope :ast :unitDecl :thisName nid: oId :what
+}
+
+# settleAppliedReturn -- the type an `out` clause writes as an application, under any
+# marker (`out (ListVal i64).take`), is resolved as a parameter's is, which refuses
+# one that names no type. Any other clause is left as it is.
+settleAppliedReturn: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    thisName: zast.nameid
+    oId: zast.nodeid
+} is {
+    base: oId
+    marked: statics.markedTyperefBase :ast nid: base
+    for marked.notZero loop {
+        base = marked
+        marked = statics.markedTyperefBase :ast nid: base
+    }
+    if base.isZero then return
+    # a generator's is given its element once the body has yielded one
+    if (st.walk.generatorWrapper.has key: base) then return
+    if (ast.nodes.get i: base).call.not then return
+    resolveTyperefShell :st :scope :ast :unitDecl nid: base :thisName
+}
+
+# armPayloadNoun -- what an arm declares, as a report that its payload names no type
+# says it.
+armPayloadNoun: "an arm's payload"
+
+# recordArmPayload -- record the type an arm carries as the declared type-ref it is
+# (recordTyperef), refused where the path written names no type (`a: mode.slow`).
+recordArmPayload: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    thisName: zast.nameid
+    nid: zast.nodeid
+} is {
+    stampTypePathAlias :st :ast :scope :nid
+    recordTyperef :st :scope :ast :unitDecl :thisName :nid
+    checkPathNamesType :st :scope :ast :unitDecl :thisName :nid what: armPayloadNoun
 }
 
 # recordTypedefBaseRef -- record the base `nid` the typedef `owner` wraps as the
@@ -710,7 +781,8 @@ recordTypedefBaseRef: function {
     nid: zast.nodeid
 } is {
     what: "a typedef's base"
-    if (refuseLiteralType :st :ast :nid :what) then return
+    ownerTid: st.typing.declTypeOf declId: owner
+    if (refuseValueType :st :ast :ownerTid :nid :what) then return
     saved: st.walk.bounds.sigGenericDecl
     st.walk.bounds.sigGenericDecl = owner
     stampTypePathAlias :st :ast :scope :nid
@@ -719,33 +791,33 @@ recordTypedefBaseRef: function {
     st.walk.bounds.sigGenericDecl = saved
 }
 
-# refuseLiteralType -- `what`, an `out` clause or a typedef's base, writes a
-# literal, or a member of one, where a type belongs (`out 5`, `typedef "a"`). A
-# literal is a value, which only a declaration that takes a default may write for
-# its type. True when it reported.
-refuseLiteralType: function {
-    st: zenv.ZSymbolTable ast: Ast.view nid: zast.nodeid what: StringView
+# refuseValueType -- `what`, an `out` clause, a typedef's base or an arm, writes a
+# value where a type belongs: a literal or a member of one (`out 5`,
+# `typedef "a"`), a constant (`out LIMIT`), or what an operation or a method of a
+# value gives (`out (a + b)`). Only a declaration that has a default may write a
+# value for its type. `ownerTid` is what declares it. True when it reported.
+refuseValueType: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    ownerTid: ztypes.tid
+    nid: zast.nodeid
+    what: StringView
+    # how to write what was meant, where there is more to say
+    hint: ""
 } out bool is {
-    root: nid
-    isLiteral: false
-    for root.notZero loop {
-        rn: ast.nodes.getView i: root
-        next: zast.nodeid
-        if rn.dottedpath then next = rn.parent
-        if rn.atomstring then isLiteral = true
-        if rn.atomid when (isNumericLiteralNameAt :ast ref: rn.name) then isLiteral = true
-        root = next
-    }
-    if isLiteral.not then return false
+    written: statics.valueWrittenForType :st :ast :ownerTid :nid
+    if written.length == 0 then return false
     n: ast.nodes.getView i: nid
     (
-        declare.addResolveErrorAt
+        addErrorWithHint
         :st
         nodeid: nid
         lineno: (nodeLine :n)
         colno: (nodeCol :n)
         e: zast.err.typeError
-        msg: "\{what} names a type: this is a literal, which is a value"
+        msg: "\{what} names a type: this is \{written}, which is a value"
+        note: String
+        hint: hint.string
         width: 1
     )
     return true
@@ -781,37 +853,45 @@ checkPathNamesType: function {
     if parentId.isZero or leafId.isZero then return
     if (leafNamesNoMember :leafId) then return
     pnId: atomNameId :ast n: (ast.nodes.getView i: parentId)
-    if pnId.isZero then return
+    if pnId.isZero then {
+        # a path to a type (`Cfg.side.near`), whose member is no type
+        owner: statics.typeDeclAtPath :st :ast :scope nid: parentId
+        if owner.isZero then return
+        reportMemberNamesNoType :st :scope :ast :unitDecl :nid :what :owner
+        st.typing.refusedValues.add item: nid
+        return
+    }
     if (isNumericLiteralNameAt :ast ref: pnId) then return
     if (statics.nameDenotesUnit :st :scope nameId: pnId) then return
     if (statics.qualifierUnitDecl :st :scope :ast nid: parentId).notZero then return
-    reportPathNamesNoType :st :scope :ast :unitDecl :nid :what
+    owner: declOfUnitDef :st :unitDecl :scope nameId: pnId
+    reportMemberNamesNoType :st :scope :ast :unitDecl :nid :what :owner
     recordResolvedName :st :scope :ast :unitDecl :thisName nameId: pnId :nid recScope: scope
     recordTyperef :st :scope :ast :unitDecl :thisName nid: parentId
 }
 
-# reportPathNamesNoType -- the report for checkPathNamesType: `.drop` is a
-# statement, a member of the parent (an arm) is a value, and any other leaf names
-# nothing.
-reportPathNamesNoType: function {
+# reportMemberNamesNoType -- the report for checkPathNamesType, of a member of
+# `owner`: `.drop` is a statement, a member it has (an arm) is a value, and any other
+# leaf names nothing.
+reportMemberNamesNoType: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
     ast: Ast
     unitDecl: ztypes.declid
     nid: zast.nodeid
     what: StringView
+    owner: ztypes.declid
 } is {
     dp: statics.dpRefAt :ast :nid
-    parentId: atomNameId :ast n: (ast.nodes.getView i: dp.parent)
     memberId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
-    rdc: declOfUnitDef :st :unitDecl :scope nameId: parentId
-    child: ztypes.declid
-    if rdc.notZero then child = st.typing.declFindChild parentDeclId: rdc nameId: memberId
-    if child.isZero then {
-        reportMissingTypeMember :st :scope :ast :unitDecl op: nid
+    if (st.typing.declFindChild parentDeclId: owner nameId: memberId).isZero then {
+        if (reportMissingTypeMember :st :scope :ast :unitDecl op: nid) then return
+        # a name that is no path is judged where it is resolved
+        if (ast.nodes.get i: dp.parent).atomid then return
+        reportNoSuchMember :st :ast :nid :owner
         return
     }
-    pT: zast.nameTextCopy :ast ref: parentId
+    pT: statics.typeExprText :ast nid: dp.parent
     mT: zast.nameTextCopy :ast ref: memberId
     n: ast.nodes.getView i: nid
     (
@@ -823,6 +903,27 @@ reportPathNamesNoType: function {
         e: zast.err.typeError
         msg: "\{what} names '\{mT}', a member of '\{pT}', not a type"
         width: pT.length
+    )
+}
+
+# reportNoSuchMember -- the path `nid` ends in a name the type `owner` declares no member
+# by, where a path names the type (`Cfg.side.nope`).
+reportNoSuchMember: function {
+    st: zenv.ZSymbolTable ast: Ast.view nid: zast.nodeid owner: ztypes.declid
+} is {
+    dp: statics.dpRefAt :ast :nid
+    member: zast.nameTextAt :ast ref: (atomNameId :ast n: (ast.nodes.getView i: dp.child))
+    name: zast.nameTextAt :ast ref: (st.typing.declNameOf declId: owner)
+    n: ast.nodes.getView i: nid
+    (
+        declare.addResolveErrorAt
+        :st
+        nodeid: nid
+        lineno: (nodeLine :n)
+        colno: (nodeCol :n)
+        e: zast.err.typeError
+        msg: "type '\{name}' has no member '\{member}'"
+        width: name.length
     )
 }
 

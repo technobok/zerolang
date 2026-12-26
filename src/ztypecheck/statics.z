@@ -1616,6 +1616,50 @@ declaredByValue: function {
     return (pathNamesTypeConstant :st :ast :ownerTid :node)
 }
 
+# valueWrittenForType -- what a declaration that must name a type writes there
+# instead, as a message names it: "a literal", "a constant" or "an expression"
+# over either. "" where it names no value: a type, an arm, whose path is reported
+# as one (typeref.checkPathNamesType), or a name nothing declares.
+valueWrittenForType: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    ownerTid: ztypes.tid
+    nid: zast.nodeid
+} out StringView is {
+    # what a marker is of (`(NAME.trim).take`)
+    marked: markedTyperefBase :ast :nid
+    if marked.notZero then return (valueWrittenForType :st :ast :ownerTid nid: marked)
+    named: false
+    {
+        n: ast.nodes.getView i: nid
+        if (declare.rootIsStringLiteral :ast :n) then return "a literal"
+        if (isNumericLiteralNameAt :ast ref: (rootNameIdOf :ast :n)) then return "a literal"
+        if n.ifexpr or n.caseexpr then return "an expression"
+        named = n.atomid or n.dottedpath
+    }
+    if named then {
+        ownerDecl: st.typing.declIdOfType typeId: ownerTid
+        if (memberaccess.armDeclAt :st :ast :ownerDecl :nid).notZero then return ""
+        if (memberaccess.writesDefault :st :ast :ownerTid :nid) then return "a constant"
+        return ""
+    }
+    if (operatesOnValue :st :ast :ownerTid :nid) then return "an expression"
+    return ""
+}
+
+# operatesOnValue -- the operation or the call `nid` reads a value: an operand is one
+# (`LIMIT + 3`), or it is a method of one (`NAME.startsWith "a"`).
+operatesOnValue: function {
+    st: zenv.ZSymbolTable ast: Ast ownerTid: ztypes.tid nid: zast.nodeid
+} out bool is {
+    ip: operatorPartsAt :ast :nid
+    left: ip.lhs
+    if ip.found.not then left = (dpRefAt :ast nid: (callRefAt :ast :nid).callable).parent
+    if left.isZero then return false
+    if (valueWrittenForType :st :ast :ownerTid nid: left).length > 0 then return true
+    return ip.found and ((valueWrittenForType :st :ast :ownerTid nid: ip.rhs).length > 0)
+}
+
 # callOnValue -- the call `nid` in declaration position is of a method of a value
 # (`NAME.startsWith "a"`, qualifierIsValue). False for any other node: a call
 # there applies a type.
@@ -1677,16 +1721,15 @@ pathNamesTypeConstant: function {
     # a type's `tag` is its tag's type
     if leafId == zast.wellKnown.slot.wkTag then return false
     # an instance of a generic type has its template's constants
-    if (declIsType :st declId: td).not then td = (
-        memberaccess.pathTypeReached
-        :st
-        :ast
-        scope: owner
-        nid: qualNid
-    ).decl
+    if (declIsType :st declId: td).not then {
+        named: typeDeclAtPath :st :ast scope: owner nid: qualNid
+        if named.notZero then td = named
+    }
     declared: resolve.memberDeclaredName typing: st.typing ud: td written: leafId
     if (memberaccess.typeHoldsConstant :st :ast typeDecl: td nameId: declared) then return true
     if (typedefConstant :st :ast typeDecl: td nameId: leafId).notZero then return true
+    # any other member of a type is no constant: an arm (`Cfg.side.near`), a type
+    if (declIsType :st declId: td) then return false
     return (qualifierIsValue :st :ast :ownerTid nid: qualNid)
 }
 
@@ -3197,14 +3240,28 @@ pathReadsNumericParam: function {
 
 # typeDeclAtPath -- the type the name or the path `nid`, written in `scope`, names,
 # or an instance of which it names (`Cell`, `m.Cell`, `(Cell m: 4)`), read off the
-# declarations; 0 for any other.
+# declarations, an alias a type has (`Cfg.side`, with `side: shade`) read as what it
+# names; 0 for any other. `hops` bounds a chain of aliases, which may name itself.
 typeDeclAtPath: function {
-    st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid nid: zast.nodeid
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    scope: ztypes.declid
+    nid: zast.nodeid
+    hops: 16.u64
 } out ztypes.declid is {
     uscope: resolve.unitScopeOf typing: st.typing declId: scope
     td: memberaccess.pathTypeDecl :st :ast scope: uscope :nid
     if td.notZero then return td
-    return (memberaccess.pathTypeReached :st :ast :scope :nid).decl
+    td = (memberaccess.pathTypeReached :st :ast :scope :nid).decl
+    if td.notZero or (hops == 0) then return td
+    dp: dpRefAt :ast :nid
+    if dp.nid.isZero then return td
+    own: typeDeclAtPath :st :ast :scope nid: dp.parent hops: hops - 1
+    leafId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
+    md: st.typing.declMemberNamed ownerDeclId: own nameId: leafId
+    if (memberaccess.typeHoldsConstant :st :ast typeDecl: own nameId: leafId).not then return td
+    aliased: declOperationOf :st :ast declId: md
+    return (typeDeclAtPath :st :ast scope: own nid: aliased hops: hops - 1)
 }
 
 # constantAtPath -- the constant the path `nid`, written in `scope`, names in a type or
@@ -7194,6 +7251,31 @@ evalConstDotted: function {
     return (constOfTypedefBase :st :scope :ast :parentId :ncId)
 }
 
+# constOfAliasedType -- the constant, or the arm that carries nothing, `ncId` of the type
+# the path `parentId` names through an alias another type has (`Cfg.side.near`, with
+# `side: shade`). noConst for a path that names no type, and for a generic type,
+# whose instances have values of their own.
+constOfAliasedType: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    parentId: zast.nodeid
+    ncId: zast.nameid
+} out ztypes.cval is {
+    td: typeDeclAtPath :st :ast :scope nid: parentId
+    if td.isZero or ((st.reg.genericParamCountOf tdecl: td) > 0) then return ztypes.noConst
+    resolve.resolveDemandedDecl :st :ast declId: td
+    if (memberaccess.typeHoldsConstant :st :ast typeDecl: td nameId: ncId) then {
+        md: st.typing.declFindChild parentDeclId: td nameId: ncId
+        constFoldDecl :st :ast declId: md
+        return (constValueOfDecl :st declId: md)
+    }
+    tid: st.typing.declTypeOf declId: td
+    arm: constArmOfType :st :ast ptid: tid armNameId: ncId
+    if arm.isConst then return arm
+    return (constOfTypedef :st :ast :tid nameId: ncId)
+}
+
 # constOfTypeInstance -- the constant, or the arm that carries nothing, `ncId` of the
 # instance of a generic type the parent `parentId` names (`(Cell m: 4).K`, `(opt
 # t: i64).none`): what the walk typed it as, when it names a type, or at unit
@@ -7313,8 +7395,9 @@ constOfInstance: function {
 # evalConstViaDottedParent -- `a.b.c` whose parent `a.b` is itself a path: a
 # block's label position (`codes.slot.lf`, `zast.wellKnown.slot.wkThis`), an arm
 # of a type reached through its unit (`io.filekind.dir`) or a generic unit's
-# instance, or a constant of a unit reached through a path of units
-# (`z.build.os`).
+# instance, a constant of a unit reached through a path of units
+# (`z.build.os`), or a constant or an arm of a type an alias of another type
+# names (`Cfg.side.near`).
 evalConstViaDottedParent: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
@@ -7345,7 +7428,9 @@ evalConstViaDottedParent: function {
         armNameId: ncId
     )
     if ia.isConst then return ia
-    return (constOfUnitPathMember :st :scope :ast :parentId :ncId)
+    ua: constOfUnitPathMember :st :scope :ast :parentId :ncId
+    if ua.isConst then return ua
+    return (constOfAliasedType :st :scope :ast :parentId :ncId)
 }
 
 # literalConstValue -- the value of the numeric literal `lex` at `nid`; one no

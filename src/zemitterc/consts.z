@@ -431,22 +431,22 @@ allDefaulted: function {prog: Program.view fnTid: ztypes.tid} out bool is {
     return true
 }
 
-# defaultArgs -- the arguments of a call of `fnTid` that supplies none: each
+# defaultArgTexts -- the arguments of a call of `fnTid` that supplies none: each
 # parameter's default, in order
-defaultArgs: function {
+defaultArgTexts: function {
     prog: Program.view
     ctx: Ctx
     fnTid: ztypes.tid
     # the call's node, its place for a `z.callerPlace` default
     atNid: zast.nodeid
-} out String is {
+} out List String is {
     sp: callorder.fieldsOf :prog tid: fnTid
-    args: String
+    args: List String
     k: u64
     for k < sp.count loop {
         f: callorder.fieldAt :prog :sp i: k
         facts: exprfacts
-        rv: (
+        args.append from: (
             callorder.paramDefaultText
             :prog
             :ctx
@@ -456,9 +456,19 @@ defaultArgs: function {
             :atNid
             :facts
         )
-        if k > 0 then args.append ", "
-        args.append rv
         k = k + 1
+    }
+    return args
+}
+
+# defaultArgs -- defaultArgTexts as a call writes them
+defaultArgs: function {
+    prog: Program.view ctx: Ctx fnTid: ztypes.tid atNid: zast.nodeid
+} out String is {
+    args: String
+    for each a: (defaultArgTexts :prog :ctx :fnTid :atNid) loop {
+        if args.length > 0 then args.append ", "
+        args.append a
     }
     return args
 }
@@ -467,7 +477,8 @@ defaultArgs: function {
 # name calls (allDefaulted), reached by a name of its own or by an alias
 # (`stdin`, `pidOf: os.pid`): the unit's symbol, as a written call spells it
 # (callorder.emitNativeFreeFnCall). A native has no C function under its type's
-# name. "" for any other function.
+# name; one whose row is a body is the body, filled with the defaults. "" for any
+# other function.
 nativeBareCall: function {
     prog: Program.view
     ctx: Ctx
@@ -482,8 +493,34 @@ nativeBareCall: function {
     fd: prog.typing.declIdOfType typeId: fnTid
     if fd.isZero then return "".string
     mn: zast.nameTextAt ast: prog.ast ref: (prog.typing.decls.get i: fd).name
+    rowKey: callorder.rowNameOfFn :prog pieces: ctx.pieces fid: fnTid
+    row: ctx.pieces.rows.ofName n: rowKey
+    body: rtid
+    if row > 0 when (ctx.pieces.rows.rows.get i: row).fragment.not then {
+        body = (ctx.pieces.rows.rows.get i: row).body
+    }
+    if body.notZero then {
+        ctx.pieces.rt.ready id: body
+        nativepieces.needsAddM :ctx uname: un memb: "@unit"
+        nativepieces.rowNeedsAdd :ctx :row cond: nativepieces.condAlways
+        vals: defaultArgTexts :prog :ctx :fnTid :atNid
+        holes: ListVal zast.nameid
+        for each i: vals.length.times loop {
+            holes.append (callorder.rtArgHole pieces: ctx.pieces hi: i + 1)
+        }
+        label: nativerows.rowLabel pieces: ctx.pieces :prog n: rowKey
+        return (
+            nativerows.nativeBodyFill
+            :prog
+            :ctx
+            site: (nativerows.callsite resultTid: (prog.reg.returnTypeOf tid: fnTid) :atNid)
+            :body
+            key: label.stringView
+            argIds: holes
+            argVals: vals
+        )
+    }
     args: defaultArgs :prog :ctx :fnTid :atNid
-    row: ctx.pieces.rows.ofName n: (callorder.rowNameOfFn :prog pieces: ctx.pieces fid: fnTid)
     if row > 0 when (ctx.pieces.rows.rows.get i: row).place then {
         at: placeArg :prog :ctx nid: atNid
         args = withPlace at: at.stringView args: args.take

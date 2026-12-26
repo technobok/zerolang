@@ -4424,7 +4424,7 @@ resolveVariant: function {
             # missing member, burying the real mistake under its own fallout
             armPayloadV: "String"
             if isChoice then armPayloadV = "text"
-            armBadV: refuseArmForm :st :ast :fm payload: armPayloadV
+            armBadV: refuseArmForm :st :ast ownerTid: variantTid :fm payload: armPayloadV
             if armBadV then continue
             if (refuseSelfNamedMember :st :ast ownerTid: variantTid :fm) then continue
             # an arm over the variant's own parameter (`(Cell t: t)`) is a
@@ -4442,7 +4442,7 @@ resolveVariant: function {
             if (memberaccess.refuseArmPayload :st :ast :fm :defNameId :cid :isChoice) then continue
             st.typing.setMemberType parentTypeId: variantTid nameId: fm.name childTypeId: cid
             (
-                typeref.recordTyperef
+                typeref.recordArmPayload
                 :st
                 :scope
                 :ast
@@ -4717,7 +4717,7 @@ attachUnionArm: function {
         )
     }
     (
-        typeref.recordTyperef
+        typeref.recordArmPayload
         :st
         :scope
         :ast
@@ -4797,7 +4797,7 @@ resolveUnion: function {
             if armCountU == 2 then secondArmU = fm.name
             anU: atomNameId :ast n: (ast.nodes.get i: fm.operation)
             if (namesNullType :st :ast ownerDecl: uDecl nameId: anU).not then allNull = false
-            armBadU: refuseArmForm :st :ast :fm
+            armBadU: refuseArmForm :st :ast ownerTid: uid :fm
             if armBadU then continue
             if (
                 refuseSelfNamedMember
@@ -5008,11 +5008,14 @@ refuseDefaultForm: function {
 }
 
 # refuseArmForm -- a variant or union arm declared by a form no arm takes: a
-# block (statics.refuseBlockDefinition), or a string literal
-# (refuseStringArmPayload). True when it reported.
+# block (statics.refuseBlockDefinition), a string literal
+# (refuseStringArmPayload) or another value (typeref.refuseValueType). True when it
+# reported.
 refuseArmForm: function {
     st: zenv.ZSymbolTable
-    ast: Ast.view
+    ast: Ast
+    # the variant or union
+    ownerTid: ztypes.tid
     fm: argref
     # the payload type the hint offers: a choice carries text
     payload: "String"
@@ -5025,7 +5028,22 @@ refuseArmForm: function {
         nameId: fm.name
         nid: fm.operation
     ) then return true
-    return (refuseStringArmPayload :st :ast :fm :payload)
+    if (refuseStringArmPayload :st :ast :fm :payload) then return true
+    if (namesNullType :st :ast ownerDecl: (st.typing.declIdOfType typeId: ownerTid) nameId: (
+        atomNameId
+        :ast
+        n: (ast.nodes.getView i: fm.operation)
+    )
+    ) then return false
+    return (
+        typeref.refuseValueType
+        :st
+        :ast
+        :ownerTid
+        nid: fm.operation
+        what: typeref.armPayloadNoun
+        hint: "write the type, or `null` for an arm that carries nothing; an arm's number comes from the list the type's `tag:` names"
+    )
 }
 
 # refuseStringDefault -- a field or parameter declared by VALUE carries a
