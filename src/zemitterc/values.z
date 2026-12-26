@@ -2497,16 +2497,24 @@ emitExprArms: function {
         (prog.typing.implicitWidening.get key: nid).or
         d: ztypes.tid.zero
     )
+    viewed: ztypes.tid.zero
+    if prog.typing.viewedArgs.length > 0 then viewed = (
+        (prog.typing.viewedArgs.get key: nid).or
+        d: ztypes.tid.zero
+    )
     t: String
     if wto.notZero then {
         t = emitWidened :prog :ctx :n to: wto :facts
+    } else if viewed.notZero then {
+        t = emitViewedArg :prog :ctx :n of: viewed :facts
     } else {
         t = emitExprShape :prog :ctx :n :facts
     }
     ctx.stmt.valueDepth = ctx.stmt.valueDepth - 1
     # it hoisted nothing that is still pending, or it is a statement's own value
     if (ctx.stmt.argHoists.length <= hn) or (ctx.stmt.valueDepth == 0) then return t
-    if (prog.typing.valueEndsTemps.has item: nid).not then return t
+    # a view of the value refers to it: the value around it ends them
+    if viewed.notZero or (prog.typing.valueEndsTemps.has item: nid).not then return t
     return (endValueTemps :prog :ctx :nid from: hn text: t.take :facts)
 }
 
@@ -2586,6 +2594,80 @@ emitWidened: function {
         rowKey: rk
         :facts
     )
+}
+
+# emitViewedArg -- the value at `n`, of type `of`, as the StringView its
+# `stringView` hands back (ZTyping.viewedArgs): the type's own method called on
+# it, or, for a typedef over a text, the text it is.
+emitViewedArg: function {
+    prog: Program.view
+    ctx: Ctx
+    n: astnode.view
+    of: ztypes.tid
+    facts: exprfacts.borrow
+} out String is {
+    nid: interpPartNodeId :n
+    vF: exprfacts
+    v: emitExprShape :prog :ctx :n facts: vF
+    member: zast.wellKnown.slot.wkStringView
+    base: memberreads.chaseStrTypedef :prog known: ctx.known tid: of
+    if (memberreads.memberHasBody :prog owner: of nameId: member).not then {
+        if base != ctx.known.strTid then return (stating :facts from: vF text: v)
+        if vF.place.not then {
+            v = argforms.hoistForAddress :prog :ctx av: v.stringView tid: of argNid: nid
+            vF = pathFacts
+        }
+        argforms.stateFacts :facts from: vF
+        return (
+            argforms.svValueForm
+            :prog
+            :ctx
+            expr: v.stringView
+            isStr: true
+            vid: (argforms.atomVidIfPlain :prog :ctx :n text: v.stringView)
+            :facts
+        )
+    }
+    link: ztypecheck.typedefLinkDeclaring typing: prog.typing reg: prog.reg tid: of name: member
+    fn: (
+        (prog.typing.declChildOfId parentTypeId: link nameId: member).or
+        d: ztypes.tid.zero
+    )
+    recvF: exprfacts
+    recv: v.copy
+    if (pathIsPointer :prog :ctx :n).not then recv = (
+        argforms.emitByrefArgWith
+        :prog
+        :ctx
+        av: v.stringView
+        avF: vF
+        pid: of
+        argNid: nid
+        facts: recvF
+    )
+    callee: spelledCname :ctx tid: fn
+    return (
+        stating
+        :facts
+        from: callFacts
+        text: (
+            argforms.receiverCallText
+            :prog
+            :ctx
+            callee: callee.stringView
+            recv: recv.stringView
+            fnTid: fn
+            atNid: nid
+        )
+    )
+}
+
+# isViewedArg -- the value at `n` is passed as what its type's `stringView` hands
+# back (ZTyping.viewedArgs): emitViewedArg writes it, and it is a value,
+# whatever the node it reads.
+isViewedArg: function {prog: Program.view n: astnode.view} out bool is {
+    if prog.typing.viewedArgs.length == 0 then return false
+    return (prog.typing.viewedArgs.has key: (interpPartNodeId :n))
 }
 
 # isWidened -- the checker widened the value at `n` where C does not convert it
@@ -3469,8 +3551,11 @@ emitPrintArg: function {
     buf: String.borrow
 } is {
     # a name that calls a function prints what the call returns, and a type's
-    # bare name what it constructs
-    if (baseAtomNamesFunction :prog :n) or (baseAtomNamesType :prog :n) then {
+    # bare name what it constructs; a value of another type prints as the view it
+    # is passed as
+    if (
+        (baseAtomNamesFunction :prog :n) or (baseAtomNamesType :prog :n) or (isViewedArg :prog :n)
+    ) then {
         emitPrintValueExpr :prog :ctx :n :ind :tmp :buf
         return
     }

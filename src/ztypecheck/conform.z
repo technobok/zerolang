@@ -1594,32 +1594,22 @@ constraintTextOf: function {desc: ztypes.constraintdesc} out String is {
     return "".string
 }
 
-# implementsStringViewable -- the generic argument is StringLike: it IS
-# StringView, or an implementation row names it against `StringViewable`. Implementation rows live on the
-# DECLARING type, so a mono (str_32) implements through the generic origin it was
-# instantiated from rather than under its own id.
-implementsStringViewable: function {
+# meetsStringLike -- the generic argument is an arm of StringLike: StringView, a
+# typedef whose chain reaches it, or a type that implements StringViewable.
+meetsStringLike: function {
     ast: Ast
     st: zenv.ZSymbolTable
     argTid: ztypes.tid
 } out bool is {
     svT: stdTid :ast :st wk: zast.wellKnown.slot.tyStringView
-    if svT.notZero when argTid == svT then return true
+    cur: argTid
+    for cur.notZero loop {
+        if cur == svT then return true
+        cur = st.typing.typedefBaseTidOf tid: cur
+    }
     txT: stdTid :ast :st wk: zast.wellKnown.slot.tyStringViewable
     if txT.isZero then return false
-    probeT: argTid
-    agoo: st.reg.genericOriginOf tid: argTid
-    if agoo.notZero then probeT = agoo
-    found: false
-    cfId: ztypes.confid
-    for cfId.next < st.typing.nextConf loop {
-        cfId = cfId.next
-        crow: st.typing.implementation.get i: cfId
-        if crow.specTypeId == txT when (
-            (crow.implTypeId == argTid) or (crow.implTypeId == probeT)
-        ) then found = true
-    }
-    return found
+    return (meetsSpec :st :ast impl: argTid spec: txT)
 }
 
 # literalSatisfies -- an untyped literal type meets the bound that admits one: a
@@ -1677,7 +1667,7 @@ constraintHolds: function {
         # StringViewable as a value, and is handed to a StringLike parameter as its
         # `stringView`
         if (st.reg.isReftypeOf tid: argTid).not then return false
-        return (implementsStringViewable :ast :st :argTid)
+        return (meetsStringLike :ast :st :argTid)
     } else {
         return true
     }
@@ -1848,7 +1838,7 @@ checkPartialBounds: function {
         if argv.isZero or inst.isZero then continue
         argT: argv
         instT: inst
-        if (argT == instT) or (typeImplements :st impl: argT spec: instT) then continue
+        if (argT == instT) or (meetsSpec :st :ast impl: argT spec: instT) then continue
         an: specWrittenName :st :ast tid: argT
         sn: specWrittenName :st :ast tid: instT
         pt: zast.nameTextAt :ast ref: pn
@@ -1907,11 +1897,12 @@ namedBoundAdmits: function {
     if (st.reg.isPartialOf tid: bt) then return true
     tt: st.reg.typetypeOf typeId: bt
     if tt.isInterface then {
-        return (typeImplements :st impl: argTid spec: bt)
+        return (meetsSpec :st :ast impl: argTid spec: bt)
     }
     if tt == ztypes.ztypetype.unionType then return (
         sumBoundAdmits
         :st
+        :ast
         :bt
         :argTid
         implementers: true
@@ -1919,7 +1910,7 @@ namedBoundAdmits: function {
     if tt == ztypes.ztypetype.variantType then {
         # a variant holds value data only, and `null` is reference-family
         if (isNullTid reg: st.reg tid: argTid) then return false
-        return (sumBoundAdmits :st :bt :argTid implementers: false)
+        return (sumBoundAdmits :st :ast :bt :argTid implementers: false)
     }
     return true
 }
@@ -1985,7 +1976,7 @@ sumBoundDeclAdmits: function {
                 nid: te
                 thisName: zast.nameid
             )
-            if (sumMemberAdmits :st member: mt :argTid implementers: isUnion) then return true
+            if (sumMemberAdmits :st :ast member: mt :argTid implementers: isUnion) then return true
         }
     }
     return false
@@ -2287,6 +2278,7 @@ namedBoundTid: function {
 # implements one.
 sumBoundAdmits: function {
     st: zenv.ZSymbolTable
+    ast: Ast
     bt: ztypes.tid
     argTid: ztypes.tid
     implementers: bool
@@ -2296,7 +2288,7 @@ sumBoundAdmits: function {
     for i < n loop {
         row: st.typing.declRowAt ownerTid: bt membersOnly: true slot: i
         i = i + 1
-        if row.keep when (sumMemberAdmits :st member: row.tid :argTid :implementers) then {
+        if row.keep when (sumMemberAdmits :st :ast member: row.tid :argTid :implementers) then {
             return true
         }
     }
@@ -2309,6 +2301,7 @@ sumBoundAdmits: function {
 # whose members may be protocols or facets, the argument implements it.
 sumMemberAdmits: function {
     st: zenv.ZSymbolTable
+    ast: Ast
     member: ztypes.tid
     argTid: ztypes.tid
     implementers: bool
@@ -2323,7 +2316,24 @@ sumMemberAdmits: function {
     if mtt != ztypes.ztypetype.protocolType when mtt != ztypes.ztypetype.facetType then {
         return false
     }
-    return (typeImplements :st impl: argTid spec: member)
+    return (meetsSpec :st :ast impl: argTid spec: member)
+}
+
+# meetsSpec -- typeImplements for the argument of a bound, which is asked before
+# the program need have read any of its methods: what a typedef overrides, and
+# the spec's own signatures, are resolved first (typedefInheritsImplementation
+# compares them).
+meetsSpec: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    impl: ztypes.tid
+    spec: ztypes.tid
+} out bool is {
+    if (st.typing.typedefBaseTidOf tid: impl).notZero then {
+        forceAllMembers :st :ast tid: spec
+        forceSpecMembers :st :ast :impl :spec
+    }
+    return (typeImplements :st :impl :spec)
 }
 
 # typeImplements -- an implementation row names `impl` (or the template it was

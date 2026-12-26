@@ -369,59 +369,9 @@ aliasResolvesToSelfAt: function {
     return (narrow.aliases.get i: al - 1).val.stringView == name
 }
 
-# emitPrintViaStringView -- an atom printed through its type's own `stringView`
-# projection: the projection is called on the value and its result printed. A
-# class held BY VALUE is addressed for that call; a pointer, a mono or a
-# valtype passes as it stands. A type declaring no such projection cannot be
-# printed, and says so where the program can see it.
-emitPrintViaStringView: function {
-    prog: Program.view
-    ctx: Ctx
-    argTid: ztypes.tid
-    name: StringView
-    vid: ztypes.vid
-    line: u32
-    ind: StringView
-    buf: String.borrow
-} is {
-    svco: prog.typing.declChildOfId parentTypeId: argTid nameId: zast.wellKnown.slot.wkStringView
-    match (
-        svco
-    ) case some then {
-        mcb: spelledCname :ctx tid: svco
-        argOrig: originTidOf :prog tid: argTid
-        usesAmp: false
-        if (
-            (prog.reg.typetypeOf typeId: argTid) == ztypes.ztypetype.classType
-        ) when argOrig.isZero when (
-            isPtrVid
-            :ctx
-            :vid
-        ).not then usesAmp = true
-        if usesAmp then {
-            preludeNeed :ctx memb: "@StringView_print"
-            lpt: "\{ind}\{ctx.known.svC}_print(\{mcb}(&\{name}));\n"
-            buf.append lpt
-        } else {
-            preludeNeed :ctx memb: "@StringView_print"
-            printLine: "\{ind}\{ctx.known.svC}_print(\{mcb}(\{name}));\n"
-            buf.append printLine
-        }
-    } case none then {
-        tn: (
-            ztypecheck.writtenTypeName
-            reg: prog.reg
-            typing: prog.typing
-            names: prog.ast.names
-            tid: argTid
-        )
-        emitFail :ctx what: "unhandled print of \{name} type \{tn}" :line
-    }
-}
-
 # emitPrintAtom -- a bare name argument of `print`, printed by what its stamp
-# says it holds: an owned String, a StringView, a str mono, or any other type
-# through its own stringView projection.
+# says it holds: an owned String or a StringView. A value of any other type is
+# passed as a view (values.isViewedArg).
 emitPrintAtom: function {
     prog: Program.view
     ctx: Ctx
@@ -480,24 +430,14 @@ emitPrintAtom: function {
         buf.append lpv
         return
     }
-    if (originIsTid :prog tid: argTid originTid: (ctx.origins.get i: family.slot.str)) then {
-        preludeNeed :ctx memb: "@StringView_print"
-        svT: values.svTypeC :ctx
-        lpstr: "\{ind}\{ctx.known.svC}_print((\{svT}){ .data = \{anmE}.data, .size = \{anmE}.len });\n"
-        buf.append lpstr
-        return
-    }
-    (
-        emitPrintViaStringView
-        :prog
-        :ctx
-        :argTid
-        name: anmE.stringView
-        vid: anv
-        line: n.lineno
-        :ind
-        :buf
+    tn: (
+        ztypecheck.writtenTypeName
+        reg: prog.reg
+        typing: prog.typing
+        names: prog.ast.names
+        tid: argTid
     )
+    emitFail :ctx what: "unhandled print of \{anmE} type \{tn}" line: n.lineno
 }
 
 # dropStaleBorrowAlias -- a binding statement introduces a FRESH local, so a

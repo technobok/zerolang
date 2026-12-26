@@ -5694,6 +5694,7 @@ inferGenericCallSubs: function {
         slot: nameSlotIn names: pNames name: b.param
         holder: zast.nameid
         if slot < pHolders.length then holder = pHolders.get i: slot
+        avt = textArgTid :st :ast :funcId :holder :avt nid: arg.operation
         mat: conform.argBindingTid :st :ast :funcId :holder :avt
         if slot < pHolderIds.length then {
             (
@@ -5723,6 +5724,64 @@ inferGenericCallSubs: function {
         }
     }
     moves.layArgLocks :st :ast mark: lockMark
+}
+
+# textArgTid -- the type the value at `nid`, of type `avt`, is passed as to the
+# parameter `holder`: its own, except to a NATIVE callee's parameter bounded by
+# StringLike. A native reads a String or a StringView; any other type the bound
+# admits -- a class that implements StringViewable, a typedef over a text -- is
+# passed as what its `stringView` hands back, as the written `x.stringView` is
+# (ZTyping.viewedArgs).
+textArgTid: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    funcId: ztypes.tid
+    holder: zast.nameid
+    avt: ztypes.tid
+    nid: zast.nodeid
+} out ztypes.tid is {
+    if holder.isZero or (st.reg.isReftypeOf tid: avt).not then return avt
+    if (st.reg.isNativeOf tid: funcId).not then return avt
+    tdecl: templateDeclOf reg: st.reg typing: st.typing tid: funcId
+    bound: st.reg.genericParamConstraintOf :tdecl paramName: holder
+    if bound.kind != ztypes.constraintkind.stringLike then return avt
+    viewT: stdTid :ast :st wk: zast.wellKnown.slot.tyStringView
+    if (avt == viewT) or (avt == (stdTid :ast :st wk: zast.wellKnown.slot.tyString)) then return avt
+    if (conform.meetsStringLike :ast :st argTid: avt).not then return avt
+    vid: stampNodeId n: (ast.nodes.getView i: nid)
+    if vid.isZero then {
+        reportCompoundTextArg :st :ast :avt :nid
+        return avt
+    }
+    if (st.typing.rowIsForeign nid: vid) then return avt
+    member: zast.wellKnown.slot.wkStringView
+    owner: memberaccess.typedefMemberOwner :st :ast bt: avt cnId: member
+    stdtypes.markMemberUsed :st ownerTid: owner nameId: member
+    st.typing.viewedArgs.set key: vid value: avt
+    stampGate :st nid: vid tid: viewT
+    return viewT
+}
+
+# reportCompoundTextArg -- an `if`, a `match` or a block of type `avt` given
+# where textArgTid reads a text. A compound value has no node to record the
+# conversion on, so the program writes it.
+reportCompoundTextArg: function {
+    st: zenv.ZSymbolTable ast: Ast.view avt: ztypes.tid nid: zast.nodeid
+} is {
+    n: ast.nodes.getView i: nid
+    an: specWrittenName :st :ast tid: avt
+    (
+        addErrorWithHint
+        :st
+        nodeid: (zast.nodeIdOf :n)
+        lineno: (nodeLine :n)
+        colno: (nodeCol :n)
+        e: zast.err.callError
+        msg: "this argument is read as text, and the value of this expression is a '\{an}'"
+        note: String
+        hint: "write `.stringView` after its closing parenthesis".string
+        width: 1
+    )
 }
 
 # reportUntypedGenericArg -- a value argument of a generic call that did not
