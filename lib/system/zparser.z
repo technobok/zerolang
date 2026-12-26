@@ -1,7 +1,7 @@
 # Recursive-descent parser for zerolang: units and their definitions,
 # statements, expressions and string literals, built into the zast node
-# table. It loads the units a unit refers to (collectExterns over the parsed
-# body, then the VFS) but resolves nothing -- names are the type checker's.
+# table. It reads a unit's file when a declaration the program reaches names it
+# (Reach, below) but resolves nothing -- names are the type checker's.
 #
 # Public productions return (Option t: astnode): none means "nothing here"
 # (the caller tries another production), some carrying an `error` arm
@@ -201,9 +201,7 @@ unitNameCharBad: function {b: u8 first: bool} out bool is {
 }
 
 # Port of zlexer.isvalidunitname: a unit (file) name is a lowercase ascii
-# letter followed by lowercase letters, digits, or underscores. Used by
-# parseUnitFile to reject malformed names and by collectExterns to keep
-# only loadable references in the extern set.
+# letter followed by lowercase letters, digits, or underscores.
 isValidUnitName: function {name: StringView} out bool is {
     n: name.length
     if n == 0 then return false
@@ -259,13 +257,17 @@ Parser: class {
     # inside one of its interpolations pushes above it and is gone before the
     # literal reads on
     segStack: ListVal strseg
-    # the extension a unit's file carries: `.z` for source, `.zd` for a data
-    # file (docs/zdata.pdoc). One parse reads one kind
-    ext: String
+    # whether the main unit is a data file (docs/zdata.pdoc), whose units are `.zd`
+    # files as its own is
+    dataFile: bool
     # the lookups that found the prelude's files, noted while `recording`: the
     # first parse to share a PreludeStore hands them to it (parseShared)
     looks: Lookups
     recording: bool
+    # which units and declarations the parse has reached
+    reach: Reach
+    # the `error` node of the load that failed, an unminted `atomid` while none has
+    failed: astnode
     # how many expressions are open, one inside another, where the parser is
     # reading: the levels of nestingLimit that nesting itself has used
     depth: u32
@@ -277,9 +279,9 @@ Parser: class {
     opPeak: u32
 } as {
     # a parser with an empty tree: the node table holds only its sentinel row,
-    # and the name pool only the empty text. It reads unit files named
-    # `<unit><ext>`
-    create: function {ext: ".z"} out this is {
+    # and the name pool only the empty text. Its main unit is a data file
+    # when `dataFile`
+    create: function {dataFile: false} out this is {
         return (
             meta.create
             curFile: zvfs.fsno
@@ -288,9 +290,11 @@ Parser: class {
             argStack: ListVal zast.nodeid
             argNameStack: ListVal zast.nameid
             segStack: ListVal strseg
-            ext: ext.string
+            :dataFile
             looks: (Lookups.create root: zvfs.fsno)
             recording: false
+            reach: Reach.create
+            failed: okNode
             depth: 0
             peak: 0
             opPeak: 0
@@ -320,6 +324,8 @@ Parser: class {
         eid: t.nextId
         tbl: Ast
         tbl swap t.ast
+        # the units are whole programs' only
+        tbl.units.clear
         tbl.root = eid
         zast.tableSet ast: tbl id: eid child: e
         return tbl
@@ -4406,44 +4412,21 @@ Parser: class {
         }
     }
 
-    # Load and parse the unit file `<unitname><ext>` under `parentid`. On
-    # success appends namedoperation(name,
-    # unitdef) into `outBody`, this unit's top-level def names into `outNames`,
-    # and its unresolved externs into `outExterns`; recursively loads any
-    # subunit found in a same-named subdirectory (attaching them into this
-    # unit's body and folding their externs back into this resolve loop).
-    # Returns an `error` astnode on failure (FILENOTFOUND distinguishable via
-    # isFileNotFound) or a benign `atomid` "ok" sentinel on success -- so a
-    # bare astnode return avoids disassembling an owned result carrier.
-    loadUnit: function {
+    # readUnit -- read the unit file `unitname` under `parentid`, a data file when
+    # `dataFile`, into the tree. On success its named node goes onto `outBody`; the
+    # answer is then an `atomid`, else the `error` node of what failed: one for
+    # which isFileNotFound holds when there is no such file.
+    readUnit: function {
         t: this
         vfs: zvfs.ZVfs
         parentid: zvfs.fsno
-        unitname: String
+        unitname: StringView
         kind: zast.unitkind
-        coreNames: (List String).view
+        dataFile: bool
         outBody: ListVal zast.nodeid
-        outExterns: List String
-        outNames: ListVal zast.nameid
     } out astnode is {
-        valid: isValidUnitName name: unitname.stringView
-        if valid.not then {
-            why: "'\{unitname}' is not a unit name: a unit name is a lowercase letter, then lowercase letters, digits or `_`"
-            return (astnode.error (
-                zast.errorrow
-                nodeid: t.nextId
-                lineno: 0
-                colno: 0
-                width: 1
-                err: zast.err.badUnitName
-                msg: (zast.poolSet pool: t.ast.names text: why.stringView)
-                fsno: zvfs.fsno
-                note: zast.nameid
-                hint: zast.nameid
-            )
-            )
-        }
-        fn: "\{unitname.stringView}\{t.ext}"
+        fn: "\{unitname}.z"
+        if dataFile then fn = "\{unitname}.zd"
         fsid: vfs.walk parent: parentid name: fn.stringView
         if t.recording then {
             t.looks.note :vfs from: parentid beside: false name: fn.stringView answer: fsid
@@ -4519,45 +4502,6 @@ Parser: class {
             } case some then null
             t.curFile = outerFile
             t.ast.files.append from: fsid
-            externBindNameList ast: t.ast scope: outNames items: body
-            raw: collectExterns ast: t.ast :body
-            dirid: vfs.siblingDir fileid: fsid name: unitname.stringView
-            if t.recording then {
-                t.looks.note :vfs from: fsid beside: true name: unitname.stringView answer: dirid
-            }
-            dkind: vfs.arm dentryid: dirid
-            hasSubdir: false
-            match (
-                dkind
-            ) case dir then {
-                hasSubdir = true
-            } case file then null case notfound then null
-            # a name is resolved once per unit. A subunit's references fold
-            # back into this loop, and one naming a sibling the loop already
-            # loaded -- `arith.addVV` in a nat.z loaded after a public block
-            # listed arith -- must not parse the sibling's file a second time,
-            # nor one naming a definition of this unit go looking for a file.
-            # The second copy was never walked, and the emitter met it bare.
-            # Only a unit with a subunit folder loads anything here.
-            tried: IdSet zast.nameid
-            if hasSubdir then {
-                for each bid: body loop {
-                    item: t.ast.nodes.get i: bid
-                    if item.namedoperation then tried.add item.name
-                }
-            }
-            folded: (
-                t.loadFromFolder
-                :vfs
-                :dirid
-                :hasSubdir
-                :coreNames
-                :raw
-                :body
-                :tried
-                :outExterns
-            )
-            if (Parser.isError node: folded) then return folded
             # the unit's own node and its wrapper sit at the file's first
             # token, so they report from the unit's file, not the loader's
             t.curFile = fsid
@@ -4568,7 +4512,7 @@ Parser: class {
                 :bodySpan
                 pos: firstPos
                 :kind
-                name: unitname.stringView
+                name: unitname
             )
             t.curFile = outerFile
             return res
@@ -4589,178 +4533,245 @@ Parser: class {
         )
     }
 
-    # loadQueued -- drain `queue`: load each name `defNames` does not hold yet as
-    # a top-level unit under `rootid`, appending it to `units`, and queue the
-    # units it names. A name with no unit file is recorded and left for the
-    # checker to report at its uses -- but for `required`, whose absence is the
-    # load's error, as is any other failure. Answers the `error` node, or an
-    # unminted `atomid` when every load went through.
-    loadQueued: function {
-        t: this
-        vfs: zvfs.ZVfs
-        rootid: zvfs.fsno
-        coreNames: (List String).view
-        defNames: List String
-        queue: List String
-        units: ListVal zast.nodeid
-        required: StringView
-    } out astnode is {
-        for queue.length > 0 loop {
-            name: queue.pop
-            if (defNames.contains item: name).not then {
-                res: (
-                    t.loadQueuedName
-                    :vfs
-                    :rootid
-                    :coreNames
-                    :defNames
-                    :queue
-                    :units
-                    :required
-                    :name
-                )
-                if (Parser.isError node: res) then return res
-            }
+    # follow -- walk every declaration reached and not yet walked, in the order they
+    # were reached, each reaching what it names in turn, until none is left or a
+    # load has failed (`failed`)
+    follow: function {t: this vfs: zvfs.ZVfs rootid: zvfs.fsno} is {
+        i: u64
+        for (i < t.reach.work.length) and (Parser.isError node: t.failed).not loop {
+            t.followMember :vfs :rootid item: (t.reach.work.get :i)
+            i = i + 1
         }
-        return okNode
+        t.reach.work.clear
     }
 
-    # loadQueuedName -- one name of loadQueued's queue, which `defNames` does
-    # not hold yet: load it, record it, and queue the units it names
-    loadQueuedName: function {
+    # followMember -- reach what one declaration names. A second name for something (`t:
+    # time`) reaches that alone, and a unit it names no member of (aliasUnit).
+    followMember: function {t: this vfs: zvfs.ZVfs rootid: zvfs.fsno item: reachitem} is {
+        op: (zast.namedSiteAt ast: t.ast nid: item.nid).operation
+        if op.isZero then return
+        if (isNamePath ast: t.ast nid: op) then {
+            t.aliasUnit :vfs :rootid at: item.at nid: item.nid :op
+            return
+        }
+        mentions: ListVal zast.nodeid
+        mentions swap t.reach.mentions
+        externWalk ast: t.ast :mentions scope: t.reach.scope node: (t.ast.nodes.getView i: op)
+        for each nid: mentions loop {
+            u: t.pathUnit :vfs :rootid at: item.at :nid
+            # a unit named by itself: any member may be read through it
+            if u > 0 then t.reach.takeWhole ast: t.ast at: u
+        }
+        mentions.clear
+        mentions swap t.reach.mentions
+        unitOp: (t.reach.units.get i: item.at).op
+        made: zast.nativeImplementers ast: t.ast :unitOp fnId: op
+        for each nid: made loop t.reach.add at: item.at :nid
+    }
+
+    # pathUnit -- reach what the bare name or the path `nid`, written in the unit `at`,
+    # names. Answers the unit when it names one, else 0.
+    pathUnit: function {
+        t: this vfs: zvfs.ZVfs rootid: zvfs.fsno at: u64 nid: zast.nodeid
+    } out u64 is {
+        name: zast.nameid
+        parent: zast.nodeid
+        child: zast.nodeid
+        {
+            n: t.ast.nodes.getView i: nid
+            if n.atomid then name = n.name
+            if n.labelvalue then name = n.name
+            if n.dottedpath then {
+                parent = n.parent
+                child = n.child
+            }
+        }
+        if name.notZero then return (t.namedUnit :vfs :rootid :at :name)
+        if parent.isZero then return 0
+        u: t.pathUnit :vfs :rootid :at nid: parent
+        if u == 0 then return 0
+        member: zast.atomNameIdOf n: (t.ast.nodes.getView i: child)
+        return (t.memberUnit :vfs :rootid at: u name: member)
+    }
+
+    # namedUnit -- pathUnit of the bare name `name`: a declaration of the unit `at` or a
+    # subunit in its folder, then of each unit around it, then a name core provides,
+    # then the unit of that name
+    namedUnit: function {
+        t: this vfs: zvfs.ZVfs rootid: zvfs.fsno at: u64 name: zast.nameid
+    } out u64 is {
+        around: at
+        for around > 0 loop {
+            m: t.ownMember :vfs at: around :name
+            if m.notZero then return (t.reachedUnit :vfs :rootid at: around nid: m)
+            if (Parser.isError node: t.failed) then return 0
+            around = (t.reach.units.get i: around).parent
+        }
+        core: t.reach.core
+        c: t.reach.memberOf at: core :name
+        if c.notZero then return (t.reachedUnit :vfs :rootid at: core nid: c)
+        return (t.fileUnit :vfs :rootid :name dataFile: (t.reach.units.get i: at).dataFile)
+    }
+
+    # memberUnit -- pathUnit of `name` read on the unit `at` from outside it: a
+    # declaration of the unit, or an entry of its `public:` block. A subunit is a
+    # member when something in the unit names it, so for a name that is neither all
+    # of the unit is reached.
+    memberUnit: function {
+        t: this vfs: zvfs.ZVfs rootid: zvfs.fsno at: u64 name: zast.nameid
+    } out u64 is {
+        m: t.reach.memberOf :at :name
+        if m.isZero then m = t.reach.listedOf :at :name
+        if m.notZero then return (t.reachedUnit :vfs :rootid :at nid: m)
+        t.reach.takeWhole ast: t.ast :at
+        return 0
+    }
+
+    # reachedUnit -- the declaration `nid` of the unit `at` is reached: the unit it is or
+    # is a second name for, else 0. A unit with a parameter is reached whole, for
+    # its members belong to its instances.
+    reachedUnit: function {
+        t: this vfs: zvfs.ZVfs rootid: zvfs.fsno at: u64 nid: zast.nodeid
+    } out u64 is {
+        op: (zast.namedSiteAt ast: t.ast :nid).operation
+        u: t.reach.placeOf :op
+        if u > 0 then {
+            if (zast.unitIsGeneric ast: t.ast unitId: op) then t.reach.takeWhole ast: t.ast at: u
+            return u
+        }
+        if (isNamePath ast: t.ast nid: op) then {
+            return (t.aliasUnit :vfs :rootid :at :nid :op)
+        }
+        t.reach.add :at :nid
+        return 0
+    }
+
+    # aliasUnit -- the unit the declaration `nid` of the unit `at` is a second name for,
+    # its value being the name or path `op`; 0 when it names something else, which
+    # is then reached, and for a name that leads back to itself
+    aliasUnit: function {
         t: this
         vfs: zvfs.ZVfs
         rootid: zvfs.fsno
-        coreNames: (List String).view
-        defNames: List String
-        queue: List String
-        units: ListVal zast.nodeid
-        required: StringView
-        name: String
-    } out astnode is {
-        unitExterns: List String
-        throwNames: ListVal zast.nameid
-        res: (
-            t.loadUnit
+        at: u64
+        nid: zast.nodeid
+        op: zast.nodeid
+    } out u64 is {
+        known: t.reach.aliases.get key: nid
+        if known.some then return known
+        t.reach.aliases.set key: nid value: 0
+        u: t.pathUnit :vfs :rootid :at nid: op
+        t.reach.aliases.set key: nid value: u
+        return u
+    }
+
+    # ownMember -- the declaration `name` of the unit `at`, or the subunit of that name
+    # in its folder, read and made a member of it; 0 for neither
+    ownMember: function {t: this vfs: zvfs.ZVfs at: u64 name: zast.nameid} out zast.nodeid is {
+        if (t.reach.looked :at :name) then return (t.reach.memberOf :at :name)
+        u: t.reach.units.get i: at.u64
+        found: zast.nodeid
+        if u.folder.notZero then {
+            read: ListVal zast.nodeid
+            (
+                t.readNamed
+                :vfs
+                parentid: u.folder
+                :name
+                kind: zast.unitkind.subunit
+                dataFile: u.dataFile
+                outBody: read
+            )
+            if read.length > 0 then {
+                found = read.get i: 0
+                t.appendToUnit unitId: u.op extra: read
+                folder: t.folderOf :vfs nid: found
+                t.reach.enterFile ast: t.ast nid: found parent: at :folder dataFile: u.dataFile
+            }
+        }
+        t.reach.setMember :at :name nid: found
+        return found
+    }
+
+    # fileUnit -- the unit `name`, its file under `rootid` read when it was not yet: a
+    # data file when `dataFile`. 0 when there is no such file.
+    fileUnit: function {
+        t: this vfs: zvfs.ZVfs rootid: zvfs.fsno name: zast.nameid dataFile: bool
+    } out u64 is {
+        known: (t.reach.fileUnits.get key: name).or d: 0
+        if known == noUnit then return 0
+        if known > 0 then return known
+        read: ListVal zast.nodeid
+        (
+            t.readNamed
             :vfs
             parentid: rootid
-            unitname: name
+            :name
             kind: zast.unitkind.namespace
-            :coreNames
-            outBody: units
-            outExterns: unitExterns
-            outNames: throwNames
+            :dataFile
+            outBody: read
         )
-        if (Parser.isError node: res) then {
-            if (Parser.isFileNotFound node: res).not then return res
-            if name.stringView == required then {
-                return (astnode.error (
-                    zast.errorrow
-                    nodeid: t.nextId
-                    lineno: 0
-                    colno: 0
-                    width: 1
-                    err: zast.err.badReference
-                    msg: (
-                        zast.poolSet
-                        pool: t.ast.names
-                        text: "Unknown reference '\{name}'".stringView
-                    )
-                    fsno: zvfs.fsno
-                    note: zast.nameid
-                    hint: zast.nameid
-                )
-                )
-            }
-            # a free name with no unit file behind it is not a load failure:
-            # leave it unresolved -- the checker reports unknown references at
-            # their use sites (with positions) and keeps checking the rest of
-            # the unit
-            defNames.append name.copy
-            return okNode
+        if read.length == 0 then {
+            # a source file may still name a source unit
+            if dataFile.not then t.reach.fileUnits.set key: name value: noUnit
+            return 0
         }
-        defNames.append name.copy
-        for each e: unitExterns loop enqueueUnit :queue :defNames name: e.copy
-        return okNode
+        nid: read.get i: 0
+        t.ast.units.append nid
+        folder: t.folderOf :vfs :nid
+        at: t.reach.enterFile ast: t.ast :nid parent: 0 :folder :dataFile
+        t.reach.fileUnits.set key: name value: at
+        return at
     }
 
-    # loadFromFolder -- resolve the names `raw` holds against a unit's subunit
-    # folder `dirid`: the folder answers first, for every name -- a core name
-    # included -- loading a subunit it holds into `body`, and only what it does
-    # not hold goes on up to `outExterns` (a core name stays put). A loaded
-    # subunit's own references fold back into `raw`. `tried` holds the names
-    # already resolved for this unit. Answers the `error` node of a failed
-    # subunit load, or an unminted `atomid`.
-    loadFromFolder: function {
+    # readNamed -- readUnit for a name a declaration uses, which may name no unit:
+    # nothing goes onto `outBody` then, and a load that fails is kept (`failed`)
+    readNamed: function {
         t: this
         vfs: zvfs.ZVfs
-        dirid: zvfs.fsno
-        hasSubdir: bool
-        coreNames: (List String).view
-        raw: List String
-        body: ListVal zast.nodeid
-        tried: IdSet zast.nameid
-        outExterns: List String
-    } out astnode is {
-        for raw.length > 0 loop {
-            rname: raw.pop
-            fresh: true
-            if hasSubdir then {
-                rid: zast.poolFind pool: t.ast.names text: rname.stringView
-                if rid.notZero then {
-                    fresh = (tried.has item: rid).not
-                    tried.add rid
-                }
-            }
-            if fresh then {
-                res: (
-                    t.loadFolderName
-                    :vfs
-                    :dirid
-                    :hasSubdir
-                    :coreNames
-                    :raw
-                    :body
-                    :outExterns
-                    name: rname
-                )
-                if (Parser.isError node: res) then return res
-            }
-        }
-        return okNode
+        parentid: zvfs.fsno
+        name: zast.nameid
+        kind: zast.unitkind
+        dataFile: bool
+        outBody: ListVal zast.nodeid
+    } is {
+        text: zast.poolTextCopy pool: t.ast.names ref: name
+        if (isValidUnitName name: text.stringView).not then return
+        res: t.readUnit :vfs :parentid unitname: text.stringView :kind :dataFile :outBody
+        if (Parser.isError node: res) when (Parser.isFileNotFound node: res).not then t.failed = res
     }
 
-    # loadFolderName -- one name of loadFromFolder's: the subunit of that name
-    # when the folder holds one, else a name that goes on up
-    loadFolderName: function {
-        t: this
-        vfs: zvfs.ZVfs
-        dirid: zvfs.fsno
-        hasSubdir: bool
-        coreNames: (List String).view
-        raw: List String
-        body: ListVal zast.nodeid
-        outExterns: List String
-        name: String
-    } out astnode is {
-        if hasSubdir then {
-            subNames: ListVal zast.nameid
-            sub: (
-                t.loadUnit
-                :vfs
-                parentid: dirid
-                unitname: name
-                kind: zast.unitkind.subunit
-                :coreNames
-                outBody: body
-                outExterns: raw
-                outNames: subNames
-            )
-            if (Parser.isError node: sub).not then return okNode
-            if (Parser.isFileNotFound node: sub).not then return sub
+    # nameRefused -- whether `name` can name no unit; the error for it is kept (`failed`)
+    nameRefused: function {t: this name: StringView} out bool is {
+        if (isValidUnitName :name) then return false
+        why: "'\{name}' is not a unit name: a unit name is a lowercase letter, then lowercase letters, digits or `_`"
+        t.failed = astnode.error (
+            zast.errorrow
+            nodeid: t.nextId
+            lineno: 0
+            colno: 0
+            width: 1
+            err: zast.err.badUnitName
+            msg: (zast.poolSet pool: t.ast.names text: why.stringView)
+            fsno: zvfs.fsno
+            note: zast.nameid
+            hint: zast.nameid
+        )
+        return true
+    }
+
+    # folderOf -- the folder of subunits beside the file of the unit `nid` names, 0 when
+    # it has none
+    folderOf: function {t: this vfs: zvfs.ZVfs nid: zast.nodeid} out zvfs.fsno is {
+        site: zast.namedSiteAt ast: t.ast :nid
+        file: t.ast.fsnoForNode nodeid: site.operation
+        name: zast.poolTextCopy pool: t.ast.names ref: site.name
+        dirid: vfs.siblingDir fileid: file name: name.stringView
+        if t.recording then {
+            t.looks.note :vfs from: file beside: true name: name.stringView answer: dirid
         }
-        if (coreNames.contains item: name).not then outExterns.append name.copy
-        return okNode
+        if (vfs.arm dentryid: dirid).dir then return dirid
+        return zvfs.fsno
     }
 
     # loadUnits -- load the top-level unit `name` into the finished tree the
@@ -4776,20 +4787,24 @@ Parser: class {
         name: StringView
         outUnits: ListVal zast.nodeid
     } out bool is {
-        coreNames: t.unitDefNames unitName: "core"
-        defNames: t.loadedUnitNames
-        queue: List String
-        queue.append name.string
-        units: ListVal zast.nodeid
-        res: t.loadQueued :vfs :rootid :coreNames :defNames :queue :units required: name
-        ok: (Parser.isError node: res).not
-        if ok then {
-            for each u: units loop {
-                t.ast.units.append u
-                outUnits.append u
-            }
+        t.failed = okNode
+        from: t.ast.units.length
+        id: t.internName :name
+        # a file that was not there may be by now
+        if ((t.reach.fileUnits.get key: id).or d: 0) == noUnit then {
+            t.reach.fileUnits.set key: id value: 0
         }
-        return ok
+        at: t.fileUnit :vfs :rootid name: id dataFile: t.dataFile
+        if at > 0 then {
+            t.reach.takeWhole ast: t.ast :at
+            t.follow :vfs :rootid
+        }
+        if (at == 0) or (Parser.isError node: t.failed) then {
+            t.dropUnits :from
+            return false
+        }
+        t.addedUnits :from :outUnits
+        return true
     }
 
     # loadSubunit -- load `unitname`, a subunit file in the folder `dirid`, into
@@ -4798,8 +4813,8 @@ Parser: class {
     # and every other unit it names that the tree does not hold yet is loaded
     # at `rootid`. The new members go to the end of the owner's body and to
     # `outMembers`, the new top-level units to the tree's units and `outUnits`.
-    # Answers the `error` node of a load that failed, with the tree's units as
-    # they were, else an unminted `atomid`. A file the folder does not hold
+    # Answers the `error` node of a load that failed, with the owner and the tree's
+    # units as they were, else an unminted `atomid`. A file the folder does not hold
     # loads nothing and is no error.
     loadSubunit: function {
         t: this
@@ -4811,54 +4826,55 @@ Parser: class {
         outMembers: ListVal zast.nodeid
         outUnits: ListVal zast.nodeid
     } out astnode is {
-        coreNames: t.unitDefNames unitName: "core"
-        tried: IdSet zast.nameid
-        {
-            span: zast.unitBodyIdsAt ast: t.ast unitId: ownerOp
-            for each itemId: (zast.kidsOf ast: t.ast :span) loop {
-                item: t.ast.nodes.get i: itemId
-                if item.namedoperation then tried.add item.name
-            }
+        t.failed = okNode
+        if (t.nameRefused name: unitname) then return t.failed
+        owner: t.reach.placeOf op: ownerOp
+        name: t.internName name: unitname
+        if (owner == 0) or (t.reach.memberOf at: owner :name).notZero then return okNode
+        from: t.ast.units.length
+        was: t.ast.nodes.get i: ownerOp
+        had: (zast.unitBodyIdsAt ast: t.ast unitId: ownerOp).count
+        t.reach.lookAgain at: owner :name folder: dirid
+        nid: t.ownMember :vfs at: owner :name
+        if nid.isZero then return t.failed
+        op: (zast.namedSiteAt ast: t.ast :nid).operation
+        t.reach.takeWhole ast: t.ast at: (t.reach.placeOf :op)
+        t.follow :vfs :rootid
+        body: zast.unitBodyIdsAt ast: t.ast unitId: ownerOp
+        i: had
+        for i < body.count loop {
+            m: zast.kidAt kids: t.ast.kids span: body :i
+            if (Parser.isError node: t.failed) then {
+                t.reach.forget at: owner name: (zast.namedSiteAt ast: t.ast nid: m).name
+            } else outMembers.append m
+            i = i + 1
         }
-        raw: List String
-        raw.append unitname.string
-        body: ListVal zast.nodeid
-        externs: List String
-        res: (
-            t.loadFromFolder
-            :vfs
-            :dirid
-            hasSubdir: true
-            :coreNames
-            :raw
-            :body
-            :tried
-            outExterns: externs
-        )
-        if (Parser.isError node: res) then return res
-        if body.length == 0 then return okNode
-        units: ListVal zast.nodeid
-        defNames: t.loadedUnitNames
-        queue: List String
-        for each e: externs loop enqueueUnit :queue :defNames name: e.copy
-        r2: (
-            t.loadQueued
-            :vfs
-            :rootid
-            :coreNames
-            :defNames
-            :queue
-            :units
-            required: ""
-        )
-        if (Parser.isError node: r2) then return r2
-        t.appendToUnit unitId: ownerOp extra: body
-        for each m: body loop outMembers.append m
-        for each u: units loop {
-            t.ast.units.append u
-            outUnits.append u
+        if (Parser.isError node: t.failed) then {
+            zast.tableSet ast: t.ast id: ownerOp child: was
+            t.dropUnits :from
+            return t.failed
         }
+        t.addedUnits :from :outUnits
         return okNode
+    }
+
+    # addedUnits -- the tree's units from the place `from` on, onto `outUnits`
+    addedUnits: function {t: this.view from: u64 outUnits: ListVal zast.nodeid} is {
+        i: from
+        for i < t.ast.units.length loop {
+            outUnits.append (t.ast.units.get :i)
+            i = i + 1
+        }
+    }
+
+    # dropUnits -- the tree without its units from the place `from` on, which a later
+    # load reads again
+    dropUnits: function {t: this from: u64} is {
+        for t.ast.units.length > from loop {
+            nid: t.ast.units.pop
+            name: (zast.namedSiteAt ast: t.ast :nid).name
+            t.reach.fileUnits.set key: name value: 0
+        }
     }
 
     # appendToUnit -- add the members `extra` to the end of unit `unitId`'s
@@ -4906,52 +4922,20 @@ Parser: class {
         )
     }
 
-    # loadedUnitNames -- the names of the top-level units the tree holds
-    loadedUnitNames: function {t: this.view} out List String is {
-        names: List String
-        for each u: t.ast.units loop {
-            n: t.ast.nodes.get i: u
-            if n.namedoperation then names.append (zast.poolTextCopy pool: t.ast.names ref: n.name)
-        }
-        return names
-    }
-
-    # unitDefNames -- the names the top-level unit `unitName` defines, as
-    # `parse` keeps core's to tell a core name from a reference to a unit
-    unitDefNames: function {t: this.view unitName: StringView} out List String is {
-        names: List String
-        for each u: t.ast.units loop {
-            n: t.ast.nodes.get i: u
-            if n.namedoperation when (
-                (zast.poolTextAt pool: t.ast.names ref: n.name).stringView == unitName
-            ) then {
-                span: zast.unitBodyIdsAt ast: t.ast unitId: n.operation
-                items: ListVal zast.nodeid
-                i: u64
-                for i < span.count loop {
-                    items.append (zast.kidAt kids: t.ast.kids :span :i)
-                    i = i + 1
-                }
-                ids: ListVal zast.nameid
-                externBindNameList ast: t.ast scope: ids :items
-                for each id: ids loop names.append (zast.poolTextCopy pool: t.ast.names ref: id)
-            }
-        }
-        return names
-    }
-
-    # Top-level entry: load the main unit and every transitively-referenced
-    # unit, returning a `program` astnode (or an `error` arm). core is loaded
-    # first so its definitions suppress externs; the worklist is drained
-    # LIFO via List.pop. Definitions/queue are parallel String/astnode lists
-    # (no reftype-valued Map).
+    # parse -- read the unit `mainUnitName`, all that is written in it, and what that
+    # reaches in other units: a unit's file is read when a declaration reached
+    # names it, and the declarations of a unit nothing reaches name nothing. With
+    # `everything` every declaration of every unit read is reached. Answers the
+    # tree, its root a `program` node or the `error` node of what failed.
     parse: function {
-        t: this vfs: zvfs.ZVfs rootid: zvfs.fsno mainUnitName: String.view
+        t: this
+        vfs: zvfs.ZVfs
+        rootid: zvfs.fsno
+        mainUnitName: String.view
+        everything: false
     } out zast.Ast is {
-        state: ParseState.create
-        pres: t.readPrelude :vfs :rootid :state
-        if (Parser.isError node: pres) then return (t.errorTree e: pres)
-        return (t.readMain :vfs :rootid :mainUnitName :state)
+        t.readPrelude :vfs :rootid
+        return (t.readMain :vfs :rootid :mainUnitName :everything)
     }
 
     # parseShared -- `parse`, sharing the prelude with the other parses handed
@@ -4967,98 +4951,82 @@ Parser: class {
         rootid: zvfs.fsno
         mainUnitName: String.view
         store: PreludeStore
+        everything: false
     } out zast.Ast is {
         if (t.resume :vfs :rootid :store) then {
-            again: store.state.copy
-            return (t.readMain :vfs :rootid :mainUnitName state: again)
+            return (t.readMain :vfs :rootid :mainUnitName :everything)
         }
         keep: store.share and store.tree.none
         if keep then t.looks = Lookups.create root: rootid
         t.recording = keep
-        state: ParseState.create
-        pres: t.readPrelude :vfs :rootid :state
+        t.readPrelude :vfs :rootid
         t.recording = false
-        if (Parser.isError node: pres) then return (t.errorTree e: pres)
-        if keep when t.looks.whole then {
+        if keep and t.looks.whole and (Parser.isError node: t.failed).not then {
             store.tree = Option.some t.ast.copy
-            store.state = state.copy
+            store.reach = t.reach.copy
             store.looks swap t.looks
         }
-        return (t.readMain :vfs :rootid :mainUnitName :state)
+        return (t.readMain :vfs :rootid :mainUnitName :everything)
     }
 
-    # readPrelude -- a parse's first phase: core, then every unit it names,
-    # into `state`. THE PRELUDE IS ZEROLANG whatever kind of file the parse
-    # reads: they load as `.z`, and only the main unit and what it names as
-    # `ext`. Answers the `error` node of a failed load, or an unminted `atomid`.
-    readPrelude: function {
-        t: this vfs: zvfs.ZVfs rootid: zvfs.fsno state: ParseState
-    } out astnode is {
-        coreNamesOut: ListVal zast.nameid
-        coreExterns: List String
-        ownExt: ".z".string
-        ownExt swap t.ext
-        coreRes: (
-            t.loadUnit
-            :vfs
-            parentid: rootid
-            unitname: "core".string
-            kind: zast.unitkind.namespace
-            coreNames: state.coreNames
-            outBody: state.units
-            outExterns: coreExterns
-            outNames: coreNamesOut
-        )
-        ownExt swap t.ext
-        if (Parser.isError node: coreRes) then {
-            if (Parser.isFileNotFound node: coreRes).not then return coreRes
-        } else {
-            state.defNames.append "core".string
-            cnIt: coreNamesOut.iterate
-            for cn: cnIt loop state.coreNames.append (
-                zast.poolTextCopy
-                pool: t.ast.names
-                ref: cn
+    # readPrelude -- a parse's first phase: core, every unit it names, and all that
+    # `system` reaches, for literals and operators name its types without a word of
+    # source. THE PRELUDE IS ZEROLANG whatever kind of file the parse reads.
+    readPrelude: function {t: this vfs: zvfs.ZVfs rootid: zvfs.fsno} is {
+        core: t.fileUnit :vfs :rootid name: (t.internName name: "core") dataFile: false
+        if core == 0 then return
+        t.reach.core = core
+        names: ListVal zast.nameid
+        {
+            op: (t.reach.units.get i: core).op
+            for each nid: (
+                zast.kidsOf
+                ast: t.ast
+                span: (zast.unitBodyIdsAt ast: t.ast unitId: op)
+            ) loop {
+                value: (zast.namedSiteAt ast: t.ast :nid).operation
+                base: t.ast.nodes.getView i: (pathBase ast: t.ast nid: value)
+                if base.atomid when (t.reach.memberOf at: core name: base.name).isZero then {
+                    names.append base.name
+                }
+            }
+        }
+        for each name: names loop {
+            if (Parser.isError node: t.failed).not then (
+                t.fileUnit
+                :vfs
+                :rootid
+                :name
+                dataFile: false
             )
         }
-        preludeQueue: List String
-        ceIt: coreExterns.iterate
-        for ce: ceIt loop enqueueUnit queue: preludeQueue defNames: state.defNames name: ce.copy
-        ownExt swap t.ext
-        pres: (
-            t.loadQueued
-            :vfs
-            :rootid
-            coreNames: state.coreNames
-            defNames: state.defNames
-            queue: preludeQueue
-            units: state.units
-            required: ""
-        )
-        ownExt swap t.ext
-        return pres
+        system: (t.reach.fileUnits.get key: (t.internName name: "system")).or d: 0
+        if (system > 0) and (system != noUnit) then t.reach.takeWhole ast: t.ast at: system
+        t.follow :vfs :rootid
     }
 
-    # readMain -- a parse's second phase: the main unit and every unit it
-    # names, read on from `state`, then the program row. Answers the tree.
+    # readMain -- a parse's second phase: the main unit and what it reaches, then the
+    # program row. Answers the tree.
     readMain: function {
-        t: this vfs: zvfs.ZVfs rootid: zvfs.fsno mainUnitName: String.view state: ParseState
+        t: this
+        vfs: zvfs.ZVfs
+        rootid: zvfs.fsno
+        mainUnitName: String.view
+        everything: bool
     } out zast.Ast is {
-        loadQueue: List String
-        loadQueue.append mainUnitName.copy
-        res: (
-            t.loadQueued
-            :vfs
-            :rootid
-            coreNames: state.coreNames
-            defNames: state.defNames
-            queue: loadQueue
-            units: state.units
-            required: mainUnitName.stringView
-        )
-        if (Parser.isError node: res) then return (t.errorTree e: res)
+        if (Parser.isError node: t.failed).not then t.nameRefused name: mainUnitName.stringView
+        if (Parser.isError node: t.failed) then return (t.errorTree e: t.failed)
+        if everything then t.reach.takeEverything ast: t.ast
+        name: t.internName name: mainUnitName.stringView
+        at: t.fileUnit :vfs :rootid :name dataFile: t.dataFile
+        if at > 0 then {
+            t.reach.takeWhole ast: t.ast :at
+            t.follow :vfs :rootid
+        }
+        if (Parser.isError node: t.failed) then return (t.errorTree e: t.failed)
+        if at == 0 then return (t.errorTree e: (t.noUnitError name: mainUnitName.stringView))
+        t.noteUnread :vfs
         pid: t.nextId
-        state.units swap t.ast.units
         tbl: Ast
         tbl swap t.ast
         # the root is a row like every other node: the tree is what is returned,
@@ -5073,6 +5041,47 @@ Parser: class {
             child: astnode.program (zast.programrow nodeid: pid lineno: 1 colno: 1)
         )
         return tbl
+    }
+
+    # noUnitError -- the error for a main unit with no file
+    noUnitError: function {t: this name: StringView} out astnode is {
+        return (astnode.error (
+            zast.errorrow
+            nodeid: t.nextId
+            lineno: 0
+            colno: 0
+            width: 1
+            err: zast.err.badReference
+            msg: (zast.poolSet pool: t.ast.names text: "Unknown reference '\{name}'".stringView)
+            fsno: zvfs.fsno
+            note: zast.nameid
+            hint: zast.nameid
+        )
+        )
+    }
+
+    # noteUnread -- each entry of a unit's `public:` block that names a subunit no
+    # declaration reached, its file there and not read, goes into Ast.unread
+    noteUnread: function {t: this vfs: zvfs.ZVfs} is {
+        unread: IdSet zast.nodeid
+        for each at: t.reach.units.length.times loop {
+            u: t.reach.units.get i: at
+            if u.folder.isZero or u.whole or u.block.isZero then continue
+            ext: ".z"
+            if u.dataFile then ext = ".zd"
+            for each nid: (
+                zast.kidsOf
+                ast: t.ast
+                span: (zast.unitBodyIdsAt ast: t.ast unitId: u.block)
+            ) loop {
+                name: (zast.namedSiteAt ast: t.ast :nid).name
+                if (t.reach.memberOf :at :name).notZero then continue
+                file: "\{zast.poolTextAt pool: t.ast.names ref: name}\{ext}"
+                found: vfs.walk parent: u.folder name: file.stringView
+                if (vfs.arm dentryid: found).file then unread.add item: nid
+            }
+        }
+        unread swap t.ast.unread
     }
 
     # resume -- start this parse's tree from the store's: a copy of it, each
@@ -5092,32 +5101,255 @@ Parser: class {
             tree: kept.copy
             if (refile :tree :renamed).not then return false
             tree swap t.ast
+            reach: store.reach.copy
+            reach.refile :renamed
+            reach swap t.reach
             return true
         } case none then null
         return false
     }
 }
 
-# ParseState -- a parse between its two phases (Parser.parse): the units it
-# has loaded, core's names, and every name resolved so far, to a unit or to no
-# file at all
-ParseState: class {
-    units: ListVal zast.nodeid
-    coreNames: List String
-    defNames: List String
-} as {
-    # the state before core is read
-    create: function {} out this is {
-        return (meta.create units: ListVal zast.nodeid coreNames: List String defNames: List String)
-    }
+# reachunit -- a unit the parse looks names up in: a file's, or one written inside
+# another unit
+reachunit: record {
+    # its definition's node
+    op: zast.nodeid
+    # the place in Reach.units of the unit it is a member of, 0 for a top-level unit
+    parent: u64
+    # the folder its subunits' files are in, 0 for none
+    folder: zvfs.fsno
+    # its `public:` block's definition, 0 for none
+    block: zast.nodeid
+    # whether it is a data file's, and what it names data files too
+    dataFile: bool
+    # whether every declaration of it is reached
+    whole: bool
+}
 
-    # copy -- an owned duplicate, for each parse that reads on from a stored one
-    copy: function {t: this.view} out this is {
-        r: meta.create units: t.units.copy coreNames: List String defNames: List String
-        for each cn: t.coreNames loop r.coreNames.append cn.copy
-        for each dn: t.defNames loop r.defNames.append dn.copy
+# reachitem -- a declaration reached, `nid`, of the unit at the place `at`
+reachitem: record {
+    nid: zast.nodeid
+    at: u64
+}
+
+# noUnit -- in Reach.fileUnits, a name with no unit file
+noUnit: 0xffffffff.u64
+
+# Reach -- what a parse has reached: the units it has read, by place, and those of
+# their declarations the program may use, from the main unit on (Parser.parse). A unit's
+# file is read when a declaration reached names it (Parser.follow).
+Reach: class {
+    # every unit read; the first is no unit, so 0 is no place
+    units: ListVal reachunit
+    # the place of the unit each definition node makes
+    places: (IdMapV zast.nodeid v: u64)
+    # the place of the top-level unit each name names, `noUnit` for a name with no
+    # file; none or 0 for one never looked up
+    fileUnits: (IdMapV zast.nameid v: u64)
+    # core's place, 0 until it is read
+    core: u64
+    # each unit's declarations, by the unit's place and the name (memberKey); 0 for a
+    # name looked for and not found
+    members: (MapVV u64 v: zast.nodeid)
+    # each unit's `public:` entries, by the same key
+    listed: (MapVV u64 v: zast.nodeid)
+    # the declarations reached, and those of them not yet followed
+    seen: IdSet zast.nodeid
+    work: ListVal reachitem
+    # the unit each declaration that is a second name for something names, 0 for none
+    aliases: (IdMapV zast.nodeid v: u64)
+    # every declaration of every unit read is reached
+    everything: bool
+    # the walk's own: the names bound where it stands, and what it has noted
+    scope: ExternScope
+    mentions: ListVal zast.nodeid
+} as {
+    # nothing reached yet
+    create: function out this is {
+        r: (
+            meta.create
+            units: ListVal reachunit
+            places: (IdMapV zast.nodeid v: u64)
+            fileUnits: (IdMapV zast.nameid v: u64)
+            core: 0
+            members: (MapVV u64 v: zast.nodeid)
+            listed: (MapVV u64 v: zast.nodeid)
+            seen: IdSet zast.nodeid
+            work: ListVal reachitem
+            aliases: (IdMapV zast.nodeid v: u64)
+            everything: false
+            scope: (ExternScope.create names: 0)
+            mentions: ListVal zast.nodeid
+        )
+        none: (
+            reachunit
+            op: zast.nodeid
+            parent: 0
+            folder: zvfs.fsno
+            block: zast.nodeid
+            dataFile: false
+            whole: false
+        )
+        r.units.append none
+        r.scope.bind id: zast.wellKnown.slot.wkThis
+        r.scope.bind id: zast.wellKnown.slot.wkType
+        r.scope.bind id: zast.wellKnown.slot.wkMeta
         return r
     }
+
+    # copy -- an owned duplicate, for a parse that reads on from a stored one
+    copy: function {r: this.view} out this is {
+        c: Reach.create
+        c.units = r.units.copy
+        c.places = r.places.copy
+        c.fileUnits = r.fileUnits.copy
+        c.core = r.core
+        c.members = r.members.copy
+        c.listed = r.listed.copy
+        c.seen = r.seen.copy
+        c.aliases = r.aliases.copy
+        return c
+    }
+
+    # refile -- each unit's folder renamed through `renamed`, as the tree's files are
+    refile: function {r: this renamed: (ListVal zvfs.fsno i: zvfs.fsno).view} is {
+        for each i: r.units.length.times loop {
+            u: r.units.get :i
+            if u.folder.notZero then {
+                u.folder = renamedFile f: u.folder :renamed
+                r.units.set :i val: u
+            }
+        }
+    }
+
+    # memberKey -- the key of the name `name` in the unit at `at`
+    memberKey: function {at: u64 name: zast.nameid} out u64 is {
+        return (at << 32) | name.u64
+    }
+
+    # memberOf -- the declaration `name` of the unit at `at`, 0 for none read yet
+    memberOf: function {r: this.view at: u64 name: zast.nameid} out zast.nodeid is {
+        return ((r.members.get key: (Reach.memberKey :at :name)).or d: zast.nodeid)
+    }
+
+    # listedOf -- the entry `name` of its `public:` block, 0 for none
+    listedOf: function {r: this.view at: u64 name: zast.nameid} out zast.nodeid is {
+        return ((r.listed.get key: (Reach.memberKey :at :name)).or d: zast.nodeid)
+    }
+
+    # looked -- whether `name` was looked for in the unit at `at`, its folder too
+    looked: function {r: this.view at: u64 name: zast.nameid} out bool is {
+        return (r.members.has key: (Reach.memberKey :at :name))
+    }
+
+    # setMember -- the answer for `name` in the unit at `at`, 0 for none
+    setMember: function {r: this at: u64 name: zast.nameid nid: zast.nodeid} is {
+        r.members.set key: (Reach.memberKey :at :name) value: nid
+    }
+
+    # forget -- nothing is known of `name` in the unit at `at`
+    forget: function {r: this at: u64 name: zast.nameid} is {
+        r.members.remove key: (Reach.memberKey :at :name)
+    }
+
+    # lookAgain -- `name` is looked for in the unit at `at` as if for the first time, the
+    # unit's subunits being in `folder`
+    lookAgain: function {r: this at: u64 name: zast.nameid folder: zvfs.fsno} is {
+        r.forget :at :name
+        u: r.units.get i: at.u64
+        u.folder = folder
+        r.units.set i: at val: u
+    }
+
+    # placeOf -- the place of the unit whose definition is `op`, 0 for any other node
+    placeOf: function {r: this.view op: zast.nodeid} out u64 is {
+        return ((r.places.get key: op).or d: 0)
+    }
+
+    # enterFile -- the unit a file just read defines, its named node `nid`, becomes a
+    # place to look names up in. Answers its place.
+    enterFile: function {
+        r: this ast: Ast.view nid: zast.nodeid parent: u64 folder: zvfs.fsno dataFile: bool
+    } out u64 is {
+        op: (zast.namedSiteAt :ast :nid).operation
+        at: r.enter :ast :op :parent :folder :dataFile
+        # a unit reached whole has its subunits so
+        if r.everything or (r.units.get i: parent).whole then r.takeWhole :ast :at
+        return at
+    }
+
+    # enter -- the unit whose definition is `op` becomes a place, its declarations by
+    # name, and each unit written inside it the same. Answers its place.
+    enter: function {
+        r: this ast: Ast.view op: zast.nodeid parent: u64 folder: zvfs.fsno dataFile: bool
+    } out u64 is {
+        at: r.units.length
+        r.units.append (reachunit :op :parent :folder block: zast.nodeid :dataFile whole: false)
+        r.places.set key: op value: at
+        for each nid: (zast.kidsOf :ast span: (zast.unitBodyIdsAt :ast unitId: op)) loop {
+            site: zast.namedSiteAt :ast :nid
+            # a name declared twice is an error, whose report may read either
+            if (r.memberOf :at name: site.name).notZero then r.add :at :nid
+            r.setMember :at name: site.name :nid
+            if (zast.unitOpKindIs :ast opId: site.operation k: zast.unitkind.publicNs) then {
+                r.enterListed :ast :at block: site.operation
+            } else if (isUnitDef :ast nid: site.operation) then {
+                r.enter :ast op: site.operation parent: at folder: zvfs.fsno :dataFile
+            }
+        }
+        return at
+    }
+
+    # enterListed -- the entries of the `public:` block `block` of the unit at `at`
+    enterListed: function {r: this ast: Ast.view at: u64 block: zast.nodeid} is {
+        u: r.units.get i: at
+        u.block = block
+        r.units.set i: at val: u
+        for each nid: (zast.kidsOf :ast span: (zast.unitBodyIdsAt :ast unitId: block)) loop {
+            name: (zast.namedSiteAt :ast :nid).name
+            r.listed.set key: (Reach.memberKey :at :name) value: nid
+        }
+    }
+
+    # add -- the declaration `nid` of the unit at `at` is reached
+    add: function {r: this at: u64 nid: zast.nodeid} is {
+        if (r.seen.add item: nid) then r.work.append (reachitem :nid :at)
+    }
+
+    # takeWhole -- every declaration of the unit at `at` is reached, and of the units
+    # inside it
+    takeWhole: function {r: this ast: Ast.view at: u64} is {
+        u: r.units.get i: at.u64
+        if u.whole then return
+        u.whole = true
+        r.units.set i: at val: u
+        for each nid: (zast.kidsOf :ast span: (zast.unitBodyIdsAt :ast unitId: u.op)) loop {
+            inner: r.placeOf op: (zast.namedSiteAt :ast :nid).operation
+            if inner > 0 then r.takeWhole :ast at: inner else r.add :at :nid
+        }
+    }
+
+    # takeEverything -- every declaration of every unit read is reached, and of each unit
+    # read from here on
+    takeEverything: function {r: this ast: Ast.view} is {
+        r.everything = true
+        for each i: r.units.length.times loop {
+            if i > 0 then r.takeWhole :ast at: i
+        }
+    }
+}
+
+# isUnitDef -- whether `nid` is a unit's definition
+isUnitDef: function {ast: Ast.view nid: zast.nodeid} out bool is {
+    return (ast.nodes.getView i: nid).unitdef
+}
+
+# isNamePath -- whether `nid` is a bare name or a path from one, and so another name for
+# what it leads to
+isNamePath: function {ast: Ast.view nid: zast.nodeid} out bool is {
+    base: ast.nodes.getView i: (pathBase :ast :nid)
+    return base.atomid or base.labelvalue
 }
 
 # Lookups -- the file lookups a parse made while it read the prelude, in
@@ -5340,7 +5572,8 @@ PreludeStore: class {
     # prelude that failed to read, or found a file with no path on disk, is
     # not kept. None until then, so a store no parse fills makes no tree
     tree: Option Ast
-    state: ParseState
+    # what that tree's parse had reached
+    reach: Reach
     looks: Lookups
 } as {
     # an empty store, filled by the first parse handed it when `share`
@@ -5349,30 +5582,21 @@ PreludeStore: class {
             meta.create
             :share
             tree: Option.none Ast
-            state: ParseState.create
+            reach: Reach.create
             looks: (Lookups.create root: zvfs.fsno)
         )
     }
 }
 
 # ---------------------------------------------------------------------------
-# Extern (free-variable) walk.
+# The walk of one declaration, which finds the names it uses that nothing in it
+# binds (Parser.followMember): each may be another declaration of its unit or of a unit
+# around it, a name core provides, or a unit, whose file is then read. Of a path,
+# `time.duration.zero`, the first name is the one looked up, so the path is noted
+# whole and followed from there (Parser.pathUnit).
 #
-# The parser does not thread externs during parsing (the AST has no extern
-# field). Instead this single post-parse walk recovers the set of
-# referenced names not bound within a unit. Only valid, loadable unit names are kept
-# (operators, numbers, and dotted-member selectors never name a unit), so
-# the set drives which sibling units and subunits parse() loads.
-#
-# `externs` and `scope` are threaded as borrowed params (mutating a borrowed
-# reftype mutates the caller's), so the child loops never move an owned
-# accumulator across an iteration (no E0200) and collectExterns returns a
-# plain owned local. Both carry Ast.names pool ids, and each answers
-# membership by indexing with one: text is materialised only at the two
-# edges (the unit-name shape test, and collectExterns' returned file names).
-#
-# Bias: keep a name unless it is provably bound. A spurious extern fails
-# to resolve to a file and is harmless; a missed extern would drop a unit.
+# A name is noted unless it is provably bound: one noted for nothing is found to
+# name nothing, and one missed would leave out a unit the program uses.
 # ---------------------------------------------------------------------------
 
 # ExternScope -- the names bound at one point of the extern walk. `stack` holds
@@ -5438,54 +5662,28 @@ ExternScope: class {
     }
 }
 
-# Record `name` as an extern unless it is bound, already recorded, or not a
-# valid unit name.
-recordExtern: function {
-    # the tree the name was read from
-    ast: Ast.view
-    # the accumulating extern list, in first-reference order
-    externs: ListVal zast.nameid
-    # the names already in `externs`; a name in it is not added twice
-    seen: IdSet zast.nameid
-    # the names bound so far. A name in scope is not an extern
-    scope: ExternScope.view
-    # the candidate. It is kept unless PROVABLY bound: a spurious extern fails
-    # to resolve to a file and is harmless, while a missed one would drop a unit
-    nameId: zast.nameid
+# noteMention -- the bare name or the path `nid`, whose first name is `nameId`, goes
+# onto `mentions` unless that name is bound
+noteMention: function {
+    mentions: ListVal zast.nodeid scope: ExternScope.view nameId: zast.nameid nid: zast.nodeid
 } is {
-    if (scope.has id: nameId) or (seen.has item: nameId) then return
-    t: zast.nameTextAt :ast ref: nameId
-    valid: isValidUnitName name: t.stringView
-    if valid then {
-        externs.append nameId
-        seen.add nameId
-    }
+    if (scope.has id: nameId).not then mentions.append nid
 }
 
-# Push an optional bound name (a namedoperation / param / loop label).
-# A ref of 0 -- a positional arm, which binds no name -- pushes nothing.
-externBindOptName: function {scope: ListVal zast.nameid ref: zast.nameid} is {
-    if ref.isZero then return
-    scope.append ref
-}
-
-# Bind one namedoperation arm's name.
-externBindOneName: function {scope: ListVal zast.nameid item: astnode.view} is {
-    if item.namedoperation then {
-        externBindOptName :scope ref: item.name
+# pathBase -- what the path `nid` starts from: its first name, or the expression its
+# names are read on; `nid` itself when it is no path
+pathBase: function {ast: Ast.view nid: zast.nodeid} out zast.nodeid is {
+    at: nid
+    going: true
+    for going loop {
+        going = false
+        n: ast.nodes.getView i: at
+        if n.dottedpath then {
+            at = n.parent
+            going = true
+        }
     }
-}
-
-# externBindNameList -- the names a unit body defines, collected from the list
-# the parser still holds, before the node that will own the span is built.
-externBindNameList: function {
-    ast: Ast.view
-    scope: ListVal zast.nameid
-    items: (ListVal zast.nodeid).view
-} is {
-    for each eid: items loop {
-        externBindOneName :scope item: (ast.nodes.get i: eid)
-    }
+    return at
 }
 
 # Walk an optional child node if present.
@@ -5493,9 +5691,7 @@ externBindNameList: function {
 externWalkOptAt: function {
     # the tree walked
     ast: Ast.view
-    # the extern list this walk adds to, and the names already in it
-    externs: ListVal zast.nameid
-    seen: IdSet zast.nameid
+    mentions: ListVal zast.nodeid
     # the names bound at this point
     scope: ExternScope
     # the optional child, 0 when there is none -- which is the whole reason for
@@ -5504,7 +5700,7 @@ externWalkOptAt: function {
 } is {
     if oId.isZero then return
     o: ast.nodes.get i: oId
-    externWalk :ast :externs :seen :scope node: o
+    externWalk :ast :mentions :scope node: o
 }
 
 # Walk every node of an id list.
@@ -5512,13 +5708,12 @@ externWalkOptAt: function {
 # canonical child list of a node with no single span. Same core.
 externWalkList: function {
     ast: Ast.view
-    externs: ListVal zast.nameid
-    seen: IdSet zast.nameid
+    mentions: ListVal zast.nodeid
     scope: ExternScope
     items: (ListVal zast.nodeid).view
 } is {
     for each wid: items loop {
-        externWalk :ast :externs :seen :scope node: (ast.nodes.get i: wid)
+        externWalk :ast :mentions :scope node: (ast.nodes.get i: wid)
     }
 }
 
@@ -5526,16 +5721,14 @@ externWalkList: function {
 externWalkIds: function {
     # the tree walked
     ast: Ast.view
-    # the extern list the children's walks add to, and the names already in it
-    externs: ListVal zast.nameid
-    seen: IdSet zast.nameid
+    mentions: ListVal zast.nodeid
     # the names bound at this point
     scope: ExternScope
     # the children walked in order
     items: zast.kidspan
 } is {
     for each wid: (zast.kidsOf :ast span: items) loop {
-        externWalk :ast :externs :seen :scope node: (ast.nodes.getView i: wid)
+        externWalk :ast :mentions :scope node: (ast.nodes.getView i: wid)
     }
 }
 
@@ -5545,9 +5738,7 @@ externWalkIds: function {
 externWalkForCond: function {
     # the tree walked
     ast: Ast.view
-    # the extern list the header's walk adds to, and the names already in it
-    externs: ListVal zast.nameid
-    seen: IdSet zast.nameid
+    mentions: ListVal zast.nodeid
     # the names bound at this point; a for header BINDS its loop name, so the
     # body sees it
     scope: ExternScope
@@ -5557,10 +5748,10 @@ externWalkForCond: function {
     match (
         cond
     ) case namedoperation then {
-        externWalk :ast :externs :seen :scope node: (ast.nodes.get i: cond.operation)
+        externWalk :ast :mentions :scope node: (ast.nodes.get i: cond.operation)
         scope.bind id: cond.name
     } else {
-        externWalk :ast :externs :seen :scope node: cond
+        externWalk :ast :mentions :scope node: cond
     }
 }
 
@@ -5573,77 +5764,81 @@ externWalkForCond: function {
 # threads the bound scope through nested definitions and blocks.
 externWalk: function {
     ast: Ast.view
-    externs: ListVal zast.nameid
-    seen: IdSet zast.nameid
+    mentions: ListVal zast.nodeid
     scope: ExternScope
     node: astnode.view
 } is {
     match (
         node
     ) case atomid then {
-        recordExtern :ast :externs :seen :scope nameId: node.name
+        noteMention :mentions :scope nameId: node.name nid: node.nodeid
     } case labelvalue then {
         # `:name` is `name: name`: a reference to `name` (a `public:` block
         # entry that lists a hidden subunit is what loads its file)
-        recordExtern :ast :externs :seen :scope nameId: node.name
+        noteMention :mentions :scope nameId: node.name nid: node.nodeid
     } case dottedpath then {
-        # only the base can name a unit; a member selector never does
-        externWalk :ast :externs :seen :scope node: (ast.nodes.getView i: node.parent)
+        # the path is followed from its first name; the names after it are read on that
+        base: ast.nodes.getView i: (pathBase :ast nid: node.nodeid)
+        if base.atomid then {
+            noteMention :mentions :scope nameId: base.name nid: node.nodeid
+        } else {
+            externWalk :ast :mentions :scope node: base
+        }
     } case assignment then {
         # binds its name for what follows, not for its own value
-        externWalk :ast :externs :seen :scope node: (ast.nodes.getView i: node.value)
+        externWalk :ast :mentions :scope node: (ast.nodes.getView i: node.value)
         scope.bind id: node.name
     } case statement then {
         base: scope.depth
-        externWalkIds :ast :externs :seen :scope items: node.statements
+        externWalkIds :ast :mentions :scope items: node.statements
         scope.truncate n: base
     } case forexpr then {
         base: scope.depth
         for each fc: (zast.kidsOf :ast span: node.conditions) loop {
-            externWalkForCond :ast :externs :seen :scope cond: (ast.nodes.getView i: fc)
+            externWalkForCond :ast :mentions :scope cond: (ast.nodes.getView i: fc)
         }
-        externWalkOptAt :ast :externs :seen :scope oId: node.body
-        externWalkIds :ast :externs :seen :scope items: node.postconditions
+        externWalkOptAt :ast :mentions :scope oId: node.body
+        externWalkIds :ast :mentions :scope items: node.postconditions
         scope.truncate n: base
     } case withexpr then {
         base: scope.depth
-        externWalk :ast :externs :seen :scope node: (ast.nodes.getView i: node.value)
+        externWalk :ast :mentions :scope node: (ast.nodes.getView i: node.value)
         scope.bind id: node.name
-        externWalk :ast :externs :seen :scope node: (ast.nodes.getView i: node.body)
+        externWalk :ast :mentions :scope node: (ast.nodes.getView i: node.body)
         scope.truncate n: base
     } case caseclause then {
         # the arm pattern names an arm of the subject, never a unit
-        externWalk :ast :externs :seen :scope node: (ast.nodes.getView i: node.statement)
+        externWalk :ast :mentions :scope node: (ast.nodes.getView i: node.statement)
     } case statementline then {
-        externWalk :ast :externs :seen :scope node: (ast.nodes.getView i: node.statementline)
+        externWalk :ast :mentions :scope node: (ast.nodes.getView i: node.statementline)
     } case call then {
-        externWalk :ast :externs :seen :scope node: (ast.nodes.getView i: node.callable)
-        externWalkIds :ast :externs :seen :scope items: node.arguments
+        externWalk :ast :mentions :scope node: (ast.nodes.getView i: node.callable)
+        externWalkIds :ast :mentions :scope items: node.arguments
     } case atomstring then {
-        externWalkIds :ast :externs :seen :scope items: node.stringparts
+        externWalkIds :ast :mentions :scope items: node.stringparts
     } case namedoperation then {
-        externWalk :ast :externs :seen :scope node: (ast.nodes.getView i: node.operation)
+        externWalk :ast :mentions :scope node: (ast.nodes.getView i: node.operation)
     } case ifexpr then {
-        externWalkIds :ast :externs :seen :scope items: node.clauses
-        externWalkOptAt :ast :externs :seen :scope oId: node.elseclause
+        externWalkIds :ast :mentions :scope items: node.clauses
+        externWalkOptAt :ast :mentions :scope oId: node.elseclause
     } case ifclause then {
-        externWalkIds :ast :externs :seen :scope items: node.conditions
-        externWalk :ast :externs :seen :scope node: (ast.nodes.getView i: node.statement)
+        externWalkIds :ast :mentions :scope items: node.conditions
+        externWalk :ast :mentions :scope node: (ast.nodes.getView i: node.statement)
     } case caseexpr then {
-        externWalk :ast :externs :seen :scope node: (ast.nodes.getView i: node.subject)
-        externWalkIds :ast :externs :seen :scope items: node.clauses
-        externWalkOptAt :ast :externs :seen :scope oId: node.elseclause
+        externWalk :ast :mentions :scope node: (ast.nodes.getView i: node.subject)
+        externWalkIds :ast :mentions :scope items: node.clauses
+        externWalkOptAt :ast :mentions :scope oId: node.elseclause
     } case reassignment then {
-        externWalk :ast :externs :seen :scope node: (ast.nodes.getView i: node.topath)
-        externWalk :ast :externs :seen :scope node: (ast.nodes.getView i: node.value)
+        externWalk :ast :mentions :scope node: (ast.nodes.getView i: node.topath)
+        externWalk :ast :mentions :scope node: (ast.nodes.getView i: node.value)
     } case functiondef then {
         base: scope.depth
         scope.bindNamesOf :ast items: node.parameters
         scope.bindNamesOf :ast items: node.asItems
-        externWalkOptAt :ast :externs :seen :scope oId: node.returntype
-        externWalkIds :ast :externs :seen :scope items: node.parameters
-        externWalkOptAt :ast :externs :seen :scope oId: node.body
-        externWalkIds :ast :externs :seen :scope items: node.asItems
+        externWalkOptAt :ast :mentions :scope oId: node.returntype
+        externWalkIds :ast :mentions :scope items: node.parameters
+        externWalkOptAt :ast :mentions :scope oId: node.body
+        externWalkIds :ast :mentions :scope items: node.asItems
         scope.truncate n: base
     } case objectdef then {
         base: scope.depth
@@ -5652,9 +5847,9 @@ externWalk: function {
         scope.bindKnown :ast text: "meta"
         scope.bindNamesOf :ast items: node.isItems
         scope.bindNamesOf :ast items: node.asItems
-        externWalkIds :ast :externs :seen :scope items: node.isItems
+        externWalkIds :ast :mentions :scope items: node.isItems
         for each wid: (zast.kidsOf :ast span: node.asItems) loop {
-            externWalkMember :ast :externs :seen :scope node: (ast.nodes.getView i: wid)
+            externWalkMember :ast :mentions :scope node: (ast.nodes.getView i: wid)
         }
         scope.truncate n: base
     } case unitdef then {
@@ -5667,10 +5862,10 @@ externWalk: function {
         # would hide the references they are, and a listed hidden subunit
         # loads on the strength of that reference alone
         if node.kind.publicNs.not then scope.bindNamesOf :ast items: node.body
-        externWalkIds :ast :externs :seen :scope items: node.body
+        externWalkIds :ast :mentions :scope items: node.body
         scope.truncate n: base
     } case program then null else {
-        externWalkList :ast :externs :seen :scope items: (zast.childIds :ast n: node)
+        externWalkList :ast :mentions :scope items: (zast.childIds :ast n: node)
     }
 }
 
@@ -5679,8 +5874,7 @@ externWalk: function {
 # so they are bound for the block and none loads a unit of that name.
 externWalkMember: function {
     ast: Ast.view
-    externs: ListVal zast.nameid
-    seen: IdSet zast.nameid
+    mentions: ListVal zast.nodeid
     scope: ExternScope
     node: astnode.view
 } is {
@@ -5689,31 +5883,8 @@ externWalkMember: function {
         block: ast.nodes.getView i: node.operation
         if block.unitdef when block.kind.publicNs then scope.bindNamesOf :ast items: block.body
     }
-    externWalk :ast :externs :seen :scope :node
+    externWalk :ast :mentions :scope :node
     scope.truncate n: base
-}
-
-# Recover the extern (free-reference) set of a parsed unit body. Seeds the
-# scope with {this,type,meta} and every top-level definition name (so
-# forward references resolve), then walks the body. Returns the deduped
-# extern names in source-reference order; parse() loads them as units.
-collectExterns: function {ast: Ast.view body: (ListVal zast.nodeid).view} out List String is {
-    externIds: ListVal zast.nameid
-    seen: IdSet zast.nameid
-    scope: ExternScope.create names: ast.names.length
-    scope.bindKnown :ast text: "this"
-    scope.bindKnown :ast text: "type"
-    scope.bindKnown :ast text: "meta"
-    for each bid: body loop {
-        item: ast.nodes.get i: bid
-        if item.namedoperation then scope.bind id: item.name
-    }
-    externWalkList :ast externs: externIds :seen :scope items: body
-    externs: List String capacity: externIds.length
-    for each eid: externIds loop {
-        externs.append (zast.poolTextCopy pool: ast.names ref: eid)
-    }
-    return externs
 }
 
 # okNode -- the result a load answers when it went through: an `atomid` that
@@ -5727,14 +5898,4 @@ okNode: function out astnode is {
         name: zast.nameid
     )
     )
-}
-
-# Enqueue `name` as a unit to load unless it is already loaded
-# (defNames) or already queued. Consumes `name` (appends it or frees it).
-enqueueUnit: function {queue: List String defNames: (List String).view name: String.take} is {
-    inDef: defNames.contains item: name
-    if inDef.not then {
-        inQ: queue.contains item: name
-        if inQ.not then queue.append name
-    }
 }

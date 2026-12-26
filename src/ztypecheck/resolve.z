@@ -3083,7 +3083,7 @@ resolveDef: function {
         resolveDemandedDecl :st :ast declId: resolvedDecl
         return
     }
-    enterUnitOnce :st :ast :unitDecl
+    enterUnitOnce :st :unitDecl
     # a definition's BODY reaches names its signature does not: a type
     # constructed, or a sibling function called, only inside it must be demanded
     # or it never resolves -- and the body walk then reports a perfectly valid
@@ -3115,6 +3115,7 @@ resolveDef: function {
             skipThisType: false
         )
         ztyping.nodeTypeSet tbl: st.typing.nodeType nid: defnId tid: fid
+        demandImplementers :st :ast :unitDecl fnId: defnId
     } case listblock then {
         # a list is a constant: folding it registers its type, its value's
         ld: st.typing.declFindChild parentDeclId: rf nameId: defNameId
@@ -3373,50 +3374,24 @@ registerAndResolveMain: function {
     }
 }
 
-# isImplementationMarker -- true when an as-item operation declares an
-# implementation: `r: Reader.implement`, through a unit or a type application
-# alike.
-# An opt-out (`==: null`) and a numeric constant (`version: 1`) are atoms that
-# name no type, so they declare nothing.
-isImplementationMarker: function {ast: Ast.view op: astnode.view} out bool is {
-    match (
-        op
-    ) case dottedpath then {
-        return (zast.markerKindOfLeaf :ast leaf: op.child).implementMarker
-    } else {
-        return false
-    }
-}
-
-# declaresImplementation -- true when an objectdef declares implementation via an as-item.
-declaresImplementation: function {ast: Ast.view op: astnode.view} out bool is {
-    match (
-        op
-    ) case objectdef then {
-        for each cmId: (zast.kidsOf :ast span: op.asItems) loop {
-            cm: ast.nodes.getView i: cmId
-            if cm.namedoperation when (
-                isImplementationMarker
-                :ast
-                op: (ast.nodes.getView i: cm.operation)
-            ) then return true
-        }
-        return false
-    } else {
-        return false
+# demandImplementers -- demand the types a native function builds behind the
+# interface it answers (zast.nativeImplementers)
+demandImplementers: function {
+    st: zenv.ZSymbolTable ast: Ast.view unitDecl: ztypes.declid fnId: zast.nodeid
+} is {
+    unitOp: statics.declOperationOf :st :ast declId: unitDecl
+    for each nid: (zast.nativeImplementers :ast :unitOp :fnId) loop {
+        name: (zast.namedSiteAt :ast :nid).name
+        demandDecl :st declId: (st.typing.declFindChild parentDeclId: unitDecl nameId: name)
     }
 }
 
 # enterUnitOnce -- a dependency unit's one-time pass, the first time any of
-# its definitions resolves, whoever resolves it: demand the implementation
-# declarers reference-following cannot reach (zvfs FSProvider) and the return
-# / never the walk of its bodies uses. Not a property of the unit's NAME: a
-# implementer is as unreachable in a user dependency as it is in collections.
-# Queued, not resolved here: this runs inside whatever resolution reached the
-# unit first, and the drain resolves them at the top level.
+# its definitions resolves, whoever resolves it: demand the return / never the
+# walk of its bodies uses. Queued, not resolved here: this runs inside whatever
+# resolution reached the unit first, and the drain resolves them at the top level.
 enterUnitOnce: function {
     st: zenv.ZSymbolTable
-    ast: Ast.view
     unitDecl: ztypes.declid
 } is {
     if unitDecl == st.typing.coreUnitRoot then return
@@ -3424,32 +3399,6 @@ enterUnitOnce: function {
     if (st.walk.resolve.enteredUnits.has item: unitDecl) then return
     st.walk.resolve.enteredUnits.add item: unitDecl
     if unitDecl == st.typing.mainUnitRoot then return
-    ro: unitDecl
-    if ro.notZero then {
-        uop: zast.nodeid
-        rdo: st.typing.decls.get i: ro
-        unop: ast.nodes.getView i: rdo.node
-        if unop.namedoperation then uop = unop.operation
-        rdo.drop
-        if uop.notZero then {
-            bodyIds: zast.unitBodyIdsAt :ast unitId: uop
-            for each bm: (zast.kidsOf :ast span: bodyIds) loop {
-                bmNode: ast.nodes.getView i: bm
-                if bmNode.namedoperation then {
-                    hDeclId: st.typing.declFindChild parentDeclId: ro nameId: bmNode.name
-                    if (
-                        declaresImplementation
-                        :ast
-                        op: (ast.nodes.getView i: bmNode.operation)
-                    ) then (
-                        demandDecl
-                        :st
-                        declId: hDeclId
-                    )
-                }
-            }
-        }
-    }
     demandReturnNever :st
 }
 
@@ -3863,7 +3812,13 @@ stampResolvedOnDemand: function {st: zenv.ZSymbolTable ast: Ast} is {
 # resolves whatever a nested request queued, so the nested call returns.
 resolveDemandedDefs: function {st: zenv.ZSymbolTable ast: Ast} is {
     if st.walk.resolve.drainingDefs then return
-    if st.walk.resolve.pendingDefs.length == 0 then return
+    if st.walk.resolve.pendingDefs.length == 0 then {
+        # a walk may have resolved a definition itself, which left its type-refs
+        if st.walk.resolve.typerefPassRan then {
+            stampPendingTyperefs :st :ast unitDecl: st.typing.mainUnitRoot
+        }
+        return
+    }
     st.walk.resolve.drainingDefs = true
     # a drain runs in a neutral resolution context: it may be requested from
     # inside a body walk, whose template / containment state belongs to that

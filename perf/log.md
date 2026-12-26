@@ -266,7 +266,30 @@ the account there under its own `<a id="r-<commit>">` anchor.
 | 2026-11-25 | dd903fea | [mono names by structure: an instance carries no name](#r-dd903fea) | 1.00s | -- | 207MB / -- | 104 / 590 / 315 (total 1009) | 2,399,613 | 565MB | -- | 219,055 |
 | 2026-11-26 | b2e01013 | [the open items: names and units by id, unknown heads refused once](#r-b2e01013) | 1.01s | -- | 207MB / -- | 114 / 586 / 317 (total 1017) | 2,374,280 | 566MB | -- | 219,302 |
 | 2026-12-04 | e809377f | [the dead-code pass: lines that decided nothing, questions asked once](#r-e809377f) | 1.06s | -- | 209MB / -- | 107 / 608 / 356 (total 1071) | 2,385,163 | 571MB | -- | 222,880 |
+| 2026-12-26 | (this commit) | [a unit file is read when something reached names it](#r-unit-loader) | 1.68s | -- | 229MB / -- | 281 / 901 / 499 (total 1682) | 2,612,610 | 738MB | -- | 244,617 |
 
+<a id="r-unit-loader"></a>
+**A unit file is read when something reached names it** (this commit, against
+`c7888c202`). The parser follows declarations from the main unit and reads a file
+when a declaration the program reaches names it; before, any name in a file that
+was read did. The checker no longer resolves every type with an `.implement`
+member of each unit it enters. Both compilers built alike (gcc -O1, mimalloc), on
+the same source and library, one core:
+
+| instructions | `c7888c202` | this commit | change |
+|---|---|---|---|
+| hello | 107.8M | 80.1M | -25.6% |
+| a small program over a list | 110.4M | 92.6M | -16.1% |
+| picodoc | 1,284.3M | 1,271.5M | -1.0% |
+| zl | 7,837.0M | 7,662.1M | -2.2% |
+| zc | 11,094.8M | 11,135.9M | +0.4% |
+
+Allocations on the same source: hello 30,223 to 22,537 (-25.4%), zc 2,620,074 to
+2,612,619 (-0.3%). The emitted C is the same but for the numbers in names and the
+order of the table of file names. zc itself uses nearly all it names, so it pays
+for the walk and saves little. Wall and memory of the self-compile did not move
+beyond the noise of the runs. The wall time here is not to be read against the
+rows of early December: this machine gave the base 1.59s to 1.80s on the day.
 
 <a id="r-e809377f"></a>
 **The dead-code pass: lines that decided nothing, questions asked once** (85

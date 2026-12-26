@@ -101,6 +101,7 @@ public: unit {
     :listElemAt
     :nameTextAt
     :namedSiteAt
+    :nativeImplementers
     :namedsite
     :nameTextCopy
     :nameTextEq
@@ -1264,6 +1265,9 @@ Ast: class {
     # the written position, so a report points there; a reader that shows the
     # source as written gives it no span
     made: IdSet nodeid
+    # the entries of a unit's `public:` block that name a subunit whose file is there
+    # and was not read, for nothing the program reaches uses it (zparser.Reach)
+    unread: IdSet nodeid
 } as {
     # an empty tree: no nodes, no units, and a name pool holding only its
     # sentinel row
@@ -1282,6 +1286,7 @@ Ast: class {
             literals: (ListVal litspan i: litid)
             writtenAs: (IdMapV nodeid v: nodeid)
             made: IdSet nodeid
+            unread: IdSet nodeid
         )
         a.literals.append from: (litspan from: 0 size: 0)
         # row 0 is the sentinel a node id of 0 addresses: the placeholder arm,
@@ -1322,6 +1327,7 @@ Ast: class {
             literals: t.literals.copy
             writtenAs: t.writtenAs.copy
             made: t.made.copy
+            unread: t.unread.copy
         )
     }
     # internString -- intern a name at a MINT site (a synthesized name not
@@ -4017,6 +4023,49 @@ unitOpKindIs: function {ast: Ast.view opId: nodeid k: unitkind} out bool is {
     } else {
         return false
     }
+}
+
+# nativeImplementers -- the members of the unit `unitOp` a native function `fnId` of it
+# may build that its declaration does not name: when it answers an interface
+# (`stdout: function out Writer is native`), the types there that implement it. None
+# for any other function.
+nativeImplementers: function {ast: Ast.view unitOp: nodeid fnId: nodeid} out ListVal nodeid is {
+    found: ListVal nodeid
+    answer: nameid
+    {
+        f: ast.nodes.getView i: fnId
+        if f.functiondef when f.isNative and f.returntype.notZero then {
+            answer = lastNameAt :ast nid: f.returntype
+        }
+    }
+    if answer.isZero then return found
+    for each nid: (kidsOf :ast span: (unitBodyIdsAt :ast unitId: unitOp)) loop {
+        op: (namedSiteAt :ast :nid).operation
+        if (implementsNamed :ast :op name: answer) then found.append nid
+    }
+    return found
+}
+
+# implementsNamed -- whether the type `op` defines says it implements an interface
+# called `name` (`writer: Writer.implement`)
+implementsNamed: function {ast: Ast.view op: nodeid name: nameid} out bool is {
+    type: ast.nodes.getView i: op
+    if type.objectdef.not then return false
+    for each itemId: (kidsOf :ast span: type.asItems) loop {
+        item: ast.nodes.getView i: (namedSiteAt :ast nid: itemId).operation
+        if item.dottedpath when (
+            (markerKindOfLeaf :ast leaf: item.child).implementMarker and
+            ((lastNameAt :ast nid: item.parent) == name)
+        ) then return true
+    }
+    return false
+}
+
+# lastNameAt -- the name a bare name or a path ends in, 0 for any other node
+lastNameAt: function {ast: Ast.view nid: nodeid} out nameid is {
+    n: ast.nodes.getView i: nid
+    if n.dottedpath then return (atomNameIdOf n: (ast.nodes.getView i: n.child))
+    return (atomNameIdOf :n)
 }
 
 # unitOpDeclaresUnit -- does this op declare a UNIT of static definitions: a
