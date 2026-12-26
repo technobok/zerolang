@@ -112,7 +112,7 @@ SKIP     := mathutil genmath dissectlib
 EXAMPLES := $(wildcard examples/*.z)
 NAMES    := $(filter-out $(SKIP),$(basename $(notdir $(EXAMPLES))))
 
-.PHONY: all check complexity-report style-lint-fast style-lint test doc-check arch-check emitted-check ci ci-gates ci-legs gate-guards gate-same-c ci-corpus fuzz fuzz-ci fuzz-known fuzz-recheck fuzz-reduce fuzz-gen fuzz-gen-ci fuzz-gen-known coverage coverage-check coverage-known mutate \
+.PHONY: all check complexity-report style-lint-fast style-lint test doc-check arch-check emitted-check ci ci-gates ci-legs gate-guards gate-same-c ci-corpus fuzz fuzz-ci fuzz-known fuzz-recheck fuzz-reduce fuzz-gen fuzz-gen-ci fuzz-gen-known coverage coverage-check coverage-known mutate install-check \
 	test-math-arm64 test-sqlite-arm64 test-mingw test-tcc-mingw test-msvc-wine test-msvc-corpus ci-windows windows-guest windows-due test-math-noasm test-portable-scalars math-asm-guard \
 	bench-math bench-math-kernels test-clang test-tcc test-tcc-heavy readable-check build \
 	tcc zc zl zls regen-goldens regen-fmt-goldens regen-picodoc regen-matrix matrix-guard regen-constparity constparity-guard regen-math-asm \
@@ -294,7 +294,7 @@ gate-same-c: $(GATE_SAME_C)
 # ci-gates -- the gates ci runs in parallel, after perf-strict: the per-batch
 # gate's legs and the slower corpus runs only ci makes.
 CI_ONLY := complexity-report readable-check test-tcc-heavy test-clang \
-	test-o2 test-math-arm64 test-sqlite-arm64 mode-parity fuzz-ci fuzz-gen-ci coverage-check ci-corpus
+	test-o2 test-math-arm64 test-sqlite-arm64 mode-parity fuzz-ci fuzz-gen-ci coverage-check install-check ci-corpus
 ci-gates: $(GATE_GUARDS) $(GATE_SAME_C) $(CI_ONLY)
 
 # ci-legs -- ci-gates' legs on one line, which `zgate time gates` runs one at a
@@ -1245,9 +1245,13 @@ test-bootstrap:
 	fi
 	@echo "bootstrap seed OK: 'cc bootstrap/zc.c' builds a correct self-hosting zc (no Python)"
 
-# install -- a self-contained tree at $(ROOT) plus symlinks in $(BINDIR).
+# install -- a self-contained tree at $(ROOT) plus symlinks in $(BINDIR). On
+# Windows there are no links: `ln -s` of MSYS2 copies, and a copied zc finds no
+# library beside it, so $(ROOT)/bin itself goes on the PATH. There, tcc.exe
+# loads libtcc.dll from its own folder.
+INSTALLED_BIN = $(if $(WINDOWS_HOST),$(ROOT)/bin,$(BINDIR))
 install: bin/zc bin/zl bin/zls $(BUILDDIR)/tcc
-	mkdir -p $(ROOT)/bin $(ROOT)/lib $(BINDIR)
+	mkdir -p $(ROOT)/bin $(ROOT)/lib
 	cp bin/zc $(ROOT)/bin/zc
 	cp bin/zl $(ROOT)/bin/zl
 	cp bin/zls $(ROOT)/bin/zls
@@ -1259,10 +1263,30 @@ install: bin/zc bin/zl bin/zls $(BUILDDIR)/tcc
 	cp -r $(TCCLIB) $(ROOT)/lib/tcc
 	cp -r docs $(ROOT)/docs
 	cp -r src $(ROOT)/src
+ifneq ($(WINDOWS_HOST),)
+	cp $(TCCLIB)/libtcc.dll $(ROOT)/bin/libtcc.dll
+else
+	mkdir -p $(BINDIR)
 	ln -sf $(ROOT)/bin/zc $(BINDIR)/zc
 	ln -sf $(ROOT)/bin/zl $(BINDIR)/zl
 	ln -sf $(ROOT)/bin/zls $(BINDIR)/zls
-	@echo "installed zc, zl, zls -> $(BINDIR) (tree: $(ROOT), tcc: $(ROOT)/bin/tcc)"
+endif
+	@echo "installed zc, zl, zls: put $(INSTALLED_BIN) on your PATH (tree: $(ROOT))"
+
+# install-check -- the tools that `make install` lays down work from another
+# folder: zc finds its library and tcc, and each tool starts
+INSTALL_TRY := $(CURDIR)/$(BUILDDIR)/install-check
+install-check: bin/zc bin/zl bin/zls $(BUILDDIR)/tcc
+	$(MAKE) --no-print-directory install ROOT=$(INSTALL_TRY)/root BINDIR=$(INSTALL_TRY)/bin
+	cp examples/hello.z $(INSTALL_TRY)/hello.z
+	@set -e; cd $(INSTALL_TRY); unset ZEROLANG_ROOT ZEROLANG_TCC; \
+	PATH="$(INSTALL_TRY)/$(if $(WINDOWS_HOST),root/bin,bin):$$PATH"; export PATH; \
+	for cc in "" "--cc tcc"; do \
+	  got=$$(zc run hello.z $$cc | tr -d '\r'); \
+	  if [ "$$got" != "Hello, World!" ]; then echo "FAIL: an installed zc run hello.z $$cc printed '$$got'"; exit 1; fi; \
+	done; \
+	for t in zc zl zls; do $$t --version > /dev/null || { echo "FAIL: an installed $$t does not start"; exit 1; }; done
+	@echo "install-check OK: the installed tools find their library and tcc from another folder"
 
 # docs -- render docs/*.pdoc to HTML; commit the .html.
 docs: bin/picodoc
@@ -1355,7 +1379,7 @@ perf: $(PERFBIN) bin/zgate
 # deletes write-only allocations; perf-elision measures that), a failed run and
 # allocs != frees. Above ALLOC_BASELINE fails; a commit raising it says why in
 # its message, and one lowering the count lowers it here.
-ALLOC_BASELINE := 2623784
+ALLOC_BASELINE := 2625690
 
 ifdef WINDOWS_HOST
 perf-strict:

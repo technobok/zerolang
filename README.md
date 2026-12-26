@@ -69,10 +69,13 @@ The type `f128` exists only on x86-64 with gcc or clang.
 ### Build the compiler
 
 ```bash
-git clone https://github.com/technobok/zerolang.git
+git clone --depth 1 https://github.com/technobok/zerolang.git
 cd zerolang
 make zc            # -> ./bin/zc
 ```
+
+`--depth 1` leaves out the history, which is large. Clone without it to work on
+Zerolang itself.
 
 The compiler is written in Zerolang, so the repository carries a copy of it in C, the
 seed (`bootstrap/zc.c`). `make zc` compiles the seed, and the seed compiles `src/`. To
@@ -122,6 +125,9 @@ make install ROOT=/opt/zerolang BINDIR=/usr/local/bin
 
 `ROOT` is the folder for the tools and the library, and `BINDIR` the one for the
 links to `zc`, `zl` and `zls`. Put `BINDIR` on your `PATH`.
+
+On Windows there are no links. Put the folder `bin` of `ROOT` on your `PATH`: that is
+`~/.local/lib/zerolang/bin`, unless you choose another `ROOT`.
 
 ## Working on Zerolang
 
