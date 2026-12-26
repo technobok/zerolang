@@ -842,742 +842,300 @@ These give the receiver twice:
 
 [=== Flow Control Expressions]
 
-There are four flow control related constructs/expressions: [> with] for a
-sequence within a new scope, [> if] for conditional execution, [> match] for
-conditional dissection of variables and [> for] for iteration.
+[> with] gives a value a name for one expression, a [> block] holds several statements, [> if] and [> match] choose, and
+[> for] repeats. Each of them can be used as a value.
+
+[_* Rules for all of them:]
+
+[ul]:
+  [* The value of a block is the value of its last line.]
+  [* If [~ if] or [~ match] is used as a value, one arm has to run in every case, and all arms give the same type. A plain number takes the type of
+    the other arms: [~ "if c then { 8 } else { 7.u32 }"] is a [~ u32]. An arm may also leave with [~ return], [~ break] or
+    [~ continue] instead of giving a value.]
+  [* As an argument, also of [~ return], they stand in parentheses: [~ return (if c then 1 else 2)].]
+  [* An arm may leave only if the [~ if] or [~ match] stands alone or is the whole value of a new name. Inside a larger expression it is refused:
+    give the value a name first. The same goes for a block and a [~ with].]
+  [* An arm that does nothing is written [~ null]. It has no value, so the [~ if] or [~ match] can't be used as one. The body of a loop is never
+    [~ null].]
+  [* A temporary that an arm's value refers to lives as long as that value is used: see
+    [> to: ./ownership.html#temporary-expressions-in-lock-context ownership].]
+  [* What a variable owns may move away in an arm. The variable is then gone after the statement: see
+    [> to: ./ownership.html#take-in-conditional-arms .take in Conditional Arms].]
 
 [==== with]
 
-Execute a single expression in a new scope with a single new binding.
-[~ with] can be used as an expression: its value is the value of the
-[~ do] expression.
+[~ "with name: value do expression"] gives a value a name for the length of one expression. The value of the whole is that of the
+expression.
 
-Arguments:
-
-[table cols: "2 2 4"]:
-  Argument  |Default |Value/Description
-  \[var\]:  |No      |1x Initialisation expression bound to 'var'
-  do        |No      |Single expression that will be executed once
-
-[__ "Ownership:"] the binding follows function-argument rules. A plain
-name or dotted path on the right-hand side is [_* borrowed] — the
-source is pinned for the [~ do] scope (exclusively for a [~ .borrow]
-shape, shared for a [~ .view] shape); the source remains
-valid after the [~ do] ends. An inline [~ .take] moves ownership into
-the binding and invalidates the source. A call or constructor on the
-right-hand side produces a fresh value that the binding owns.
-[~ .drop] is not a valid right-hand side; use [~ .take] instead.
-
-[code language: zerolang """
+[code language: zerolang body: """
   Pair: class { first: String second: String }
 
-  c: "c".string
-  p: Pair first: "a".string second: "b".string
-  xs: List String
-  xs.append from: "x".string
-
-  # borrow (default for a bare name): c is still valid after the do
-  with a: c do print a
-
-  # explicit take: c is invalidated
-  with a: c.take do print a
-
-  # dotted path borrows; the root is locked for the body
-  with v: p.first do print v
-
-  # call right-hand side: the with binding owns the returned value.
-  # The call (xs.iterate) is the single initialization expression
-  # for the one binding 'iter'; any argument it took would belong to
-  # the call, not to with itself.
-  with iter: xs.iterate do for x: iter loop { print x }
+  main: function is {
+      p: Pair first: "a".string second: "b".string
+      with v: p.first do print v  # v borrows the field
+      n: with f: p.second do f.length  # used as a value
+      print "\{n}"
+      with q: p.take do print q.first  # p moves to q, which ends here
+  }
+  """ expect: """
+  a
+  1
+  a
   """]
 
-When the RHS is a plain path reference the compiler may emit the
-binding as an alias for the source -- no stack slot is allocated. See
-the "Binding Aliases" section of [> to: ./ownership.html ownership] for the exact
-eligibility rules.
+The name is made as any new name is ([> assignment]): a variable or a field is borrowed, [~ .take] moves it, and a new value belongs to the name.
 
 [==== block]
 
-A block, [~ { ... }], executes a sequence of expressions in a new scope.
-([~ do] is no block keyword: it appears only in [~ with ... do].)
+[~ { ... }] holds several statements where one expression is expected. Its names end with it. It is written only in the body of a function.
 
-A block can be used as an expression. Its value is the value of its last
-expression.
+[~ break] and [~ continue] in a block belong to the loop around the block:
 
-A block runs code, so it is written only in a function body. A definition is
-a type or a value that folds, and a block is neither: a unit's constant, a
-field's or a parameter's default, and an arm written as a block are compile
-errors.
-
-A block defines no control word of its own. Only a [~ for] loop brings
-[~ break] and [~ continue] into scope, so one written in a block acts on the
-innermost [~ for] loop around the block, as it would written directly in the
-loop's body. Outside every [~ for] loop both are a compile error.
-
-[code language: zerolang """
-  total: 0
-  i: 0
-  for i < 5 loop {
-      i = i + 1
-      sq: {
-          if i == 3 then break
-          i * i
+[code language: zerolang body: """
+  main: function is {
+      total: 0
+      i: 0
+      for i < 5 loop {
+          i = i + 1
+          sq: {
+              if i == 3 then break
+              i * i
+          }
+          total = total + sq
       }
-      total = total + sq
+      print "\{total}"  # the loop ended at 3: 1 + 4
   }
-  # the `break` leaves the loop: total is 1 + 4
-  print "\{total}"
+  """ expect: """
+  5
   """]
-
-[table cols: "2 2 4"]:
-  Argument  |Default |Value/Description
-  is        |Yes     |Block of expressions
 
 [==== if]
 
-[~ if] expressions allow conditional execution. Arguments:
-
-[table cols: "2 2 4"]:
-  Argument       |Default |Description
-  when           |Yes     |Condition expression that results in a boolean
-  then           |No      |Block of code
-  else           |No      |Block of code
-
-An [~ if] expression has one or more clauses. Each clause is made up of one or
-more conditions ([~ when]) followed by a [~ then] block that will be executed if
-all prior conditions succeed.
-
-A [~ then] or [~ else] body that is the value [~ null] ([~ then null],
-[~ else null]) does nothing: nothing runs on that path, exactly as for an empty
-[~ {}] body. [~ null] there is an ordinary name, found through scope like any
-other: the body is empty when the name is the system's [~ null], and a use of
-the program's own declaration when a nearer scope declares one. An [~ if]
-containing a null (or empty [~ {}]) body yields no value, so it can only stand
-as a statement — binding it, passing it as an argument, or returning it is a
-compile-time error. Loop bodies may not be [~ null].
-
-A condition that is a bare [> to: sum-types arm predicate] ([~ if x.a
-then]) narrows [~ x] exactly as a [~ match] arm would: the [~ then]
-branch sees the payload through the bare name, and the [~ else] branch
-(and later [~ else if] clauses) see the arm excluded. See
-[> to: type-narrowing type narrowing].
-
-Each [~ when] condition must be an operation that results in a [~ bool] or
-in any other 2-arm sum type (see
-[> to: truthiness truthiness]). [~ when] is
-the default argument and the [~ when] keyword may be omitted for the first
-condition specified immediately after the [~ if].
-
-The conditions are evaluated in turn. If all conditions before a given [~ then]
-block return true, the [~ then] block will execute. If any fail, the tests for
-the remainder of the block stop (short-circuit) and the process continues after
-that related [~ then] block.
-
-This is the language's short-circuit form. [~ bool]'s [~ and] / [~ or] methods
-do not short-circuit: an operation is a call, and a call evaluates every
-argument. Write [~ if a when b then] when [~ b] must not run unless [~ a] held,
-and [~ if a and b then] when both are safe to evaluate.
-
-A condition with a compile-time value folds, in that same order. A constant
-true is passed over. A constant false reached before any condition decided at
-run time loses the clause, and nothing after it is evaluated. The first
-condition decided at run time stops the fold, and a clause after a run-time
-clause is not folded either, since it runs only after that test. With
-[~ DEBUG] false, [~ if DEBUG when k then] folds to its [~ else], while
-[~ if k when DEBUG then] stays a run-time [~ if]. Only the selected branch of a
-folded [~ if] is checked and emitted.
-
-If no blocks of conditions completely succeed, the [~ else] block will execute,
-if present.
-
-A successful clause will exit the [~ if] expression -- at most, one [~ then] or
-[~ else] clause will execute.
-
-When [~ if] is used as an expression (e.g. on the right side of an assignment),
-the [~ if] must be exhaustive (must have an [~ else] clause) and each arm must
-evaluate to the same type or must not complete ([~ return], [~ break] or
-[~ continue]). The result of the block is the result of the last expression of
-that block. Variable introduction uses [~ with] (see [> to: with with]).
-A value an arm makes and no name holds lives as long as what receives the
-[~ if]'s value reads it, as a [~ match] arm's does: [~ "b: if c then (mk k: 1).p
-else (mk k: 2).p"] keeps the made value while [~ b] lives (see
-[> to: ./ownership.html ownership], Temporary Expressions).
-
-An arm written as a bare literal takes the type the other arms yield, and its
-value must fit that type, wherever the literal arm stands:
-[~ if c then { 8 } else { 7.u32 }] is a [~ u32]. Literal arms alone yield the
-literal's type, a float when one of them is a float. When only run time
-decides the arm, an operation on such a value runs in the literal's default
-type and does not land: [~ (if c then 2 else 3) * 3] is an [~ i64] product,
-which a [~ u8] return refuses, while [~ return (if c then 2 else 3)] lands
-each arm. Two arms of different types -- a [~ u8] and a [~ u16], a number and
-a string -- are an error. The value an expression [~ if] yields lands where a
-value does: each arm's value must fit the declared type of a return, a
-parameter or a reassigned name.
-
-An expression [~ if] -- and an expression [~ match] -- may stand anywhere a
-value does: an argument, an operand, an interpolation part, a condition, a
-returned value. Its arms run where that expression is evaluated, so one in a
-loop condition runs at every test. An arm that does not complete is allowed
-only when the [~ if] or [~ match] is a statement or the whole value of a
-binding; inside any other expression an arm cannot [~ return], [~ break] or
-[~ continue] (a compile-time error), since leaving from there would skip
-releasing what the rest of the expression holds. Bind the value to a local
-first. A block and a [~ with] used inside an expression follow the same
-rule: no line of the body may leave the construct. A [~ break] or
-[~ continue] of a loop written inside the arm stays inside it and is allowed.
-
-When [~ if] is used as a statement — its value is discarded (it is not on the
-right of an assignment, a return value, or another value position) — the arms
-need not evaluate to a common type; the arm-type unification above applies only
-to the expression form.
-
-[~ if] may only have one [~ else] argument and it must be the last argument.
-
-[code language: zerolang """
-  mode: variant { fast: null slow: null }
-
-  add: function {a: i64 b: i64} out i64 is { return a + b }
-
-  # branches ending in return/break/continue are exempt from type matching
-  clamp: function {n: i64} out i64 is {
-      v: if n < 0 then { return 0 } else n
-      return v
+[code language: zerolang body: """
+  sign: function {n: i64} out StringView is {
+      return (if n < 0 then "below" else if n == 0 then "zero" else "above")
   }
 
-  x: 1
-  n: 4
-  total: 60
-  a: 3
-  b: 5
-  m: mode.fast
-  big: true
-
-  # statement if
-  if x == 1 then {
-      # will match if 'true'
+  main: function is {
+      print (sign -4)
+      total: 60
+      n: 5
+      if n > 0 when (total / n) > 10 then {
+          print "more than ten each"
+      } else {
+          print "no"
+      }
   }
-
-  # several conditions: each `when` runs only if the ones before it held
-  if n > 0 when (total / n) > 10 then {
-      # short-circuit conjunction; `(n > 0) and ((total / n) > 10)` would
-      # divide first
-  }
-
-  # if-as-expression: result is the value of the executed branch
-  max: if a > b then a else b
-
-  # multi-line branches: result is the last expression
-  result: if x < 0 then {
-      y: 0 - x
-      y * 2
-  } else {
-      x
-  }
-
-  # an if or a match inside an expression; none of its arms may leave
-  print "mode \{match m case fast then "fast" case slow then "slow"}"
-  sum: add a: 1 b: (if big then 10 else 1)
+  """ expect: """
+  below
+  more than ten each
   """]
 
-If [~ .take] is called on an owned variable (one with a destructor, or any
-reftype) inside any arm of an [~ if] or [~ match], the compiler ensures the
-variable is consumed in all arms. The sibling arms still see it live. Arms where
-the programmer does not take the variable have it auto-destroyed after the
-block. The variable is invalidated after the [~ if] or [~ match] and cannot be
-used in subsequent code. If no arm takes the variable, it remains valid.
+The conditions are tried in order. The arm of the first one that holds runs, and no other. If none holds, the [~ else] arm runs, if there is one.
 
-[code language: zerolang """
-  Conn: class { name: String }
+[~ when] adds a condition to an arm. It is tried only if the one before it holds, so [~ total / n] in the example never divides by 0. [~ and]
+and [~ or] are methods of [~ bool], and as in every call both sides are evaluated.
 
-  process: function {c: Conn.take} is {
-      print c.name
-  }
+A condition is a [~ bool], or a value of any type with two arms: see [> to: truthiness truthiness]. A condition such as [~ x.some] also tells the
+arm what [~ x] holds: see [> to: type-narrowing type narrowing].
 
-  ready: true
-  conn: Conn name: "db".string
-  if ready then {
-      process c: conn.take    # takes ownership
-  } else {
-      print "not ready"       # conn auto-destroyed after if
-  }
-  # conn is invalid here — compile error if accessed
-  """]
+An arm goes to the end of its line. For several lines, use a block.
+
+Conditions that are constant are decided by the compiler: see [> to: conditional-compilation conditional compilation].
+
+[_* Arms that are plain numbers.] If all arms are, the type is that of the numbers, and a float if one of them is one. The place that the value goes to can ask for
+another type: [~ return (if c then 2 else 3)] is fine for a [~ u8] result. In [~ (if c then 2 else 3) * 3] nothing asks, and the product is an
+[~ i64].
 
 [==== match]
 
-A [~ match] is used to dissect a union, variant, enum or generic parameter type
-into its child types. See also [> to: type-narrowing type narrowing].
+[~ match] looks at which arm a value holds:
 
-[code language: zerolang check: none """
-  match (subject) case arm then body case arm then body else body
-  """]
+[code language: zerolang body: """
+  filekind: variant { read: null write: null other: null }
 
-The [_* subject] follows [~ match], parenthesised or bare ([~ match (x)],
-[~ match x], or [~ match on x]); it is any expression that yields a union, variant or enum
-value, or names a generic parameter (see Generic dissection below). It is
-evaluated once.
-
-Each [~ case] names one ARM of the subject's type -- or, for a generic
-parameter, one type or value -- by its bare name ([~ case some], never
-[~ case x.some]), and takes its own [~ then] with the arm's body. Two clauses
-may not share a [~ then], and no arm may be named by two clauses.
-
-Every [~ match] [_* must] be exhaustive, whether its value is used or it
-stands as a statement: each subtype its subject can still hold needs a
-[~ case] clause, or an [~ else] clause covers the rest. A match that skipped
-one could leave an arm such as [~ none] or [~ err] unhandled without a word, so
-an arm with nothing to do is written, with a [~ null] body.
-
-Within a [~ then] body, a subject that is a named variable is narrowed to the
-arm its [~ case] names. If that arm carries no type ([> null]), the narrowed
-type is 'null' and it is forbidden to use the variable.
-
-A [~ then] clause that terminates (with a [~ return], [~ break], [~ continue])
-will narrow the subject variable's type for the [_* remainder] of the scope
-[_* after] the [~ match] completes ie. that terminated subtype is excluded from
-the type definition of that variable going forward.
-
-An [~ else] clause can be specified and will be executed if no previous [~ case]
-clause matches. It must be the final clause if present.
-
-Only one successful [~ then] or [~ else] clause will execute.
-
-[~ match] does not lock its subject variable. Unlike [~ for] loops (where the
-iterator is re-evaluated each iteration and mutation would be dangerous), match
-arms are mutually exclusive and the subject is evaluated once. This means
-[~ .take] can be used on the match subject inside arm bodies.
-
-If [~ .take] is used on the subject in any arm, the subject variable is
-invalidated after the match and cannot be used in subsequent code. Arms that do
-not explicitly take ownership will have the subject automatically destroyed
-after the match completes.
-
-[code language: zerolang """
-  MyUnion: union { ok: String err: String }
-
-  u: MyUnion.ok "fine".string
-  match (
-      u
-  ) case ok then {
-      x: u.take               # takes ownership
-  } case err then {
-      print "error"           # u destroyed after match
+  number: function {k: filekind} out i64 is {
+      return (match k case read then 0 case write then 1 else 2)
   }
-  # u is invalid here — compile error if accessed
+
+  show: function {o: Option String} is {
+      match (
+          o
+      ) case some then {
+          print "\{o}, \{o.length} long"  # here o is the String
+      } case none then print "nothing"
+  }
+
+  main: function is {
+      print "\{number k: filekind.write}"
+      show o: Option.some "one".string
+      show o: Option.none String
+  }
+  """ expect: """
+  1
+  one, 3 long
+  nothing
   """]
-
-A [~ match] can be used as an expression. When used as an expression, all
-[~ then] and [~ else] results must then be of the same type, a literal arm taking
-the type the others yield, as for an expression [~ if]. An expression
-[~ match] stands anywhere a value does, and an arm of one inside an expression
-cannot leave, as for an expression [~ if]. When a [~ match] is
-used as a statement — its value is discarded — the arms need not share a type.
-
-A [~ then] or [~ else] body that is the value [~ null] does nothing for that
-arm, as for an [~ if] (see [> to: if if]). A [~ match] containing a null (or
-empty [~ {}]) arm body yields no value and can only stand as a statement —
-consuming it as a value is a compile-time error.
-
-When the match subject is a compile-time constant (a named arm constant, or a
-numeric generic parameter read bare), the match is evaluated statically.
-Only the matching arm is emitted in the generated C code; dead arms are
-eliminated. See [> to: compile-time-error Compile-Time Error] for how this
-interacts with the [~ error] builtin.
-
-[_* Generic dissection.] A [~ match] whose subject is a [_* generic parameter]
-is resolved at monomorphisation rather than at runtime: for each instantiation
-the compiler selects the single arm matching the parameter's concrete binding
-and emits [_* only] that arm. Dead arms are eliminated from the generated C —
-this is the zerolang analogue of [~ #ifdef], with no runtime discriminator. Two
-forms are supported:
 
 [ul]:
-  [* [_* Type dissection] — the parameter ranges over types
-      ([~ "t: anyval.generic"]). Each [~ case] names a type, matched against the
-      concrete instantiation type.]
-  [* [_* Numeric-value dissection] — the parameter ranges over a numeric type
-      ([~ "cap: u32.generic"]). Each [~ case] names a value, matched against the
-      concrete binding. The subject is the bare parameter ([~ match cap]) or
-      the parameter read through a name of the instance
-      ([~ "B8: (Buffer cap: 8)"] then [~ match B8.cap]). A slot of the
-      parameter's type ([~ "c: cap"]) holds its value at run time and is no
-      subject (see [> to: generic-types generic types]).]
+  [* The subject stands after [~ match]: any expression whose value is of a union, a variant or a [~ choice]. It is evaluated once.
+    Parentheses around it are optional, and [~ match on x] says the same.]
+  [* Each [~ case] has the plain name of one arm and its own [~ then]. No arm is named twice (E0100).]
+  [* Every arm that the subject can hold has a [~ case], or there is an [~ else] at the end (E0036). This holds also if the value is not
+    used, so that no [~ err] or [~ none] is forgotten.]
+  [* If the subject is a variable, its name means the content of the arm inside [~ then]. If an arm leaves, that arm is ruled out for the lines after
+    the [~ match]. See [> to: type-narrowing type narrowing].]
+  [* The subject isn't locked, so [~ .take] may move it in an arm.]
 
-Generic dissection is available anywhere a generic parameter is in scope: class
-methods (main-body and [~ as]-block), free functions, and generic units
-([~ unit { t: anyval.generic }], whether defined inline or as a whole file). If
-no [~ case] matches the concrete binding and there is no [~ else], compilation
-fails at the offending instantiation — there is no arm to run.
+[_* Matching on a generic parameter.] The subject can be a generic parameter. The compiler then picks the arm for each instance, and the
+program contains only that one. For a type the cases are types, and for a number they are numbers:
 
-[code language: zerolang """
+[code language: zerolang body: """
   Holder: class {
       val: t
       describe: function {:this} out StringView is {
-          match (
-              t
-          ) case i32 then {
-              return "i32"
-          } case i64 then {
-              return "i64"
-          } else {
-              return "other"
-          }
+          return (match t case i32 then "i32" case i64 then "i64" else "other")
       }
   } as { t: anyval.generic }
 
   Buffer: class {
       used: u32
       describe: function {:this} out StringView is {
-          match (
-              cap
-          ) case 0 then {
-              return "empty"
-          } case 8 then {
-              return "small"
-          } else {
-              return "big"
-          }
+          return (match cap case 0 then "empty" case 8 then "small" else "big")
       }
   } as { cap: u32.generic }
 
   main: function is {
       h: Holder val: 42.i32
-      print h.describe            # "i32" — only this arm is compiled
+      print h.describe
       b: (Buffer cap: 8) used: 0
-      print b.describe            # "small" — only this arm is compiled
+      print b.describe
   }
+  """ expect: """
+  i32
+  small
   """]
 
-
-[code language: zerolang """
-  filekind: variant { write: null read: null readWrite: null other: null }
-
-  Sink: class { name: String } as {
-      write: function {s: this text: StringView} is { print text }
-  }
-
-  open: function {filename: StringView} out (Result Sink E: String) is {
-      return ((Result Sink E: String).ok (Sink name: filename.string))
-  }
-
-  # match as implicit return: the last expression is the value
-  describe: function {filetype: filekind} out i64 is {
-      match filetype case write then 0 case read then 1 case readWrite then 2 else 3
-  }
-
-  optionalthing1: Option.some "one".string
-  optionalthing2: Option.some "two".string
-  thing1: Option.some "three".string
-  filetype: filekind.read
-  filename: "out.txt"
-  payload: "payload"
-
-  match (
-      optionalthing1
-  ) case some then {
-      # optionalthing1 is narrowed to the 'some' side
-      # if this is a reftype, it is borrowed
-  } case none then {
-      # optionalthing1 is narrowed to null
-  }
-
-  match (
-      optionalthing2
-  ) case some then {
-      # optionalthing2 is narrowed to the 'some' side; taking it here makes
-      # the compiler take it after every arm
-      owned: optionalthing2.take
-      print owned
-  } case none then {
-      # optionalthing2 is narrowed to null
-  }
-  # .. optionalthing2 has been destroyed...
-
-  # the subject in parentheses, on a line of its own
-  match (
-      thing1
-  ) case some then {
-      # thing1 is narrowed to the 'some' side
-      # if this is a reftype, it is borrowed
-  } case none then {
-      # thing1 is narrowed to null
-  }
-
-  # matching on an enum — match as expression
-  # x is an int
-  # filetype is the target but we don't reference it in the bodies
-  x: match filetype case write then 0 case read then 1 case readWrite then 2 else 3
-
-  with f: open filename do match (
-      f
-  ) case ok then {
-      # f is ok (the Sink)
-      f.write text: payload
-  } else {
-      # f is err
-      print "Could not open. Error: \{f}"
-  }   # 'f' is closed (destroyed) here (or was never opened)
-  thing: open filename
-  if thing.err then return
-  # type of 'thing' has been narrowed to exclude 'err'
-  """]
+An instance that no case fits is refused if there is no [~ else]. A number can also be read from an instance ([~ match B8.cap]), but not from a
+variable whose type is the parameter: see [> to: generic-types generic types].
 
 [==== for]
 
-[~ for] expressions allow iteration or repeated execution. It can be used to
-handle all looping variations:
+[table cols: "3 5"]:
+  Written                                 |Repeats
+  [~ for a loop { ... }]                  |while [~ a] holds, which is tried before each round
+  [~ for loop { ... } while a]            |while [~ a] holds, which is tried after each round
+  [~ for loop { ... }]                    |until something inside leaves it
+  [~ "for each x: xs loop { ... }"]       |for each element
+  [~ "for x: next loop { ... }"]          |until [~ next], which is evaluated before each round, answers [~ none]
+
+[code language: zerolang body: """
+  main: function is {
+      for each i: 3.times loop print "\{i}"  # 0, 1, 2
+      for each i: (3.downto to: 1) loop print "\{i}"
+      n: 0
+      for loop {
+          n = n + 1
+          if n == 2 then continue
+          if n == 4 then break
+          print "round \{n}"
+      }
+      for n > 0 loop n = n - 1
+      print "\{n}"
+  }
+  """ expect: """
+  0
+  1
+  2
+  3
+  2
+  1
+  round 1
+  round 3
+  0
+  """]
 
 [ul]:
-  [* for/while/loop - pre-condition]
-  [* for/loop/while - post-condition]
-  [* for loop - loop forever]
-  [* for each - walk an iterator, or a value whose type declares
-      [~ iterate], evaluating it once]
-  [* for with a plain binding - evaluate an expression at every iteration
-      until it answers [~ none]]
+  [* [~ break] ends the innermost loop around it, and [~ continue] its round. The conditions after the body are tried after a [~ continue] as well.]
+  [* The parts go together: at most one [~ "x: ..."], which comes first, then conditions, the body, and conditions after it. Each further one is written with
+    [~ while]. They are tried in order, and the first that fails ends the loop. All of them can read the loop's variable.]
+  [* A condition is a [~ bool] or a value with two arms, as for an [~ if].]
+  [* A number is not walked by itself. Write [~ 5.times] for 0 to 4, or [~ 1.upto to: 5] and [~ 5.downto to: 1], which contain both ends.]
+  [* A variable from outside may not move in the loop: see [> to: ./ownership.html#ownership-transfer-inside-loops ownership].]
+  [* A loop that nothing can end is the end of its function's code. What stands after it is left out.]
 
-Arguments:
+[_* As a value, a loop is a list] of what its body gave in each round. A list of reftypes owns its elements, so an element that is only
+borrowed is copied:
 
-[table cols: "2 2 4"]:
-  Argument          |Default |Value/Description
-  while             |Yes     |Condition. Pre or post loop condition
-  \[each\] \[var\]:  |No      |'var' is bound to the some-payload of the binding's per-iteration value
-  loop              |No      |Block of code that may be executed 0 or more times
-
-Because the conditions and the body run 0 or more times, moving a variable
-declared outside the loop on a path that reaches the next iteration is a
-compile error; see the "Ownership Transfer Inside Loops" section of
-[> to: ./ownership.html ownership].
-
-Pre-conditions are specified by the [~ while] keyword. This is the default
-argument and the argument name can be omitted if it is the first argument. A
-condition is a [~ bool] or any other 2-arm sum type, as everywhere else -- see
-[> to: truthiness truthiness]. A callable object read bare is called there,
-as anywhere: [~ for it loop] runs while [~ it.call] answers [~ some].
-
-A single binding (\[var\]: operation) may be the FIRST condition, and the
-header says how its value is evaluated:
-
-[ul]:
-  [* [~ for each x: E] -- E is evaluated [_* once], before the loop, and
-      walked. When E's type declares an [~ iterate] callable with no
-      arguments, the loop walks what [~ E.iterate] returns -- asked first, so
-      a bare name of such a type is not called; otherwise E must itself be
-      an iterator. The iterator's [~ .call] runs every iteration. E is a
-      container or an expression that [_* produces] an iterator -- a
-      construction, a call, [~ xs.iterate]; a call's result is not called
-      again. A variable holding an iterator (a [~ call] and no
-      [~ iterate]), read bare, is called (once, here), so it is walked by
-      the plain form.]
-  [* [~ for x: E] -- E is evaluated at [_* every] iteration, and must itself
-      answer [~ Option(t)], [~ optionval(t)] or a view union
-      ([~ OptionView(t)], [~ OptionViewVal(t)], [~ OptionMut(t)],
-      [~ OptionMutVal(t)]). A named
-      iterator read bare is its [~ call], so the plain form walks it:
-      [~ with it: xs.iterate do for x: it loop].]
-
-Either way a value of one of those types is produced per iteration; the
-loop terminates when it is [~ none], and binds 'var' to the unwrapped
-some-payload otherwise. Anything else bound here is a compile error: the
-binding is what ends the loop. [~ each] always takes a binding. See
-[__ For-loop dispatch] below.
-
-Inside the loop body, 'var' is the some-payload value (narrowed from the
-wrapper). It is not the wrapper — no [~ match] arm is needed to unwrap it.
-The ownership of 'var' depends on the wrapper kind:
-
-[ul]:
-  [* [~ Option(t).some] - 'var' is the owned reftype [~ t]]
-  [* [~ optionval(t).some] - 'var' is the owned valtype [~ t] (copied)]
-  [* [~ OptionView(t).some] / [~ OptionViewVal(t).some] - 'var' is a readonly view of [~ t],
-      lifetime-tied to the lock its producer holds on its source. Storing
-      'var' to an aggregate field or returning it from the loop is a
-      compile error; use [~ .copy] first.]
-  [* [~ OptionMut(t).some] / [~ OptionMutVal(t).some] - the same, but
-      writable: 'var' refers to the element in place (an [~ iterateMut]
-      walk), so a write through it reaches the container.]
-
-A single [~ loop] clause may then follow. The body of this clause will be
-executed if all conditions succeed. The [~ loop] may contain a [~ continue] (early
-skip to next iteration) or [~ break] (terminate [~ for] clause). Or a [~ return].
-
-Postconditions are specified by the [~ while] keyword after the [~ loop], and
-take the same condition forms as a pre-condition. They must succeed for the
-[~ for] to continue on a new loop. They are tested at the end of each
-iteration, also one that a [~ continue] ends, and they can read the loop's
-variable.
-
-Any combination of pre and post conditions and a binding may be specified on a
-single [~ for].
-
-Order matters, conditions/bindings can short-circuit on failure and will stop
-processing subsequent tests.
-
-A condition with a compile-time value folds in that order, as for an
-[> to: if if], and a binding is decided at run time. A precondition that folds
-false before any decided at run time means the loop never runs: its body and
-later conditions are not checked or emitted, and in value position the loop
-yields an empty list, its body checked only for the element type. A condition
-that folds true writes no test. A postcondition that folds false before any
-decided at run time ends the loop after one iteration.
-
-A loop that no condition can stop and no [~ break] leaves never finishes: no
-precondition can fail and no postcondition can stop it. Its only way out leaves
-the function, so a statement after it is unreachable and is dropped.
-
-[~ for] requires at least one argument (condition or [~ loop]). [~ for <condition>]
-will loop until condition is false; [~ for x: operation] will loop until
-operation produces [~ none]; [~ for each x: operation] will loop until the
-iterator it evaluates to answers [~ none]; [~ for loop { ... }] will loop
-unconditionally and indefinitely.
-
-[~ for] can be used as an expression. The result will be a list of the final
-values of the [~ loop] statement.
-
-
-[code language: zerolang """
-  Counter: generator { n: i64 } as {
-      call: function out i64 is { yield this.n }
+[code language: zerolang body: """
+  main: function is {
+      doubled: for each i: 3.times loop i * 2
+      print "\{doubled.length} \{doubled.get i: 2}"
+      names: List String
+      names.append "Ana".string
+      copies: for each n: names loop n.copy
+      print "\{copies.get i: 0}"
   }
-
-  supplier: function out (optionval t: i64) is {
-      return (optionval.none i64)
-  }
-
-  x: 1
-  y: 2
-  xs: ListVal t: i64
-  xs.append from: 1
-  m: MapVR i64 V: String
-
-  # normal while
-  # (precondition)
-  for x == y loop {
-      # ...
-  }
-
-  # normal for..while
-  # (post condition; at least one iteration guaranteed)
-  for loop {
-      # ...
-  } while x == y
-
-  # walk a container: `each` implies its `.iterate`
-  for each e: xs loop {
-      # e is the some-payload (narrowed); xs is pinned until the loop ends
-  }
-
-  # walk a named iterator -- read bare it is called, every iteration
-  with it: xs.iterate do for v: it loop {
-      # ...
-  }
-
-  # integer range — `times` is a COUNT, half-open; `upto` / `downto`
-  # take endpoints and are closed. Integers themselves are not
-  # iterable: there is no bare `for each x: 5 loop`.
-  for each i: 5.times loop {
-      # i = 0, 1, 2, 3, 4
-  }
-
-  # a construction producing an iterator, evaluated once
-  for each c: (Counter n: 2) loop {
-      # ...
-  }
-
-  # re-evaluated every iteration: a call answering an option, reading the
-  # key the body just moved on (a call with arguments is parenthesised)
-  k: 1
-  for w: (m.get key: k) loop {
-      k = k + 1
-  }
-
-  # a function name is a call, here as anywhere -- and so is a local holding
-  # a reference to one
-  for n: supplier loop {
-      # supplier is invoked before each iteration; the loop ends
-      # when it answers none
-  }
-  next: supplier.copy
-  for n: next loop {
-      # the same: next is called before each iteration
-  }
-
-  # a binding combined with a precondition
-  cont: true
-  for each x: xs while cont loop {
-      # multiple conditions all must hold; short-circuit at first false
-      cont = false
-  }
-
-  # a bare condition: an iterator's call written out
-  with it: xs.iterate do for it.call loop {
-      # ...
-  }
+  """ expect: """
+  3 4
+  Ana
   """]
 
 [===== For-loop dispatch]
 
-The header says how a binding's value is evaluated; the compiler never
-chooses by the value's type. Call a type "iterator-shaped" if it has a
-[~ .call] method whose only required parameter is [~ :this] and whose return
-type is [~ Option(t)], [~ optionval(t)] or a view union ([~ OptionView(t)],
-[~ OptionViewVal(t)], [~ OptionMut(t)], [~ OptionMutVal(t)]) for some [~ t].
-Let T be the type the binding's value evaluates to.
+[_* With each], the value is evaluated once, before the first round:
 
-[ol]:
-  [* [b Rule 1 (each, through iterate):] [~ for each x: E] where T
-      declares an [~ iterate] callable with no arguments. E is evaluated
-      once, [~ E.iterate] is called once, and what it returns is walked --
-      exactly as if [~ for each x: E.iterate] were written, with the same
-      receiver lock and the same pins. [~ iterate] is asked [_* first]: a
-      type with both [~ iterate] and [~ .call] is walked through
-      [~ iterate], and a bare name of such a type in the header is walked,
-      not called ([~ for each w: b]). Only [~ iterate] is implied;
-      [~ .iterateMut], [~ .iterateItems] and [~ .iterateReverse] are
-      written.]
-  [* [b Rule 2 (each, the iterator itself):] [~ for each x: E] where T
-      is iterator-shaped and has no [~ iterate]. E is evaluated once and is
-      the iterator; [~ T.call] is invoked per iteration. This is the shape
-      of an expression that produces an iterator: a construction such as
-      [~ (TextReader from: br)], [~ xs.iterate], and [~ 5.times] /
-      [~ 2.upto to: 5]. A variable holding an iterator is called when read
-      bare, and is walked by Rule 3 instead ([~ for x: it]), or kept with a
-      marker ([~ for each x: it.borrow]).]
-  [* [b Rule 3 (plain):] [~ for x: E] where T is [~ Option(t)],
-      [~ optionval(t)] or a view union. E is evaluated at every
-      iteration and its value is the per-iteration value. A function name
-      is a call there as anywhere, and so is a function [_* reference] read
-      bare, so [~ for n: supplier loop] invokes [~ supplier] before each
-      iteration whether it names a function or holds a reference to one. So
-      is a callable object read bare: [~ for x: it loop] walks a named
-      iterator, calling it every iteration.]
-  [* [b Anything else] is a compile error naming the rule it breaks:
-      [~ 'for each' needs a type with 'iterate' or an iterator 'call'] or
-      [~ a 'for' binding must answer an option]. An option under
-      [~ each] is refused (evaluated once it answers once) -- a bare iterator
-      variable among them, since it is called -- and so is an iterator
-      [_* expression] under the plain form (a call's result is not called
-      again; walking it is [~ for each]). A value
-      belongs before the loop, tested in the header: [~ "sv: s.stringView"]
-      then [~ for sv.length > 3 loop].]
+[ul]:
+  [* If its type has a method [~ iterate], the loop walks what that answers. So [~ "for each x: xs"] says the same as [~ "for each x: xs.iterate"]. Other walks are
+    written: [~ xs.iterateMut].]
+  [* Otherwise the value itself has to be an iterator: an object with a method [~ call] that has no other parameter than its receiver, and answers an
+    option. An iterator has no [~ iterate] of its own.]
 
-An iterator type should not declare [~ iterate]: [~ for each] would walk
-what it returns instead of the iterator.
+[_* Without each], the value is evaluated before every round, and has to be an option.
 
-The plain form's value is loop code. A [~ .take] inside it moves at every
-iteration and is refused like any other move in a loop; under [~ each] the
-value runs once, and may take. In a generator body that suspends, the plain
-form's value is simply evaluated again after the resume; an [~ each]
-binding's iterator, when it is new rather than a variable or a field, is kept
-in the generator's state.
+An option is an [~ Option], an [~ optionval], or one of the views [~ OptionView], [~ OptionViewVal], [~ OptionMut] and [~ OptionMutVal]. The loop ends at
+[~ none]. Otherwise its variable is what [~ some] holds:
 
-A generator that takes input is driven by the plain form, the input written
-in the call:
+[table cols: "3 5"]:
+  Option                                    |The variable
+  [~ Option]                                |owns the value
+  [~ optionval]                             |is a copy of the value
+  [~ OptionView], [~ OptionViewVal]         |refers to the element, readonly
+  [~ OptionMut], [~ OptionMutVal]           |refers to the element, and can change it
 
-[code language: zerolang """
-  # yields its running total; each call's input is added on resume
+A function's name is a call, and so are a variable that holds a function and one that holds an iterator. So they are walked without [~ each]\:
+
+[code language: zerolang body: """
+  # below -- counts down, and has nothing more to give at 0
+  below: function {n: i64} out (optionval t: i64) is {
+      if n > 0 then return (optionval.some n - 1)
+      return (optionval.none i64)
+  }
+
+  main: function is {
+      k: 2
+      for x: (below n: k) loop {
+          print "\{x}"
+          k = x
+      }
+      xs: List String
+      xs.append "a".string
+      with it: xs.iterate do for x: it loop print x
+  }
+  """ expect: """
+  1
+  0
+  a
+  """]
+
+Anything else is refused (E0100): a number, a text, an option after [~ each], and a new iterator without [~ each].
+
+What a loop without [~ each] evaluates belongs to the loop, so nothing from outside may move there. After [~ each] it may.
+
+A [> to: generator-functions generator] that is given a value in each round is called without [~ each]\:
+
+[code language: zerolang body: """
+  # Acc -- gives its total, and adds what the next call brings
   Acc: generator { total: i64 } as {
       call: function {step: i64} out i64 is {
           for loop {
@@ -1587,122 +1145,74 @@ in the call:
       }
   }
 
-  with g: (Acc total: 0) do {
-      step: 1
-      for r: (g.call :step) loop {
-          if r > 10 then break
-          step = step * 2
+  main: function is {
+      with g: (Acc total: 0) do {
+          step: 1
+          for r: (g.call :step) loop {
+              if r > 10 then break
+              print "\{r}"
+              step = step * 2
+          }
       }
   }
+  """ expect: """
+  0
+  2
+  6
   """]
-
-A binding may carry [~ "while:"] arms beside it, and they are a SECOND way
-to leave: they are tested once per iteration, after the binding has
-advanced and its value is bound, so an arm may read the loop variable.
-The binding is always the FIRST condition -- the grammar accepts a name
-only there.
-
-The for-loop expression form (a list of the loop body's final values) is
-available under every rule that produces a loop -- Rules 1 to 3 -- and under
-every loop SHAPE: a bare condition, a [~ "while:"] arm and the do-while form
-each yield a list, as a binding does.
-
-THE VALUE IS APPENDED, so it answers to [~ .append]. The element of a
-reftype list is TAKEN, and a borrowed one is refused in the words any other
-move of it gets: write [~ for each e: xs loop e.copy], not
-[~ for each e: xs loop e]. A valtype element is copied and asks nothing.
-A loop that runs no iterations yields an empty list.
 
 [=== .copy on Function Names]
 
-To obtain a function reference value (rather than calling the function), use
-[~ .copy] on the function's name. A function reference is a valtype, a small
-pointer to program text, and [~ .copy] makes another one; the source stays
-usable.
+The name of a function calls it. [~ .copy] after the name gives a reference to it, which is a valtype:
 
-[code language: zerolang """
-  myfunc: function {a: i64} out i64 is { return a }
-
-  # obtain a function reference without calling the function
-  ref: myfunc.copy
-  """]
-
-Any unbound function copies: a unit function ([~ double.copy]), a static method
-or a method with a receiver read through its type ([~ T.helper.copy],
-[~ T.get.copy] -- called with the receiver as its first argument), and a function
-reference held in a local, a parameter or a field ([~ f.copy], [~ h.op.copy]).
-A method read through an [_* instance] has no reference form -- a reference has
-nowhere to carry the receiver -- so [~ t.get.copy] calls [~ get] and copies what
-it returns, and a method that needs arguments is refused there
-([~ 'a.add' is a bound method: a reference has nowhere to carry the receiver]).
-A static method is copied through its type only: [~ t.helper.copy] is refused
-as any other read of it through an instance is ([~ 'helper' belongs to the type
-'T', not to an instance]). A native has no reference form ([~ 'print' is native
-and has no reference form]). Neither has a function with generic parameters of
-its own, which is a function for each set of types it is called with and none by
-itself; a method of a generic type has one, read through an instance of the type
-([~ "(tile t: i64).both.copy"]).
-
-[~ .take] applies to a variable or a field. A function's name is neither, so
-[~ .take] on one is refused ([~ 'double' names no storage: '.take' applies to a
-variable or a field]), as are [~ .hold] and [~ .borrow]. A local, a parameter
-or a field HOLDING a reference is storage; a function reference is a valtype,
-so [~ "g: f.take"] copies it, as [~ .take] copies any value, and [~ f] stays
-usable.
-
-A spec -- a function with no body -- names a type and has no value: calling,
-reading or copying one is refused ([~ 'opFn' is a spec, a function with no
-body: it names a type, and has no value to call or copy]).
-
-Parentheses force the call. A marker after a callable path written in
-parentheses of its own applies to what the call returns: [~ (mk).copy] copies
-the list [~ mk] returns, where [~ mk.copy] is another reference to [~ mk].
-
-[code language: zerolang """
+[code language: zerolang body: """
   double: function {n: i64} out i64 is { return n * 2 }
-  mk: function out ListVal i64 is {
-      r: ListVal i64
-      r.append 1
-      return r
-  }
 
-  counter: record {
-      n: i64
-  } as {
+  counter: record { n: i64 } as {
       get: function {:this} out i64 is { return this.n }
   }
 
   main: function is {
-      d: double.copy           # another reference to double
-      g: counter.get.copy            # unbound: the receiver is an argument
+      d: double.copy
+      print "\{d 2}"
       t: counter n: 5
-      n: t.get.copy            # through an instance: get is called, 5 copied
-      xs: (mk).copy            # mk is called, and the list it returns copied
-      print "\{d 2} \{g t} \{n} \{xs.length}"   # 4 5 5 1
+      g: counter.get.copy  # the receiver is its first argument
+      print "\{g t}"
+      n: t.get.copy  # calls get, and copies the number
+      print "\{n}"
   }
+  """ expect: """
+  4
+  5
+  5
   """]
+
+A reference can be made to a function of a unit, to a method through its type, and to what a variable or a field refers to. It can't be made to:
+
+[ul]:
+  [* a method through a value, since a reference has no place for the receiver]
+  [* a native function]
+  [* a function with generic parameters, which is a different one for each set of types. A method of a generic type is fine through an instance:
+    [~ "(tile t: i64).both.copy"].]
+  [* a function without a body, which is only a type]
+
+Parentheses call first: [~ (mk).copy] is a copy of what [~ mk] answers.
+
+[~ .take], [~ .hold] and [~ .borrow] are refused after a function's name (E0100). After a variable that holds a reference, [~ .take] copies it.
 
 
 [=== Nesting limit]
 
-Code may be nested or chained 500 levels deep. Each of these is one level:
+Code may be nested or chained 500 levels deep (E0042). Each of these is a level:
 
 [ul]:
-  [* a definition inside another definition: a unit in a unit, a function in a
-    unit, a type in a type]
-  [* a pair of parentheses, a block, or an [~ else if], inside another
-    expression. A statement of a function body is one level inside the function]
-  [* one link of a chain: a [~ .name] after a value, an operator after an
-    operand, or a [~ when] or [~ while] condition after another condition.
-    [~ a + b + c] has two links]
+  [* a definition inside another one]
+  [* parentheses, a block or an [~ else if] inside another expression]
+  [* a link of a chain: a [~ .name], an operator, or a further [~ when] or [~ while]. [~ a + b + c] has two.]
 
-The levels of a chain add to the levels of the value the chain is written
-after. Past the limit the compiler reports error [~ E0042]. To stay inside the
-limit, bind a part of the expression to a name and use the name.
+A chain adds to the level of what it hangs on. If a program gets there, give a part of the expression a name.
 
-A list is not a chain. The arms of a [~ match], the parameters of a function,
-the members of a type, the statements of a block and the definitions of a unit
-have no limit.
+There is no limit for things that stand side by side, such as the cases of a [~ match] or the statements of a block.
 
 [== Type System]
 

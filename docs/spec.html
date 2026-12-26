@@ -1012,735 +1012,287 @@ main: function is {
     print "\{ParentType.f p r: q}"  # error E0300: p is the receiver already
 }</code></pre>
 <h3 id="flow-control-expressions"><a href="#flow-control-expressions">4.5. Flow Control Expressions</a></h3>
-<p>There are four flow control related constructs/expressions: <a href="#with">with</a> for a
-sequence within a new scope, <a href="#if">if</a> for conditional execution, <a href="#match">match</a> for
-conditional dissection of variables and <a href="#for">for</a> for iteration.</p>
+<p><a href="#with">with</a> gives a value a name for one expression, a <a href="#block">block</a> holds several statements, <a href="#if">if</a> and <a href="#match">match</a> choose, and
+<a href="#for">for</a> repeats. Each of them can be used as a value.</p>
+<p><em><strong>Rules for all of them:</strong></em></p>
+<ul>
+<li>The value of a block is the value of its last line.</li>
+<li>If <code>if</code> or <code>match</code> is used as a value, one arm has to run in every case, and all arms give the same type. A plain number takes the type of
+    the other arms: <code>if c then { 8 } else { 7.u32 }</code> is a <code>u32</code>. An arm may also leave with <code>return</code>, <code>break</code> or
+    <code>continue</code> instead of giving a value.</li>
+<li>As an argument, also of <code>return</code>, they stand in parentheses: <code>return (if c then 1 else 2)</code>.</li>
+<li>An arm may leave only if the <code>if</code> or <code>match</code> stands alone or is the whole value of a new name. Inside a larger expression it is refused:
+    give the value a name first. The same goes for a block and a <code>with</code>.</li>
+<li>An arm that does nothing is written <code>null</code>. It has no value, so the <code>if</code> or <code>match</code> can't be used as one. The body of a loop is never
+    <code>null</code>.</li>
+<li>A temporary that an arm's value refers to lives as long as that value is used: see
+    <a href="./ownership.html#temporary-expressions-in-lock-context">ownership</a>.</li>
+<li>What a variable owns may move away in an arm. The variable is then gone after the statement: see
+    <a href="./ownership.html#take-in-conditional-arms">.take in Conditional Arms</a>.</li>
+</ul>
 <h4 id="with"><a href="#with">4.5.1. with</a></h4>
-<p>Execute a single expression in a new scope with a single new binding.
-<code>with</code> can be used as an expression: its value is the value of the
-<code>do</code> expression.</p>
-<p>Arguments:</p>
-<table>
-<colgroup>
-<col style="width: 25%">
-<col style="width: 25%">
-<col style="width: 50%">
-</colgroup>
-<thead>
-<tr>
-<th style="text-align: left">Argument</th>
-<th style="text-align: left">Default</th>
-<th style="text-align: left">Value/Description</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>[var]:</td>
-<td>No</td>
-<td>1x Initialisation expression bound to 'var'</td>
-</tr>
-<tr>
-<td>do</td>
-<td>No</td>
-<td>Single expression that will be executed once</td>
-</tr>
-</tbody>
-</table>
-<p><em>Ownership:</em> the binding follows function-argument rules. A plain
-name or dotted path on the right-hand side is <em><strong>borrowed</strong></em> — the
-source is pinned for the <code>do</code> scope (exclusively for a <code>.borrow</code>
-shape, shared for a <code>.view</code> shape); the source remains
-valid after the <code>do</code> ends. An inline <code>.take</code> moves ownership into
-the binding and invalidates the source. A call or constructor on the
-right-hand side produces a fresh value that the binding owns.
-<code>.drop</code> is not a valid right-hand side; use <code>.take</code> instead.</p>
+<p><code>with name: value do expression</code> gives a value a name for the length of one expression. The value of the whole is that of the
+expression.</p>
 <pre><code class="language-zerolang">Pair: class { first: String second: String }
 
-c: "c".string
-p: Pair first: "a".string second: "b".string
-xs: List String
-xs.append from: "x".string
-
-# borrow (default for a bare name): c is still valid after the do
-with a: c do print a
-
-# explicit take: c is invalidated
-with a: c.take do print a
-
-# dotted path borrows; the root is locked for the body
-with v: p.first do print v
-
-# call right-hand side: the with binding owns the returned value.
-# The call (xs.iterate) is the single initialization expression
-# for the one binding 'iter'; any argument it took would belong to
-# the call, not to with itself.
-with iter: xs.iterate do for x: iter loop { print x }</code></pre>
-<p>When the RHS is a plain path reference the compiler may emit the
-binding as an alias for the source -- no stack slot is allocated. See
-the "Binding Aliases" section of <a href="./ownership.html">ownership</a> for the exact
-eligibility rules.</p>
+main: function is {
+    p: Pair first: "a".string second: "b".string
+    with v: p.first do print v  # v borrows the field
+    n: with f: p.second do f.length  # used as a value
+    print "\{n}"
+    with q: p.take do print q.first  # p moves to q, which ends here
+}</code></pre>
+<pre class="expect"><code>a
+1
+a</code></pre>
+<p>The name is made as any new name is (<a href="#assignment">assignment</a>): a variable or a field is borrowed, <code>.take</code> moves it, and a new value belongs to the name.</p>
 <h4 id="block"><a href="#block">4.5.2. block</a></h4>
-<p>A block, <code>{ ... }</code>, executes a sequence of expressions in a new scope.
-(<code>do</code> is no block keyword: it appears only in <code>with ... do</code>.)</p>
-<p>A block can be used as an expression. Its value is the value of its last
-expression.</p>
-<p>A block runs code, so it is written only in a function body. A definition is
-a type or a value that folds, and a block is neither: a unit's constant, a
-field's or a parameter's default, and an arm written as a block are compile
-errors.</p>
-<p>A block defines no control word of its own. Only a <code>for</code> loop brings
-<code>break</code> and <code>continue</code> into scope, so one written in a block acts on the
-innermost <code>for</code> loop around the block, as it would written directly in the
-loop's body. Outside every <code>for</code> loop both are a compile error.</p>
-<pre><code class="language-zerolang">total: 0
-i: 0
-for i &lt; 5 loop {
-    i = i + 1
-    sq: {
-        if i == 3 then break
-        i * i
+<p><code>{ ... }</code> holds several statements where one expression is expected. Its names end with it. It is written only in the body of a function.</p>
+<p><code>break</code> and <code>continue</code> in a block belong to the loop around the block:</p>
+<pre><code class="language-zerolang">main: function is {
+    total: 0
+    i: 0
+    for i &lt; 5 loop {
+        i = i + 1
+        sq: {
+            if i == 3 then break
+            i * i
+        }
+        total = total + sq
     }
-    total = total + sq
-}
-# the `break` leaves the loop: total is 1 + 4
-print "\{total}"</code></pre>
-<table>
-<colgroup>
-<col style="width: 25%">
-<col style="width: 25%">
-<col style="width: 50%">
-</colgroup>
-<thead>
-<tr>
-<th style="text-align: left">Argument</th>
-<th style="text-align: left">Default</th>
-<th style="text-align: left">Value/Description</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>is</td>
-<td>Yes</td>
-<td>Block of expressions</td>
-</tr>
-</tbody>
-</table>
+    print "\{total}"  # the loop ended at 3: 1 + 4
+}</code></pre>
+<pre class="expect"><code>5</code></pre>
 <h4 id="if"><a href="#if">4.5.3. if</a></h4>
-<p><code>if</code> expressions allow conditional execution. Arguments:</p>
-<table>
-<colgroup>
-<col style="width: 25%">
-<col style="width: 25%">
-<col style="width: 50%">
-</colgroup>
-<thead>
-<tr>
-<th style="text-align: left">Argument</th>
-<th style="text-align: left">Default</th>
-<th style="text-align: left">Description</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>when</td>
-<td>Yes</td>
-<td>Condition expression that results in a boolean</td>
-</tr>
-<tr>
-<td>then</td>
-<td>No</td>
-<td>Block of code</td>
-</tr>
-<tr>
-<td>else</td>
-<td>No</td>
-<td>Block of code</td>
-</tr>
-</tbody>
-</table>
-<p>An <code>if</code> expression has one or more clauses. Each clause is made up of one or
-more conditions (<code>when</code>) followed by a <code>then</code> block that will be executed if
-all prior conditions succeed.</p>
-<p>A <code>then</code> or <code>else</code> body that is the value <code>null</code> (<code>then null</code>,
-<code>else null</code>) does nothing: nothing runs on that path, exactly as for an empty
-<code>{}</code> body. <code>null</code> there is an ordinary name, found through scope like any
-other: the body is empty when the name is the system's <code>null</code>, and a use of
-the program's own declaration when a nearer scope declares one. An <code>if</code>
-containing a null (or empty <code>{}</code>) body yields no value, so it can only stand
-as a statement — binding it, passing it as an argument, or returning it is a
-compile-time error. Loop bodies may not be <code>null</code>.</p>
-<p>A condition that is a bare <a href="#sum-types">arm predicate</a> (<code>if x.a
-then</code>) narrows <code>x</code> exactly as a <code>match</code> arm would: the <code>then</code>
-branch sees the payload through the bare name, and the <code>else</code> branch
-(and later <code>else if</code> clauses) see the arm excluded. See
-<a href="#type-narrowing">type narrowing</a>.</p>
-<p>Each <code>when</code> condition must be an operation that results in a <code>bool</code> or
-in any other 2-arm sum type (see
-<a href="#truthiness">truthiness</a>). <code>when</code> is
-the default argument and the <code>when</code> keyword may be omitted for the first
-condition specified immediately after the <code>if</code>.</p>
-<p>The conditions are evaluated in turn. If all conditions before a given <code>then</code>
-block return true, the <code>then</code> block will execute. If any fail, the tests for
-the remainder of the block stop (short-circuit) and the process continues after
-that related <code>then</code> block.</p>
-<p>This is the language's short-circuit form. <code>bool</code>'s <code>and</code> / <code>or</code> methods
-do not short-circuit: an operation is a call, and a call evaluates every
-argument. Write <code>if a when b then</code> when <code>b</code> must not run unless <code>a</code> held,
-and <code>if a and b then</code> when both are safe to evaluate.</p>
-<p>A condition with a compile-time value folds, in that same order. A constant
-true is passed over. A constant false reached before any condition decided at
-run time loses the clause, and nothing after it is evaluated. The first
-condition decided at run time stops the fold, and a clause after a run-time
-clause is not folded either, since it runs only after that test. With
-<code>DEBUG</code> false, <code>if DEBUG when k then</code> folds to its <code>else</code>, while
-<code>if k when DEBUG then</code> stays a run-time <code>if</code>. Only the selected branch of a
-folded <code>if</code> is checked and emitted.</p>
-<p>If no blocks of conditions completely succeed, the <code>else</code> block will execute,
-if present.</p>
-<p>A successful clause will exit the <code>if</code> expression -- at most, one <code>then</code> or
-<code>else</code> clause will execute.</p>
-<p>When <code>if</code> is used as an expression (e.g. on the right side of an assignment),
-the <code>if</code> must be exhaustive (must have an <code>else</code> clause) and each arm must
-evaluate to the same type or must not complete (<code>return</code>, <code>break</code> or
-<code>continue</code>). The result of the block is the result of the last expression of
-that block. Variable introduction uses <code>with</code> (see <a href="#with">with</a>).
-A value an arm makes and no name holds lives as long as what receives the
-<code>if</code>'s value reads it, as a <code>match</code> arm's does: <code>b: if c then (mk k: 1).p
-else (mk k: 2).p</code> keeps the made value while <code>b</code> lives (see
-<a href="./ownership.html">ownership</a>, Temporary Expressions).</p>
-<p>An arm written as a bare literal takes the type the other arms yield, and its
-value must fit that type, wherever the literal arm stands:
-<code>if c then { 8 } else { 7.u32 }</code> is a <code>u32</code>. Literal arms alone yield the
-literal's type, a float when one of them is a float. When only run time
-decides the arm, an operation on such a value runs in the literal's default
-type and does not land: <code>(if c then 2 else 3) * 3</code> is an <code>i64</code> product,
-which a <code>u8</code> return refuses, while <code>return (if c then 2 else 3)</code> lands
-each arm. Two arms of different types -- a <code>u8</code> and a <code>u16</code>, a number and
-a string -- are an error. The value an expression <code>if</code> yields lands where a
-value does: each arm's value must fit the declared type of a return, a
-parameter or a reassigned name.</p>
-<p>An expression <code>if</code> -- and an expression <code>match</code> -- may stand anywhere a
-value does: an argument, an operand, an interpolation part, a condition, a
-returned value. Its arms run where that expression is evaluated, so one in a
-loop condition runs at every test. An arm that does not complete is allowed
-only when the <code>if</code> or <code>match</code> is a statement or the whole value of a
-binding; inside any other expression an arm cannot <code>return</code>, <code>break</code> or
-<code>continue</code> (a compile-time error), since leaving from there would skip
-releasing what the rest of the expression holds. Bind the value to a local
-first. A block and a <code>with</code> used inside an expression follow the same
-rule: no line of the body may leave the construct. A <code>break</code> or
-<code>continue</code> of a loop written inside the arm stays inside it and is allowed.</p>
-<p>When <code>if</code> is used as a statement — its value is discarded (it is not on the
-right of an assignment, a return value, or another value position) — the arms
-need not evaluate to a common type; the arm-type unification above applies only
-to the expression form.</p>
-<p><code>if</code> may only have one <code>else</code> argument and it must be the last argument.</p>
-<pre><code class="language-zerolang">mode: variant { fast: null slow: null }
-
-add: function {a: i64 b: i64} out i64 is { return a + b }
-
-# branches ending in return/break/continue are exempt from type matching
-clamp: function {n: i64} out i64 is {
-    v: if n &lt; 0 then { return 0 } else n
-    return v
+<pre><code class="language-zerolang">sign: function {n: i64} out StringView is {
+    return (if n &lt; 0 then "below" else if n == 0 then "zero" else "above")
 }
 
-x: 1
-n: 4
-total: 60
-a: 3
-b: 5
-m: mode.fast
-big: true
-
-# statement if
-if x == 1 then {
-    # will match if 'true'
-}
-
-# several conditions: each `when` runs only if the ones before it held
-if n &gt; 0 when (total / n) &gt; 10 then {
-    # short-circuit conjunction; `(n &gt; 0) and ((total / n) &gt; 10)` would
-    # divide first
-}
-
-# if-as-expression: result is the value of the executed branch
-max: if a &gt; b then a else b
-
-# multi-line branches: result is the last expression
-result: if x &lt; 0 then {
-    y: 0 - x
-    y * 2
-} else {
-    x
-}
-
-# an if or a match inside an expression; none of its arms may leave
-print "mode \{match m case fast then "fast" case slow then "slow"}"
-sum: add a: 1 b: (if big then 10 else 1)</code></pre>
-<p>If <code>.take</code> is called on an owned variable (one with a destructor, or any
-reftype) inside any arm of an <code>if</code> or <code>match</code>, the compiler ensures the
-variable is consumed in all arms. The sibling arms still see it live. Arms where
-the programmer does not take the variable have it auto-destroyed after the
-block. The variable is invalidated after the <code>if</code> or <code>match</code> and cannot be
-used in subsequent code. If no arm takes the variable, it remains valid.</p>
-<pre><code class="language-zerolang">Conn: class { name: String }
-
-process: function {c: Conn.take} is {
-    print c.name
-}
-
-ready: true
-conn: Conn name: "db".string
-if ready then {
-    process c: conn.take    # takes ownership
-} else {
-    print "not ready"       # conn auto-destroyed after if
-}
-# conn is invalid here — compile error if accessed</code></pre>
+main: function is {
+    print (sign -4)
+    total: 60
+    n: 5
+    if n &gt; 0 when (total / n) &gt; 10 then {
+        print "more than ten each"
+    } else {
+        print "no"
+    }
+}</code></pre>
+<pre class="expect"><code>below
+more than ten each</code></pre>
+<p>The conditions are tried in order. The arm of the first one that holds runs, and no other. If none holds, the <code>else</code> arm runs, if there is one.</p>
+<p><code>when</code> adds a condition to an arm. It is tried only if the one before it holds, so <code>total / n</code> in the example never divides by 0. <code>and</code>
+and <code>or</code> are methods of <code>bool</code>, and as in every call both sides are evaluated.</p>
+<p>A condition is a <code>bool</code>, or a value of any type with two arms: see <a href="#truthiness">truthiness</a>. A condition such as <code>x.some</code> also tells the
+arm what <code>x</code> holds: see <a href="#type-narrowing">type narrowing</a>.</p>
+<p>An arm goes to the end of its line. For several lines, use a block.</p>
+<p>Conditions that are constant are decided by the compiler: see <a href="#conditional-compilation">conditional compilation</a>.</p>
+<p><em><strong>Arms that are plain numbers.</strong></em> If all arms are, the type is that of the numbers, and a float if one of them is one. The place that the value goes to can ask for
+another type: <code>return (if c then 2 else 3)</code> is fine for a <code>u8</code> result. In <code>(if c then 2 else 3) * 3</code> nothing asks, and the product is an
+<code>i64</code>.</p>
 <h4 id="match"><a href="#match">4.5.4. match</a></h4>
-<p>A <code>match</code> is used to dissect a union, variant, enum or generic parameter type
-into its child types. See also <a href="#type-narrowing">type narrowing</a>.</p>
-<pre><code class="language-zerolang">match (subject) case arm then body case arm then body else body</code></pre>
-<p>The <em><strong>subject</strong></em> follows <code>match</code>, parenthesised or bare (<code>match (x)</code>,
-<code>match x</code>, or <code>match on x</code>); it is any expression that yields a union, variant or enum
-value, or names a generic parameter (see Generic dissection below). It is
-evaluated once.</p>
-<p>Each <code>case</code> names one ARM of the subject's type -- or, for a generic
-parameter, one type or value -- by its bare name (<code>case some</code>, never
-<code>case x.some</code>), and takes its own <code>then</code> with the arm's body. Two clauses
-may not share a <code>then</code>, and no arm may be named by two clauses.</p>
-<p>Every <code>match</code> <em><strong>must</strong></em> be exhaustive, whether its value is used or it
-stands as a statement: each subtype its subject can still hold needs a
-<code>case</code> clause, or an <code>else</code> clause covers the rest. A match that skipped
-one could leave an arm such as <code>none</code> or <code>err</code> unhandled without a word, so
-an arm with nothing to do is written, with a <code>null</code> body.</p>
-<p>Within a <code>then</code> body, a subject that is a named variable is narrowed to the
-arm its <code>case</code> names. If that arm carries no type (<a href="#null">null</a>), the narrowed
-type is 'null' and it is forbidden to use the variable.</p>
-<p>A <code>then</code> clause that terminates (with a <code>return</code>, <code>break</code>, <code>continue</code>)
-will narrow the subject variable's type for the <em><strong>remainder</strong></em> of the scope
-<em><strong>after</strong></em> the <code>match</code> completes ie. that terminated subtype is excluded from
-the type definition of that variable going forward.</p>
-<p>An <code>else</code> clause can be specified and will be executed if no previous <code>case</code>
-clause matches. It must be the final clause if present.</p>
-<p>Only one successful <code>then</code> or <code>else</code> clause will execute.</p>
-<p><code>match</code> does not lock its subject variable. Unlike <code>for</code> loops (where the
-iterator is re-evaluated each iteration and mutation would be dangerous), match
-arms are mutually exclusive and the subject is evaluated once. This means
-<code>.take</code> can be used on the match subject inside arm bodies.</p>
-<p>If <code>.take</code> is used on the subject in any arm, the subject variable is
-invalidated after the match and cannot be used in subsequent code. Arms that do
-not explicitly take ownership will have the subject automatically destroyed
-after the match completes.</p>
-<pre><code class="language-zerolang">MyUnion: union { ok: String err: String }
+<p><code>match</code> looks at which arm a value holds:</p>
+<pre><code class="language-zerolang">filekind: variant { read: null write: null other: null }
 
-u: MyUnion.ok "fine".string
-match (
-    u
-) case ok then {
-    x: u.take               # takes ownership
-} case err then {
-    print "error"           # u destroyed after match
+number: function {k: filekind} out i64 is {
+    return (match k case read then 0 case write then 1 else 2)
 }
-# u is invalid here — compile error if accessed</code></pre>
-<p>A <code>match</code> can be used as an expression. When used as an expression, all
-<code>then</code> and <code>else</code> results must then be of the same type, a literal arm taking
-the type the others yield, as for an expression <code>if</code>. An expression
-<code>match</code> stands anywhere a value does, and an arm of one inside an expression
-cannot leave, as for an expression <code>if</code>. When a <code>match</code> is
-used as a statement — its value is discarded — the arms need not share a type.</p>
-<p>A <code>then</code> or <code>else</code> body that is the value <code>null</code> does nothing for that
-arm, as for an <code>if</code> (see <a href="#if">if</a>). A <code>match</code> containing a null (or
-empty <code>{}</code>) arm body yields no value and can only stand as a statement —
-consuming it as a value is a compile-time error.</p>
-<p>When the match subject is a compile-time constant (a named arm constant, or a
-numeric generic parameter read bare), the match is evaluated statically.
-Only the matching arm is emitted in the generated C code; dead arms are
-eliminated. See <a href="#compile-time-error">Compile-Time Error</a> for how this
-interacts with the <code>error</code> builtin.</p>
-<p><em><strong>Generic dissection.</strong></em> A <code>match</code> whose subject is a <em><strong>generic parameter</strong></em>
-is resolved at monomorphisation rather than at runtime: for each instantiation
-the compiler selects the single arm matching the parameter's concrete binding
-and emits <em><strong>only</strong></em> that arm. Dead arms are eliminated from the generated C —
-this is the zerolang analogue of <code>#ifdef</code>, with no runtime discriminator. Two
-forms are supported:</p>
+
+show: function {o: Option String} is {
+    match (
+        o
+    ) case some then {
+        print "\{o}, \{o.length} long"  # here o is the String
+    } case none then print "nothing"
+}
+
+main: function is {
+    print "\{number k: filekind.write}"
+    show o: Option.some "one".string
+    show o: Option.none String
+}</code></pre>
+<pre class="expect"><code>1
+one, 3 long
+nothing</code></pre>
 <ul>
-<li><em><strong>Type dissection</strong></em> — the parameter ranges over types
-      (<code>t: anyval.generic</code>). Each <code>case</code> names a type, matched against the
-      concrete instantiation type.</li>
-<li><em><strong>Numeric-value dissection</strong></em> — the parameter ranges over a numeric type
-      (<code>cap: u32.generic</code>). Each <code>case</code> names a value, matched against the
-      concrete binding. The subject is the bare parameter (<code>match cap</code>) or
-      the parameter read through a name of the instance
-      (<code>B8: (Buffer cap: 8)</code> then <code>match B8.cap</code>). A slot of the
-      parameter's type (<code>c: cap</code>) holds its value at run time and is no
-      subject (see <a href="#generic-types">generic types</a>).</li>
+<li>The subject stands after <code>match</code>: any expression whose value is of a union, a variant or a <code>choice</code>. It is evaluated once.
+    Parentheses around it are optional, and <code>match on x</code> says the same.</li>
+<li>Each <code>case</code> has the plain name of one arm and its own <code>then</code>. No arm is named twice (E0100).</li>
+<li>Every arm that the subject can hold has a <code>case</code>, or there is an <code>else</code> at the end (E0036). This holds also if the value is not
+    used, so that no <code>err</code> or <code>none</code> is forgotten.</li>
+<li>If the subject is a variable, its name means the content of the arm inside <code>then</code>. If an arm leaves, that arm is ruled out for the lines after
+    the <code>match</code>. See <a href="#type-narrowing">type narrowing</a>.</li>
+<li>The subject isn't locked, so <code>.take</code> may move it in an arm.</li>
 </ul>
-<p>Generic dissection is available anywhere a generic parameter is in scope: class
-methods (main-body and <code>as</code>-block), free functions, and generic units
-(<code>unit { t: anyval.generic }</code>, whether defined inline or as a whole file). If
-no <code>case</code> matches the concrete binding and there is no <code>else</code>, compilation
-fails at the offending instantiation — there is no arm to run.</p>
+<p><em><strong>Matching on a generic parameter.</strong></em> The subject can be a generic parameter. The compiler then picks the arm for each instance, and the
+program contains only that one. For a type the cases are types, and for a number they are numbers:</p>
 <pre><code class="language-zerolang">Holder: class {
     val: t
     describe: function {:this} out StringView is {
-        match (
-            t
-        ) case i32 then {
-            return "i32"
-        } case i64 then {
-            return "i64"
-        } else {
-            return "other"
-        }
+        return (match t case i32 then "i32" case i64 then "i64" else "other")
     }
 } as { t: anyval.generic }
 
 Buffer: class {
     used: u32
     describe: function {:this} out StringView is {
-        match (
-            cap
-        ) case 0 then {
-            return "empty"
-        } case 8 then {
-            return "small"
-        } else {
-            return "big"
-        }
+        return (match cap case 0 then "empty" case 8 then "small" else "big")
     }
 } as { cap: u32.generic }
 
 main: function is {
     h: Holder val: 42.i32
-    print h.describe            # "i32" — only this arm is compiled
+    print h.describe
     b: (Buffer cap: 8) used: 0
-    print b.describe            # "small" — only this arm is compiled
+    print b.describe
 }</code></pre>
-<pre><code class="language-zerolang">filekind: variant { write: null read: null readWrite: null other: null }
-
-Sink: class { name: String } as {
-    write: function {s: this text: StringView} is { print text }
-}
-
-open: function {filename: StringView} out (Result Sink E: String) is {
-    return ((Result Sink E: String).ok (Sink name: filename.string))
-}
-
-# match as implicit return: the last expression is the value
-describe: function {filetype: filekind} out i64 is {
-    match filetype case write then 0 case read then 1 case readWrite then 2 else 3
-}
-
-optionalthing1: Option.some "one".string
-optionalthing2: Option.some "two".string
-thing1: Option.some "three".string
-filetype: filekind.read
-filename: "out.txt"
-payload: "payload"
-
-match (
-    optionalthing1
-) case some then {
-    # optionalthing1 is narrowed to the 'some' side
-    # if this is a reftype, it is borrowed
-} case none then {
-    # optionalthing1 is narrowed to null
-}
-
-match (
-    optionalthing2
-) case some then {
-    # optionalthing2 is narrowed to the 'some' side; taking it here makes
-    # the compiler take it after every arm
-    owned: optionalthing2.take
-    print owned
-} case none then {
-    # optionalthing2 is narrowed to null
-}
-# .. optionalthing2 has been destroyed...
-
-# the subject in parentheses, on a line of its own
-match (
-    thing1
-) case some then {
-    # thing1 is narrowed to the 'some' side
-    # if this is a reftype, it is borrowed
-} case none then {
-    # thing1 is narrowed to null
-}
-
-# matching on an enum — match as expression
-# x is an int
-# filetype is the target but we don't reference it in the bodies
-x: match filetype case write then 0 case read then 1 case readWrite then 2 else 3
-
-with f: open filename do match (
-    f
-) case ok then {
-    # f is ok (the Sink)
-    f.write text: payload
-} else {
-    # f is err
-    print "Could not open. Error: \{f}"
-}   # 'f' is closed (destroyed) here (or was never opened)
-thing: open filename
-if thing.err then return
-# type of 'thing' has been narrowed to exclude 'err'</code></pre>
+<pre class="expect"><code>i32
+small</code></pre>
+<p>An instance that no case fits is refused if there is no <code>else</code>. A number can also be read from an instance (<code>match B8.cap</code>), but not from a
+variable whose type is the parameter: see <a href="#generic-types">generic types</a>.</p>
 <h4 id="for"><a href="#for">4.5.5. for</a></h4>
-<p><code>for</code> expressions allow iteration or repeated execution. It can be used to
-handle all looping variations:</p>
-<ul>
-<li>for/while/loop - pre-condition</li>
-<li>for/loop/while - post-condition</li>
-<li>for loop - loop forever</li>
-<li>for each - walk an iterator, or a value whose type declares
-      <code>iterate</code>, evaluating it once</li>
-<li>for with a plain binding - evaluate an expression at every iteration
-      until it answers <code>none</code></li>
-</ul>
-<p>Arguments:</p>
 <table>
 <colgroup>
-<col style="width: 25%">
-<col style="width: 25%">
-<col style="width: 50%">
+<col style="width: 37%">
+<col style="width: 62%">
 </colgroup>
 <thead>
 <tr>
-<th style="text-align: left">Argument</th>
-<th style="text-align: left">Default</th>
-<th style="text-align: left">Value/Description</th>
+<th style="text-align: left">Written</th>
+<th style="text-align: left">Repeats</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>while</td>
-<td>Yes</td>
-<td>Condition. Pre or post loop condition</td>
+<td><code>for a loop { ... }</code></td>
+<td>while <code>a</code> holds, which is tried before each round</td>
 </tr>
 <tr>
-<td>[each] [var]:</td>
-<td>No</td>
-<td>'var' is bound to the some-payload of the binding's per-iteration value</td>
+<td><code>for loop { ... } while a</code></td>
+<td>while <code>a</code> holds, which is tried after each round</td>
 </tr>
 <tr>
-<td>loop</td>
-<td>No</td>
-<td>Block of code that may be executed 0 or more times</td>
+<td><code>for loop { ... }</code></td>
+<td>until something inside leaves it</td>
+</tr>
+<tr>
+<td><code>for each x: xs loop { ... }</code></td>
+<td>for each element</td>
+</tr>
+<tr>
+<td><code>for x: next loop { ... }</code></td>
+<td>until <code>next</code>, which is evaluated before each round, answers <code>none</code></td>
 </tr>
 </tbody>
 </table>
-<p>Because the conditions and the body run 0 or more times, moving a variable
-declared outside the loop on a path that reaches the next iteration is a
-compile error; see the "Ownership Transfer Inside Loops" section of
-<a href="./ownership.html">ownership</a>.</p>
-<p>Pre-conditions are specified by the <code>while</code> keyword. This is the default
-argument and the argument name can be omitted if it is the first argument. A
-condition is a <code>bool</code> or any other 2-arm sum type, as everywhere else -- see
-<a href="#truthiness">truthiness</a>. A callable object read bare is called there,
-as anywhere: <code>for it loop</code> runs while <code>it.call</code> answers <code>some</code>.</p>
-<p>A single binding ([var]: operation) may be the FIRST condition, and the
-header says how its value is evaluated:</p>
+<pre><code class="language-zerolang">main: function is {
+    for each i: 3.times loop print "\{i}"  # 0, 1, 2
+    for each i: (3.downto to: 1) loop print "\{i}"
+    n: 0
+    for loop {
+        n = n + 1
+        if n == 2 then continue
+        if n == 4 then break
+        print "round \{n}"
+    }
+    for n &gt; 0 loop n = n - 1
+    print "\{n}"
+}</code></pre>
+<pre class="expect"><code>0
+1
+2
+3
+2
+1
+round 1
+round 3
+0</code></pre>
 <ul>
-<li><code>for each x: E</code> -- E is evaluated <em><strong>once</strong></em>, before the loop, and
-      walked. When E's type declares an <code>iterate</code> callable with no
-      arguments, the loop walks what <code>E.iterate</code> returns -- asked first, so
-      a bare name of such a type is not called; otherwise E must itself be
-      an iterator. The iterator's <code>.call</code> runs every iteration. E is a
-      container or an expression that <em><strong>produces</strong></em> an iterator -- a
-      construction, a call, <code>xs.iterate</code>; a call's result is not called
-      again. A variable holding an iterator (a <code>call</code> and no
-      <code>iterate</code>), read bare, is called (once, here), so it is walked by
-      the plain form.</li>
-<li><code>for x: E</code> -- E is evaluated at <em><strong>every</strong></em> iteration, and must itself
-      answer <code>Option(t)</code>, <code>optionval(t)</code> or a view union
-      (<code>OptionView(t)</code>, <code>OptionViewVal(t)</code>, <code>OptionMut(t)</code>,
-      <code>OptionMutVal(t)</code>). A named
-      iterator read bare is its <code>call</code>, so the plain form walks it:
-      <code>with it: xs.iterate do for x: it loop</code>.</li>
+<li><code>break</code> ends the innermost loop around it, and <code>continue</code> its round. The conditions after the body are tried after a <code>continue</code> as well.</li>
+<li>The parts go together: at most one <code>x: ...</code>, which comes first, then conditions, the body, and conditions after it. Each further one is written with
+    <code>while</code>. They are tried in order, and the first that fails ends the loop. All of them can read the loop's variable.</li>
+<li>A condition is a <code>bool</code> or a value with two arms, as for an <code>if</code>.</li>
+<li>A number is not walked by itself. Write <code>5.times</code> for 0 to 4, or <code>1.upto to: 5</code> and <code>5.downto to: 1</code>, which contain both ends.</li>
+<li>A variable from outside may not move in the loop: see <a href="./ownership.html#ownership-transfer-inside-loops">ownership</a>.</li>
+<li>A loop that nothing can end is the end of its function's code. What stands after it is left out.</li>
 </ul>
-<p>Either way a value of one of those types is produced per iteration; the
-loop terminates when it is <code>none</code>, and binds 'var' to the unwrapped
-some-payload otherwise. Anything else bound here is a compile error: the
-binding is what ends the loop. <code>each</code> always takes a binding. See
-<em>For-loop dispatch</em> below.</p>
-<p>Inside the loop body, 'var' is the some-payload value (narrowed from the
-wrapper). It is not the wrapper — no <code>match</code> arm is needed to unwrap it.
-The ownership of 'var' depends on the wrapper kind:</p>
+<p><em><strong>As a value, a loop is a list</strong></em> of what its body gave in each round. A list of reftypes owns its elements, so an element that is only
+borrowed is copied:</p>
+<pre><code class="language-zerolang">main: function is {
+    doubled: for each i: 3.times loop i * 2
+    print "\{doubled.length} \{doubled.get i: 2}"
+    names: List String
+    names.append "Ana".string
+    copies: for each n: names loop n.copy
+    print "\{copies.get i: 0}"
+}</code></pre>
+<pre class="expect"><code>3 4
+Ana</code></pre>
+<h5 id="for-loop-dispatch">For-loop dispatch</h5>
+<p><em><strong>With each</strong></em>, the value is evaluated once, before the first round:</p>
 <ul>
-<li><code>Option(t).some</code> - 'var' is the owned reftype <code>t</code></li>
-<li><code>optionval(t).some</code> - 'var' is the owned valtype <code>t</code> (copied)</li>
-<li><code>OptionView(t).some</code> / <code>OptionViewVal(t).some</code> - 'var' is a readonly view of <code>t</code>,
-      lifetime-tied to the lock its producer holds on its source. Storing
-      'var' to an aggregate field or returning it from the loop is a
-      compile error; use <code>.copy</code> first.</li>
-<li><code>OptionMut(t).some</code> / <code>OptionMutVal(t).some</code> - the same, but
-      writable: 'var' refers to the element in place (an <code>iterateMut</code>
-      walk), so a write through it reaches the container.</li>
+<li>If its type has a method <code>iterate</code>, the loop walks what that answers. So <code>for each x: xs</code> says the same as <code>for each x: xs.iterate</code>. Other walks are
+    written: <code>xs.iterateMut</code>.</li>
+<li>Otherwise the value itself has to be an iterator: an object with a method <code>call</code> that has no other parameter than its receiver, and answers an
+    option. An iterator has no <code>iterate</code> of its own.</li>
 </ul>
-<p>A single <code>loop</code> clause may then follow. The body of this clause will be
-executed if all conditions succeed. The <code>loop</code> may contain a <code>continue</code> (early
-skip to next iteration) or <code>break</code> (terminate <code>for</code> clause). Or a <code>return</code>.</p>
-<p>Postconditions are specified by the <code>while</code> keyword after the <code>loop</code>, and
-take the same condition forms as a pre-condition. They must succeed for the
-<code>for</code> to continue on a new loop. They are tested at the end of each
-iteration, also one that a <code>continue</code> ends, and they can read the loop's
-variable.</p>
-<p>Any combination of pre and post conditions and a binding may be specified on a
-single <code>for</code>.</p>
-<p>Order matters, conditions/bindings can short-circuit on failure and will stop
-processing subsequent tests.</p>
-<p>A condition with a compile-time value folds in that order, as for an
-<a href="#if">if</a>, and a binding is decided at run time. A precondition that folds
-false before any decided at run time means the loop never runs: its body and
-later conditions are not checked or emitted, and in value position the loop
-yields an empty list, its body checked only for the element type. A condition
-that folds true writes no test. A postcondition that folds false before any
-decided at run time ends the loop after one iteration.</p>
-<p>A loop that no condition can stop and no <code>break</code> leaves never finishes: no
-precondition can fail and no postcondition can stop it. Its only way out leaves
-the function, so a statement after it is unreachable and is dropped.</p>
-<p><code>for</code> requires at least one argument (condition or <code>loop</code>). <code>for &lt;condition&gt;</code>
-will loop until condition is false; <code>for x: operation</code> will loop until
-operation produces <code>none</code>; <code>for each x: operation</code> will loop until the
-iterator it evaluates to answers <code>none</code>; <code>for loop { ... }</code> will loop
-unconditionally and indefinitely.</p>
-<p><code>for</code> can be used as an expression. The result will be a list of the final
-values of the <code>loop</code> statement.</p>
-<pre><code class="language-zerolang">Counter: generator { n: i64 } as {
-    call: function out i64 is { yield this.n }
-}
-
-supplier: function out (optionval t: i64) is {
+<p><em><strong>Without each</strong></em>, the value is evaluated before every round, and has to be an option.</p>
+<p>An option is an <code>Option</code>, an <code>optionval</code>, or one of the views <code>OptionView</code>, <code>OptionViewVal</code>, <code>OptionMut</code> and <code>OptionMutVal</code>. The loop ends at
+<code>none</code>. Otherwise its variable is what <code>some</code> holds:</p>
+<table>
+<colgroup>
+<col style="width: 37%">
+<col style="width: 62%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Option</th>
+<th style="text-align: left">The variable</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Option</code></td>
+<td>owns the value</td>
+</tr>
+<tr>
+<td><code>optionval</code></td>
+<td>is a copy of the value</td>
+</tr>
+<tr>
+<td><code>OptionView</code>, <code>OptionViewVal</code></td>
+<td>refers to the element, readonly</td>
+</tr>
+<tr>
+<td><code>OptionMut</code>, <code>OptionMutVal</code></td>
+<td>refers to the element, and can change it</td>
+</tr>
+</tbody>
+</table>
+<p>A function's name is a call, and so are a variable that holds a function and one that holds an iterator. So they are walked without <code>each</code>:</p>
+<pre><code class="language-zerolang"># below -- counts down, and has nothing more to give at 0
+below: function {n: i64} out (optionval t: i64) is {
+    if n &gt; 0 then return (optionval.some n - 1)
     return (optionval.none i64)
 }
 
-x: 1
-y: 2
-xs: ListVal t: i64
-xs.append from: 1
-m: MapVR i64 V: String
-
-# normal while
-# (precondition)
-for x == y loop {
-    # ...
-}
-
-# normal for..while
-# (post condition; at least one iteration guaranteed)
-for loop {
-    # ...
-} while x == y
-
-# walk a container: `each` implies its `.iterate`
-for each e: xs loop {
-    # e is the some-payload (narrowed); xs is pinned until the loop ends
-}
-
-# walk a named iterator -- read bare it is called, every iteration
-with it: xs.iterate do for v: it loop {
-    # ...
-}
-
-# integer range — `times` is a COUNT, half-open; `upto` / `downto`
-# take endpoints and are closed. Integers themselves are not
-# iterable: there is no bare `for each x: 5 loop`.
-for each i: 5.times loop {
-    # i = 0, 1, 2, 3, 4
-}
-
-# a construction producing an iterator, evaluated once
-for each c: (Counter n: 2) loop {
-    # ...
-}
-
-# re-evaluated every iteration: a call answering an option, reading the
-# key the body just moved on (a call with arguments is parenthesised)
-k: 1
-for w: (m.get key: k) loop {
-    k = k + 1
-}
-
-# a function name is a call, here as anywhere -- and so is a local holding
-# a reference to one
-for n: supplier loop {
-    # supplier is invoked before each iteration; the loop ends
-    # when it answers none
-}
-next: supplier.copy
-for n: next loop {
-    # the same: next is called before each iteration
-}
-
-# a binding combined with a precondition
-cont: true
-for each x: xs while cont loop {
-    # multiple conditions all must hold; short-circuit at first false
-    cont = false
-}
-
-# a bare condition: an iterator's call written out
-with it: xs.iterate do for it.call loop {
-    # ...
+main: function is {
+    k: 2
+    for x: (below n: k) loop {
+        print "\{x}"
+        k = x
+    }
+    xs: List String
+    xs.append "a".string
+    with it: xs.iterate do for x: it loop print x
 }</code></pre>
-<h5 id="for-loop-dispatch">For-loop dispatch</h5>
-<p>The header says how a binding's value is evaluated; the compiler never
-chooses by the value's type. Call a type "iterator-shaped" if it has a
-<code>.call</code> method whose only required parameter is <code>:this</code> and whose return
-type is <code>Option(t)</code>, <code>optionval(t)</code> or a view union (<code>OptionView(t)</code>,
-<code>OptionViewVal(t)</code>, <code>OptionMut(t)</code>, <code>OptionMutVal(t)</code>) for some <code>t</code>.
-Let T be the type the binding's value evaluates to.</p>
-<ol>
-<li><strong>Rule 1 (each, through iterate):</strong> <code>for each x: E</code> where T
-      declares an <code>iterate</code> callable with no arguments. E is evaluated
-      once, <code>E.iterate</code> is called once, and what it returns is walked --
-      exactly as if <code>for each x: E.iterate</code> were written, with the same
-      receiver lock and the same pins. <code>iterate</code> is asked <em><strong>first</strong></em>: a
-      type with both <code>iterate</code> and <code>.call</code> is walked through
-      <code>iterate</code>, and a bare name of such a type in the header is walked,
-      not called (<code>for each w: b</code>). Only <code>iterate</code> is implied;
-      <code>.iterateMut</code>, <code>.iterateItems</code> and <code>.iterateReverse</code> are
-      written.</li>
-<li><strong>Rule 2 (each, the iterator itself):</strong> <code>for each x: E</code> where T
-      is iterator-shaped and has no <code>iterate</code>. E is evaluated once and is
-      the iterator; <code>T.call</code> is invoked per iteration. This is the shape
-      of an expression that produces an iterator: a construction such as
-      <code>(TextReader from: br)</code>, <code>xs.iterate</code>, and <code>5.times</code> /
-      <code>2.upto to: 5</code>. A variable holding an iterator is called when read
-      bare, and is walked by Rule 3 instead (<code>for x: it</code>), or kept with a
-      marker (<code>for each x: it.borrow</code>).</li>
-<li><strong>Rule 3 (plain):</strong> <code>for x: E</code> where T is <code>Option(t)</code>,
-      <code>optionval(t)</code> or a view union. E is evaluated at every
-      iteration and its value is the per-iteration value. A function name
-      is a call there as anywhere, and so is a function <em><strong>reference</strong></em> read
-      bare, so <code>for n: supplier loop</code> invokes <code>supplier</code> before each
-      iteration whether it names a function or holds a reference to one. So
-      is a callable object read bare: <code>for x: it loop</code> walks a named
-      iterator, calling it every iteration.</li>
-<li><strong>Anything else</strong> is a compile error naming the rule it breaks:
-      <code>'for each' needs a type with 'iterate' or an iterator 'call'</code> or
-      <code>a 'for' binding must answer an option</code>. An option under
-      <code>each</code> is refused (evaluated once it answers once) -- a bare iterator
-      variable among them, since it is called -- and so is an iterator
-      <em><strong>expression</strong></em> under the plain form (a call's result is not called
-      again; walking it is <code>for each</code>). A value
-      belongs before the loop, tested in the header: <code>sv: s.stringView</code>
-      then <code>for sv.length &gt; 3 loop</code>.</li>
-</ol>
-<p>An iterator type should not declare <code>iterate</code>: <code>for each</code> would walk
-what it returns instead of the iterator.</p>
-<p>The plain form's value is loop code. A <code>.take</code> inside it moves at every
-iteration and is refused like any other move in a loop; under <code>each</code> the
-value runs once, and may take. In a generator body that suspends, the plain
-form's value is simply evaluated again after the resume; an <code>each</code>
-binding's iterator, when it is new rather than a variable or a field, is kept
-in the generator's state.</p>
-<p>A generator that takes input is driven by the plain form, the input written
-in the call:</p>
-<pre><code class="language-zerolang"># yields its running total; each call's input is added on resume
+<pre class="expect"><code>1
+0
+a</code></pre>
+<p>Anything else is refused (E0100): a number, a text, an option after <code>each</code>, and a new iterator without <code>each</code>.</p>
+<p>What a loop without <code>each</code> evaluates belongs to the loop, so nothing from outside may move there. After <code>each</code> it may.</p>
+<p>A <a href="#generator-functions">generator</a> that is given a value in each round is called without <code>each</code>:</p>
+<pre><code class="language-zerolang"># Acc -- gives its total, and adds what the next call brings
 Acc: generator { total: i64 } as {
     call: function {step: i64} out i64 is {
         for loop {
@@ -1750,101 +1302,58 @@ Acc: generator { total: i64 } as {
     }
 }
 
-with g: (Acc total: 0) do {
-    step: 1
-    for r: (g.call :step) loop {
-        if r &gt; 10 then break
-        step = step * 2
+main: function is {
+    with g: (Acc total: 0) do {
+        step: 1
+        for r: (g.call :step) loop {
+            if r &gt; 10 then break
+            print "\{r}"
+            step = step * 2
+        }
     }
 }</code></pre>
-<p>A binding may carry <code>while:</code> arms beside it, and they are a SECOND way
-to leave: they are tested once per iteration, after the binding has
-advanced and its value is bound, so an arm may read the loop variable.
-The binding is always the FIRST condition -- the grammar accepts a name
-only there.</p>
-<p>The for-loop expression form (a list of the loop body's final values) is
-available under every rule that produces a loop -- Rules 1 to 3 -- and under
-every loop SHAPE: a bare condition, a <code>while:</code> arm and the do-while form
-each yield a list, as a binding does.</p>
-<p>THE VALUE IS APPENDED, so it answers to <code>.append</code>. The element of a
-reftype list is TAKEN, and a borrowed one is refused in the words any other
-move of it gets: write <code>for each e: xs loop e.copy</code>, not
-<code>for each e: xs loop e</code>. A valtype element is copied and asks nothing.
-A loop that runs no iterations yields an empty list.</p>
+<pre class="expect"><code>0
+2
+6</code></pre>
 <h3 id="copy-on-function-names"><a href="#copy-on-function-names">4.6. .copy on Function Names</a></h3>
-<p>To obtain a function reference value (rather than calling the function), use
-<code>.copy</code> on the function's name. A function reference is a valtype, a small
-pointer to program text, and <code>.copy</code> makes another one; the source stays
-usable.</p>
-<pre><code class="language-zerolang">myfunc: function {a: i64} out i64 is { return a }
-
-# obtain a function reference without calling the function
-ref: myfunc.copy</code></pre>
-<p>Any unbound function copies: a unit function (<code>double.copy</code>), a static method
-or a method with a receiver read through its type (<code>T.helper.copy</code>,
-<code>T.get.copy</code> -- called with the receiver as its first argument), and a function
-reference held in a local, a parameter or a field (<code>f.copy</code>, <code>h.op.copy</code>).
-A method read through an <em><strong>instance</strong></em> has no reference form -- a reference has
-nowhere to carry the receiver -- so <code>t.get.copy</code> calls <code>get</code> and copies what
-it returns, and a method that needs arguments is refused there
-(<code>'a.add' is a bound method: a reference has nowhere to carry the receiver</code>).
-A static method is copied through its type only: <code>t.helper.copy</code> is refused
-as any other read of it through an instance is (<code>'helper' belongs to the type
-'T', not to an instance</code>). A native has no reference form (<code>'print' is native
-and has no reference form</code>). Neither has a function with generic parameters of
-its own, which is a function for each set of types it is called with and none by
-itself; a method of a generic type has one, read through an instance of the type
-(<code>(tile t: i64).both.copy</code>).</p>
-<p><code>.take</code> applies to a variable or a field. A function's name is neither, so
-<code>.take</code> on one is refused (<code>'double' names no storage: '.take' applies to a
-variable or a field</code>), as are <code>.hold</code> and <code>.borrow</code>. A local, a parameter
-or a field HOLDING a reference is storage; a function reference is a valtype,
-so <code>g: f.take</code> copies it, as <code>.take</code> copies any value, and <code>f</code> stays
-usable.</p>
-<p>A spec -- a function with no body -- names a type and has no value: calling,
-reading or copying one is refused (<code>'opFn' is a spec, a function with no
-body: it names a type, and has no value to call or copy</code>).</p>
-<p>Parentheses force the call. A marker after a callable path written in
-parentheses of its own applies to what the call returns: <code>(mk).copy</code> copies
-the list <code>mk</code> returns, where <code>mk.copy</code> is another reference to <code>mk</code>.</p>
+<p>The name of a function calls it. <code>.copy</code> after the name gives a reference to it, which is a valtype:</p>
 <pre><code class="language-zerolang">double: function {n: i64} out i64 is { return n * 2 }
-mk: function out ListVal i64 is {
-    r: ListVal i64
-    r.append 1
-    return r
-}
 
-counter: record {
-    n: i64
-} as {
+counter: record { n: i64 } as {
     get: function {:this} out i64 is { return this.n }
 }
 
 main: function is {
-    d: double.copy           # another reference to double
-    g: counter.get.copy            # unbound: the receiver is an argument
+    d: double.copy
+    print "\{d 2}"
     t: counter n: 5
-    n: t.get.copy            # through an instance: get is called, 5 copied
-    xs: (mk).copy            # mk is called, and the list it returns copied
-    print "\{d 2} \{g t} \{n} \{xs.length}"   # 4 5 5 1
+    g: counter.get.copy  # the receiver is its first argument
+    print "\{g t}"
+    n: t.get.copy  # calls get, and copies the number
+    print "\{n}"
 }</code></pre>
-<h3 id="nesting-limit"><a href="#nesting-limit">4.7. Nesting limit</a></h3>
-<p>Code may be nested or chained 500 levels deep. Each of these is one level:</p>
+<pre class="expect"><code>4
+5
+5</code></pre>
+<p>A reference can be made to a function of a unit, to a method through its type, and to what a variable or a field refers to. It can't be made to:</p>
 <ul>
-<li>a definition inside another definition: a unit in a unit, a function in a
-    unit, a type in a type</li>
-<li>a pair of parentheses, a block, or an <code>else if</code>, inside another
-    expression. A statement of a function body is one level inside the function</li>
-<li>one link of a chain: a <code>.name</code> after a value, an operator after an
-    operand, or a <code>when</code> or <code>while</code> condition after another condition.
-    <code>a + b + c</code> has two links</li>
+<li>a method through a value, since a reference has no place for the receiver</li>
+<li>a native function</li>
+<li>a function with generic parameters, which is a different one for each set of types. A method of a generic type is fine through an instance:
+    <code>(tile t: i64).both.copy</code>.</li>
+<li>a function without a body, which is only a type</li>
 </ul>
-<p>The levels of a chain add to the levels of the value the chain is written
-after. Past the limit the compiler reports error <code>E0042</code>. To stay inside the
-limit, bind a part of the expression to a name and use the name.</p>
-<p>A list is not a chain. The arms of a <code>match</code>, the parameters of a function,
-the members of a type, the statements of a block and the definitions of a unit
-have no limit.</p>
+<p>Parentheses call first: <code>(mk).copy</code> is a copy of what <code>mk</code> answers.</p>
+<p><code>.take</code>, <code>.hold</code> and <code>.borrow</code> are refused after a function's name (E0100). After a variable that holds a reference, <code>.take</code> copies it.</p>
+<h3 id="nesting-limit"><a href="#nesting-limit">4.7. Nesting limit</a></h3>
+<p>Code may be nested or chained 500 levels deep (E0042). Each of these is a level:</p>
+<ul>
+<li>a definition inside another one</li>
+<li>parentheses, a block or an <code>else if</code> inside another expression</li>
+<li>a link of a chain: a <code>.name</code>, an operator, or a further <code>when</code> or <code>while</code>. <code>a + b + c</code> has two.</li>
+</ul>
+<p>A chain adds to the level of what it hangs on. If a program gets there, give a part of the expression a name.</p>
+<p>There is no limit for things that stand side by side, such as the cases of a <code>match</code> or the statements of a block.</p>
 <h2 id="type-system"><a href="#type-system">5. Type System</a></h2>
 <p>This part describes the two families of types, each kind of type the language
 and its standard library define, and the operations on their values.</p>
