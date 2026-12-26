@@ -21,6 +21,7 @@ public: unit {
     :wrapProgram
     :fileText
     :expectText
+    :commentProblem
 }
 
 picodoc: markup.picodoc
@@ -395,6 +396,67 @@ expectText: function {b: DocBlock.view} out String is {
         text.append "\n"
     }
     return text
+}
+
+# commentProblem -- what is wrong with the comments of `program` that say a line
+# is refused, given what zc said of it, "" when nothing is. Such a comment is
+# `# error E0300: why`, on the refused line or above it: zc must report that code
+# at that line. The reason is the page's own; the compiler's message is not
+# quoted, since its wording may change.
+commentProblem: function {program: StringView errors: StringView} out String is {
+    refusals: refusalsOf :errors
+    # the code of a comment that waits for the line it stands above
+    waiting: String
+    n: u64
+    for each line: program.lines loop {
+        n = n + 1
+        if (line.contains "# error:") or (line.contains "# error[") then {
+            return "'\{line.trim}' is to be written '# error E0000: ' and the page's own reason"
+        }
+        code: commentCode :line
+        if code.length > 0 then waiting = code.take
+        if waiting.length > 0 when (line.trimStart.startsWith "#").not then {
+            if (refusals.has item: "\{waiting} \{n}").not then {
+                return "a comment says '\{line.trim}' is refused with \{waiting}, and zc does not say so"
+            }
+            waiting = String
+        }
+    }
+    if waiting.length > 0 then return "a comment names \{waiting} and stands above no line"
+    return "".string
+}
+
+# commentCode -- the code a line's `# error E0300: why` names, "" when the line
+# has no such comment.
+commentCode: function {line: StringView} out String is {
+    lead: "# error "
+    at: line.indexOf lead
+    if at.none then return "".string
+    from: at + lead.length
+    if (from + 5) > line.length then return "".string
+    code: line.substring :from to: from + 5
+    if (isErrorCode text: code).not then return "".string
+    return code.string
+}
+
+# refusalsOf -- each error of zc's output as its code and its line, `E0300 12`
+refusalsOf: function {errors: StringView} out Set String is {
+    refusals: Set String
+    code: String
+    for each line: errors.lines loop {
+        if line.startsWith "error[" then {
+            code = (line.substring from: 6 to: 11).string
+        } else if code.length > 0 when line.trimStart.startsWith "--> " then {
+            # `--> path:line:column`, and a path may hold a colon too
+            parts: List String
+            for each part: line.split ":" loop parts.append from: part.string
+            if parts.length > 2 then {
+                refusals.add item: "\{code} \{parts.get i: parts.length - 2}"
+            }
+            code = String
+        }
+    }
+    return refusals
 }
 
 # fileText -- a data block's code as the file it is
