@@ -31,341 +31,137 @@
   [doc.toc]
 
 
-[== Why must operators be surrounded by whitespace]
+This page gives the reasons behind the parts of zerolang that surprise people most. The rules themselves are in
+[> to: ./spec.html the specification], and the words in [> to: ./glossary.html the glossary].
+
+
+[== Writing Code]
+
+[=== Why Do Operators Need Spaces Around Them?]
+
+[~ +], [~ <<] and [~ ==] are ordinary names, and names may contain these characters. So [~ a+b] is one name, and [~ a + b] is an
+addition. This also keeps calls without parentheses clear: [~ print x - 1] can be read in one way only.
+
+A colon can't be part of a name, so [~ "x:1"] and [~ "x: 1"] mean the same. The formatter writes the second.
+
+[=== Why Is There No Precedence?]
+
+[~ a + b * c] means [~ (a + b) * c]. Operators are applied from left to right, whatever they are. There is no table to
+remember, and an operator that a type of yours defines works like every other one.
+
+If you mix operators, write parentheses. The linter reports where they are missing (rule L032), and the formatter adds them, so
+the grouping can be seen.
+
+[=== Why Are There No Unary Operators?]
+
+An operator stands between two values, always. A minus sign that belongs to a number is part of the number: [~ -5]. For a
+variable, write [~ 0 - x]. Negation is a method: [~ x.not] turns a [~ bool] around, and on an integer it inverts the bits.
+
+[=== Why Do and and or Compute Both Sides?]
+
+They are methods of [~ bool], like every operator, and the arguments of a method are computed before the call. If the second condition
+may only be computed when the first holds, use [~ when]\:
+
+[code language: zerolang body: """
+  xs: ListVal i64
+  if xs.length > 0 when (xs.get i: 0) > 5 then print "large"
+  """]
+
+[=== Why Does a Name Alone Call the Function?]
+
+A name stands for its value, and the value of a function is what it returns. So [~ xs.length] reads the same
+whether [~ length] is a field or a method, and a type can change one into the other without a change to its users.
+
+To name the function itself, write [~ .copy] after it, or use it where a function type is expected.
+
+[=== Why Do Arguments Have Labels?]
+
+[~ "copyFile from: a to: b"] says which file is which. With labels, arguments can stand in any order, and the compiler can refuse one
+that is missing, or that doesn't exist. The first argument may do without, because its meaning is
+usually clear: [~ print x].
+
+[=== Why Is an Assignment Not an Expression?]
+
+An assignment changes something, and a change should be easy to see. So it stands on a line of its own. To name a value within an
+expression, use [~ with]\:
+
+[code language: zerolang """
+  readCount: function out i64 is { return 7 }
+
+  with n: readCount do if n > 5 then print "large: \{n}"
+  """]
+
+[=== Why Does a Unit Hold Constants Only?]
+
+A unit has no variables. So a function that is called with the same arguments can't give another result because a different part of the
+program has run, and two threads can't disturb each other through a unit. A program that needs state keeps it in an object and passes
+the object on.
+
+[=== Why Can Names Contain Only Latin Letters?]
+
+Many characters of the world's scripts look alike and are different. A name that looks right and is another name is a
+security risk, and hard to find. Comments and texts can contain any character.
+
+[=== Why Are There No Macros?]
+
+Other parts of the language do what macros are used for:
 
 [ul]:
-  [* required to allow bracketless function calls (otherwise how to read print-1 ?
-    is print a var that 1 is being subtracted from or a function call with an
-    argument of -1)]
-  [* looks neater anyway]
-  [* allows additional chars to be used in identifiers: [~ + - / * < > & |] etc]
-  [* [~ :] is not an identifier character, so a label needs no space after it
-    ([~ "x:1"]). [~ =] is one, so a reassignment is written [~ x = 2]: [~ x=2] is
-    a single name]
+  [* a constant is a definition in a unit;]
+  [* a small function needs no macro, because the C compiler puts its body in place of the call;]
+  [* code for several types is a generic function or type;]
+  [* code for one system only is an [~ if] with a constant condition: the branch that isn't taken is not compiled.]
 
-[== Why no unary operators?]
 
-[ul]:
-  [* ugly]
-  [* ambiguous]
-  [* can have unary [~ -] [~ +] on constants (but it is part of the constant, not an
-    operator)]
-  [* to make negative: [~ 0 - x]; negation is a method -- [~ x.not] on
-    [~ bool], the bitwise complement on the integers]
+[== Types]
 
-[== Why is [~ not] a method, and why no [~ &&] / [~ ||]?]
+[=== What Is the Difference Between a Valtype and a Reftype?]
 
 [ul]:
-  [* the integers carry [~ & | ^ << >>] as ordinary binary methods; the
-    complement and boolean negation have no binary form, and there are no
-    unary operators (see above), so [~ x.not] is the spelling on both]
-  [* [~ and] / [~ or] on [~ bool] are methods too, infix or dotted, so
-    they follow every other operator: no precedence, both operands
-    evaluated. The short-circuit form is [~ if a when b], and there is no
-    short-circuit disjunction (see Design-OPEN)]
+  [* A [_* valtype] is its bytes. It is copied when it is given away. Numbers, [~ bool], [~ str], arrays, records, variants and facets are valtypes.]
+  [* A [_* reftype] has one owner. It is given away by a move, or lent. [~ String], the collections, classes, unions and
+    protocols are reftypes.]
 
-[== Why is assignment not an expression?]
+A valtype never holds a reftype, so copying one is always safe and cheap to understand. [> to: ./ownership.html Ownership] says
+more.
 
-Assignment is a statement, not an expression. It does not return a value.
+[=== When Do I Use a List of Numbers, a Variant or a Union?]
 
 [ul]:
-  [* it is safer. Assignment (mutation) should not be buried inside a line, needs
-    its own line]
-  [* [~ with] binds a name for the expression that follows it:
-    [~ with x: readCount do if x > 0 then { ... }]]
+  [* A variant with arms that carry nothing is an enumeration: [~ "color: variant { red: null green: null }"].]
+  [* A variant whose arms carry values is good for small values.]
+  [* A union is needed if an arm carries a reftype, such as a [~ String].]
+  [* A data type with constants is a set of named numbers, whose values can be computed with.]
 
-[== Why no precedence?]
+[=== Are Types Compared by Name or by Structure?]
 
-[ul]:
-  [* "simpler: there is no precedence table to remember"]
-  [* explicit is better than implicit]
-  [* operators read left to right and group left to right; [~ zl lint] warns
-    (L032) where a chain groups differently from how it reads]
-  [* an operator is an ordinary method with one argument, so a type defines
-    its own the way it defines any method]
-  [* a definition and a reassignment are statements, not operators: the whole
-    right-hand side is their value, so a call there needs no parentheses]
+By name. Two records with the same fields are two types. A type implements a protocol only if it says so with
+[~ .implement].
 
-[== Why are top level items always constant?]
+A function type is different: it is its signature. A parameter of the type [~ "function {a: i64 b: i64} out i64"] accepts every
+function with that signature.
 
-[ul]:
-  [* there is no need for a constant keyword or syntax]
-  [* modules are stateless so they can be called without [~ import]]
+[=== Why Can I Compare Records, and Not Objects of a Class?]
 
-And why can constants only be defined at the top level? Consequence of the
-above, which are considered more important than allowing low level constants.
+Two records are equal if their parts are, and this is nearly always what is meant. So the compiler writes [~ ==] for valtypes. You can
+write your own, or remove it with [~ "==: null"].
 
-[== Why no macros?]
+For a class there is no such answer. Are two accounts equal if their balances are? Zerolang doesn't guess: write
+[~ ==] for the class if it has a meaning. [~ String] and the collections have one.
 
-Zerolang has no macros. Alternatives cover the common macro use cases:
+[=== Why Is NaN Not Equal to Itself?]
 
-[ul]:
-  [* for constants: top level definitions in units; enums]
-  [* for inline functions: use normal functions, compiler will optimise as
-    necessary]
-  [* for generics/templating: use generic types and parameters]
-  [* for conditional compilation: use normal [~ if] with constant expressions
-    that will be evaluated at compile time]
-  [* for side-stepping the type system: generics/protocols]
+Floats follow the standard IEEE 754, and it says so. This holds for a float in a record or an array too.
 
-[== Why no cyclical data structures?]
+[=== What Is a Typedef For?]
 
-[ul]:
-  [* simplifies garbage collection/disposal. No garbage collection. Single owner]
-  [* an object ends at a known place, and its [~ final] runs there]
-  [* cyclical data structures need special care in the code to prevent infinite
-    loops/recursion]
-  [* sql databases do not have cyclical data (mainly because they don't really
-    have pointers...), but can still handle most forms of datastructures (some
-    more clumsily than others...)]
+[~ "userId: typedef u64"] makes a new type with the same values. A function with a parameter of type [~ userId] refuses an order number by mistake.
+A typedef can also add methods. It costs nothing while the program runs.
 
-May need to redefine some algorithms:
+[=== Why Does a Bare Type Name Mean Two Things?]
 
-[ul]:
-[* circular buffer: use a list and mod arithmetic instead]
-[* doubly linked lists... could be done in C and a wrapper provided or use
-  indexes rather than pointers (but a bit clumsy).]
-
-[== Why the restrictions on calls that can be made in method bodies?]
-
-[ul]:
-[* so that mutable reference types can have a single owner BUT can be loaned to
-  subcalls (as parameters) with zero overhead (ie. just use the pointer; the
-  restrictions prevent the original pointer from being freed)]
-[* reduces tight coupling... 1. can't use an internal part of the object with a
-  passed in reftype 2. can't return an internal part of the object]
-[* easy to tell who owns what at a call site (both before and after the call)
-  ie. everything belongs to me (the caller) unless it is to the right of an
-  assignment, or passed to a parameter marked [~ .take]]
-
-[== Why no unicode (except in comments and string literals)?]
-
-[ul]:
-  [* potential security issues see [> "https://unicode.org/reports/tr36"]]
-  [* [> "https://github.com/reinderien/mimic"]]
-  [* English (or at least latin characters) are the common ground for programming
-    (?) cf. Italian for music]
-  [* no ambiguity, rendering issues, combining characters...]
-  [* language keywords are in English-like anyway, so best case is a mix of those
-    with the native language]
-  [* probably best to have a preprocessor if true non-latin/English language
-    support (everywhere) is required.]
-
-[== What aliasing of memory addresses (objects/records/values) is forbidden?]
-
-All of it:
-
-[ul]:
-  [* cannot assign (copy) to another variable. A reference type bound to a
-  new name is borrowed -- a second name for the same storage, which stays
-  locked while it lives -- and moves only with [~ .take]; a value type is
-  copied]
-  [* cannot make a method/function call with the same reference argument more than
-  once]
-
-[== Why no aliasing of memory addresses (objects/records/values)?]
-
-[ul]:
-  [* aliases breaks the strict hierarchical ownership.  Who will free the object?]
-  [* can over-share]
-  [* can mutate another seemingly unrelated object - can be confusing (a=b;
-    b.mutate(); a is also changed)]
-
-[== Why are functions assumed to be called?]
-
-ie. why no brackets for parameterless function calls?
-
-[ul]:
-  [* same as variable use (use of the name 'returns' its contents; taking a
-    'pointer' must be explicit)]
-  [* looks nicer (less parentheses)]
-  [* 'attribute' members of a structure are just function calls but they look like
-    attributes at the call site. Can also be used for macros.]
-
-[== Why 'record' and not 'struct'?]
-
-[ul]:
-  [* prefer a full word over a contraction]
-
-[== Why 'protocol' and not 'interface'?]
-
-[ul]:
-  [* easier to type protocol :)]
-  [* cooler word :)]
-
-[== Why prefer to call functions with named parameters?]
-
-[ul]:
-  [* easier for reader to read]
-  [* like additional type checking - extra safety]
-  [* argument name is part of function signature?]
-  [* allowing first arg only to be unnamed is a good compromise; prevents
-    ugliness like: print str: "hello"]
-
-[== When to use Enumerations vs Unions vs Variants?]
-
-An enumeration can provide similar features to [~ union]s when the associated
-types in the [~ union] are a simple homogeneous type. Prefer to use
-enumerations if possible for these simple cases.
-
-[~ variants]s are value types and [~ union]s are reference types. Prefer to use
-variants were possible but they should be fairly small.
-
-Comparison:
-
-[table]:
-|Feature                |Variant                         |Union
-|Creation               |[~ T.arm value], or [~ T.arm]   |[~ T.arm value], or [~ T.arm]
-|Type                   |Value type                      |Reference type
-|Arm payloads           |Value types, or [~ null]        |Any type, or [~ null]
-|Tested with            |[~ x.arm], [~ match]            |[~ x.arm], [~ match]
-
-
-[== Interfaces]
-
-[table]:
-|Type                           |Has State           |User definable operations                    |Generic
-|Basic types (int, string etc)  |Yes (the value)     |No, only can attach methods                  |No
-|Spec (a function's signature)  |No                  |Yes, pass a function that matches            |Can be
-|Record of specs                |No                  |Yes, fill record with functions that match   |Can be
-|Protocol                       |Yes (the object)    |Yes, define methods that match               |Can be
-
-
-[== Why operator overloading?]
-
-For:
-
-[ul]:
-  [* More natural handling of math for number like objects.]
-
-Against:
-
-[ul]:
-  [* can be abused for non-math operations]
-
-Binary operators only.
-
-Precedence always from left to right.
-
-Special function names: Don't use these. The operator names are valid names so
-just use the actual operator in the definition.
-
-
-[== Why is equality auto-generated for value types?]
-
-Value types represent data, and comparing data for equality is the most common
-operation after construction. Requiring every record and variant to manually
-define [~ ==] would be tedious boilerplate that almost always does the same
-thing: compare fields one by one.
-
-Zerolang makes structural equality the default for all value types because
-the overwhelmingly common case is that value equality means structural
-equality.
-
-If the default is wrong for a particular type, you can override [~ ==] with
-a custom implementation in the [~ as] section, or remove it entirely with
-[~ "==: null"].
-
-Either [~ ==] or [~ !=] may be written, and the other is generated as its
-negation, so the two never disagree. A type holding such a value compares it
-with the operator its author wrote: the generated [~ ==] of a record asks each
-field's own [~ ==], never the field's bytes.
-
-Floats use IEEE 754 comparison ([~ NaN != NaN]) wherever they sit -- a field,
-a payload, an array element.
-
-
-[== Why don't reference types have a default == operator?]
-
-Identity comparison (same pointer) is almost never what the programmer
-intends. Two separately created objects with identical fields would be "not
-equal" under identity semantics, which is confusing and a source of bugs.
-Structural comparison on reference types is complex: cycles, deep object
-graphs, and ownership make it unsafe to auto-generate.
-
-Rather than provide a default that is almost always wrong, zerolang requires
-the programmer to define [~ ==] explicitly on reference types: equality is
-opt-in.
-
-String is the exception: it has built-in content comparison because string
-equality is universally expected and always means "same characters".
-
-
-[== Why no overloading for assignment ('=')?]
-
-Relates to ownership and ownership is owned and strictly controlled by the
-compiler...
-
-
-[== Why records can be embedded]
-
-Records can be embedded in other records without flattening. Embedded records
-are always passed by value and are zero-initialized (no traditional
-constructors).
-
-[== How is a record constructed?]
-
-A construction names every field of the record ([~ pt x: 1 y: 2]); one left
-out is a missing argument. A record that must hold an invariant defines its own
-[~ create] in its [~ as] block and builds the instance there through
-[~ meta.create]; a construction of the type then goes through it (see the
-record section of the spec).
-
-
-[== Why typedefs?]
-
-Typedefs create a new type wrapping an underlying type. The new type has no
-runtime overhead. See the typedef section in the spec for full details.
-
-[ul]:
-  [* useful to simplify type specifiers and reduce boilerplate for generic types]
-  [* requiring the new type in parameters provides additional type safety]
-  [* the new type can be automatically used where the underlying type is expected]
-  [* top level only; constant, readonly, specific types]
-
-[== Why no functions (only specs) in protocols?]
-
-Protocols define interfaces only, without implementation.
-
-[ul]:
-  [* more complicated for little gain]
-  [* to handle this, make a typedef over the protocol and add extra functions to
-    that]
-
-[== Is there an empty type?]
-
-Yes, [~ never]: the type of a call that does not come back, such as [~ panic]
-or [~ return]. It has no values, so such a call may stand where a value of any
-type is expected.
-
-[== Why is there a [~ swap]?]
-
-For reference types, reassigning destroys the old value. Use the [~ swap]
-keyword to exchange two reference type variables without destroying either.
-
-[== Why allow optional block delimiters (braces)?]
-
-... since they cause problems like gotofail
-
-[ul]:
-  [* but control structures are expressions, so we need simplified syntax]
-  [* modern practise is to use an automatic formatter, will mitigate chance of
-    gotofail style errors?]
-
-[== Are types compared by name or by structure?]
-
-By name. Two records with the same fields are two types, and a class answers a
-protocol only when it says so with [~ .implement].
-
-A function type is the exception: it is its signature. A parameter of the type
-[~ "function {a: i64 b: i64} out i64"] accepts a reference to any function with
-that signature.
-
-[== Why does a bare type name mean two things?]
-
-Because a unit and a function body hold different things. A unit declares, so
-there the name of a type gives the type a second name. A body computes, so
-there the name of a type is a construction, and every field gets its default:
+A unit declares, so there the name of a type gives the type a second name. A body computes, so there the name of a
+type makes a value, with every field at its default:
 
 [code language: zerolang body: """
   counter: record { n: 1.i64 }
@@ -379,38 +175,75 @@ there the name of a type is a construction, and every field gets its default:
   1
   """]
 
-The two also differ in order. A unit's definitions may stand in any order and
-never change. A body runs from top to bottom, and its names are variables.
+[=== Is There a Type Without Values?]
 
-[== Instance namespace vs Item namespace]
+Yes, [~ never]. It is the type of a call that doesn't come back, such as [~ panic] and [~ return]. So such a call can stand where a
+value of any type is expected. A type with one value, which says nothing, is [~ null].
 
-The namespace provided from an instance is different from the namespace
-provided on the item definition. Many items can appear the same giving the
-impression that they are identical but this is not the case.
 
-The item namespace provides access to all the 'types' of the subitems. The
-instance namespace provides access to the 'values'. Sometimes these can be the
-same thing eg. methods
+[== Ownership]
 
-A protocol or facet cannot name [~ create] among its specs: a constructor is in
-the type's namespace, not on its values, so the [~ create] the compiler makes for
-an implementing type never meets one the interface asks for.
+[=== Why Does Each Object Have One Owner?]
 
-[== How do I name the type of a function I have?]
+The compiler then knows where each object ends, and frees it there. There is no garbage collector, no pause, and nothing to free by
+hand. A file is closed and a lock is released at a place that you can see in the source.
 
-Write the function's signature without a body. A parameter or a field of that
-type then has no default. Naming the function itself, [~ "f: add"], makes
-[~ add] the default.
+At a call you can see what happens to an object: you keep it, unless you write [~ .take].
 
-[== with / for]
+[=== Why Can't I Pass One Object Twice to a Call?]
 
-Instead of having an [~ if] or [~ for] with an optional initialiser, just attach
-them to a [~ with]. This also allows more complicated [~ for] expressions where
-values can be passed into generators.
+If a function could change an object through one parameter and read it through another, it would have to expect that its data
+changes while it works. The same holds for a list that grows while a part of it is read. The compiler refuses both. Several parameters that
+only read the object ([~ .view]) are allowed.
+
+[=== How Do I Build a Graph or a List With Links in Both Directions?]
+
+Objects can't own each other in a circle, because none of them would be the first to end. Keep the nodes in one list, and refer to
+a node by its index:
 
 [code language: zerolang """
-  mycall: function out i64 is { return 7 }
+  Node: class {
+      name: String
+      next: ListVal u64
+  }
 
+  nodes: List Node
+  nodes.append (Node name: "a".string next: ListVal u64)
+  nodes.append (Node name: "b".string next: ListVal u64)
+  (nodes.getMut i: 0).next.append 1
+  (nodes.getMut i: 1).next.append 0
+  """]
+
+[=== What Is swap For?]
+
+An assignment ends the old value of a variable. [~ a swap b] exchanges two values and ends neither. It is also the way to take a value out of a
+field: swap it with a new, empty one.
+
+[=== Can I Overload the Assignment?]
+
+No. What an assignment does depends only on ownership, and is the same for all types.
+
+
+[== Functions and Interfaces]
+
+[=== Why Have the Methods of a Protocol No Bodies?]
+
+A protocol says what a type can do, and not how. A function that needs only the protocol's methods is written
+beside it, with a parameter of the protocol's type.
+
+[=== Should I Use a Protocol, a Function Type or a Generic Parameter?]
+
+[ul]:
+  [* A function type is enough if one function is passed, such as the order for a sort.]
+  [* A protocol is for several methods that belong together, and for a list whose elements have different types.]
+  [* A generic parameter is for code that works on many types, where each use has one type. The type is known while compiling, so the call costs nothing.]
+
+[=== What Is the Difference Between for and for each?]
+
+[~ for each x: xs] computes [~ xs] once and visits its elements. [~ "for x: E"] computes [~ E] again for each round, and ends when the answer is
+[~ none]. Use the second to ask for values until there are no more:
+
+[code language: zerolang """
   doubler: generator as {
       call: function {input: i64} out i64 is {
           n: yield 0
@@ -418,83 +251,16 @@ values can be passed into generators.
       }
   }
 
-  # creating myvar for use within
-  with myvar: mycall do if myvar > 5 then {
-      print "big: \{myvar}"
-  }
-
-  # using a generator that accepts values in (as well as returning values):
-  # the plain form evaluates its value at EVERY iteration, so the call --
-  # with the input the body just updated -- runs once per iteration
-  myval: 1
-  with g: doubler do for val: (g.call input: myval) loop {
-      print "\{val}"
-      myval = val + 1
-      if myval > 20 then break
+  input: 1
+  with g: doubler do for doubled: (g.call :input) loop {
+      print "\{doubled}"
+      input = doubled + 1
+      if input > 20 then break
   }
   """]
 
-The header says when its value is evaluated. [~ for each val: xs] evaluates
-[~ xs] once and walks it -- through [~ xs.iterate], which [~ each] calls for you
--- and the iterator it builds is a temporary that ends with the loop.
-[~ for val: E] evaluates [~ E] at every iteration, and the loop ends when it
-answers [~ none]. Neither form is chosen by the value's type, so a change to
-a return type cannot turn a walk into a loop that never ends.
+[=== What Does a Value Without a Marker Mean?]
 
-[code language: zerolang """
-  xs: ListVal t: i64
-  xs.append from: 1
-
-  # the iterator is unnamed and ends with the loop
-  for each val: xs loop {
-      print "\{val}"
-  }
-
-  # NAMED, so the loop body can reach the iterator; read bare, an iterator
-  # is its call, so the plain form walks it -- once per iteration
-  with i: xs.iterate do for val: i loop {
-      print "\{val}"
-  }
-  """]
-
-Reach for [~ with] when you need to NAME the iterator -- to read it in the
-body, or to pass values into a generator through it, as above. A walk you only
-drive once needs no name. A named iterator is walked by the plain form, not by
-[~ for each]: [~ for each] evaluates its value once, and a bare iterator is a
-call, so [~ for each val: i] would ask it for one value and stop there (it is
-refused).
-
-Why [~ each] and not [~ for val: in xs]? [~ in] would sit in the value slot,
-two letters beside names that start with [~ in…], and it already labels a
-function's parameter block. [~ each] stands where the question is asked --
-before the binding -- and reads the way the loop runs.
-
-[== What does a bare value mean?]
-
-A value written with no marker has no meaning of its own beyond an implied
-one: anything callable -- a function's name, a function reference, an object
-with a [~ call] -- is called; otherwise an owning destination takes it (a
-reftype moves, a valtype's bytes are copied), and a new name borrows a reftype
-and copies a valtype. A marker says otherwise: [~ .copy], [~ .take],
-[~ .borrow]. Nothing is ever copied implicitly at a cost: a valtype's copy is
-its bytes, and a reftype is never copied unless [~ .copy] is written. See
-[> to: ./ownership.html ownership (Defaults)].
-
-[== reftype vs valtype]
-
-[ul]:
-  [* [__ Value types]: the numbers ([~ u8] ... [~ f128]), [~ c8], [~ c32],
-    [~ bool], fixed-capacity [~ str], arrays, function references, and the user
-    types [~ record], [~ variant] and [~ facet]. A value type is its bytes: it is
-    copied whole, and it never holds a reference type.]
-  [* [__ Reference types]: [~ String], the containers ([~ ListRef] -- whose
-    everyday name is [~ List] -- [~ ListVal], the maps and sets, and [~ Bytes],
-    a [~ ListVal u8]), and the user types [~ class], [~ union] and
-    [~ protocol]. A reference type has one owner, and the compiler tracks every
-    transfer.]
-  [* The views ([~ StringView], [~ ListView], the option views) refer into
-    another value's storage: they are passed by value, and keep that storage
-    locked while they live.]
-
-The layout of each is in [> to: ./representation_of_types.html the
-representation of types].
+A function, or an object with a [~ call] method, is called. A valtype is copied. A reftype moves if the place owns its value, such as a
+field, and is lent if not, such as a parameter without a marker or a new name. To choose, write [~ .copy], [~ .take],
+[~ .borrow] or [~ .view]. A reftype is never copied unless you write [~ .copy].
