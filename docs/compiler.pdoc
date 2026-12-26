@@ -781,6 +781,60 @@ recorded where an alias is read, not where it is built, so an arm that never
 reads its payload spells no cast. When an arm ends, the narrowing an enclosing
 scope gave the name is put back.
 
+[=== Binding Aliases]
+
+Certain bindings do not produce a new storage location at all — the
+compiler emits the new name as an alias for the source expression. The
+existing Borrow-scoped Lock guarantees the source slot stays valid and
+unmutated for the alias's lifetime, so there is no observable
+difference between "fresh copy" and "alias" semantics, and the alias
+saves the copy.
+
+Aliasing applies to:
+
+[ul]:
+  [* [~ with name: Path do body] whose RHS is a bare name
+  ([~ with a: c do ...]), a dotted-valtype path
+  ([~ with v: r.f do ...]), or inline [~ .take] / [~ .borrow] on either
+  ([~ with a: c.take do ...]).]
+  [* Inline [~ .take] or [~ .borrow] in a plain assignment
+  ([~ "d: c.take"], [~ "y: r.f.borrow"]).]
+  [* A reftype read out of a field ([~ "r: h.items"], [~ "r: h.p"]) or out
+  of a container ([~ "e: l.get i: 0"]). The binding is a second name for
+  that storage, so a write through it reaches the field or the element.
+  Binding it by value instead would copy the struct and share its heap
+  with the owner: an append through the copy grew the copy's length and
+  left the owner's buffer stale, and past its capacity the realloc left
+  the owner pointing at freed memory.]
+  [* A reftype bound from a bare name ([~ "b: a"]). The binding borrows,
+  so it is a second name for the source's storage and aliases it as
+  [~ "b: a.borrow"] does. A VALTYPE copies, and a bare name that resolves
+  to a type or a function constructs or calls rather than naming
+  storage.]
+
+Aliasing does NOT apply to:
+
+[ul]:
+  [* Call or constructor right-hand sides -- the returned value must
+  materialize into a real local. A member read that LOWERS to a call is
+  one of these: a protocol- or facet-typed field builds a fat pointer
+  out of its base rather than naming a place.]
+  [* A path rooted at anything but a variable -- a type name
+  ([~ Value.nul] constructs), a unit constant, a literal. What each
+  yields is a value with no place of its own.]
+  [* A [~ Set] or a [~ Map]. Both live on the heap and the local IS
+  the pointer, so the pointer is already the reference and there is no
+  address to take.]
+
+The generated C contains [~ /* alias: name => source */] comments at
+the substitution site for readability; references to the alias name in
+the body emit as the source expression directly. A binding that names a
+PLACE -- a field read or a bare name -- takes its pointer type from the
+storage rather than from its declared type, because storage reached
+through a [~ .view] root is [~ const] in the C and the declared type
+does not say so.
+
+
 [== Bootstrapping & self-hosting]
 
 The compiler is self-hosted: it is written in zerolang ([~ src/*.z]) and

@@ -127,6 +127,8 @@
 </li>
 <li><a href="#narrowed-arms">Narrowed Arms</a>
 </li>
+<li><a href="#binding-aliases">Binding Aliases</a>
+</li>
 </ul>
 </li>
 <li><a href="#bootstrapping-self-hosting">Bootstrapping &amp; self-hosting</a>
@@ -835,6 +837,54 @@ temporary the match evaluates the subject into. The payload's C types are
 recorded where an alias is read, not where it is built, so an arm that never
 reads its payload spells no cast. When an arm ends, the narrowing an enclosing
 scope gave the name is put back.</p>
+<h3 id="binding-aliases"><a href="#binding-aliases">8.13. Binding Aliases</a></h3>
+<p>Certain bindings do not produce a new storage location at all — the
+compiler emits the new name as an alias for the source expression. The
+existing Borrow-scoped Lock guarantees the source slot stays valid and
+unmutated for the alias's lifetime, so there is no observable
+difference between "fresh copy" and "alias" semantics, and the alias
+saves the copy.</p>
+<p>Aliasing applies to:</p>
+<ul>
+<li><code>with name: Path do body</code> whose RHS is a bare name
+  (<code>with a: c do ...</code>), a dotted-valtype path
+  (<code>with v: r.f do ...</code>), or inline <code>.take</code> / <code>.borrow</code> on either
+  (<code>with a: c.take do ...</code>).</li>
+<li>Inline <code>.take</code> or <code>.borrow</code> in a plain assignment
+  (<code>d: c.take</code>, <code>y: r.f.borrow</code>).</li>
+<li>A reftype read out of a field (<code>r: h.items</code>, <code>r: h.p</code>) or out
+  of a container (<code>e: l.get i: 0</code>). The binding is a second name for
+  that storage, so a write through it reaches the field or the element.
+  Binding it by value instead would copy the struct and share its heap
+  with the owner: an append through the copy grew the copy's length and
+  left the owner's buffer stale, and past its capacity the realloc left
+  the owner pointing at freed memory.</li>
+<li>A reftype bound from a bare name (<code>b: a</code>). The binding borrows,
+  so it is a second name for the source's storage and aliases it as
+  <code>b: a.borrow</code> does. A VALTYPE copies, and a bare name that resolves
+  to a type or a function constructs or calls rather than naming
+  storage.</li>
+</ul>
+<p>Aliasing does NOT apply to:</p>
+<ul>
+<li>Call or constructor right-hand sides -- the returned value must
+  materialize into a real local. A member read that LOWERS to a call is
+  one of these: a protocol- or facet-typed field builds a fat pointer
+  out of its base rather than naming a place.</li>
+<li>A path rooted at anything but a variable -- a type name
+  (<code>Value.nul</code> constructs), a unit constant, a literal. What each
+  yields is a value with no place of its own.</li>
+<li>A <code>Set</code> or a <code>Map</code>. Both live on the heap and the local IS
+  the pointer, so the pointer is already the reference and there is no
+  address to take.</li>
+</ul>
+<p>The generated C contains <code>/* alias: name =&gt; source */</code> comments at
+the substitution site for readability; references to the alias name in
+the body emit as the source expression directly. A binding that names a
+PLACE -- a field read or a bare name -- takes its pointer type from the
+storage rather than from its declared type, because storage reached
+through a <code>.view</code> root is <code>const</code> in the C and the declared type
+does not say so.</p>
 <h2 id="bootstrapping-self-hosting"><a href="#bootstrapping-self-hosting">9. Bootstrapping &amp; self-hosting</a></h2>
 <p>The compiler is self-hosted: it is written in zerolang (<code>src/*.z</code>) and
 compiles itself. A C toolchain is the only requirement to build and test
