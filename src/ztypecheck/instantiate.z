@@ -2101,15 +2101,15 @@ cloneMethodInto: function {
     )
     st.typing.setMemberType parentTypeId: specId nameId: methodNameId childTypeId: fnTid
     # a function the template's `is` section writes is a field of each
-    # instance too, and its body is that field's default there as well
+    # instance too, and a function's body is its field's default there as well
     if (st.typing.declIsFnptrFieldId parentTypeId: tplClassId nameId: methodNameId) then {
         st.typing.setChildFnptrFieldId parentTypeId: specId nameId: methodNameId
-        if ((st.walk.fn.hasBody.get key: tplFnId).or d: false) then (
-            st.walk.fn.hasBody.set
-            key: fnTid
-            value: true
-        )
     }
+    if ((st.walk.fn.hasBody.get key: tplFnId).or d: false) then (
+        st.walk.fn.hasBody.set
+        key: fnTid
+        value: true
+    )
     # The clone answers call-site questions the same way the template does:
     # isNative gates arg validation, the recorded receiver name drives receiver auto-fill
     # and the no-paren auto-call, funcReturnMarker carries the `.borrow`
@@ -2799,7 +2799,9 @@ mintMonoMembers: function {
     cn3: cNames.length
     for ci < cn3 loop {
         chNameC: cNames.get i: ci
-        if (
+        # a field that holds a method of the type has it once all have theirs
+        method: fieldMethodName :st :templateId name: (cNameIds.get i: ci) tid: (cIds.get i: ci)
+        if method.isZero when (
             mintMonoMember
             :ast
             :st
@@ -2818,8 +2820,52 @@ mintMonoMembers: function {
         ) then monoNeedsDtor = true
         ci = ci + 1
     }
+    mintMethodFields :st :templateId :mid :cIds :cNameIds
     refuseInstanceWithoutData :ast :st :tt :mid :cIds :cNameIds
     return monoNeedsDtor
+}
+
+# fieldMethodName -- the member of the template `templateId` whose function its
+# field `name`, of type `tid`, is declared by (`f: twice`); 0 for any other
+# member.
+fieldMethodName: function {
+    st: zenv.ZSymbolTable.view
+    templateId: ztypes.tid
+    name: zast.nameid
+    tid: ztypes.tid
+} out zast.nameid is {
+    if (st.typing.declIsFnptrFieldId parentTypeId: templateId nameId: name).not then {
+        return zast.nameid
+    }
+    fnDecl: st.typing.declIdOfType typeId: tid
+    if fnDecl.isZero then return zast.nameid
+    declared: (st.typing.decls.get i: fnDecl).name
+    if declared == name then return zast.nameid
+    own: st.typing.declChildOfId parentTypeId: templateId nameId: declared
+    if (own.or d: ztypes.tid) != tid then return zast.nameid
+    return declared
+}
+
+# mintMethodFields -- each field declared by a method of its own type has, in
+# the instance `mid`, the instance's method.
+mintMethodFields: function {
+    st: zenv.ZSymbolTable
+    templateId: ztypes.tid
+    mid: ztypes.tid
+    # the template's members
+    cIds: ListVal ztypes.tid
+    cNameIds: ListVal zast.nameid
+} is {
+    k: u64
+    for k < cIds.length loop {
+        name: cNameIds.get i: k
+        method: fieldMethodName :st :templateId :name tid: (cIds.get i: k)
+        k = k + 1
+        if method.isZero then continue
+        made: st.typing.declChildOfId parentTypeId: mid nameId: method
+        st.typing.setMemberType parentTypeId: mid nameId: name childTypeId: (made.or d: ztypes.tid)
+        st.typing.setChildFnptrFieldId parentTypeId: mid nameId: name
+    }
 }
 
 # refuseInstanceWithoutData -- a record or class holds its data in fields, and
