@@ -37,446 +37,249 @@ all types in Zerolang.
 
 [= Overview]
 
-[== Design Principles]
+[== Introduction]
 
-[ol]:
-  [* Stack by default. Every user-defined type -- record, class, variant,
-  union, protocol instance, facet instance -- lives on the stack. The struct
-  that describes the object is a local variable or a field inside another
-  struct. No [~ malloc] / [~ free] for the struct itself.]
-  [* Heap for data buffers only. The only heap allocations are
-  [~ Box] (a single object on the heap), [~ List] data buffers, [~ String]
-  data buffers, and union subtype data. The controlling struct for [~ List]
-  and [~ String] (length, capacity, pointer) still lives on the stack.]
-  [* Ownership tied to type class. Valtypes (records, variants) are
-  freely copyable. Reftypes (classes, unions, protocol instances) are
-  single-owner and cannot be copied -- only borrowed or taken.]
-  [* Flat valtypes. Valtypes may only contain other valtypes as fields.
-  They cannot contain [~ String], [~ List], [~ Box], or any other type that
-  requires heap cleanup. This guarantees that valtypes are always trivially
-  copyable and never need a destructor.]
-  [* Reftypes may own heap resources. Reftypes (classes, unions, protocol
-  instances) may contain [~ String], [~ List], [~ Box], or other reftype
-  fields. However, a reftype is not required to own heap resources -- a class
-  with only valtype fields is valid. Such a class still has identity and
-  single-owner semantics but needs no destructor.]
-  [* Locks live on reftypes. The non-owned field mechanism is available to
-  reftypes (classes) only. Valtypes (records, variants) cannot hold locks.]
+This page says how the C backend stores each type: which C struct it becomes, where its data is, and what frees it. It is for people who work on the compiler, or who read the C that [~ zc emit] writes. [> to: ./native_units.html Native Units] says what a native function gets and gives back. The [> to: ./glossary.html glossary] defines the words.
 
+The C on this page is what [~ "zc emit --readable-names"] writes. Without the flag, the names consist of ids only: [~ z_t20_t], not [~ z_t20_point_t].
 
-[== Type Classification Summary]
-
-[table cols: "3 2 2 2 2 2"]:
-  Type                |Stack/Heap     |Copyable |Destructor          |Can have heap fields |non-owned fields
-  record              |stack          |yes      |no                  |no                   |no
-  variant             |stack          |yes      |no                  |no                   |no
-  class               |stack          |no       |if heap fields      |yes                  |yes
-  union               |stack (struct) |no       |yes (frees subdata) |yes (in subtypes)    |no
-  protocol instance   |stack (struct) |no       |if wrapping reftype |yes (via wrapped)    |no
-  facet instance      |stack          |yes      |no                  |no                   |no
-  box(T)              |heap (data)    |no       |yes (free data)     |n/a                  |no
-  list(T) (both families) |stack (struct) |no    |yes (free data buf) |n/a                  |no
-  set / map (all forms) |heap (struct)  |no     |yes (free tables)   |n/a                  |no
-  idmap / idset         |stack (struct) |no      |yes (free arrays)   |n/a                  |no
-  string              |stack (struct) |no       |yes (free data buf) |n/a                  |no
-  listView(T) (both families) |stack   |no      |no                  |no                   |yes
-  list                |stack          |yes      |no                  |no                   |no
-  stringView          |stack          |no       |no                  |no                   |yes
-
-The container rows cover both element families: [~ ListRef] /
-[~ ListVal], [~ SetRef] / [~ SetVal], the four [~ Map] forms and the two
-[~ IdMap] forms share one C shape per kind -- the families differ in what
-the element slots hold (owned reftype pointers vs inline valtype values)
-and in the accessor/iterator surface, not in the container struct itself.
-
-[~ Map] and [~ Set] are the one heap-allocated container: [~ create]
-returns a pointer, so a map-typed field holds a pointer the owner
-destroys rather than storage the owner contains. [~ IdMap] / [~ IdSet]
-are stack structs like [~ List], which is what lets an empty one cost no
-allocation at all.
-
-Note: "enum" is not a separate type. Enums are variants or unions where every
-subtype is [~ null] -- the struct collapses to just a tag discriminator.
-
-
-[== Method Receiver ([~ this])]
-
-For all type instances with methods, [~ this] is always passed as a pointer
-at the C level -- [~ T*] for a mutable ([~ .borrow]) receiver, [~ const T*]
-for a readonly ([~ .view]) receiver. This applies to records, classes,
-unions, and any other type with methods. The pointer convention ensures:
+[== Rules for every type]
 
 [ul]:
-  [* Methods can mutate fields and have those mutations persist across calls.]
-  [* Method bodies work identically for stack-allocated and boxed instances --
-  [~ Box(T)] is already a pointer, so calling a method on a boxed value passes
-  the pointer directly without [~ &].]
+  [* The struct of a value is a local variable, a field of another struct, or an element of a list. It has no memory of its own on the heap. The exceptions are [~ Box], a [~ Map] and a [~ Set]: for these, the value is a pointer.]
+  [* The heap holds what can grow, and what an arm of a union refers to: the bytes of a [~ String], the elements of a list, the entries of a map.]
+  [* A valtype is copied by a C assignment. It holds no pointer to memory that it owns, so nothing frees it.]
+  [* A reftype has one owner. A move copies the struct and sets the source to zero.]
+  [* Every destroy function accepts the zero struct and does nothing. This is why a moved source can be destroyed at the end of its scope.]
+  [* A reference is a C pointer: [~ .view] is [~ "const T*"], and [~ .borrow] is [~ "T*"]. A [~ StringView], a [~ ListView] and a value of a protocol are references that are structs themselves.]
+  [* A method gets its receiver as a pointer, for a valtype too.]
 
-At call sites, the emitter generates [~ &var] to pass the address of a stack
-variable to a method:
+[table cols: "3 3 2 4"]:
+  Type                               |In C                    |Copied  |What frees it
+  number, [~ bool]                   |the C type              |yes     |–
+  record, facet, [~ array], [~ str]  |struct                  |yes     |–
+  variant                            |tag and C union         |yes     |–
+  variant without payloads           |an integer              |yes     |–
+  list of constants                  |a length and a pointer  |yes     |–, the elements are static
+  class                              |struct                  |no      |its destroy function, if a field or [~ final] needs one
+  union                              |tag and one slot        |no      |its destroy function
+  protocol                           |three pointers          |no      |[~ destroy], if it owns its value
+  [~ String], [~ List]               |struct                  |no      |its destroy function frees the data
+  [~ StringView], [~ ListView]       |a length and a pointer  |no      |–, the owner of the data does
+  [~ IdMap], [~ IdSet]               |struct                  |no      |its destroy function frees the arrays
+  [~ Map], [~ Set]                   |pointer to a struct     |no      |its destroy function frees the arrays and the struct
+  [~ Box]                            |pointer to the value    |no      |[~ free]
 
-[code language: c """
-  /* zerolang: counter.increment c */
-  z_counter_increment(&zv_c);
+[=== Names]
+
+A type has the name [~ z_t] and its id, a local [~ z_v] and its id. The compiler names a member by a letter and its position among the members of its kind:
+
+[table cols: "1 5"]:
+  Letter  |Member
+  [~ f]   |a field of a class or a record
+  [~ p]   |a parameter of its constructor
+  [~ a]   |an arm of a variant
+  [~ i]   |an arm of a union that is stored in the slot
+  [~ s]   |a method of a protocol or a facet
+
+No name from the source is part of these, so none can be the same as a C keyword, a macro of a system header, or another member. [~ --readable-names] adds the name after the position: [~ f0_x]. The structs of the library, such as [~ String], are written by hand and keep the names of their members.
+
+[== Valtypes]
+
+[=== Records]
+
+[code language: zerolang name: point """
+  point: record { x: i64 y: i64 }
   """]
 
-
-[= Type Specifications]
-
-
-[== Records (Valtypes)]
-
-Records are product value types. They are stack-allocated, freely copyable, and
-never need a destructor.
-
-[=== Memory Layout]
-
-A record is a C struct with all fields inline:
-
 [code language: c """
-  typedef struct {
-      int64_t x;
-      int64_t y;
-  } z_point_t;
-  """]
-
-[=== Field Restrictions]
-
-Record fields must be valtypes: numeric types, bools, other records, variants,
-function references. Records [_* cannot] contain [~ String], [~ List],
-[~ Box], [~ Map], classes, unions, or any type that requires heap cleanup.
-This restriction is enforced by the type checker.
-
-Records cannot have non-owned fields. Locks require identity (single-owner
-semantics) which valtypes do not have.
-
-[=== Construction]
-
-[~ meta.create] returns the struct by value:
-
-[code language: c """
-  static z_point_t z_point_meta_create(int64_t x, int64_t y) {
-      z_point_t _this = {0};
-      _this.x = x;
-      _this.y = y;
+  struct z_t20_point_t {
+      int64_t f0_x;
+      int64_t f1_y;
+  };
+  static z_t20_point_t z_t20_point_meta_create(int64_t p0_x, int64_t p1_y) {
+      z_t20_point_t _this = { p0_x, p1_y };
       return _this;
   }
   """]
 
-[=== Ownership]
+The fields are in the order of the declaration. The checker refuses a field that is a reftype.
 
-Records are freely copied on assignment and passed by value to functions. Each
-copy is independent. When a record falls out of scope it is simply forgotten --
-no destructor runs.
+[=== Variants]
 
-
-[== Variants (Valtypes)]
-
-Variants are sum value types (tagged unions). They are stack-allocated with
-inline subtype data, freely copyable, and never need a destructor.
-
-[=== Memory Layout]
-
-A variant uses an inline C union sized to the largest subtype:
+[code language: zerolang after: point """
+  shape: variant { circle: f64 rect: point none: null }
+  """]
 
 [code language: c """
   typedef enum {
-      Z_SHAPE_TAG_CIRCLE,
-      Z_SHAPE_TAG_RECT,
-  } z_shape_tag_t;
-
-  typedef struct {
-      z_shape_tag_t tag;
-      union {
-          double circle;            /* radius */
-          z_rect_t rect;            /* inline record */
-      } data;
-  } z_shape_t;
-  """]
-
-The tag enumerators are spelled from ids, as type names are: the type's id and
-the arm's position among the arms ([~ Z_T42_TAG_0]), so two arms whose names
-differ only in case, or two sums of one name in different units, never share
-one. The readable-names emitter mode appends the type's and the arm's names
-([~ Z_T42_TAG_0_shape_circle]); the samples here keep the shorter illustrative
-spelling.
-
-Members are spelled the same way. A member of a struct the compiler generates
--- a record's or class's field, a variant's arm in [~ data], a union's inline
-arm slot, a protocol's or facet's vtable slot, a constructor's parameter -- is
-named by a letter for its family and its position among the type's members of
-that family: [~ f0], [~ a1], [~ i0], [~ s2], [~ p0]. No source name is part
-of it, so no member can collide with a C keyword, a libc macro ([~ errno],
-[~ st_mtime]) or another member, and the readable-names mode appends the source
-name after the ordinal ([~ a0_circle]). Here, too, the samples keep the source
-spelling. The runtime's own layouts ([~ String], [~ List] and the other
-[~ is native] types) keep their members' names: they are the runtime's C, not
-generated.
-
-The struct size is [~ sizeof(tag) + sizeof(largest subtype)]. For enum-pattern
-variants (all subtypes are [~ null]), the union is omitted entirely and the
-struct is just [~ { tag }].
-
-[=== Field Restrictions]
-
-Variant subtypes must be valtypes. They cannot contain [~ String], [~ List],
-[~ Box], classes, unions, or any type requiring heap cleanup. This ensures
-variants are trivially copyable and need no destructor.
-
-[=== Ownership]
-
-Variants are freely copied (struct copy captures tag + active data). No
-destructor is needed. When a variant falls out of scope, it is forgotten.
-
-
-[== Classes (Reftypes)]
-
-Classes are product reference types. They are stack-allocated. They have
-single-owner semantics: they cannot be copied, only borrowed or taken.
-
-[=== Memory Layout]
-
-A class is a C struct with all fields inline, stored on the stack:
-
-[code language: c """
-  typedef struct {
-      z_string_t label;    /* string struct (stack), data buffer (heap) */
-      int64_t value;
-  } z_named_t;
-  """]
-
-There is no [~ malloc] for the struct itself. The struct lives in the stack
-frame of the declaring scope.
-
-[=== Field Types]
-
-Classes may contain any field type: valtypes, other reftypes, [~ String],
-[~ List], [~ Box], and [~ Map]. A class is not required to have heap-backed
-fields -- a class with only valtype fields is valid. Such a class still has
-identity and single-owner semantics (cannot be copied) but needs no destructor.
-
-[=== Construction]
-
-[~ meta.create] returns the struct by value (not a pointer):
-
-[code language: c """
-  static z_named_t z_named_meta_create(z_string_t label, int64_t value) {
-      z_named_t _this = {0};
-      _this.label = label;
-      _this.value = value;
-      return _this;
-  }
-  """]
-
-At the call site, the class variable is a stack local:
-
-[code language: c """
-  z_named_t n = z_named_create(z_string_new("test"), 42);
-  """]
-
-[=== Destructor]
-
-A class destructor is emitted only if the class has fields that require
-cleanup (string, list, box, map, or other reftypes with destructors). The
-destructor cleans up those fields but does [_* not] free the struct itself:
-
-[code language: c """
-  static void z_named_destroy(z_named_t* p) {
-      if (!p) return;
-      z_string_free(&p->label);   /* free string data buffer */
-      /* NO free(p) -- struct is on the stack */
-  }
-  """]
-
-If a class has no heap-backed fields (only valtypes), no destructor is emitted
-and the variable is not added to the scope cleanup list.
-
-A class with a [~ final] always has a destructor, which calls it before it cleans up
-the fields. The struct has one more field, [~ live], set where the object is built and
-cleared where the storage is zeroed, so that [~ final] runs for an object and not for
-the storage one was moved out of. It costs 1 byte and its padding, and nothing at run
-time where the C compiler can see that the object is live:
-
-[code language: c """
-  static void z_door_destroy(z_door_t* p) {
-      if (!p) return;
-      if (p->live) {
-          p->live = false;
-          z_door_final(p);
-      }
-      z_string_free(&p->name);
-  }
-  """]
-
-[=== Ownership Transfer (.take)]
-
-Taking a class copies the struct (C struct assignment) and zero-initialises the
-source. Zero-initialisation sets all pointer fields to [~ NULL], preventing
-double-free when the source's scope cleanup runs:
-
-[code language: c """
-  z_named_t d = zv_c;                         /* struct copy */
-  zv_c = (z_named_t){0};                      /* invalidate source */
-  """]
-
-[=== Re-pointing a borrow]
-
-A borrowed local is a pointer to its source, aliased to its deref
-([~ (*__borrow_b)]); a borrowed parameter is the pointer itself. A
-reassignment of a borrow stores a new address and frees nothing:
-
-[code language: c """
-  __borrow_zv_b = &zv_d;                      /* b = d */
-  """]
-
-A borrow re-pointed at an owned value refers to its COMPANION, an owned local
-declared empty beside the borrow and destroyed with the borrow's scope. The
-value runs first, the companion's old value is freed, and the borrow takes the
-companion's address:
-
-[code language: c """
-  z_named_t zv_c = (z_named_t){0};            /* declared with b */
-  ...
-  z_named_t _rr0 = z_named_create(...);       /* b = Named ... */
-  z_named_destroy(&zv_c);
-  zv_c = _rr0;
-  __borrow_zv_b = &zv_c;
-  """]
-
-A borrow held by value -- a view, a borrowed protocol box, a map's own pointer
--- is stored whole instead.
-
-[=== .drop]
-
-[~ .drop] calls the destructor (if present) and zero-initialises the struct:
-
-[code language: c """
-  z_named_destroy(&zv_n);
-  zv_n = (z_named_t){0};
-  """]
-
-[=== Scope Cleanup]
-
-When an owned class variable falls out of scope, the destructor is called (if
-the type has one). The cleanup code passes [~ &var] to the destructor:
-
-[code language: c """
-  z_named_destroy(&zv_n);
-  """]
-
-[=== Function Returns]
-
-Functions returning a class return the struct by value. C compilers apply NRVO
-(Named Return Value Optimisation) in practice, avoiding unnecessary copies.
-
-[=== Parameter Passing]
-
-Borrow parameters receive a pointer (the caller passes [~ &var]); view
-parameters receive a [~ const] pointer. Take parameters receive the struct
-by value (the caller copies the struct and zero-initialises its source);
-[~ .hold] is take with a readonly binding, and an [~ outx] declaration marks
-a return that pins its non-owned arguments.
-
-[=== Swap]
-
-Swapping two class variables swaps the entire struct:
-
-[code language: c """
-  {
-      z_named_t _tmp = zv_a;
-      zv_a = zv_b;
-      zv_b = _tmp;
-  }
-  """]
-
-[=== Non-Owned Fields on Classes]
-
-Classes may have non-owned fields. A class with non-owned fields:
-
-[ul]:
-  [* Holds compile-time locks on the targets of its non-owned fields for the
-  lifetime of the class instance.]
-  [* Cannot be stored as a field of another type (prevents the lock from
-  outliving its target).]
-  [* Can be moved via [~ .take] -- ownership and locks transfer to the new
-  name.]
-  [* Can be passed to [~ .borrow] and non-owned parameters.]
-  [* When the instance falls out of scope, locks are released (and the
-  destructor runs if present).]
-
-Classes with non-owned fields are normal owned instances. A class cannot be
-duplicated, so no two copies can hold the same lock.
-
-Non-owned fields are immutable after construction.
-
-
-[== Unions (Reftypes)]
-
-Unions are sum reference types. The struct itself is stack-allocated; a
-payload lives in a heap cell its [~ void*] slot points at, or -- for an
-inline arm -- in the slot itself.
-
-[=== Memory Layout]
-
-A union is a tag and an 8-byte slot on every target -- 16 bytes on a 64-bit
-one. The tag is stored in the type the declaration asks for
-([~ as { tag: u16.tag }]), and in a [~ uint8_t] when it asks for none; a C
-enum beside the struct names its values. The C backend spells the slot a
-[~ void*]. A union with an inline arm overlays it with each inline arm's own
-member, in an anonymous union, and asserts that each one fits:
-
-[code language: c """
-  typedef enum {
-      Z_RESULT_TAG_OK,
-      Z_RESULT_TAG_ERR,
-  } z_result_tag_t;
-
+      Z_T27_TAG_0_shape_circle,
+      Z_T27_TAG_1_shape_rect,
+      Z_T27_TAG_2_shape_none,
+  } z_t27_shape_tag_t;
   typedef struct {
       uint8_t tag;
       union {
-          void* data;      /* the heap cell of a cell arm (`err: String`) */
-          int64_t i0;      /* the inline arm `ok: i64` */
-      };
-  } z_result_t;
-  _Static_assert(sizeof(int64_t) <= 8 && _Alignof(int64_t) <= 8, "union arm payload wider than its 8-byte slot");
+          double a0_circle;
+          z_t20_point_t a1_rect;
+      } data;
+  } z_t27_shape_t;
   """]
 
-A union with no inline arm has the bare [~ void* data] member in place of the
-anonymous union. The struct is 16 bytes on the stack whatever its arms hold.
+The tag is a [~ uint8_t], or the type that the declaration asks for: [~ "as { tag: u16.tag }"]. An arm that is [~ null] has no member in [~ data].
 
-[=== Subtype Data]
+If every arm is [~ null], there is no [~ data]. If the declaration also asks for no tag type, there is no struct either: the value is a [~ bool] for two arms, and a [~ uint8_t] for more.
 
-A union's arm layout is what its declaration writes: a [~ null] arm carries
-no payload, a marked arm ([~ .view] / [~ .borrow] / [~ .hold]) is
-reference-family whatever it points at, and the rest are:
+[=== Facets]
 
-[ul]:
-  [* A bare valtype arm that fits the slot (size and alignment no wider
-  than a pointer): the value itself, in its member of the slot. No allocation,
-  nothing to free. A wider one is a compile error that hints [~ (Box T)].]
-  [* A [~ (Box T)] valtype arm, or a [~ Box] type argument: a heap cell
-  holding a copy of the value; the Box collapses to the element.]
-  [* A reftype arm (classes, strings and the rest): a heap cell the value is
-  moved into, invalidating the source.]
-  [* For [~ null] subtypes: [~ data] is [~ NULL].]
-
-Because union subtypes can be reftypes, a union may indirectly contain
-[~ String], [~ List], [~ Box], and other heap-backed fields within its
-subtypes.
-
-[=== Destructor]
-
-The destructor switches on the tag, cleans up the active arm and frees its
-heap cell, but does [_* not] free the union struct. A union whose slot is
-null holds nothing to free:
+A value of a facet holds a copy of the implementing value and a pointer to its functions:
 
 [code language: c """
-  static void z_result_destroy(z_result_t* u) {
+  typedef struct {
+      int64_t (*s0_size)(void*);
+  } z_t63_measure_vtable_t;
+
+  typedef union {
+      z_t66_sq_t _i66;
+  } z_t63_measure_data_u;
+
+  typedef struct {
+      z_t63_measure_vtable_t* vtable;
+      z_t63_measure_data_u data;
+  } z_t63_measure_t;
+  """]
+
+The union has a member for each type that the program turns into the facet, so the largest of them decides the size. Only valtypes can implement a facet, so a facet is copied as any valtype is.
+
+[=== Arrays and strs]
+
+[code language: c """
+  typedef struct z_t599_array_i64_3_t {
+      int64_t data[3];
+  } z_t599_array_i64_3_t;
+
+  typedef struct {
+      uint8_t len;
+      char data[8];
+  } z_t647_str_8_t;
+  """]
+
+These are [~ "array t: i64 to: 3"] and [~ "str to: 8"]. The length of an array is a constant of its type. A [~ str] holds its length in bytes, in the smallest type that can count up to its size.
+
+[=== Lists of constants]
+
+The elements of a unit's [~ list] are a [~ "static const"] array. The program has this array only if it reads an element with an index that isn't constant, or uses the list as a value. That value is a length and a pointer:
+
+[code language: c """
+  typedef struct z_t176_staticlist_u8_u64_t {
+      uint64_t length;
+      const uint8_t* data;
+  } z_t176_staticlist_u8_u64_t;
+  """]
+
+[== Reftypes that a program declares]
+
+[=== Classes]
+
+[code language: zerolang name: named """
+  Named: class { label: String value: i64 }
+  """]
+
+[code language: c """
+  struct z_t40_Named_t {
+      z_t41_String_t f0_label;
+      int64_t f1_value;
+  };
+  static void z_t40_Named_destroy(z_t40_Named_t* p) {
+      if (!p) return;
+      z_t41_String_free(&p->f0_label);
+  }
+  """]
+
+The destroy function ends the fields. It doesn't free the struct, whose storage belongs to a scope or to another value. A class whose fields need nothing and that has no [~ final] has no destroy function.
+
+A field that is a reference is a pointer: [~ "n: Named.borrow"] is [~ "z_t40_Named_t* f0_n"]. The checker makes sure that the pointer isn't used after its target has ended, so there is nothing about it in the C.
+
+[=== Classes with a final]
+
+A class with a [~ final] has one more field, [~ live]. The constructor sets it, and a move sets it to zero with the rest of the source. So [~ final] runs for a value, and not for the place that a value was moved out of:
+
+[code language: c """
+  static void z_t52_Door_destroy(z_t52_Door_t* p) {
+      if (!p) return;
+      if (p->live) {
+          p->live = false;
+          z_t54_Door_final(p);
+      }
+      z_t41_String_free(&p->f0_name);
+  }
+  """]
+
+[=== Moves and scope ends]
+
+A move ([~ .take]) is a copy of the struct. The source is then set to zero, except where the compiler can see that nothing reads or destroys it again:
+
+[code language: c """
+  z_t40_Named_t b = a;
+  a = (z_t40_Named_t){0};
+  """]
+
+At the end of a scope, the generated code calls the destroy functions of the values that the scope still owns, the last one first. [~ .drop] does the same at the place where it is written. A function gives a class back by value.
+
+[=== Assigning to a borrow]
+
+A borrowed local is a pointer. If it is assigned another place, it stores the new address. If it is assigned a new value, that value needs an owner. The compiler declares one beside the borrow, the [_* companion], which is destroyed with the scope of the borrow:
+
+[code language: c """
+  z_t36_Named_t* __borrow_b = &n;
+  z_t36_Named_t companion = (z_t36_Named_t){0};
+  ...
+  z_t36_Named_t made = z_t36_Named_create(...);
+  z_t36_Named_destroy(&companion);
+  companion = made;
+  __borrow_b = &companion;
+  """]
+
+[=== Unions]
+
+[code language: zerolang after: named """
+  Expr: union { num: i64 text: String named: Named none: null }
+  """]
+
+[code language: c """
+  struct z_t55_Expr_t {
+      uint8_t tag;
+      union {
+          void* data;
+          int64_t i0_num;
+      };
+  };
+  """]
+
+A union is a tag and a slot of 8 bytes, on every target. Its size doesn't depend on its arms. What is in the slot depends on the arm:
+
+[table cols: "3 5"]:
+  Arm                                  |In the slot
+  a valtype of at most 8 bytes         |the value
+  a larger valtype                     |refused (E0100); the program writes [~ (Box t)]
+  a [~ Box] of a valtype               |a pointer to a copy of the value on the heap
+  a reftype                            |a pointer to the value, which was moved to the heap
+  a reference, such as [~ Named.view]  |the pointer
+  [~ null]                             |zero
+
+The destroy function has a case for each arm that owns memory on the heap. It ends the value there, and frees its memory:
+
+[code language: c """
+  static void z_t55_Expr_destroy(z_t55_Expr_t* u) {
       if (!u) return;
       if (!u->data) return;
       switch (u->tag) {
-          case Z_RESULT_TAG_ERR:
-              z_string_free((z_string_t*)u->data);
+          case Z_T55_TAG_1_Expr_text:
+              z_t41_String_free((z_t41_String_t*)u->data);
+              free(u->data);
+              break;
+          case Z_T55_TAG_2_Expr_named:
+              z_t40_Named_destroy((z_t40_Named_t*)u->data);
               free(u->data);
               break;
           default: break;
@@ -484,670 +287,124 @@ null holds nothing to free:
   }
   """]
 
-An inline arm and a [~ null] arm have no case: there is nothing to free.
+In a [~ match] arm, the name of the subject refers to the payload where it is, so nothing is copied. [> to: ./compiler.html#narrowed-arms Narrowed Arms] says how.
 
-[=== Construction]
-
-Construction is a compound literal. A cell arm's value is copied into a new
-heap cell ([~ z_xmemdup]); an inline arm's value is stored in its member of
-the slot, with no allocation:
-
-[code language: c """
-  z_result_t e = ((z_result_t){ .tag = Z_RESULT_TAG_ERR, .data = z_xmemdup((z_string_t[1]){ s }, sizeof(z_string_t)) });
-  z_result_t r = ((z_result_t){ .tag = Z_RESULT_TAG_OK, .i0 = 42 });
-  """]
-
-A [~ null] arm leaves [~ data] null.
-
-[=== Match / Case]
-
-A [~ match] switches on the tag. In each case the subject's name reads the
-arm's payload: a cell arm's through the cast slot, an inline arm's from its
-member:
-
-[code language: c """
-  switch (r.tag) {
-      case Z_RESULT_TAG_OK: {
-          /* r reads r.i0 */
-          ...
-          break;
-      }
-      case Z_RESULT_TAG_ERR: {
-          /* r reads (*(z_string_t*)r.data) */
-          ...
-          break;
-      }
-      default: break;
-  }
-  """]
-
-[== Protocol Instances]
-
-Protocol instances are existential type wrappers. The wrapper struct is
-stack-allocated. The wrapped data may be a borrowed
-pointer or an owned heap copy.
-
-[=== Memory Layout]
+[=== Protocols]
 
 [code language: c """
   typedef struct {
-      void (*method1)(void*, ...);
-      void (*method2)(void*, ...);
-      ...
-  } z_printable_vtable_t;
+      z_t41_String_t (*s0_speak)(void*);
+  } z_t57_Speaker_vtable_t;
 
   typedef struct {
-      void* data;                       /* pointer to implementation */
-      z_printable_vtable_t* vtable;     /* pointer to static vtable */
-      void (*destroy)(void*);           /* destructor (NULL if borrowed) */
-  } z_printable_t;
+      void* data;
+      z_t57_Speaker_vtable_t* vtable;
+      void (*destroy)(void*);
+  } z_t57_Speaker_t;
   """]
 
-The protocol struct (3 pointers = 24 bytes) is on the stack.
+If the protocol's value borrows the implementing value, [~ data] is the address of that value and [~ destroy] is null. If it owns the value, [~ data] is a copy on the heap, and [~ destroy] ends that copy and frees its memory.
 
-[=== Borrowed vs Owned]
+Each implementing type has one static table of functions for the protocol. Each function in it converts [~ data] to the type and calls the method.
 
-[ul]:
-  [* Borrowed ([~ Proto obj], [~ Proto obj.borrow], or the implementation's
-  label, [~ obj.reader]): [~ data] points to the source variable (via [~ &var]). [~ destroy] is [~ NULL]. The protocol instance does
-  not own the data.]
-  [* Owned ([~ Proto obj.take], [~ Proto.create from: obj.take], or an
-  unmarked source handed to a place that owns it): [~ data] points to a
-  heap-allocated copy of the implementation. [~ destroy] is set to a cleanup function that
-  frees the copy. For reftype implementations, the cleanup function calls the
-  implementation's destructor before freeing.]
+[== Reftypes of the library]
 
-[=== Destructor]
-
-The protocol destructor calls [~ destroy] if set, then does [_* not] free the
-protocol struct (it is on the stack):
-
-[code language: c """
-  static void z_printable_destroy(z_printable_t* p) {
-      if (!p) return;
-      if (p->destroy) p->destroy(p->data);
-      /* NO free(p) -- struct is on the stack */
-  }
-  """]
-
-Since the wrapped data may be a reftype that contains [~ String], [~ List],
-[~ Box], etc., protocol instances may indirectly own heap resources.
-
-
-[== Facet Instances]
-
-Facet instances are value-type existential wrappers. They are stack-allocated
-with inline data and are freely copyable.
-
-[=== Memory Layout]
-
-[code language: c """
-  typedef union {
-      z_impl1_t _impl1;
-      z_impl2_t _impl2;
-  } z_iterable_data_u;
-
-  typedef struct {
-      z_iterable_vtable_t* vtable;      /* pointer to static vtable */
-      z_iterable_data_u data;            /* inline data union */
-  } z_iterable_t;
-  """]
-
-The data is stored inline (not via pointer). The facet struct size is
-[~ sizeof(vtable pointer) + sizeof(largest implementing type)].
-
-[=== Restrictions]
-
-Because facets are valtypes, their implementations must be valtypes (records,
-variants). They cannot wrap reftypes (classes, unions) and therefore cannot
-indirectly contain [~ String], [~ List], [~ Box], or other heap-backed fields.
-No destructor is needed.
-
-
-[== box(T)]
-
-[~ Box] is a generic type that heap-allocates a single instance of a
-[_* valtype] (its bound is [~ anyval.generic]; a reftype is already a heap
-pointer). The C representation is a bare pointer to the inner type. As a
-union arm or union type argument, [~ (Box T)] collapses to the element and
-the arm is a heap cell -- see the union section.
-
-[=== Memory Layout]
-
-For [~ Box(point)] where point is [~ { i64 x, i64 y }]\:
-
-[code language: c """
-  z_point_t* b;    /* points at a heap-allocated z_point_t */
-  """]
-
-[=== Transparency]
-
-Boxed items support all field and method access directly. The compiler handles
-the indirection. There is no automatic unboxing: passing a boxed item to a
-function requires the function to accept exactly that boxed type.
-
-Since [~ this] is always a pointer in methods, all method bodies work on both
-boxed (heap pointer) and unboxed (stack, via [~ &var]) instances without
-modification.
-
-[=== Destructor]
-
-The box destructor frees the heap allocation. A boxed element is a
-valtype, and valtypes own no heap, so the destructor is [~ free(v)]\:
-
-[code language: c """
-  static void z_Box_pt_destroy(void* v) {
-      if (!v) return;
-      free(v);               /* free the box allocation */
-  }
-  """]
-
-[=== Construction]
-
-A box is made from its value: [~ Box from: v], or through an instance of
-Box -- an alias of one ([~ BP from: v] with [~ "BP: (Box point)"]) or its own
-spelling ([~ (Box point) from: v]). The value is checked against the
-element type as an argument is checked against its parameter. The compiler
-allocates the cell and copies the value into it where the box is built:
-
-[code language: c """
-  z_point_t* b = (_Box0 = (z_point_t*)z_xmalloc(sizeof(z_point_t)), *_Box0 = p, _Box0);
-  """]
-
-The source is a valtype, so it is copied, not consumed -- the standard
-valtype rule. A box has no empty value: an instance named with no value
-([~ "b: BP"]) is refused.
-
-[=== Swap]
-
-Swapping two boxed items of the same type is a pointer swap:
-
-[code language: c """
-  {
-      z_point_t* _tmp = zv_a;
-      zv_a = zv_b;
-      zv_b = _tmp;
-  }
-  """]
-
-Swapping a boxed item with an unboxed item of the same underlying type is
-[_* not] supported. This would require a move-in/move-out dance that is
-error-prone. A program that needs it unboxes and boxes again.
-
-
-[== list(T)]
-
-[~ List] (the alias of [~ ListRef]; [~ ListVal] is the valtype-element
-twin with the identical layout) is a generic growable array. The struct
-lives on the stack; only the data buffer is heap-allocated. Emitted C
-names are id-mangled ([~ z_t1014_t]); the readable spellings in this
-document's samples correspond to the opt-in readable-names emitter mode.
-
-[=== Memory Layout]
+[=== String and StringView]
 
 [code language: c """
   typedef struct {
-      uint64_t length;
-      int64_t* data;        /* heap-allocated data buffer */
+      uint64_t size;
+      char* data;
       uint64_t capacity;
-  } z_list_i64_t;
+  } z_t41_String_t;
+
+  typedef struct {
+      uint64_t size;
+      const char* data;
+  } z_t46_StringView_t;
   """]
 
-Field order: [~ length] first, [~ data] second, [~ capacity] last. This order
-is chosen so that the first two fields ([~ length], [~ data]) match the
-[~ ListView] layout, enabling zero-cost casting from [~ List*] to
-[~ ListView*]. Capacity is last because it is not present in views.
+[~ size] counts bytes. After the last one there is a zero byte that [~ size] doesn't count, for C functions that need it. An empty [~ String] can have no data at all: the zero struct is one. When the data is too small, the new capacity is the old one, half of it again, and 16 more, or what is needed if that is more.
 
-The struct (24 bytes) is on the stack. The [~ data] pointer references a
-heap-allocated buffer sized to [~ capacity * sizeof(element)].
+A [~ StringView] has the first two members, in the same order. So a [~ String] becomes a [~ StringView] by a cast. The view of a literal points at static data.
 
-[=== Construction]
-
-[~ create] returns the struct by value (not a pointer):
+[=== List and ListView]
 
 [code language: c """
-  static z_list_i64_t z_list_i64_create(uint64_t _capacity) {
-      z_list_i64_t _this = {0};
-      _this.capacity = _capacity;
-      if (_capacity > 0) {
-          _this.data = (int64_t*)calloc(_capacity, sizeof(int64_t));
-      }
-      return _this;
-  }
+  typedef struct z_t380_ListRef_Named_u64_t {
+      uint64_t length;
+      z_t40_Named_t* data;
+      uint64_t capacity;
+  } z_t380_ListRef_Named_u64_t;
   """]
 
-[=== Destructor]
+The elements are in one block on the heap, by value, for [~ ListRef] and for [~ ListVal]. When the block is too small, the new capacity is the old one, half of it again, and 4 more. The elements can then have new addresses. That's why a program can't append to a list while it holds a reference to an element.
 
-The destructor frees the data buffer (and element destructors for reftype
-elements). It does [_* not] free the struct:
+A [~ ListView] has the first two members, so it is made by a cast too. A slice is a view with a larger [~ data] and a smaller [~ length], behind a check of its bounds. Neither allocates.
 
-[code language: c """
-  static void z_list_i64_destroy(z_list_i64_t* p) {
-      if (!p) return;
-      free(p->data);
-      /* NO free(p) -- struct is on the stack */
-  }
-  """]
+The type of the index (the [~ i] of [~ "ListVal u8 i: u8"]) doesn't change the struct. It is part of the type, and [~ append] checks that the new index fits.
 
-For reftype elements:
-
-[code language: c """
-  static void z_list_string_destroy(z_list_string_t* p) {
-      if (!p) return;
-      for (uint64_t i = 0; i < p->length; i++) {
-          z_string_free(&p->data[i]);
-      }
-      free(p->data);
-  }
-  """]
-
-[=== Growth Formula]
-
-Unchanged: [~ new_cap = cap + (cap >> 1) + 4] (approximately 1.5x + 4).
-
-[=== Methods]
-
-All methods (append, insert, extend, get, set, pop, grow) take [~ this] as a
-pointer. Call sites pass [~ &var].
-
-[=== Element Creation]
-
-An element is constructed on the stack, and [~ append] copies it into the
-data buffer. The copy costs as much as the element's size.
-
-
-[== listView(T)]
-
-[~ ListView] (and [~ ListViewVal], its valtype-element twin) is a generic
-window into a list. It is a class (single ownership) whose production pins
-the parent list SHARED. It is read-only: [~ get] is its only element
-accessor. Writing an element in place is the owner's job
-([~ ListRef.getMut], [~ set], [~ iterateMut]), and a view cannot change the
-sequence either.
-
-[=== Memory Layout]
+[=== Map and Set]
 
 [code language: c """
   typedef struct {
+      uint8_t alive;
+      uint64_t hash;
+      int64_t item;
+  } z_t550_SetVal_i64_entry_t;
+
+  typedef struct z_t550_SetVal_i64_t {
+      uint64_t capacity;
       uint64_t length;
-      int64_t* data;        /* pointer into parent list's data buffer */
-  } z_listview_i64_t;
+      uint64_t entries_len;
+      uint64_t entries_cap;
+      int64_t* indices;
+      z_t550_SetVal_i64_entry_t* entries;
+  } z_t550_SetVal_i64_t;
   """]
 
-Field order matches the first two fields of [~ List]: [~ length] first,
-[~ data] second. This enables zero-cost casting from a [~ z_list_i64_t*] to a
-[~ z_listview_i64_t*] -- the memory is reinterpreted without copying.
-
-A [~ slice from: to:] reaches the same layout by arithmetic rather than by
-cast: [~ length] becomes [~ to - from] and [~ data] advances by [~ from]
-elements. The emitted C is one compound literal behind a bounds check, so a
-sub-range costs two registers and no allocation.
-
-[=== Ownership]
-
-Listview is a class (reftype): single ownership, cannot be copied. It holds a
-[~ .view] on the source list, preventing mutation of the list while the view
-exists; other readers stay legal. When the listView falls out of scope, the
-lock is released.
-
-Listview does [_* not] need a destructor (no heap allocations of its own). The
-data it points to is owned by the parent list.
-
-[=== Locking]
-
-The listView holds a compile-time lock on the source list:
-
-[code language: zerolang """
-  nums: ListVal i64
-  nums.append from: 10
-  nums.append from: 20
-  nums.append from: 30
-  v: nums.listView           # v locks nums
-  print "\{v.get i: 0}"      # OK: read through view
-  # nums.append from: 40     # ERROR: nums is locked by v
-  # when v falls out of scope, nums is unlocked
-  """]
-
-[=== Methods]
+A map has [~ key] and [~ value] in place of [~ item]. The entries are in the order in which they were added, so a visit has that order too. [~ indices] is the hash table: each cell holds the position of an entry, [~ -1] if it is empty, or [~ -2] if its entry was removed.
 
 [ul]:
-  [* [~ get(i: u64)] -- bounds-checked readonly access ([~ T.view] on
-    [~ ListView], a copy on [~ ListViewVal])]
-  [* [~ slice(from: u64, to: u64)] -- a narrower window over the same
-    storage; offsets are this view's, and it pins this view, so the
-    list stays pinned while the narrower window lives]
-  [* [~ length() out u64] -- number of elements in the view]
+  [* The number of cells is a power of two, and at least 8. A new map has no arrays until the first entry is added, unless it is made with a capacity of 8 or more.]
+  [* A lookup starts at the cell [~ hash & (capacity - 1)] and goes on to the next one. It compares the stored hash before it compares the key.]
+  [* A removed entry stays in [~ entries], with [~ alive] at zero. [~ length] counts the entries that are alive, and [~ entries_len] counts all of them.]
+  [* The table grows to double its size when two thirds of the cells are used. The removed entries are left out then.]
+  [* Integer keys are hashed by a mixing function, and other keys by a keyed hash whose key is new in each run. [~ --fast-hash] uses a faster hash for them.]
 
-[=== Zerolang Definition]
+[~ getMut] gives a pointer to the value and never to the key, because the key decides where the entry is.
 
-[code language: zerolang error: E0501 """
-  ListView: class is native as {
-      T: AnyRef.generic
-
-      get: function {t: this.view i: u64} outx T.view is native
-      slice: function {t: this.view from: u64 to: u64} outx type is native
-      length: function {t: this.view} out u64 is native
-  }
-  """]
-
-
-[== map(K,V) / set(T)]
-
-[~ Map] (the four key/value families [~ MapRR] / [~ MapRV] / [~ MapVR] /
-[~ MapVV]) and [~ Set] ([~ SetRef] / [~ SetVal]) are compact dictionaries: a
-dense, insertion-ordered entry array plus a sparse index table of positions
-into it. Iteration order is therefore insertion order and is stable across
-runs regardless of the hash seed.
-
-They are the one [_* heap-allocated] container: [~ create] returns a pointer.
-A map-typed field holds a pointer the owner destroys, not storage the owner
-contains -- which is why a map field can be read through a readonly receiver
-where a stack-struct container's cannot.
-
-[=== Memory Layout]
+[=== IdMap and IdSet]
 
 [code language: c """
   typedef struct {
-      uint8_t  alive;        /* 0 once removed: a tombstone */
-      uint64_t hash;         /* stored, so a probe compares before calling ==  */
-      K        key;
-      V        value;
-  } z_map_entry_t;
+      uint32_t key;
+      int64_t value;
+  } z_t566_IdMapV_u32_i64_entry_t;
 
-  typedef struct z_map_t {
-      uint64_t capacity;     /* indices slots, a power of two */
-      uint64_t length;       /* LIVE entries */
-      uint64_t entries_len;  /* entries[] high-water mark: live + tombstones */
-      uint64_t entries_cap;  /* entries[] allocation */
-      int64_t* indices;      /* EMPTY(-1) / DELETED(-2) / entry position */
-      z_map_entry_t* entries;
-  } z_map_t;
+  typedef struct z_t566_IdMapV_u32_i64_t {
+      uint32_t length;
+      uint32_t capacity;
+      uint32_t* indices;
+      z_t566_IdMapV_u32_i64_entry_t* entries;
+  } z_t566_IdMapV_u32_i64_t;
   """]
 
-A set is the same shape without the [~ value] column. [~ length] and
-[~ entries_len] differ only because removal leaves a hole: [~ length] counts
-live entries, [~ entries_len] counts slots used.
-
-[=== Construction]
-
-[~ create] returns a [~ z_map_t*]. A capacity under 8 is rounded to zero and
-allocates [_* neither] array; the header itself is always allocated.
-
-[=== Destructor]
-
-Frees [~ indices], frees [~ entries] (running the element destructors for
-owning key/value families first), then frees the struct.
-
-[=== Growth Formula]
-
-The index doubles when [~ ((entries_len + 1) * 3) >= (capacity * 2)] -- a 2/3 load
-factor. Growth compacts: tombstones are dropped and the surviving entries are
-re-slotted, which is what reclaims them.
-
-[=== Probing]
-
-[~ hash & (capacity - 1)], then linear. The stored hash is compared before the
-key so a full comparison runs only on a hash match. Integer keys hash through
-[~ z_hash_u64] (the splitmix64 finalizer); strings and byte-range keys through
-SipHash, or a faster non-cryptographic mixer under [~ --fast-hash].
-
-[=== Methods]
-
-[~ get] / [~ getMut] / [~ set] / [~ has] / [~ remove] / [~ length] /
-[~ capacity] / [~ iterate] / [~ iterateItems] / [~ create]. [~ getMut] hands
-back a pointer to the entry's [_* value]; the key, whose hash decides the slot,
-is never reachable through it, so no write through it can leave the entry in
-the wrong bucket.
-
-
-[== idmap(K,V) / idset(T)]
-
-[~ IdMap] ([~ IdMapR] / [~ IdMapV]) and [~ IdSet] are the append-only,
-id-keyed siblings. The key is bound to an unsigned scalar by [~ idkey]
-([~ u8] / [~ u16] / [~ u32] / [~ u64] / [~ c8] / [~ c32], and any typedef over
-one of them), and there is no [~ remove]: the whole table is
-freed at once.
-
-Three properties follow from that contract, and none is available to a Map.
-Nothing is ever removed, so [~ """entries[0 .. length-1]"""] are [_* all] live and
-the array has no holes. The slot is computed from the key alone, so no hash
-column is stored. And the struct lives on the [_* stack], like a [~ List], so
-an empty one costs no allocation at all.
-
-[=== Memory Layout]
-
-[code language: c """
-  typedef struct {
-      K key;
-      V value;
-  } z_idmap_entry_t;
-
-  typedef struct z_idmap_t {
-      uint32_t  length;      /* live entries; ALSO slots used, ALSO next index */
-      uint32_t  capacity;    /* indices slots, a power of two */
-      uint32_t* indices;     /* pos + 1, with 0 for empty; NULL in small mode */
-      z_idmap_entry_t* entries;
-  } z_idmap_t;
-  """]
-
-24 bytes, the same as a [~ List]. An id set is the same shape with a bare
-[~ items] array in place of [~ entries].
-
-One counter does three jobs -- live count, slots used, and the next insertion
-index -- because there are no holes to tell those numbers apart. [~ indices]
-is [~ uint32_t] holding [~ pos + 1] so that zero means empty; with no removal
-there is no [~ DELETED] sentinel to distinguish, which is what allows the
-narrower cell.
-
-[=== Small Mode]
-
-Below an index size of 16 no [~ indices] array is allocated at all and lookup
-scans the dense entries instead. [~ indices == NULL] is the discriminator, so
-the indexed path pays no extra branch -- it replaces the [~ capacity == 0]
-early return a Map's [~ find] already had.
-
-The ceiling is on [~ capacity], which is always a power of two, so the
-constant has [_* four] reachable settings and no others: 8, 16, 32 and 64,
-admitting 5, 10, 21 and 42 entries. [b 16 is the measured optimum] -- 8 is
-marginally worse and 32 and 64 cost 1.4% and 3.0% of the compiler's
-instructions to save 0.3% and 0.6% of its bytes. This is the one constant in
-the container that cannot be chosen from the allocation column, which improves
-monotonically as it rises. The scan stays competitive further than the usual
-advice about lists and maps suggests, because that advice is about a hashed
-map with an owned key and this scan is [~ ==] over raw scalars with no hash
-and no allocation.
-
-Because this crossing is inside the container, a caller never writes one: a
-reader asks one field, and the threshold test is written once.
-
-[=== Construction]
-
-[~ create] returns the struct [_* by value]. An empty one allocates nothing:
-no header, no index, no entries.
-
-[=== Destructor]
-
-Frees [~ indices] and [~ entries] (running the value destructors for the
-reference family first) and does [_* not] free the struct -- it is on the
-stack, exactly as [~ List] is.
-
-[=== Growth Formula]
-
-[~ entries] is sized at [~ capacity * 2 / 3], which is also the index's load
-factor, so "entries is full" and "the index must grow" are one event and no
-separate [~ entries_cap] field is needed. The test carries no division:
-cross-multiplied it is [~ ((length + 1) * 3) >= (capacity * 2)], the same growth
-point a Map reaches. Growth doubles the index and re-slots; there is nothing
-to compact, because [~ entries] never has holes.
-
-[=== Indexing]
-
-[~ (key * 0x9E3779B97F4A7C15) >> 32], masked by [~ capacity - 1].
-
-Identity ([~ key & mask]) was measured and rejected. It is optimal for a dense
-run of ids -- one table's worst probe fell from 74 to 1 -- but a table holding
-a [_* sparse subset] of a wide id space folds unrelated groups onto each other,
-because the mask keeps only the low bits: over a self-compile identity cost
-+77% probe steps and took the worst run from 74 to 749. The golden-ratio
-multiply-shift costs one [~ imul] plus one shift and beat the splitmix64
-finalizer it replaces on both total steps and tail. The shift is not optional:
-bit [~ i] of a product depends only on bits [~ 0..i] of the operands, so a
-multiply's low bits -- exactly the ones the mask reads -- are barely mixed,
-while the high half carries every input bit.
-
-[=== Methods]
-
-[~ get] / [~ getMut] / [~ set] / [~ has] / [~ keyAt] / [~ valueAt] /
-[~ length] / [~ capacity] / [~ create], plus [~ iterate] on a set and
-[~ iterateItems] on a map.
-[_* No] [~ remove] -- if you need it, you want a
-Map.
-
-[~ getMut] is a Map's: a writable reference to the [_* value], which the slot
-does not depend on. It earns its place on the value family, whose [~ get]
-returns an [~ optionval] -- a copy -- so an update would otherwise have to
-read the value out, change it and [~ set] it back. Both forms declare it and
-share one emitted function, exactly as [~ ListRef.get] (a view) and
-[~ ListVal.get] (a copy) already share one [~ getMut]; what differs is the
-declared return.
-
-The ordinary borrow rules still apply: two live views of one container
-conflict, so a [~ getMut] result and a later lookup want separate scopes.
-
-[~ keyAt] and [~ valueAt] read by [_* position] rather than by key. Position
-is a coordinate here in a way it is not in a Map: [~ entries] is dense and
-insertion-ordered, so slot [~ i] is a plain array index and nothing can
-perforate the sequence. They exist for the walk an iterator cannot serve --
-one whose body has to reach the object that OWNS the container, which an
-outstanding iterator borrow forbids for the whole loop. [~ keyAt] answers a
-bare key, because the [~ idkey] bound makes one a scalar and [~ 0] past the
-end is the "no id" every id space already spells; [~ valueAt] answers exactly
-what [~ get] answers, because a value is neither always a scalar nor always a
-copy.
-
-
-[== list]
-
-A static list's name, as a value, is a view of the list's static array:
-
-[code language: c """
-  typedef struct z_list_u8_t {
-      uint64_t length;
-      const uint8_t* data;
-  } z_list_u8_t;
-  """]
-
-16 bytes on the stack, copied by value. [~ data] points at the list's
-[~ static const] array, which the program carries once the list is indexed at
-run time or used as a value; nothing is allocated, freed or locked. [~ get]
-is a function of the mono that checks the bound and panics past it, and
-[~ iterate] hands the window to the [~ StaticIter] cursor, whose [~ call] yields
-a [~ StaticView] of the element.
-
-[== string]
-
-[~ String] is a growable UTF-8 byte buffer. The struct lives on the stack; only
-the data buffer is heap-allocated.
-
-[=== Memory Layout]
-
-[code language: c """
-  typedef struct {
-      uint64_t size;          /* byte count of current content */
-      char* data;             /* heap-allocated data buffer */
-      uint64_t capacity;      /* allocated buffer size */
-  } z_string_t;
-  """]
-
-Field order: [~ size] first, [~ data] second, [~ capacity] last. This matches
-the field order of [~ List] ([~ length], [~ data], [~ capacity]) for
-consistency. The first two fields ([~ size], [~ data]) match [~ StringView]
-layout, enabling zero-cost casting.
-
-The struct (24 bytes) is on the stack. The [~ data] pointer references a
-heap-allocated buffer. Strings are null-terminated (for C interop) but [~ size]
-tracks the actual content length.
-
-[=== Construction]
-
-[code language: c """
-  static z_string_t z_string_new(const char* s) {
-      z_string_t str = {0};
-      if (s) {
-          str.size = strlen(s);
-          str.capacity = str.size + 1;
-          str.data = (char*)malloc(str.capacity);
-          memcpy(str.data, s, str.capacity);  /* includes null terminator */
-      }
-      return str;
-  }
-  """]
-
-[=== Destructor]
-
-Frees the data buffer only:
-
-[code language: c """
-  static void z_string_free(z_string_t* s) {
-      if (s && s->data) free(s->data);
-  }
-  """]
-
-[=== Growth Formula]
-
-Unchanged: [~ new_cap = cap + (cap >> 1) + 16] (approximately 1.5x + 16).
-
-[=== Runtime Functions]
-
-The string runtime functions and their signatures:
-
-[table cols: "4 6"]:
-  Function                |Signature
-  [~ z_string_new]        |Returns [~ z_string_t]
-  [~ z_string_cat]        |Returns [~ z_string_t]; args are [~ z_string_t*]
-  [~ z_string_from_i64]   |Returns [~ z_string_t]
-  [~ z_string_from_f64]   |Returns [~ z_string_t]
-  [~ z_string_free]       |Takes [~ z_string_t*]; frees [~ data] only (not struct)
-  [~ z_string_eq]         |Takes two [~ z_string_t*] args
-  [~ z_string_reserve]    |Takes [~ z_string_t*]
-  [~ z_string_append]     |Takes [~ z_string_t*]
-  [~ z_string_shrink]     |Takes [~ z_string_t*]
-  [~ z_string_create]     |Returns [~ z_string_t]
-  [~ z_string_print]      |Takes [~ z_string_t*]
-
-
-[== stringView]
-
-[~ StringView] is a class: a read-only view into a [~ String], with
-single-owner semantics and a [~ .borrow] on the source string.
-
-[=== Memory Layout]
-
-[code language: c """
-  typedef struct {
-      uint64_t size;          /* byte count of the viewed region */
-      const char* data;       /* pointer into string's data buffer */
-  } z_stringview_t;
-  """]
-
-Field order: [~ size] first, [~ data] second. This matches the first two
-fields of [~ String] in order, name and type, enabling zero-cost casting from
-[~ z_string_t*] to [~ z_stringview_t*].
-
-[=== Ownership]
-
-Stringview is a class (reftype): single ownership, cannot be copied. It holds a
-[~ .borrow] on the source string (when created from a string variable).
-Stringviews created from string literals point into static [~ .rodata] and do
-not lock anything (static data has infinite lifetime).
-
-Stringview has no destructor (no heap allocations).
-
-[=== Methods]
+These have unsigned numbers as keys, and nothing can be removed from them. So the entries have no holes, and [~ length] is also the position of the next entry. The hash is computed from the key, and not stored. The value is a struct and not a pointer, so an empty one allocates nothing.
 
 [ul]:
-  [* [~ length] -- the byte count, a [~ u64]]
-  [* [~ string] -- an owned [~ String] copy of the viewed bytes]
-  [* [~ ==] and [~ !=] -- content comparison]
+  [* A cell holds the position plus one, and zero if it is empty.]
+  [* With a [~ capacity] of 16 or less, which is up to 10 entries, there is no [~ indices] array. A lookup reads the entries one after the other. This is the fastest setting measured for the compiler's own maps.]
+  [* The first cell of a key is [~ "(key * 0x9E3779B97F4A7C15) >> 32"], reduced to the size of the table. The low bits of the key alone would be faster to compute, but keys with equal low bits would then share cells, and lookups would become much slower.]
+  [* [~ entries] has room for two thirds of [~ capacity], so both arrays are full at the same time.]
+  [* [~ keyAt] and [~ valueAt] read an entry by its position. With them, a loop can visit the entries and call methods of the value that owns the map, which it can't do while it holds an iterator.]
 
-The full list is in [> to: ./stdlib_system.html the system unit's reference].
+[=== Box]
+
+[~ "Box from: p"] is a pointer to a copy of [~ p] on the heap:
+
+[code language: c """
+  z_t20_point_t* bx = (_Box0 = (z_t20_point_t*)z_xmalloc(sizeof(z_t20_point_t)), *_Box0 = p, _Box0);
+  """]
+
+A [~ Box] holds only a valtype, so its destroy function is one call of [~ free]. The fields and methods of the value are read through the pointer. A method can't tell whether its receiver is in a [~ Box], because it gets a pointer in both cases.

@@ -77,27 +77,43 @@
 <ul>
 <li><a href="#zero-language-testing">Zero Language Testing</a>
 <ul>
-<li><a href="#testing">Testing</a>
+<li><a href="#introduction">Introduction</a>
 </li>
-<li><a href="#the-tiers">The tiers</a>
+<li><a href="#which-tests-to-run">Which tests to run</a>
 <ul>
-<li><a href="#make-ci">make ci</a>
+<li><a href="#what-make-ci-runs">What make ci runs</a>
 </li>
-<li><a href="#fuzzing">Fuzzing</a>
+</ul>
 </li>
-<li><a href="#coverage">Coverage</a>
+<li><a href="#adding-a-test">Adding a test</a>
+<ul>
+<li><a href="#a-program-that-runs">A program that runs</a>
 </li>
-<li><a href="#mutation-testing">Mutation testing</a>
+<li><a href="#a-program-that-is-refused">A program that is refused</a>
+</li>
+<li><a href="#a-command-line">A command line</a>
+</li>
+<li><a href="#other-kinds">Other kinds</a>
 </li>
 </ul>
 </li>
 <li><a href="#the-test-runner">The test runner</a>
 </li>
-<li><a href="#adding-a-test">Adding a test</a>
+<li><a href="#counts-that-may-not-grow">Counts that may not grow</a>
 </li>
-<li><a href="#ratchets">Ratchets</a>
+<li><a href="#the-gate-for-a-batch-of-commits">The gate for a batch of commits</a>
 </li>
-<li><a href="#the-per-batch-gate">The per-batch gate</a>
+<li><a href="#fuzzing">Fuzzing</a>
+<ul>
+<li><a href="#changed-programs">Changed programs</a>
+</li>
+<li><a href="#generated-programs">Generated programs</a>
+</li>
+</ul>
+</li>
+<li><a href="#coverage">Coverage</a>
+</li>
+<li><a href="#mutation-testing">Mutation testing</a>
 </li>
 <li><a href="#performance">Performance</a>
 </li>
@@ -106,16 +122,19 @@
 </ul>
 </nav>
 <main id="content">
-<h2 id="testing"><a href="#testing">1. Testing</a></h2>
-<p>This page says what tests the repository has, what each make target runs,
-and how to add a test of each kind. Every gate needs only the compiler and a
-C toolchain: the test runner (<code>src/ztestrunner.z</code>), the linter
-(<code>src/zl.z</code>) and the gate tool (<code>tools/zgate/</code>) are zerolang programs.</p>
-<h2 id="the-tiers"><a href="#the-tiers">2. The tiers</a></h2>
+<h2 id="introduction"><a href="#introduction">1. Introduction</a></h2>
+<p>This page is for people who change zerolang itself. It says which tests to run, how to add one, and what the tools for longer runs do. To test a program that is written in zerolang, read <a href="./tutorial.html">the tutorial</a> and <a href="./stdlib_test.html">the test unit</a>.</p>
+<p>The tests need a C compiler and nothing else. The test runner (<code>src/ztestrunner.z</code>) and the gate tool (<code>tools/zgate/</code>) are zerolang programs.</p>
+<h2 id="which-tests-to-run"><a href="#which-tests-to-run">2. Which tests to run</a></h2>
 <table>
+<colgroup>
+<col style="width: 23%">
+<col style="width: 46%">
+<col style="width: 30%">
+</colgroup>
 <thead>
 <tr>
-<th style="text-align: left">Target</th>
+<th style="text-align: left">Command</th>
 <th style="text-align: left">What it runs</th>
 <th style="text-align: left">When</th>
 </tr>
@@ -123,249 +142,170 @@ C toolchain: the test runner (<code>src/ztestrunner.z</code>), the linter
 <tbody>
 <tr>
 <td><code>make check</code></td>
-<td>the parse-tier lint and the formatter check over every source file (<code>zl lint</code>, <code>zl format --check</code>), and the complexity report</td>
-<td>before every commit</td>
+<td>the linter, the formatter's check and the report of complex functions</td>
+<td>before each commit</td>
 </tr>
 <tr>
 <td><code>make test</code></td>
-<td>builds the drivers and runs the test runner's default kinds</td>
-<td>before every commit</td>
+<td>the drivers are built, and the test runner runs its usual kinds of test</td>
+<td>before each commit</td>
 </tr>
 <tr>
 <td><code>make pre-push</code></td>
-<td><code>check</code>, <code>test</code> and <code>perf-strict</code></td>
+<td>both, and <code>perf-strict</code></td>
 <td>before a push</td>
 </tr>
 <tr>
 <td><code>make ci</code></td>
-<td>every gate (below)</td>
-<td>at the end of a batch of work</td>
+<td>everything that can run on this computer</td>
+<td>at the end of a piece of work</td>
 </tr>
 <tr>
 <td><code>make ci-windows</code></td>
-<td>the Windows legs on a real Windows host over ssh</td>
+<td>the tests on a real Windows computer, over ssh</td>
 <td>when <code>make windows-due</code> says so</td>
 </tr>
 </tbody>
 </table>
-<p><code>make doc-check</code> runs the doccode and docpage kinds alone.
-<code>make style-lint</code> adds the typecheck-tier lint (<code>zl lint --full</code>) to
-<code>make check</code>'s.</p>
-<h3 id="make-ci"><a href="#make-ci">2.1. make ci</a></h3>
-<p><code>make ci</code> runs, in order:</p>
-<ol>
-<li><code>perf-strict</code>, alone: the allocation ratchet (see
-    <a href="#performance">Performance</a>). It runs first and alone because a
-    <code>zc</code> running beside it in the repository root moves its count.</li>
-<li><code>ci-gates</code>, in parallel: the legs <code>make ci-legs</code> lists. They are
-    the per-batch gate's guards (<code>GATE_GUARDS</code>: the lint, the warnings and
-    <code>-Wpedantic</code> checks, the guards over the emitted C, the thread
-    sanitizer, the math and Windows legs), the legs that rebuild the run
-    corpus's C under another toolchain (<code>GATE_SAME_C</code>: full UBSan,
-    mingw-w64 and tcc for Windows under wine, MSVC under wine), and the legs
-    only <code>make ci</code> runs (<code>CI_ONLY</code>: the heavy corpus <code>ci-corpus</code>, clang,
-    <code>-O2</code>, arm64 under qemu, the fuzzer's and the generator's fixed
-    seeds, both build modes, the coverage ratchet <code>coverage-check</code>).
-    A leg whose tools are missing says so and passes.</li>
-<li><code>test-bootstrap</code>: the seed builds a compiler that rebuilds itself
-    to a byte-identical fixpoint, under gcc, clang and the vendored tcc, and
-    the three emit the same C.</li>
-<li><code>windows-due</code>: one line saying when <code>make ci-windows</code> is due.</li>
-</ol>
-<p><code>make ci-windows</code> runs the Windows legs on a real Windows machine and,
-when they pass, writes <code>tests/known/windows.zd</code> (<code>zgate
-windows-record</code>), which the commit carries; <code>zgate windows-due</code> reads
-it. <code>tools/windows/README.md</code> sets one up.</p>
-<h3 id="fuzzing"><a href="#fuzzing">2.2. Fuzzing</a></h3>
-<p><code>make fuzz</code> runs the token-mutation fuzzer, <code>tests/unit/zfuzz.z</code>,
-against a compiler built with AddressSanitizer. Each case edits the tokens
-of one corpus program and builds the result. The build must pass, or the
-compiler must refuse the program with a diagnostic. Anything else is a
-<strong>finding</strong>: a crash, a sanitizer report, a hang, a panic, an emitter error
-or C that the C compiler refuses. A finding is kept in
-<code>out/fuzz/findings</code>, with the compiler's report (<code>.err</code>) and the
-finding's signature (<code>.sig</code>) beside it.</p>
-<p><code>make fuzz-recheck DIR=&lt;folder&gt;</code> builds every finding under a folder
-again and lists the ones that still fail. <code>make fuzz-reduce FILE=&lt;finding&gt;
-OUT=&lt;file&gt;</code> shrinks one finding while it shows the same defect -- runs of
-lines first, then runs of tokens -- so that what is left can become a
-fixture. It first builds the finding as it is: when that build shows a
-signature other than the saved one, it reduces nothing, because the build
-differs from the one that found it (another compiler, standard library or
-corpus).</p>
-<p><code>make fuzz-gen</code> runs the same tool as a <strong>generator</strong>
-(<code>zfuzz --generate</code>). Each case is a new program that the generator writes
-from scratch: typed scalars of every width (i8 to i128, u8 to u128, f16,
-f32 and f64), every operator, conversions, locals, <code>if</code> and <code>match</code>
-values, counted loops with <code>break</code>, and functions that call each other and recurse.
-It declares records, variants, classes and unions of its own: it builds
-them, reads and writes their fields, compares records and variants with
-<code>==</code>, and matches variants and unions (as a statement and as a value,
-the arm's payload read through the subject's name); it keeps lists --
-<code>ListVal</code> of scalars, records and variants, <code>List</code> of a class -- appends
-to them, reads and replaces their items, walks them with <code>for each</code> and
-passes them to functions. What it writes keeps an ownership discipline,
-stated at the head of <code>tests/unit/zfuzz/gen.z</code>, inside which every program
-is valid. Each program stops, and the generator has a <strong>model</strong> -- an
-interpreter of its own -- that says what the program prints and how it
-exits: values held by value are copied, a class, a union's payload and a
-list are shared by reference. About one program in ten ends in a planned
-panic: a division by zero, <code>.orPanic</code> on a failed conversion, or a list
-read past its end. Each constant
-expression is also written three ways -- a unit constant, the expression in
-a body, and a function over parameters -- so that the compiler's folding is
-checked against the C.</p>
-<p>The compiler built with AddressSanitizer emits each program's C once. The C
-is built and run under five configurations: gcc and clang at <code>-O0</code> with
-AddressSanitizer and UBSan, gcc and clang at <code>-O2</code>, and tcc. Every run must
-print what the model expects and exit as it expects. A planned panic must
-write <code>zpanic: &lt;file&gt;:&lt;line&gt;:&lt;col&gt;: &lt;message&gt;</code> with the program's file and
-the model's message. The model does not know where the panicking expression
-is in the text, so the line and the column are only checked to be numbers;
-the usage cases check real places. <code>zl fmt</code> also lays
-each program out: the layout must be final, <code>zl lint</code> must read it, and
-the layout must run like the program. A refusal is a finding too. Before a
-run, the model's integer arithmetic is checked against the output of
-<code>overflow_methods</code>, whose values are computed outside the compiler. A
-finding is kept in <code>out/fuzz-gen/findings</code>: the program, and what differed
-with the output the model expects. <code>make fuzz-gen SEED=7 N=20000</code> runs a
-campaign; <code>make ci</code> runs 320 programs of seed 11 (<code>fuzz-gen-ci</code>, about 30
-seconds alone).</p>
-<h3 id="coverage"><a href="#coverage">2.3. Coverage</a></h3>
-<p><code>make coverage</code> measures what the test suite runs of <code>zc</code>, and writes
-the report <code>out/coverage/coverage.md</code>. It counts in zerolang terms: a
-<strong>line</strong> is a line of a <code>.z</code> file, and a <strong>function</strong> is a zerolang
-function. The run (<code>zgate coverage</code>) has four steps.</p>
-<ol>
-<li><code>bin/zc</code> emits the compiler's own source with <code>--line-marks</code>
-    (see <a href="./zc.html">zc</a>): the C names, in <code>#line</code> directives, the
-    source line each statement and each function came from. gcc compiles
-    that C with <code>--coverage</code> and without the optimiser.</li>
-<li>The workload runs against that compiler. It is the suite itself: the
-    test runner's default kinds (what <code>make test</code> runs), the <code>zc</code>
-    command lines the Makefile's rules and guards issue directly, and the
-    programs of the generator's fixed-seed run, emitted and not built. A
-    step that fails fails the run.</li>
-<li><code>gcov</code> reports each line's count. The C of a statement counts on
-    the statement's first line; an instance of a generic counts on the
-    lines of its definition. The C that comes from no statement -- the
-    runtime, the types, the helpers <code>zc</code> writes itself -- is not
-    counted.</li>
-<li>The report lists, per file, the counted lines and how many ran; the
-    functions no test enters; and the entered functions with the most
-    lines that did not run.</li>
-</ol>
-<p><code>make coverage-check</code>, a leg of <code>make ci</code>, is the same run with a
-ratchet: <code>tests/known/coverage.zd</code> lists the functions no test enters,
-each with a <code>why</code>. The leg fails on such a function that the file does
-not list: add a test that reaches it, or delete it when nothing can. It
-fails on a listed function too, when a test enters it now or the build no
-longer holds it: delete its line in the same change. <code>untriaged</code> is the
-<code>why</code> of a function nobody has looked at yet. <code>make coverage-known</code>
-writes the file from a run and keeps each <code>why</code>. The run takes about two
-minutes. It needs gcc and gcov, so on a Windows host the leg prints that it
-is skipped.</p>
-<p><code>zgate covprobe out/coverage FILE.z TARGET...</code> answers one question
-with the build of the last run: does compiling this program reach that? It
-compiles <code>FILE.z</code> alone and says for each target -- a function's name, or
-<code>path.z:LINE</code> -- whether it ran. Use it to write the test for a listed
-function: write the program you think reaches it, and ask.</p>
-<h3 id="mutation-testing"><a href="#mutation-testing">2.4. Mutation testing</a></h3>
-<p>Coverage says which lines the tests run. <strong>Mutation testing</strong> asks more:
-would the tests notice if a line were wrong? <code>make mutate
-FILE=src/ztypecheck/flow.z</code> (<code>zgate mutate</code>) makes many copies of <code>zc</code>,
-each with one small edit of that file -- a <strong>mutant</strong> -- and runs the suite
-against each. The suite must fail. A mutant is <strong>killed</strong> when it does.</p>
-<p>The edits are the slips a hand makes, and each has a name:</p>
+<p>Smaller ones, for while you work:</p>
 <table>
+<colgroup>
+<col style="width: 33%">
+<col style="width: 66%">
+</colgroup>
 <thead>
 <tr>
-<th style="text-align: left">Name</th>
-<th style="text-align: left">The edit</th>
+<th style="text-align: left">Command</th>
+<th style="text-align: left">What it runs</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><code>eq</code></td>
-<td><code>==</code> for <code>!=</code>, and back</td>
+<td><code>make doc-check</code></td>
+<td>the examples and links of the documentation</td>
 </tr>
 <tr>
-<td><code>negate</code></td>
-<td>a relation for its opposite: <code>&lt;</code> for <code>&gt;=</code>, <code>&gt;</code> for <code>&lt;=</code></td>
+<td><code>make style-lint</code></td>
+<td>the linter with types (<code>zl lint --full</code>)</td>
 </tr>
 <tr>
-<td><code>edge</code></td>
-<td>a relation for its neighbour: <code>&lt;</code> for <code>&lt;=</code>, <code>&gt;</code> for <code>&gt;=</code></td>
+<td><code>make arch-check</code></td>
+<td>the counts of the linter's rules about structure</td>
 </tr>
 <tr>
-<td><code>andor</code></td>
-<td><code>and</code> for <code>or</code>, and back</td>
-</tr>
-<tr>
-<td><code>bool</code></td>
-<td><code>true</code> for <code>false</code>, and back</td>
-</tr>
-<tr>
-<td><code>notdrop</code></td>
-<td>a <code>.not</code> taken off</td>
-</tr>
-<tr>
-<td><code>notadd</code></td>
-<td>a condition of <code>if</code> or <code>when</code> negated</td>
-</tr>
-<tr>
-<td><code>delete</code></td>
-<td>a statement that stands whole on one line, taken out</td>
+<td><code>out/ztestrunner --zc bin/zc --only usage</code></td>
+<td>one kind of test</td>
 </tr>
 </tbody>
 </table>
-<p>Only code inside a function's body is edited. A mutant goes through these
-steps, and the first that decides it ends it:</p>
+<h3 id="what-make-ci-runs"><a href="#what-make-ci-runs">2.1. What make ci runs</a></h3>
 <ol>
-<li>The edit is on a line the last <code>make coverage</code> did not run: the
-    mutant is <strong>uncovered</strong> and is not built. No test can fail for it.</li>
-<li><code>bin/zc</code> builds the mutant from a copy of <code>src/</code> with the edit:
-    <code>zc</code>, and the <code>zl</code> and <code>zls</code> built from the same copy. A mutant it
-    refuses is <strong>stillborn</strong>: it is no program, and it is not counted.</li>
-<li><code>self</code>: the mutant compiles the compiler's own source.</li>
-<li><code>test</code>: the test runner's default kinds pass with the mutant as
-    <code>--zc</code>, its <code>zl</code> and <code>zls</code> as the drivers the cases run
-    (<code>--tools</code>), and its source as what the runner builds its own drivers
-    from (<code>--src</code>). The runner stops early at a failure
-    (<code>--stop-early</code>).</li>
-<li><code>fuzz</code>: the generator's fixed-seed programs, emitted by the mutant,
-    print what the generator's model expects.</li>
+<li><code>perf-strict</code> runs alone, because another <code>zc</code> in the same folder changes what it counts.</li>
+<li><code>ci-gates</code> runs many legs at the same time. <code>make ci-legs</code> lists them. They are checks of the C that is written, the tests with other C compilers (clang, tcc, mingw-w64 and MSVC under wine), the tests for arm64 under qemu, the fuzzers with a fixed seed, the coverage check, and the slow tests of the runner. If a tool isn't installed, its leg says so and passes.</li>
+<li><code>test-bootstrap</code> checks that the compiler <a href="./compiler.html#the-compiler-compiles-itself">compiles itself</a> to the same C.</li>
+<li><code>windows-due</code> says whether <code>make ci-windows</code> should be run again.</li>
 </ol>
-<p>A mutant that passes all three <strong>survived</strong>. Each stage runs under a time
-limit and a memory limit: a mutant that loops or allocates without end fails
-its stage there.</p>
-<p>Each mutant runs in a directory of its own, whose entries are links to the
-repository's. A wrong compiler can write a file in the wrong place: such a
-file lands in that directory, and the run names the mutant and the file. A
-write through a link still reaches the repository. The run compares
-<code>git status</code> before and after, and prints it if it changed.</p>
-<p><code>out/mutate/&lt;file&gt;/survivors.md</code> lists the survivors, each with its line
-and its edit. A survivor is one of two things. Most are a <strong>missing
-test</strong>: write the fixture that fails for the mutant, and run <code>make mutate
-FILE=... MUTANT=&lt;id&gt;</code> to see it killed. The others are <strong>equivalent</strong>: the
-edit changes nothing a program can see -- it moves a bound past a value that
-cannot occur, or negates a test whose two arms do the same. Record those in
-<code>tests/known/mutants/&lt;file&gt;.zd</code> with the reason; a row names the function,
-the edit's name and which of the function's edits of that name it is. The
-<strong>score</strong> is the killed mutants among those that were run and are not
-recorded as equivalent. If a survivor shows that the compiler accepts or
-emits something wrong, that is a defect: fix it first.</p>
-<p>A whole file takes hours, so <code>make ci</code> never runs this. <code>N=20</code> runs
-twenty mutants picked by <code>SEED</code>, which measures the cost; <code>RESUME=1</code>
-takes a stopped run up from <code>out/mutate/&lt;file&gt;/mutants.zd</code>. It needs
-Linux with a user session of systemd, which sets the memory limit.</p>
-<h2 id="the-test-runner"><a href="#the-test-runner">3. The test runner</a></h2>
-<p><code>out/ztestrunner --zc bin/zc --cc gcc --root .</code> runs the default kinds;
-<code>--only KIND</code> runs one; <code>--heavy</code> adds the self-host ASan run and the
-byte-identity fixpoint; <code>--jobs N</code> sets the job pool's size; <code>--times</code> prints the milliseconds each kind took; <code>ztestrunner --help</code>
-lists every flag. A command line it does not
-accept is refused with exit 2. The kinds, as the runner's header lists them:</p>
+<p>A green <code>make ci-windows</code> writes <code>tests/known/windows.zd</code>. Commit this file with your change. <code>tools/windows/README.md</code> says how to set up the Windows computer.</p>
+<h2 id="adding-a-test"><a href="#adding-a-test">3. Adding a test</a></h2>
+<p>The cases are in <code>tests/fixtures/</code>. Choose the kind by what you want to show:</p>
+<h3 id="a-program-that-runs"><a href="#a-program-that-runs">3.1. A program that runs</a></h3>
+<ol>
+<li>Write the program as <code>emitc_corpus/NAME.z</code>.</li>
+<li>Write what it must print in <code>run_golden/NAME.out</code>.</li>
+<li>Add a row to <code>run_cases.zd</code>: <code>(program name: "NAME" dir: "tests/fixtures/emitc_corpus")</code>.</li>
+</ol>
+<p>If the program ends with a code other than 0, write the code in <code>run_golden/NAME.exit</code>. If one system prints something else, write that in <code>NAME.windows.out</code>. A row with <code>posix: true</code> isn't run on Windows. <code>roots</code> in a row gives more folders with units.</p>
+<h3 id="a-program-that-is-refused"><a href="#a-program-that-is-refused">3.2. A program that is refused</a></h3>
+<p>Write the program as <code>errors/NAME.z</code>, and the lines of the errors in <code>errors/NAME.err</code>, with the count at the end. Only these lines are compared:</p>
+<pre><code class="language-text">error[E0300]: missing required argument 'val' (type: i64)
+1 error found</code></pre>
+<p>The program should have one possible reason to be refused, so that the test can't pass for another one. If the wrong code isn't reached from <code>main</code>, add the name to <code>errors_checked.zd</code>; the case then runs with <code>zc check</code>. A case that needs flags has a row in <code>errors_flags.zd</code>.</p>
+<h3 id="a-command-line"><a href="#a-command-line">3.3. A command line</a></h3>
+<p>Make a folder <code>usage/NAME/</code> with these files:</p>
 <table>
+<colgroup>
+<col style="width: 30%">
+<col style="width: 70%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">File</th>
+<th style="text-align: left">What it holds</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>args</code></td>
+<td>the command, such as <code>zc data $ROOT/tests/x.zd</code></td>
+</tr>
+<tr>
+<td><code>expected.exit</code></td>
+<td>the exit code</td>
+</tr>
+<tr>
+<td><code>expected.out</code>, <code>expected.err</code></td>
+<td>what it prints; without the file, it must print nothing there</td>
+</tr>
+<tr>
+<td><code>cwd</code></td>
+<td><code>scratch</code>, to run in an empty folder</td>
+</tr>
+<tr>
+<td><code>env</code></td>
+<td>lines <code>KEY=VALUE</code> for the environment</td>
+</tr>
+</tbody>
+</table>
+<p><code>$ROOT</code> stands for the repository, <code>$SCRATCH</code> for an empty folder of the case, and <code>$HOST</code> for this computer's target. <code>--regen-usage</code> writes the expected files again.</p>
+<h3 id="other-kinds"><a href="#other-kinds">3.4. Other kinds</a></h3>
+<table>
+<colgroup>
+<col style="width: 30%">
+<col style="width: 70%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">To test</th>
+<th style="text-align: left">Write</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>an example in the documentation</td>
+<td>the example in its page; the <a href="./styleguide.html">style guide</a> says how to mark one that is refused</td>
+</tr>
+<tr>
+<td>a data file</td>
+<td><code>zdata/NAME.zd</code>, and <code>zdata/NAME.err</code> if it is refused</td>
+</tr>
+<tr>
+<td>the SQL dump</td>
+<td>a row in <code>dump_cases.zd</code>, and <code>dump_golden/NAME.canon</code></td>
+</tr>
+<tr>
+<td>the language server</td>
+<td><code>lsp_cases/NAME.msgs</code>, one message on each line, and <code>lsp_golden/NAME.out</code>; <code>make regen-lsp-goldens</code> writes the second file</td>
+</tr>
+<tr>
+<td>a Picodoc page</td>
+<td>the page in <code>picodoc/</code>; <code>make regen-picodoc</code> writes the expected files</td>
+</tr>
+<tr>
+<td>C code</td>
+<td><code>tests/c/NAME_test.c</code> and <code>tests/c/NAME_test.out</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>make regen-goldens</code> writes the expected tokens and trees of the examples again. If an expected file changes, read the difference before you commit it. It tells you what your change did.</p>
+<p>A file that ends in <code>.zd</code> is a <a href="./zdata.html">data file</a>. The files whose names begin with <code>matrix_</code> or <code>cpar_</code> are written by generators, so change the generator and not the file.</p>
+<h2 id="the-test-runner"><a href="#the-test-runner">4. The test runner</a></h2>
+<pre><code class="language-text">out/ztestrunner --zc bin/zc --cc gcc --root .</code></pre>
+<p>This runs the usual kinds of test. <code>--help</code> lists the flags. The most useful are <code>--only KIND</code>, <code>--cases TEXT</code> (only the run cases whose names begin with the text), <code>--jobs N</code> and <code>--times</code>. <code>--heavy</code> adds the slow tests: the compiler compiles itself with the address sanitizer, and does so again until the C is the same.</p>
+<table>
+<colgroup>
+<col style="width: 30%">
+<col style="width: 70%">
+</colgroup>
 <thead>
 <tr>
 <th style="text-align: left">Kind</th>
@@ -375,200 +315,136 @@ accept is refused with exit 2. The kinds, as the runner's header lists them:</p>
 <tbody>
 <tr>
 <td><code>run</code></td>
-<td>each run case is emitted, compiled and run; its output and exit code match its goldens</td>
+<td>each program is compiled and run, and prints what is expected</td>
 </tr>
 <tr>
 <td><code>error</code></td>
-<td>each error fixture fails with the <code>error[Exxxx]</code> lines of its golden</td>
+<td>each refused program gives the expected errors</td>
 </tr>
 <tr>
 <td><code>errcode</code></td>
-<td>every code <code>zast.errFacts</code> lists is reported by some golden</td>
+<td>each error code has a test</td>
 </tr>
 <tr>
 <td><code>lone</code></td>
-<td>each run case, given one unrelated error, reports that error and no other</td>
+<td>an unrelated error in a program causes no other errors</td>
 </tr>
 <tr>
 <td><code>leak</code></td>
-<td>every buildable example and corpus program runs clean under its compiler's sanitizer</td>
+<td>the examples run without a fault or a leak under the sanitizer</td>
 </tr>
 <tr>
 <td><code>dump</code></td>
-<td><code>zc dump --canon</code> of each dump case matches its golden</td>
+<td>the SQL dump</td>
 </tr>
 <tr>
-<td><code>lsp</code></td>
-<td>framed JSON-RPC transcripts replayed through <code>zls</code> match their goldens</td>
+<td><code>zdata</code></td>
+<td>data files are read, or refused as expected</td>
 </tr>
 <tr>
 <td><code>lexer</code>, <code>parser</code>, <code>program</code></td>
-<td>the token, tree and program goldens of every example</td>
+<td>the tokens and trees of the examples</td>
 </tr>
 <tr>
 <td><code>vfs</code>, <code>smoke</code></td>
-<td>the file system's script cases, and each unit's no-argument harness</td>
+<td>the view of the files, and small tests of the compiler's units</td>
 </tr>
 <tr>
-<td><code>picodoc</code></td>
-<td>the tree and the errors the Picodoc parser reads from each fixture, and the page <code>picodoc</code> writes, match their goldens</td>
-</tr>
-<tr>
-<td><code>doccode</code></td>
-<td>every zerolang example in the documentation compiles, or fails as its <code>error=</code> and its <code># error E0300: </code> comments say, and is laid out as <code>zl fmt</code> lays it</td>
-</tr>
-<tr>
-<td><code>docpage</code></td>
-<td>each <code>docs/*.html</code> is what the renderer writes from its <code>.pdoc</code>, links name pages and anchors that exist, and the table of <a href="./errors.html">Error Codes</a> is <code>zast.errFacts</code>'</td>
+<td><code>lsp</code></td>
+<td>the language server's answers</td>
 </tr>
 <tr>
 <td><code>usage</code></td>
-<td>each driver, given a command line, says what its case states and exits as it states</td>
+<td>command lines</td>
 </tr>
 <tr>
-<td><code>arch</code></td>
-<td>the architecture ratchet, <code>zl lint --arch</code> per rule and file</td>
+<td><code>doccode</code></td>
+<td>the examples in the documentation compile, or are refused as they say, and are laid out by the formatter</td>
 </tr>
 <tr>
-<td><code>docs</code></td>
-<td>(in a full run) the documentation ratchet, <code>zl lint --docs-all</code> per rule and file, over the compiler and the library</td>
+<td><code>docpage</code></td>
+<td>each HTML page is what its source gives, and each link leads somewhere</td>
+</tr>
+<tr>
+<td><code>picodoc</code></td>
+<td>the reader and writer of the documentation format</td>
+</tr>
+<tr>
+<td><code>arch</code>, <code>docs</code></td>
+<td>the counts of the linter's rules about structure and comments</td>
 </tr>
 <tr>
 <td><code>vocab</code></td>
-<td>the spec and the three highlighters carry the lexer's keywords and reserved words</td>
+<td>the language reference and the highlighters have all words of the language</td>
 </tr>
 <tr>
 <td><code>pins</code></td>
-<td>the counts the compiler's own source is held at</td>
+<td>rules about the compiler's own source, such as no C in the front end</td>
 </tr>
 <tr>
 <td><code>fixtures</code></td>
-<td>every program with a <code>main</code> is in a case list, once, and no fixture breaks L023</td>
+<td>each test program is in a list</td>
 </tr>
 <tr>
 <td><code>natives</code>, <code>usernative</code>, <code>piece</code></td>
-<td>the native rows and their marks, a user unit's own natives, a record taken out of the emitter</td>
+<td>native rows, and native units of a program</td>
 </tr>
 <tr>
 <td><code>statictcc</code>, <code>cobj</code></td>
-<td>no libtcc symbol in the drivers, and a unit's C source built once through the object cache</td>
+<td>how the drivers are linked, and the store of compiled C files</td>
 </tr>
 <tr>
 <td><code>linemarks</code></td>
-<td>each run case, emitted with <code>zc --line-marks</code>, is the same C once its <code>#line</code> lines are taken out, builds and prints its goldens; and on Linux with gcc, the fixture <code>tests/fixtures/linemarks</code> built with <code>--coverage</code> runs the lines <code>marks.lines</code> lists, as <code>gcov</code> reports them</td>
-</tr>
-<tr>
-<td><code>emitted</code></td>
-<td>(only by <code>--only</code>) what the emitted C of every program holds</td>
-</tr>
-<tr>
-<td><code>probes</code></td>
-<td>(only by <code>--only</code>) ThreadSanitizer reports a race made on purpose</td>
-</tr>
-<tr>
-<td><code>pedantic</code></td>
-<td>(only by <code>--only</code>) the C of the drivers and the run cases has no <code>-Wpedantic</code> diagnostic</td>
-</tr>
-<tr>
-<td><code>ctest</code></td>
-<td>(only by <code>--only</code>) the C test programs <code>tests/c/*_test.c</code> against their <code>.out</code></td>
-</tr>
-<tr>
-<td><code>windows</code></td>
-<td>(only by <code>--only</code>, on a Windows host, by <code>make windows-guest</code>) what <code>make ci-windows</code> built, judged on Windows itself: the thread shim, the run corpus against the failure set wine sees, a console, drive paths, <code>zc build</code> and <code>zc run</code> with <code>--cc cl</code>, and <code>make ci</code></td>
+<td>the line numbers that <code>--line-marks</code> writes</td>
 </tr>
 </tbody>
 </table>
-<p>Every program the runner starts makes its temporary files in the run's own
-directory (<code>TMPDIR</code>; <code>TMP</code> and <code>TEMP</code> on Windows). <code>zc</code> removes each
-file it makes there, so a <code>zc-*</code> file left at the end of the run is a
-failure, reported as <code>FAIL(temp)</code>. The <code>windows</code> kind's <code>make ci</code> is the
-one exception: it runs with the directory the runner was started with, because
-the run's own directory lies inside the tree there, and a usage case run from
-its scratch directory would find the repository's <code>project.zd</code>.</p>
-<p>A run case that does not build is reported as <code>FAIL(run) &lt;name&gt; (zc)</code> or
-<code>(cc)</code>, with the exit status of the step that failed and the last lines of
-its stderr below. A step whose program could not be started has the status
-127, and the reason in place of the stderr. The same lines come back from the
-Windows host in <code>make ci-windows</code>.</p>
-<h2 id="adding-a-test"><a href="#adding-a-test">4. Adding a test</a></h2>
-<p>Each kind reads its cases from <code>tests/fixtures/</code>:</p>
-<ul>
-<li><strong>A program that runs.</strong> A row <code>(program name: dir:)</code> in
-    <code>run_cases.zd</code>, the program at <code>&lt;dir&gt;/&lt;name&gt;.z</code> -- usually
-    <code>tests/fixtures/emitc_corpus/</code> -- and its output in
-    <code>run_golden/&lt;name&gt;.out</code>. The row's <code>roots</code> names more source roots
-    its units come from; <code>posix: true</code> marks a program that checks what
-    only POSIX has, which a build for Windows lists and does not run. The
-    two matrix generators write their own lists, <code>matrix_cases.zd</code> and
-    <code>cpar_cases.zd</code>. A <code>&lt;name&gt;.exit</code> holds an exit code other than
-    0, and <code>&lt;name&gt;.&lt;os&gt;.out</code> the output for a system that prints its own.</li>
-<li><strong>A program the compiler refuses.</strong> <code>errors/&lt;name&gt;.z</code> and
-    <code>errors/&lt;name&gt;.err</code>, the <code>error[Exxxx]</code> lines and the count line. A
-    program that takes compiler flags has a row in <code>errors_flags.zd</code> giving
-    them. One whose errors are in code nothing uses is named in
-    <code>errors_checked.zd</code>, and is run through <code>zc check</code> rather than
-    <code>zc emit</code>; the constant-parity generator writes a list of its own,
-    <code>cpar_checked.zd</code>.</li>
-<li><strong>A dump.</strong> A row in <code>dump_cases.zd</code> and <code>dump_golden/&lt;name&gt;.canon</code>.
-    A program with no <code>main</code> is dumped whole. A <code>zdata/&lt;case&gt;.zd</code>
-    that takes flags has one in <code>zdata_flags.zd</code>.</li>
-<li><strong>A language-server session.</strong> <code>lsp_cases/&lt;case&gt;.msgs</code>, one JSON
-    message a line, and <code>lsp_golden/&lt;case&gt;.out</code>; <code>make regen-lsp-goldens</code>
-    rewrites the goldens from a run.</li>
-<li><strong>A command line.</strong> A folder <code>usage/&lt;case&gt;/</code> with <code>args</code> (the
-    driver's name and its arguments, where <code>$ROOT</code>, <code>$SCRATCH</code> and
-    <code>$HOST</code> stand for the repository, an empty folder of the case's own and
-    the host's target), <code>expected.exit</code>, and <code>expected.err</code> and
-    <code>expected.out</code> for what the driver says. A <code>cwd</code> file holding
-    <code>scratch</code> runs the driver in the scratch folder. An <code>env</code> file sets
-    each of its <code>KEY=VALUE</code> lines in the driver's environment, with
-    <code>$ROOT</code> and <code>$SCRATCH</code> read as in <code>args</code>. <code>--regen-usage</code>
-    rewrites the expected files.</li>
-<li><strong>An example in the documentation.</strong> A <code>[code language: zerolang]</code>
-    block in a <code>.pdoc</code> page; see the style guide's "Examples in
-    Documentation".</li>
-<li><strong>A C test.</strong> <code>tests/c/&lt;name&gt;_test.c</code> and <code>tests/c/&lt;name&gt;_test.out</code>.</li>
-</ul>
-<p><code>make regen-picodoc</code> rewrites the Picodoc goldens.
-<code>make regen-goldens</code> rewrites the lexer, parser and program goldens of the
-examples. A golden that moves is a signal: read its diff before committing
-it.</p>
-<p>Lists of expected failures, each read by one leg: the data files of
-<code>tests/known/</code> -- <code>leaks.zd</code>, and one per toolchain (<code>tcc.zd</code>,
-<code>mingw.zd</code>, ...) naming the cases it refuses or fails and the stage each
-stops at -- <code>fuzz.zd</code> and <code>fuzzgen.zd</code>, the signatures the
-fixed-seed runs of the fuzzer and of the generator are known to show, and
-<code>coverage.zd</code>, the functions of <code>zc</code> that no test enters.</p>
-<p>Every list and table the tests keep is a data file: the case lists, the
-lists of expected failures, the ratchet baselines below, the two matrix
-tables (<code>matrix_expect.zd</code>, <code>constparity_expect.zd</code>) and the record of
-the last green Windows run. The runner, <code>zgate</code> and the generators read
-and write them with the standard library's <a href="./stdlib_zd.html">encoding.zd</a>
-unit, and <code>make check</code> keeps them formatted.</p>
-<h2 id="ratchets"><a href="#ratchets">5. Ratchets</a></h2>
-<p>A ratchet holds a count at its committed value: a count above its row fails,
-and a count below fails until the row is lowered in the same commit. A row
-is raised only with the reason in the commit message.</p>
-<ul>
-<li><code>tests/fixtures/arch_baseline.zd</code> -- <code>zl lint --arch</code> findings
-    per rule and file (the arch kind).</li>
-<li><code>tests/fixtures/doc_baseline.zd</code> -- undocumented definitions
-    (L016), docs that only repeat their declaration (L024) and a body
-    repeated across a file (L025) (the docs kind).</li>
-<li><code>tests/fixtures/doccode_baseline.zd</code> -- per page, the examples
-    marked <code>check: none</code> and the checked ones <code>zl fmt</code> would lay out
-    differently.</li>
-<li><code>ALLOC_BASELINE</code> in the Makefile -- the self-compile's heap
-    allocations (<code>perf-strict</code>).</li>
-<li><code>src/ztestrunner/expected.z</code> -- the pins and the emitted kind's
-    baselines.</li>
-</ul>
-<h2 id="the-per-batch-gate"><a href="#the-per-batch-gate">6. The per-batch gate</a></h2>
-<p><code>bin/zgate</code> (<code>tools/zgate/</code>, built by <code>make test</code>) gates a batch of
-commits against a snapshot of an earlier, gated state. Its home,
-<code>$ZGATE_HOME</code>, holds the snapshots and its lock.</p>
+<p>These kinds run only with <code>--only</code>: <code>emitted</code> and <code>pedantic</code> check the C of all programs, <code>probes</code> checks that the thread sanitizer can find a fault, <code>ctest</code> runs the C tests, and <code>windows</code> is the part of <code>make ci-windows</code> that runs on Windows.</p>
+<p>If a program can't be compiled, the runner prints <code>FAIL(run) NAME (zc)</code>, or <code>(cc)</code> if the C compiler refused it, with the last lines of the message. A program that couldn't be started has the exit status 127. A file that <code>zc</code> leaves in the folder for temporary files is a failure too: <code>FAIL(temp)</code>.</p>
+<h2 id="counts-that-may-not-grow"><a href="#counts-that-may-not-grow">5. Counts that may not grow</a></h2>
+<p>Some checks compare a count with a number in the repository. If the count is higher, the check fails. If it is lower, the check fails too, until you write the new number, so that it can't grow back. Raise a number only with the reason in the commit message.</p>
 <table>
+<colgroup>
+<col style="width: 45%">
+<col style="width: 54%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Where</th>
+<th style="text-align: left">What is counted</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tests/fixtures/arch_baseline.zd</code></td>
+<td>findings of <code>zl lint --arch</code>, for each rule and file</td>
+</tr>
+<tr>
+<td><code>tests/fixtures/doc_baseline.zd</code></td>
+<td>definitions without a comment, comments that say nothing new, and copied bodies (L016, L024, L025)</td>
+</tr>
+<tr>
+<td><code>tests/fixtures/doccode_baseline.zd</code></td>
+<td>examples in the documentation that aren't checked or aren't laid out</td>
+</tr>
+<tr>
+<td><code>ALLOC_BASELINE</code> in the <code>Makefile</code></td>
+<td>how many times the compiler allocates memory while it compiles itself</td>
+</tr>
+<tr>
+<td><code>src/ztestrunner/expected.z</code></td>
+<td>the counts of the kinds <code>pins</code> and <code>emitted</code></td>
+</tr>
+</tbody>
+</table>
+<p>The files in <code>tests/known/</code> list failures that are expected, one file for each C compiler or tool. A case that is listed there and passes is reported as well.</p>
+<h2 id="the-gate-for-a-batch-of-commits"><a href="#the-gate-for-a-batch-of-commits">6. The gate for a batch of commits</a></h2>
+<p><code>bin/zgate</code> compares the current compiler with an earlier one, a <em><strong>snapshot</strong></em>. It answers a question that the tests can't: what did this batch change in the C that is written, and in the speed? Snapshots are stored in <code>$ZGATE_HOME</code>.</p>
+<table>
+<colgroup>
+<col style="width: 36%">
+<col style="width: 63%">
+</colgroup>
 <thead>
 <tr>
 <th style="text-align: left">Command</th>
@@ -578,100 +454,165 @@ commits against a snapshot of an earlier, gated state. Its home,
 <tbody>
 <tr>
 <td><code>zgate snap TAG</code></td>
-<td>keeps <code>bin/zc</code>, <code>bin/zl</code> and HEAD's tree as snapshot TAG; take it at a clean HEAD</td>
+<td>stores the current compiler and source as TAG</td>
 </tr>
 <tr>
 <td><code>zgate pregate</code></td>
-<td>the quick checks of the <code>.z</code> files changed since HEAD: format, lint, doc and arch counts</td>
+<td>quick checks of the files that changed since the last commit</td>
 </tr>
 <tr>
 <td><code>zgate run TAG OUT</code></td>
-<td>the gate of HEAD against TAG, in a worktree of its own: check, test, clang, tcc, the C diff, the allocation split, perf-strict and the guards</td>
+<td>the full gate against TAG, in a copy of the repository</td>
 </tr>
 <tr>
 <td><code>zgate cdiff REF NEW OUT</code></td>
-<td>the C (and dumps) of every program, the reference compiler's against the new one's</td>
+<td>compares the C that two compilers write for every program</td>
 </tr>
 <tr>
-<td><code>zgate ab OLDZC NEWZC OLDTREE [--fx FILE]</code></td>
-<td>the allocation split of a self-compile: what the compiler's behaviour changed, and what its source did; then both compilers' instructions on the self-compile and on FILE</td>
+<td><code>zgate ab OLDZC NEWZC OLDTREE</code></td>
+<td>how allocations and instructions changed; see <a href="#performance">Performance</a></td>
 </tr>
 <tr>
 <td><code>zgate asan ZC FILE</code></td>
-<td>builds FILE with ASan and UBSan and runs it</td>
+<td>runs a program under the sanitizers</td>
 </tr>
 <tr>
-<td><code>zgate time ci|gates OUT</code></td>
-<td><code>make ci</code>, or each leg of <code>ci-gates</code> alone, timed</td>
-</tr>
-<tr>
-<td><code>zgate coverage OUT</code></td>
-<td>what the test suite runs of <code>zc</code>, by zerolang line and function: the report <code>OUT/coverage.md</code>; <code>--check FILE</code> holds the functions no test enters to the list FILE, <code>--write FILE</code> writes it</td>
-</tr>
-<tr>
-<td><code>zgate covprobe OUT FILE.z TARGET...</code></td>
-<td>compiles FILE.z with the coverage build in OUT and says whether each TARGET ran: a function's name, or <code>path.z:LINE</code></td>
-</tr>
-<tr>
-<td><code>zgate mutate FILE OUT</code></td>
-<td>mutation testing of one source file of <code>zc</code>: builds the compiler with each small edit of FILE and says which edits the suite does not notice (<code>OUT/survivors.md</code>)</td>
-</tr>
-<tr>
-<td><code>zgate perf report|strict|elision</code></td>
-<td>the measurements behind <code>make perf</code>, <code>perf-strict</code> and <code>perf-elision</code>; the Makefile builds the binaries and keeps <code>ALLOC_BASELINE</code></td>
+<td><code>zgate time gates OUT</code></td>
+<td>how long each leg of <code>make ci</code> takes</td>
 </tr>
 </tbody>
 </table>
-<h2 id="performance"><a href="#performance">7. Performance</a></h2>
-<p>Two binaries hold the same emitted C. <code>bin/zc</code> is the driver, built at
-<code>-O2</code>. <code>out/zc-perf</code> is the measured one, built by <code>PERFCC</code> at
-<code>PERFOPT</code> (gcc <code>-O1</code>) and rebuilt by every performance target: <code>-O2</code>
-moves the wall time by about 30% and the allocations by nothing, so the
-series is of <code>out/zc-perf</code>. Never time <code>bin/zc</code> for a measurement. Its
-instructions are counted as well, because it is the build users run, and a
-change is ranked by that count. Each target below builds what it measures
-and passes it to <code>zgate perf</code>, which measures and judges.</p>
+<p><code>zgate</code> without a command prints the full list.</p>
+<h2 id="fuzzing"><a href="#fuzzing">7. Fuzzing</a></h2>
+<p>A fuzzer makes many programs and looks for one that the compiler handles badly. <code>make ci</code> runs both fuzzers with a fixed seed. Run them for longer after a large change in the compiler.</p>
+<h3 id="changed-programs"><a href="#changed-programs">7.1. Changed programs</a></h3>
+<p><code>make fuzz</code> takes the test programs and changes some of their tokens. The compiler, built with the address sanitizer, must compile each result or refuse it with an error. A crash, a hang, a panic or C that doesn't compile is a finding. It is stored in <code>out/fuzz/findings</code>, with its report beside it.</p>
+<table>
+<colgroup>
+<col style="width: 45%">
+<col style="width: 54%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Command</th>
+<th style="text-align: left">What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>make fuzz-recheck DIR=FOLDER</code></td>
+<td>tries all findings again</td>
+</tr>
+<tr>
+<td><code>make fuzz-reduce FILE=FINDING OUT=FILE</code></td>
+<td>makes the program shorter while it shows the same fault</td>
+</tr>
+</tbody>
+</table>
+<h3 id="generated-programs"><a href="#generated-programs">7.2. Generated programs</a></h3>
+<p><code>make fuzz-gen</code> writes new programs and knows what each of them must print. For that, it has its own interpreter, the <em><strong>model</strong></em>. The programs use numbers of all sizes, declared types, lists, loops and functions. Some must end with a panic.</p>
+<p>Each program is built with gcc and clang, with and without optimization, and with tcc, and must do each time what the model says. The formatter also lays it out, and the result must do the same. A finding is stored in <code>out/fuzz-gen/findings</code>. <code>make fuzz-gen SEED=7 N=20000</code> chooses the seed and the number of programs.</p>
+<h2 id="coverage"><a href="#coverage">8. Coverage</a></h2>
+<p><code>make coverage</code> reports which lines and functions of <code>zc</code> the tests run, in <code>out/coverage/coverage.md</code>. The lines are lines of the zerolang source.</p>
+<p><code>make coverage-check</code>, which is part of <code>make ci</code>, compares the functions that no test runs with the list in <code>tests/known/coverage.zd</code>. If your new function is missing there, write a test that runs it, or delete the function if nothing can. If a listed function is now run, delete its row.</p>
+<p>To find a test for a function, ask whether a program reaches it:</p>
+<pre><code class="language-text">zgate covprobe out/coverage try.z checkSwap src/ztypecheck/flow.z:120</code></pre>
+<h2 id="mutation-testing"><a href="#mutation-testing">9. Mutation testing</a></h2>
+<p>Coverage says that a line is run. It doesn't say that a test would fail if the line were wrong. Mutation testing finds out: it makes one small change in a source file of the compiler, a <em><strong>mutant</strong></em>, and runs the tests. One of them should fail.</p>
+<pre><code class="language-text">make mutate FILE=src/ztypecheck/flow.z N=20</code></pre>
+<p>This tries 20 changes, chosen by <code>SEED</code>. Without <code>N</code>, it tries all of them, which takes hours for a large file. <code>RESUME=1</code> goes on with a run that was stopped. It needs Linux with systemd, which limits the memory of each run.</p>
+<table>
+<colgroup>
+<col style="width: 25%">
+<col style="width: 75%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Name</th>
+<th style="text-align: left">The change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>eq</code></td>
+<td><code>==</code> becomes <code>!=</code>, or the other way round</td>
+</tr>
+<tr>
+<td><code>negate</code></td>
+<td>a comparison becomes its opposite, such as <code>&lt;</code> and <code>&gt;=</code></td>
+</tr>
+<tr>
+<td><code>edge</code></td>
+<td>a comparison moves by one, such as <code>&lt;</code> and <code>&lt;=</code></td>
+</tr>
+<tr>
+<td><code>andor</code></td>
+<td><code>and</code> becomes <code>or</code>, or the other way round</td>
+</tr>
+<tr>
+<td><code>bool</code></td>
+<td><code>true</code> becomes <code>false</code>, or the other way round</td>
+</tr>
+<tr>
+<td><code>notdrop</code></td>
+<td>a <code>.not</code> is removed</td>
+</tr>
+<tr>
+<td><code>notadd</code></td>
+<td>the condition of an <code>if</code> or a <code>when</code> is reversed</td>
+</tr>
+<tr>
+<td><code>delete</code></td>
+<td>a statement on one line is removed</td>
+</tr>
+</tbody>
+</table>
+<p>A change on a line that no test runs isn't tried, and one that doesn't compile isn't counted. For each of the others, the changed compiler compiles itself, then runs the tests, then compiles the generated programs of the fuzzer.</p>
+<p>The file <code>survivors.md</code> in <code>out/mutate/</code> lists the changes that no test noticed. There are three cases:</p>
 <ul>
-<li><code>make perf</code> -- the self-compile's line count, wall time (best of
-    five) and peak memory, the parse / typecheck / emit split, and the
-    allocation total when valgrind is installed.</li>
-<li><code>make perf-strict</code> -- the allocation ratchet: the heap blocks of
-    one self-compile under valgrind, the same on every run, against
-    <code>ALLOC_BASELINE</code>. A count above it fails: lower the count, or raise the
-    baseline with the reason in the commit. A count below it asks for the
-    baseline to be lowered in the same commit. It refuses a clang-built
-    binary, and it reports the instruction count beside the allocations.</li>
-<li><code>make perf-elision</code> -- the allocations an optimising C compiler
-    deletes as write-only: <code>bin/zc.c</code> built twice by clang, once with
-    <code>-fno-builtin-malloc</code>. The difference belongs at zero.</li>
-<li><code>zgate ab</code> -- splits a change in allocations into the part the
-    compiler's behaviour made (new compiler, old source) and the part its
-    own source made (new source, new compiler). Then it counts both
-    compilers' instructions: on the self-compile, each on its own source, and
-    with <code>--fx FILE</code> on one fixed program. Its trees hold no
-    <code>project.zd</code>: a compile inside a project reads it every time, about
-    0.2% of a self-compile, so a tree with one beside a tree without would
-    skew the comparison.</li>
+<li>A test is missing. Write one, and run <code>make mutate FILE=... MUTANT=ID</code> to see it fail.</li>
+<li>The change makes no difference to any program. Add it to <code>tests/known/mutants/</code> with the reason.</li>
+<li>It shows a fault in the compiler. Correct that first.</li>
 </ul>
-<p><code>perf/log.md</code> is the record of these measurements: one dated row for
-each performance change, with its numbers and the reason, added in the
-commit that makes the change. Any other change that moves the allocation
-count says so in its commit message, beside the new <code>ALLOC_BASELINE</code>.</p>
-<p><strong>Judge speed by instructions, not cycles.</strong>
-<code>perf stat -e instructions:u</code> counts work, and for one binary on one
-input it is the same on every run, to a few hundredths of a percent, so a
-difference of 0.2% can be read. Cycles count how long the core took to do
-that work, and they move with whatever else runs: a thread on the same
-physical core, other programs using the shared cache and memory, the
-scheduler moving the process to another core, whether the kernel could give
-the heap large pages, and where code and heap fall in memory. Three rounds
-of the same binary on the same input have differed by 13% in cycles while
-the instruction count held to 0.01%. A speed claim needs both binaries on
-the same input: the self-compile cannot separate a slower compiler from a
-larger source, so compare two compilers on one fixed program. Quote cycles
-only when both binaries' spreads are tight, the rounds were interleaved and
-the machine was quiet. Allocations count events, not time, and none of this
-moves them.</p>
+<h2 id="performance"><a href="#performance">10. Performance</a></h2>
+<p>The compiler's own source is the test program: how much work is it to compile the compiler?</p>
+<table>
+<colgroup>
+<col style="width: 30%">
+<col style="width: 70%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Command</th>
+<th style="text-align: left">What it measures</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>make perf</code></td>
+<td>time, memory, and the share of each stage</td>
+</tr>
+<tr>
+<td><code>make perf-strict</code></td>
+<td>the number of allocations, against <code>ALLOC_BASELINE</code>. It is the same in each run.</td>
+</tr>
+<tr>
+<td><code>make perf-elision</code></td>
+<td>allocations that a C compiler can remove because nothing reads them; there should be none</td>
+</tr>
+<tr>
+<td><code>zgate ab</code></td>
+<td>the difference between two compilers</td>
+</tr>
+</tbody>
+</table>
+<p>These use <code>out/zc-perf</code>, which is built with gcc at <code>-O1</code>, so that old and new numbers can be compared.</p>
+<p>A change of the compiler also changes its source, and so the test program. <code>zgate ab</code> separates the two: what the new compiler does with the old source, and what the new source adds. With <code>--fx FILE</code>, it also counts the instructions for a program that stays the same.</p>
+<ul>
+<li>Judge speed by instructions (<code>perf stat -e instructions:u</code>) and not by time. The number of instructions is nearly the same in each run, so a difference of 0.2% can be seen. The time for the same work can differ by more than 10%, because other programs run on the computer.</li>
+<li>Compare two compilers with the same input.</li>
+<li>If a change is about speed, add a row to <code>perf/log.md</code> in its commit, with the numbers and the reason. If another change moves the number of allocations, say so in the commit message.</li>
+</ul>
 </main>
 </body>
 </html>

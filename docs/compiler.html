@@ -78,66 +78,64 @@
 <li><a href="#zero-language-compiler-overview">Zero Language Compiler Overview</a>
 <ul>
 <li><a href="#introduction">Introduction</a>
-</li>
-<li><a href="#virtual-file-system">Virtual File System</a>
-</li>
-<li><a href="#tokenizer">Tokenizer</a>
-</li>
-<li><a href="#lexer">Lexer</a>
-</li>
-<li><a href="#parser">Parser</a>
-</li>
-<li><a href="#generator-desugaring">Generator Desugaring</a>
 <ul>
-<li><a href="#what-the-pass-adds">What the pass adds</a>
-</li>
-<li><a href="#body-locals">Body locals</a>
-</li>
-<li><a href="#state-machine-codegen">State-machine codegen</a>
-</li>
-<li><a href="#termination-bidirectional-value-flow">Termination + bidirectional value flow</a>
+<li><a href="#rules-for-the-whole-compiler">Rules for the whole compiler</a>
 </li>
 </ul>
 </li>
-<li><a href="#semantic-analyser">Semantic Analyser</a>
+<li><a href="#files-and-source-roots">Files and source roots</a>
 </li>
-<li><a href="#code-generator">Code Generator</a>
+<li><a href="#tokens">Tokens</a>
+</li>
+<li><a href="#parser">Parser</a>
 <ul>
-<li><a href="#the-files-of-the-emitter">The files of the emitter</a>
+<li><a href="#which-files-are-read">Which files are read</a>
 </li>
-<li><a href="#the-backend-contract">The backend contract</a>
+<li><a href="#the-prelude-is-read-once">The prelude is read once</a>
 </li>
-<li><a href="#runtime-backed-stdlib-units">Runtime-backed stdlib units</a>
+</ul>
 </li>
-<li><a href="#c-name-generation">C Name Generation</a>
+<li><a href="#checker">Checker</a>
 </li>
-<li><a href="#id-based-naming">Id-based naming</a>
+<li><a href="#generators">Generators</a>
+<ul>
+<li><a href="#what-is-added-to-the-class">What is added to the class</a>
 </li>
-<li><a href="#type-emission">Type Emission</a>
+<li><a href="#locals-of-the-body">Locals of the body</a>
 </li>
-<li><a href="#memory-management">Memory Management</a>
+<li><a href="#the-c-of-call">The C of call</a>
 </li>
-<li><a href="#unrecoverable-errors">Unrecoverable Errors</a>
+</ul>
 </li>
-<li><a href="#collection-choice">Collection Choice</a>
+<li><a href="#c-backend">C backend</a>
+<ul>
+<li><a href="#files-of-the-backend">Files of the backend</a>
 </li>
-<li><a href="#stamp-driven-emission">Stamp-Driven Emission</a>
+<li><a href="#what-the-backend-decides-and-what-it-doesn-t">What the backend decides, and what it doesn't</a>
 </li>
-<li><a href="#evaluation-order">Evaluation Order</a>
+<li><a href="#the-backend-decides-by-what-the-checker-recorded">The backend decides by what the checker recorded</a>
+</li>
+<li><a href="#names-in-c">Names in C</a>
+</li>
+<li><a href="#native-units">Native units</a>
+</li>
+<li><a href="#what-is-written">What is written</a>
+</li>
+<li><a href="#ends-of-values">Ends of values</a>
+</li>
+<li><a href="#order-of-evaluation">Order of evaluation</a>
 </li>
 <li><a href="#narrowed-arms">Narrowed Arms</a>
 </li>
 <li><a href="#binding-aliases">Binding Aliases</a>
 </li>
-</ul>
+<li><a href="#panics">Panics</a>
 </li>
-<li><a href="#bootstrapping-self-hosting">Bootstrapping &amp; self-hosting</a>
-<ul>
-<li><a href="#the-bootstrap-chain">The bootstrap chain</a>
-</li>
-<li><a href="#building-and-testing">Building and testing</a>
+<li><a href="#tables-in-the-compiler">Tables in the compiler</a>
 </li>
 </ul>
+</li>
+<li><a href="#the-compiler-compiles-itself">The compiler compiles itself</a>
 </li>
 </ul>
 </li>
@@ -145,259 +143,184 @@
 </nav>
 <main id="content">
 <h2 id="introduction"><a href="#introduction">1. Introduction</a></h2>
-<p>The compiler, <code>zc</code>, turns a program's units into C and hands the C to a C
-compiler. Its stages run in this order, each taking what the one before it
-gives:</p>
-<ol>
-<li>the <a href="#virtual-file-system">Virtual File System</a> presents the
-    source roots as one tree;</li>
-<li>the <a href="#tokenizer">Tokenizer</a> and the <a href="#lexer">Lexer</a> turn a
-    unit's text into tokens;</li>
-<li>the <a href="#parser">Parser</a> builds the syntax tree of every unit the
-    program names;</li>
-<li><a href="#generator-desugaring">Generator Desugaring</a> prepares each
-    generator for the checker;</li>
-<li>the <a href="#semantic-analyser">Semantic Analyser</a> checks types,
-    ownership and locks, and records what it finds;</li>
-<li>the <a href="#code-generator">Code Generator</a> writes the C.</li>
-</ol>
-<p>Each section below says what its stage takes and gives, and links to the
-page that owns its detail. <a href="./zc.html">zc</a> gives the command line.</p>
-<h2 id="virtual-file-system"><a href="#virtual-file-system">2. Virtual File System</a></h2>
-<p>A simple readonly Virtual File System (VFS) is used to present a unified source
-tree to the compiler.</p>
-<p>The VFS allows union or bind mounts to mount one filesystem over another. The
-VFS tree presented to the compiler is usually the system directory with the
-user source directory union mounted over it, so a user unit is found first
-and shadows a system unit of the same name.</p>
-<p>The VFS allows abstraction over a source tree that may be arbitrarily complex
-while providing a simple interface to the compiler. The VFS tree can be built
-from multiple physical filesystems or can be built from alternate data stores
-(such as databases or remote systems).</p>
-<h2 id="tokenizer"><a href="#tokenizer">3. Tokenizer</a></h2>
-<p>The Tokenizer splits a single top level unit aquired from the VFS (usually
-represented by a file) into a stream of tokens. Every part of the source
-becomes part of a token and so the original source could be recreated by
-concatenating all of the tokens returned by the tokenizer.</p>
-<p>The tokenizer splits the file into tokens such as:</p>
+<p>This page is for people who work on the compiler, <code>zc</code>. It says what each stage does, what it gives to the next one, and which files hold it. To use the compiler, read <a href="./zc.html">zc</a>.</p>
+<p><code>zc</code> turns the units of a program into one C file, and a C compiler turns that into the program. The stages run in this order:</p>
+<table>
+<colgroup>
+<col style="width: 27%">
+<col style="width: 45%">
+<col style="width: 27%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Stage</th>
+<th style="text-align: left">What it does</th>
+<th style="text-align: left">Where</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="#files-and-source-roots">Files</a></td>
+<td>show the source roots as one tree</td>
+<td><code>lib/system/zvfs.z</code></td>
+</tr>
+<tr>
+<td><a href="#tokens">Tokens</a></td>
+<td>cut the text of a unit into tokens</td>
+<td><code>zlexer.z</code> in <code>lib/system</code></td>
+</tr>
+<tr>
+<td><a href="#parser">Parser</a></td>
+<td>build the syntax tree of what the program reaches</td>
+<td><code>zparser.z</code>, <code>zast.z</code> in <code>lib/system</code></td>
+</tr>
+<tr>
+<td><a href="#checker">Checker</a></td>
+<td>give each node a type, and check ownership and locks</td>
+<td><code>src/ztypecheck.z</code>, <code>src/ztypecheck/</code></td>
+</tr>
+<tr>
+<td><a href="#c-backend">C backend</a></td>
+<td>write the C</td>
+<td><code>src/zemitterc.z</code>, <code>src/zemitterc/</code></td>
+</tr>
+</tbody>
+</table>
+<p>The checker prepares <a href="#generators">generators</a> with the functions of <code>src/zgenerator.z</code> before it checks them. The drivers are <code>src/zc.z</code> (the compiler), <code>src/zl.z</code> (the linter and formatter) and <code>src/zls.z</code> (the language server). They share all stages up to the checker.</p>
+<h3 id="rules-for-the-whole-compiler"><a href="#rules-for-the-whole-compiler">1.1. Rules for the whole compiler</a></h3>
 <ul>
-<li>horizontal whitespace (spaces and tabs only)</li>
-<li>end of line</li>
-<li>comments</li>
-<li>identifiers</li>
-<li>keywords</li>
-<li>delimiters such as <code>(</code>, <code>)</code>, <code>{</code> and <code>}</code></li>
-<li>dot operator: <code>.</code></li>
-<li>parts of string literals (raw and interpolated)</li>
-<li>numeric literals</li>
-<li>error tokens</li>
+<li>Things are known by ids, not by texts. A node, a type, a declaration, a variable, a file and a name each have a number, counted up from 1, with 0 for none. Each kind has its own number type, so one can't be used for another.</li>
+<li>A name is looked up once. After that, only its id is compared.</li>
+<li>A stage doesn't change what an earlier stage made. The syntax tree isn't changed after the parse; the checker writes its results beside it, in tables with the node's id as the key.</li>
+<li>Only what the program reaches is read, checked and written.</li>
+<li>Every table can be written as SQL: <code>zc dump</code> does that.</li>
 </ul>
-<p>The tokens have a type, the string contents and an identifier for the file that
-they are contained within and the location (line and column) within that source
-file.</p>
-<p>The <a href="./stdlib_tokenize.html">tokenize</a> unit gives the tokenizer and
-the lexer to programs; its page owns their detail.</p>
-<h2 id="lexer"><a href="#lexer">4. Lexer</a></h2>
-<p>The Lexer provides another layer over the Tokenizer to ease the job of the
-parser which will follow.</p>
-<p>The Lexer filters comments and whitespace as these are not used by the parser.
-It also keeps a small stack to maintain context for handling end-of-line (EOL).</p>
-<p>In Blocks (the top level of a unit or a brace delimitered block), multiple
-EOL's are coalesced into a single EOL token. In parenthesized expressions, all
-EOL's are ignored. In string literals, all EOL's are passed through as-is and
-form part of that string literal.</p>
-<p>The Lexer buffers one token of lookahead, and never copies it out. A rule that
-wants to know what comes next asks <code>peekType</code> for the token type or
-<code>peekPos</code> for a <code>tokpos</code> -- a valtype spanning the token: fsno, line,
-column, and the text's byte width, which is everything a diagnostic needs from
-the text without the text itself. A rule that must read the characters asks
-<code>peekTextId</code> for the text's id in the name pool, where every token's text is
-interned.</p>
-<p>Everything the Lexer hands out copies out: a <code>tokpos</code> and a pool id are both
-plain values, so a rule can capture where its construct began, or what it was
-called, and still use it a hundred lines and several <code>advance</code> calls later.
-Consuming a token is free: <code>accept</code> / <code>acceptAny</code> <em>move</em> the buffered
-token out rather than duplicating it.</p>
-<h2 id="parser"><a href="#parser">5. Parser</a></h2>
-<p>The parser creates an abstract syntax tree (AST) from the source units
-supplied. The <a href="./stdlib_ast.html">ast</a> unit gives the parser and the
-tree to programs; its page owns the tree's shape. It begins with the 'core' system unit and the user 'main' unit and
-parses each, loading further units as they are referred to.</p>
-<p>The parser resolves no names, but it follows them. Starting from every
-definition of the main unit, it walks each definition the program reaches and
-collects the names the definition uses and does not bind -- biased to
-over-collect, since a spurious name simply names nothing. Each is looked up as
-the checker would: a definition of the same unit; for every name, a core name
-too, <code>&lt;name&gt;.z</code> in the directory named after the unit and lying beside its
-file (an implementation subunit); the same in each enclosing unit; then
-<code>core</code>; then a unit file in the source tree and the system library. A
-definition found this way is reached in turn, and a file is read when a name
-first needs it, until nothing new is reached. A path such as
-<code>time.duration</code> reaches that one definition of the unit; a type is reached
-with all its members, and a native function that answers an interface with the
-types of its unit that implement it, one of which its C may build. A file that only unreached definitions name is never
-read. Whether a name actually denotes a unit, a type, or a variable is the type
-checker's question, asked in the environment it builds from the finished AST.</p>
-<p>The parser returns the first syntax error found immediately. It does not
-attempt to reset and continue.</p>
-<p>A parse has two phases: the prelude -- <code>core</code> and every unit it names, read
-as <code>.z</code> whatever kind of file the parse reads, with what <code>system</code> reaches,
-for literals and operators use its types unnamed -- then the main unit and what
-it reaches. The language server reads what every definition of every unit names
-instead, for it shows them all. Parses in one process share the prelude through a
-<code>zparser.PreludeStore</code> (<code>Parser.parseShared</code>): zc checks a project's
-<code>project.zd</code> and then builds each program, <code>zl lint --full</code> checks each
-file it is given and its project, and each parse after the first reads on from
-a copy of the tree the first one kept after its prelude. It does so only
-when every lookup that found the prelude's files -- each name walked from the
-root, or the folder beside a unit's file -- finds the same files on disk in
-that parse's own file view; otherwise (a source root holding a unit of the
-same name, another stdlib) it reads the prelude itself. <code>zl fmt</code>, which
-rewrites files as it goes, and zls, which runs for as long as the editor does,
-keep nothing.</p>
-<h2 id="generator-desugaring"><a href="#generator-desugaring">6. Generator Desugaring</a></h2>
-<p>A <code>generator</code> declaration is a class whose <code>call</code> suspends. Generator
-lowering (helpers in <code>src/zgenerator.z</code>, driven by
-<code>lowerDeclaredGenerators</code> in <code>src/ztypecheck/memberaccess.z</code>) prepares each one: it
-adds what the suspension transform needs to the declaration the author
-wrote, so the rest of the typechecker sees an ordinary class. The lowering
-runs early in the typecheck pass, before the definitions are indexed and
-before bodies are checked; frozen AST nodes are never mutated.</p>
-<p>Pipeline placement:</p>
-<pre><code>Lex -&gt; Parse -&gt; Typecheck (lower generators, then resolve + check) -&gt; Emit</code></pre>
-<h3 id="what-the-pass-adds"><a href="#what-the-pass-adds">6.1. What the pass adds</a></h3>
-<p>A generator is a DECLARATION, so the class is the author's and the pass adds
-only what the suspension transform needs. For</p>
-<p><code>G: generator { f1: T1 ... } as { call: function {in: K} out E is { ... } }</code></p>
-<p>it produces approximately</p>
-<pre><code class="language-zerolang">G: generator {
-    f1: T1                   # the author's fields, untouched
-    state: i64               # state-machine cursor, appended
-    _fc_N: i64               # one per suspending counted `for`
-    _yv_N: K                 # one resume slot per suspension point
-    _resume_input: K         # only when `call` declares an input
-    &lt;local&gt;_N: T             # one per body local, minted by the checker
-} as {
-    call: function {:this in: K} out (option-wrapper-for-E) is {
-        # the author's body with its yields intact and the call-built
-        # iterables of its suspending `for each` loops hoisted into locals
-        # (any other new iterable the checker keeps in a state field) --
-        # the state machine is the emitter's job
-    }
-    create: function {f1: T1.take ...} outx this is {
-        return (meta.create state: 0 :f1 ...)
+<h2 id="files-and-source-roots"><a href="#files-and-source-roots">2. Files and source roots</a></h2>
+<p><code>zvfs</code> is a readonly view of folders and files. It can lay one folder over another. The compiler lays the project's source root over the system library, so a unit of the project is found first, and hides a library unit with the same name. The language server lays the text of the open editors over both.</p>
+<h2 id="tokens"><a href="#tokens">3. Tokens</a></h2>
+<p><code>zlexer</code> has two layers:</p>
+<ul>
+<li>The <em><strong>tokenizer</strong></em> cuts the text into tokens. Each character belongs to one token, so the tokens in a row give the text back. The formatter needs that.</li>
+<li>The <em><strong>lexer</strong></em> gives the parser only what it needs. It leaves out blanks and comments. Between braces it turns several line ends into one, and between parentheses it leaves them out.</li>
+</ul>
+<p>The lexer keeps one token ahead. <code>peekType</code> gives its type, <code>peekPos</code> its place and <code>peekTextId</code> the id of its text. All three are plain values, so a rule of the parser can keep the place where it began. <code>accept</code> and <code>acceptAny</code> move the token out, and copy nothing.</p>
+<p>The <a href="./stdlib_tokenize.html">tokenize</a> unit offers both layers to programs.</p>
+<h2 id="parser"><a href="#parser">4. Parser</a></h2>
+<p>The parser makes the syntax tree. It stops at the first syntax error. The <a href="./stdlib_ast.html">ast</a> unit offers the parser and the tree to programs.</p>
+<h3 id="which-files-are-read"><a href="#which-files-are-read">4.1. Which files are read</a></h3>
+<p>The parser doesn't resolve names, but it follows them, to find the files that the program needs. It begins with the definitions of the main unit:</p>
+<ol>
+<li>It collects each name that a definition uses and doesn't declare itself. If it isn't sure, it collects the name too: one name too many costs a lookup and changes nothing.</li>
+<li>It looks for each name where the checker would: in the same unit, in the unit's own folder, in the units around it, in <code>core</code>, and then among the unit files of the project and the library.</li>
+<li>A definition that it finds is reached, and is handled in the same way. A path such as <code>time.duration</code> reaches this one definition of the unit. A type is reached with all its members.</li>
+</ol>
+<p>A file is read when a name first needs it. A file that only unreached definitions name is never read. What a name means is still the checker's question.</p>
+<p>A native function that gives back a protocol or a facet also reaches the types of its unit that implement it, because its C can make any of them.</p>
+<h3 id="the-prelude-is-read-once"><a href="#the-prelude-is-read-once">4.2. The prelude is read once</a></h3>
+<p>The <em><strong>prelude</strong></em> is <code>core</code> with every unit that it names, and what literals and operators need from <code>system</code>. It is parsed first. One run of <code>zc</code> can parse several times, for example the project file and then each program. These parses share the prelude through a <code>zparser.PreludeStore</code>: the first one stores a copy of its tree, and the next ones go on from there.</p>
+<p>That is only right if the next parse would find the same files. So each lookup that found a file of the prelude is repeated in the new parse's own view of the files. If one gives another file, for example because the project has a unit with that name, the prelude is read again.</p>
+<p><code>zl fmt</code> and the language server don't share the prelude: the first changes files while it runs, and the second runs for a long time.</p>
+<h2 id="checker"><a href="#checker">5. Checker</a></h2>
+<p>The checker starts at <code>main</code> and checks what is reached from there. It gives three things to the backend: the tree, the registry of types, and <code>ZTyping</code>, which holds the results for each node. It has <a href="./typechecker.html">a page of its own</a>.</p>
+<h2 id="generators"><a href="#generators">6. Generators</a></h2>
+<p>A <a href="./spec.html#generator-functions">generator</a> is a class whose <code>call</code> can stop at a <code>yield</code> and go on from there in the next call. In C that is a class with a number that says where to go on, and a <code>switch</code> on it.</p>
+<h3 id="what-is-added-to-the-class"><a href="#what-is-added-to-the-class">6.1. What is added to the class</a></h3>
+<p><code>lowerDeclaredGenerators</code> adds fields to the class before its members are indexed. The body stays as it is written. This generator:</p>
+<pre><code class="language-zerolang">Count: generator { n: u64 } as {
+    call: function {by: u64} out u64 is {
+        i: 0.u64
+        yield i
+        for i &lt; this.n loop {
+            got: yield i
+            i = i + got
+        }
     }
 }</code></pre>
-<p>The receiver and the wrapper are injected into the author's <code>call</code>; the
-<code>create</code> is generated from the <code>is</code> fields, with each parameter's ownership
-following the field it fills. The pass runs BEFORE the definitions are indexed,
-because it appends fields to a definition the author wrote and indexing binds a
-definition's members where it stands.
-Numeric suffix on collision.</p>
-<h3 id="body-locals"><a href="#body-locals">6.2. Body locals</a></h3>
-<p>The body resumes in a later call, so nothing it keeps may live on the C stack
-of <code>.call</code>. The pass rewrites no local: to the checker a body local is an
-ordinary local, with its own variable, scope, moves and invalidation, and only
-where it is stored differs. Binding a local in a generator's <code>call</code> body, the
-checker mints a field of the instance for it -- one per variable, named
-<code>&lt;name&gt;_N</code> so it collides with nothing else the instance holds, typed by the
-variable's own type (<code>bindGenLocal</code> and <code>mintGenField</code> in
-<code>src/ztypecheck/valuechecks.z</code>) -- and records it in <code>genLocalFieldOf</code>. The emitter
-stores into the field where the local is bound and spells every later use of
-the local as the field (<code>emitGenLocalBind</code> in <code>src/zemitterc/stmtblocks.z</code>). A binding
-frees what the field held before -- a loop body binds its locals afresh on
-every pass -- and the instance's destructor frees what the field holds last.</p>
-<p>Two kinds of local are not kept. A <code>yield</code> value (<code>a: yield e</code>) lives in
-its resume slot. A borrow of a place -- another local, a field, an element --
-is a pointer into it, stays a C local, and may not be in scope at a yield
-(<code>reportBorrowsAtYield</code>). A view is a value like any other, and is kept. The
-payload a suspending loop binds, the iterable it constructs and the owned value
-of a suspending <code>with</code> are the checker's fields as well
-(<code>mintForSpillFields</code>, <code>withValueField</code>).</p>
-<h3 id="state-machine-codegen"><a href="#state-machine-codegen">6.3. State-machine codegen</a></h3>
-<p>The emitter (<code>src/zemitterc/forloops.z</code>) routes any function whose
-<code>synthOrigin == "generator-call"</code> through a dedicated state-machine
-path. Helpers <code>emitGenPrologue</code>, <code>emitYieldStmt</code>, and
-<code>emitGenEpilogue</code> assign one state number per yield
-(entry = 0, terminal = -1) and emit:</p>
-<pre><code>switch (this-&gt;state) {
-    case 0:  goto L_entry;
-    case 1:  goto L_resume_1;
-    ...
+<p>becomes this struct:</p>
+<pre><code class="language-c">struct z_t20_Count_t {
+    uint64_t f0_n;
+    int64_t f1_state;
+    uint64_t f2_yv_1;
+    uint64_t f3_yv_2;
+    uint64_t f4_resume_input;
+    uint64_t f5_i_1;
+};</code></pre>
+<table>
+<colgroup>
+<col style="width: 25%">
+<col style="width: 75%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Field</th>
+<th style="text-align: left">What it is for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>n</code></td>
+<td>the program's own field</td>
+</tr>
+<tr>
+<td><code>state</code></td>
+<td>where the next call goes on: 0 at the start, the number of the <code>yield</code> that stopped, or -1 after the end</td>
+</tr>
+<tr>
+<td><code>yv_1</code></td>
+<td>the value that each <code>yield</code> gives to the body, one field for each <code>yield</code></td>
+</tr>
+<tr>
+<td><code>resume_input</code></td>
+<td>what the latest call brought, if <code>call</code> has a parameter</td>
+</tr>
+<tr>
+<td><code>i_1</code></td>
+<td>a local of the body</td>
+</tr>
+</tbody>
+</table>
+<p>The names of the added fields begin with <code>#</code> or end with a number, so they are never the name of another member. The pass also gives <code>call</code> its receiver and its <code>optionval</code> or <code>option</code> result, and gives the class a <code>create</code> that has only the program's own fields.</p>
+<h3 id="locals-of-the-body"><a href="#locals-of-the-body">6.2. Locals of the body</a></h3>
+<p>A C local ends when <code>call</code> returns, so a local that must live longer is a field. To the checker it stays an ordinary local, with its own type, moves and locks. When it is bound, the checker makes the field (<code>mintGenField</code>) and records it in <code>genLocalFieldOf</code>. The backend then writes the field wherever the body names the local.</p>
+<ul>
+<li>A binding ends the value that the field held before, because a loop binds its locals again in each round. The class's destroy function ends the last one.</li>
+<li>A borrow of a place stays a C local. It may not be in scope at a <code>yield</code>, which the checker refuses (<code>reportBorrowsAtYield</code>).</li>
+<li>If a loop has a <code>yield</code> in its body, its iterator, its counter and the value of the current round are fields too. So is a value that a <code>with</code> owns.</li>
+</ul>
+<h3 id="the-c-of-call"><a href="#the-c-of-call">6.3. The C of call</a></h3>
+<pre><code class="language-c">this-&gt;f4_resume_input = z_in;
+switch (this-&gt;f1_state) {
+    case 0: goto L_entry;
+    case 1: goto L_resume_1;
+    case 2: goto L_resume_2;
     default: goto L_done;
 }
-L_entry:
-    /* original code up to first yield */
-    this-&gt;state = 1;
-    return OPTION_SOME(&lt;yield expr&gt;);
-L_resume_1:
-    /* if takes != null: bind local from this-&gt;_resume_input */
-    ...
-L_done:
-    this-&gt;state = -1;
-    return OPTION_NONE;</code></pre>
-<p>C17 <code>goto</code> plus <code>switch</code> arbitrates cleanly, with no compiler
-extension.
-The yield-state numbers are pre-allocated from the function's yield
-count (<code>fnYieldCount</code>) so the prologue, body fragments, and
-epilogue agree.</p>
-<h3 id="termination-bidirectional-value-flow"><a href="#termination-bidirectional-value-flow">6.4. Termination + bidirectional value flow</a></h3>
-<p>A bare <code>return</code> anywhere in the body or fall-through past the last
-yield transitions to the terminal absorbing state. <code>return &lt;value&gt;</code>
-is rejected during desugaring. Code
-placed after the last yield runs on the call that crosses into terminal;
-it does not run on early drop, where class destruction releases
-locks and destroys owned fields via the standard class-lifetime path.</p>
-<p>For <code>accepts: K</code> generators, <code>buildCallMethod</code> adds a
-<code>value: K</code> parameter; the generated prologue emits an
-entry-time store of <code>value</code> into <code>this-&gt;_resume_input</code>
-(destroying any prior owned value first). Expression-form yield
-(<code>x: yield v</code>) in the body reads <code>this-&gt;_resume_input</code> after
-the resume label so <code>x</code> binds to the caller's most recent input.
-The first reachable yield must be statement form -- the
-desugarer rejects expression-form first-yields, reflecting that
-the resume-input slot is undefined before the first
-<code>.call value:</code> arrives.</p>
-<h2 id="semantic-analyser"><a href="#semantic-analyser">7. Semantic Analyser</a></h2>
-<p>The semantic analyser, the typechecker, takes the syntax tree and gives the
-model the code generator reads: a type for each node, and the ownership,
-lock and narrowing facts of every body (<code>ZTyping</code>), beside the type
-registry. It is demand-driven: it starts from <code>main</code> and checks only what
-a reference reaches. <a href="./typechecker.html">The typechecker</a> owns its
-detail:</p>
-<ul>
-<li><a href="./typechecker.html#demand-driven-resolution">demand-driven resolution</a>
-    and <a href="./typechecker.html#resolution-stack-and-cycle-detection">cycle detection</a>;</li>
-<li><a href="./typechecker.html#monomorphisation">monomorphisation</a> -- each
-    instance of a generic definition checked from its own copy;</li>
-<li><a href="./typechecker.html#ownership-enforcement">ownership</a> and
-    <a href="./typechecker.html#lock-checking">lock checking</a>;</li>
-<li><a href="./typechecker.html#numeric-literal-coercion">numeric literal coercion</a>
-    and <a href="./typechecker.html#type-narrowing">type narrowing</a>;</li>
-<li><a href="./typechecker.html#synthesis-toolkit">the nodes it synthesises</a>.</li>
-</ul>
-<p>The ownership rules as a program meets them are in
-<a href="./ownership.html">Ownership</a>.</p>
-<h2 id="code-generator"><a href="#code-generator">8. Code Generator</a></h2>
-<p>The code generator (C emitter) walks the fully typed AST and emits C source
-code. A C compiler -- gcc, clang, tcc, mingw-w64 or MSVC -- compiles the
-output into a native executable.</p>
-<p>The emitter targets the <strong>C17</strong> language standard
-(<code>-std=c17 -Wall -Wextra</code>). The one thing beyond C17 the output may need
-is the type of an expression, for a temporary whose type the emitter has no
-C text for: the <code>Z_TYPEOF</code> macro spells it <code>typeof</code> under C23 and
-<code>__typeof__</code> otherwise, which each of those compilers takes in C17 mode.</p>
-<p>The emitter produces several output sections in order: struct/type definitions,
-forward declarations, function typedefs, function bodies, and a <code>main()</code>
-entry point. Each section is collected separately and assembled at the end.</p>
-<h3 id="the-files-of-the-emitter"><a href="#the-files-of-the-emitter">8.1. The files of the emitter</a></h3>
-<p>The emitter is one unit, <code>zemitterc</code>, written in fifteen files: the
-unit's own file and the fourteen implementation subunits of the folder
-<code>src/zemitterc/</code>. A subunit reads the unit's definitions by their bare
-names; the unit's other files name it as <code>file.name</code>. <code>emitC</code>, the one
-entry point, is in <code>emitplan.z</code> and listed in the <code>public:</code> block of
-<code>src/zemitterc.z</code> as <code>emitC: emitplan.emitC</code>.</p>
+L_entry:;
+    this-&gt;f5_i_1 = 0;
+    this-&gt;f1_state = 1;
+    return /* some: i */;
+L_resume_1:;
+    while (this-&gt;f5_i_1 &lt; this-&gt;f0_n) {
+        this-&gt;f1_state = 2;
+        return /* some: i */;
+L_resume_2:;
+        this-&gt;f3_yv_2 = this-&gt;f4_resume_input;
+        this-&gt;f5_i_1 = this-&gt;f5_i_1 + this-&gt;f3_yv_2;
+    }
+L_done:;
+    this-&gt;f1_state = -1;
+    return /* none */;</code></pre>
+<p><code>emitGenPrologue</code>, <code>emitYieldStmt</code> and <code>emitGenEpilogue</code> in <code>forloops.z</code> write it. A <code>return</code> in the body goes to <code>L_done</code>. If the generator ends early, for example at a <code>break</code>, the code after the last <code>yield</code> doesn't run, but the fields are ended with the class as usual.</p>
+<h2 id="c-backend"><a href="#c-backend">7. C backend</a></h2>
+<p>The backend writes one C file from the checked program. The C is C17, and gcc, clang, tcc, mingw-w64 and MSVC compile it. The only thing it needs beyond C17 is the type of an expression, which the macro <code>Z_TYPEOF</code> spells for each compiler.</p>
+<p>The parts of the file are collected separately and joined at the end: the header with the includes and the panic functions, the pool of literals, types and native C, the functions, and <code>main</code>.</p>
+<h3 id="files-of-the-backend"><a href="#files-of-the-backend">7.1. Files of the backend</a></h3>
+<p>The unit is <code>zemitterc</code>: the unit's own file, and the files in <code>src/zemitterc/</code>, which are private to it. <code>emitC</code> is the only way in.</p>
 <table>
+<colgroup>
+<col style="width: 25%">
+<col style="width: 75%">
+</colgroup>
 <thead>
 <tr>
 <th style="text-align: left">File</th>
@@ -407,503 +330,223 @@ entry point, is in <code>emitplan.z</code> and listed in the <code>public:</code
 <tbody>
 <tr>
 <td><code>src/zemitterc.z</code></td>
-<td>the <code>public:</code> block, <code>Program</code>, <code>Ctx</code> and its parts, the shared types and the helpers every part calls</td>
+<td>the public names, <code>Program</code>, <code>Ctx</code>, and what every file uses</td>
 </tr>
 <tr>
 <td><code>emitplan.z</code></td>
-<td>what is written and in what order: units, functions, reach, C names</td>
+<td>what is written and in which order; the names of types and functions</td>
 </tr>
 <tr>
 <td><code>nativepieces.z</code></td>
-<td>loading the native C pieces: files, conditions, checked and served text</td>
+<td>reading the native C: files, conditions, pieces</td>
 </tr>
 <tr>
 <td><code>nativerows.z</code></td>
-<td>the native rows and templates a program uses: keys, holes, fills</td>
+<td>which native rows a program uses, and filling their holes</td>
 </tr>
 <tr>
 <td><code>types.z</code></td>
-<td>type definitions, destroy functions, and what family a type is</td>
+<td>structs, destroy functions, and what family a type is</td>
 </tr>
 <tr>
 <td><code>consts.z</code></td>
-<td>constants, literals and static data as C text</td>
+<td>constants, literals and static data</td>
 </tr>
 <tr>
 <td><code>stmtblocks.z</code></td>
-<td>statements, blocks, scope ends and returns</td>
+<td>statements, blocks, ends of scopes, returns, generator locals</td>
 </tr>
 <tr>
 <td><code>values.z</code></td>
-<td>value expressions: control values, moves and zeroing, operands, reads</td>
+<td>expressions, moves, reads</td>
 </tr>
 <tr>
 <td><code>callorder.z</code></td>
-<td>evaluation order of a call's parts, and the call forms that use it</td>
+<td>the order in which the parts of a call run, and calls that need it</td>
 </tr>
 <tr>
 <td><code>argforms.z</code></td>
-<td>how one argument is passed: by value, pointer, box, label or position</td>
+<td>how one argument is passed</td>
 </tr>
 <tr>
 <td><code>memberreads.z</code></td>
-<td>member reads and the methods of strings and collections</td>
+<td>reads of members, methods of strings and collections</td>
 </tr>
 <tr>
 <td><code>parttexts.z</code></td>
-<td>interpolation parts, and the equality and hash functions of a type</td>
+<td>the parts of an interpolated string; <code>==</code> and <code>hash</code> of a type</td>
 </tr>
 <tr>
 <td><code>forloops.z</code></td>
-<td><code>for</code> forms, ranges, and a generator's state machine</td>
+<td>loops, ranges and generators</td>
 </tr>
 <tr>
 <td><code>narrowfacts.z</code></td>
-<td>narrowing facts: arm seeds, variable entries, aliases</td>
+<td>which arm a name is narrowed to</td>
 </tr>
 <tr>
 <td><code>localnames.z</code></td>
-<td>a local's C name and what a binding refers to</td>
+<td>the C name of a local, and what a binding refers to</td>
+</tr>
+<tr>
+<td><code>linemarks.z</code></td>
+<td><code>#line</code> directives for <code>--line-marks</code></td>
 </tr>
 </tbody>
 </table>
-<p>Two values travel through it. <code>prog: Program</code> is the program as the
-checker left it -- the tree, the type registry and the checker's tables,
-read-only -- and every function that reads the program takes it.
-<code>ctx: Ctx</code> is what the emission has written and decided so far; its parts
-are records of their own (<code>ctx.pieces</code>, <code>ctx.reach</code>, <code>ctx.stmt</code>,
-<code>ctx.gen</code>, <code>ctx.order</code>, <code>ctx.known</code>, <code>ctx.narrow</code>,
-<code>ctx.literals</code>, <code>ctx.typeDefs</code>, <code>ctx.plan</code>), and a function that
-touches only one part takes that part in place of <code>ctx</code>.</p>
-<p>Reading order: <code>emitC</code> (<code>emitplan.z</code>) for the order things are
-written in; <code>stmtblocks.z</code> and <code>values.z</code> for a function body;
-<code>callorder.z</code> and <code>argforms.z</code> for a call; the rest by concern.</p>
-<h3 id="the-backend-contract"><a href="#the-backend-contract">8.2. The backend contract</a></h3>
-<p>The front end -- lexer, parser, type checker, generator lowering -- knows no
-backend. It hands one over a checked program: the AST, the type registry and
-the <code>ZTyping</code> model, every value it can answer already a constant of the
-program, and the set of units the program reaches (<code>ZTyping.unitsReached</code>).
-What it decides holds for every backend: whether a program is legal, the
-language's own sizes (a union's slot is 8 bytes on every target). It knows
-nothing of the target: the drivers resolve
-the triple (<code>src/ztarget.z</code>) and write what the build is for into the
-generated <code>z</code> unit (<code>z.build.os</code>, <code>z.build.arch</code>), whose values are
-ordinary constants the checker folds like any other. It never reads a
-toolchain. The test runner's pins kind holds its code to no C spelling, no
-triple parse and no read of the target.</p>
-<p>Two facts the front end keeps are there for the C backend, and stay in the
-front end because the walk that finds them is its own:</p>
+<p>Two values go through all of it. <code>prog: Program</code> is what the checker left, and is only read. <code>ctx: Ctx</code> is what has been written and decided so far. Its parts are records of their own, such as <code>ctx.reach</code> and <code>ctx.stmt</code>, and a function that needs one part gets only that part.</p>
+<p>To read the backend, begin with <code>emitC</code> for the order of the output. Then read <code>stmtblocks.z</code> and <code>values.z</code> for a function's body, and <code>callorder.z</code> and <code>argforms.z</code> for a call.</p>
+<h3 id="what-the-backend-decides-and-what-it-doesn-t"><a href="#what-the-backend-decides-and-what-it-doesn-t">7.2. What the backend decides, and what it doesn't</a></h3>
+<p>Everything before the backend works for any backend. It decides whether the program is legal, and it computes each constant. It knows no C, no C compiler and no target: the drivers write the target into the <code>z</code> unit, where <code>z.build.os</code> is an ordinary constant. <code>make test</code> checks this: the front end's files may contain no C spelling and no name of a target.</p>
+<p>A backend must supply:</p>
 <ul>
-<li>the generator lowering leaves a suspending loop's counted range
-    (<code>F.upto to: T</code>, <code>F.downto to: T</code>) in its header rather than hoisting
-    it (<code>countedRangeHeader</code>, <code>condIsTrivial</code> in <code>src/zgenerator.z</code>):
-    the C backend writes that header as a counted C <code>for</code> with no range
-    object, and a hoisted header would build one;</li>
-<li>the checker records an untyped numeric constant that lands in a
-    destination C cannot read it as -- a 128-bit integer, or a float of any
-    width but <code>f64</code> -- with that destination (<code>ZTyping.untypedConstDest</code>):
-    C reads such a constant as a 64-bit integer or a double, so the emitter
-    spells it as the destination's own value, a float's rounded once.</li>
+<li>an implementation of each <code>is native</code> declaration, or an error at the declaration that it can't implement. The C backend reads them from the <a href="./native_units.html">nativec.zd</a> file of each unit;</li>
+<li>a <a href="./representation_of_types.html">representation</a> of each type that can hold all its values. If a C compiler has no 128-bit integer or no <code>f16</code>, the C has a struct and functions for it. The C preprocessor chooses, not <code>zc</code>;</li>
+<li>what a unit needs from the C compiler, and an error before the compilation if this compiler doesn't have it. For example, <code>f128</code> needs <code>__float128</code>, and <code>sqlite</code> needs a C file to be compiled.</li>
 </ul>
-<p>Each is a fact about the program, which another backend is free to ignore.</p>
-<p>A backend supplies the rest:</p>
+<p>The checker records two facts that only the C backend needs, because only the checker's walk can find them. It leaves the range of a loop with a <code>yield</code> in the loop's header (<code>countedRangeHeader</code>), so that the backend can write a counted C loop. And it notes the type of a constant that C would read as another type (<code>ZTyping.untypedConstDest</code>). Another backend can ignore both.</p>
+<h3 id="the-backend-decides-by-what-the-checker-recorded"><a href="#the-backend-decides-by-what-the-checker-recorded">7.3. The backend decides by what the checker recorded</a></h3>
+<p>The backend doesn't look names up. A name in a body has <code>atomVariableId</code> (a local) or <code>refDecl</code> (a declaration), and a call has its <code>callKind</code>. Types and members are compared by id. If something is missing that the checker must have recorded, the backend ends with a panic that begins with <code>zemitterc:</code>. It never writes a type that it guessed.</p>
+<h3 id="names-in-c"><a href="#names-in-c">7.4. Names in C</a></h3>
+<p>The name of a type or a function in C is <code>z_t</code> and its id, so two names are never the same, and nothing has to check for that. Functions that belong to the type add a word: <code>z_t525_create</code>, <code>z_t525_destroy</code>. <code>--readable-names</code> adds the name from the source: <code>z_t525_point_t</code>.</p>
 <ul>
-<li>an implementation of every <code>is native</code> declaration, refusing at the
-    declaration one it has none for -- the C
-    backend's are the rows of each unit's <code>nativec.zd</code>, which <code>zc</code>
-    carries in itself (see <a href="./native_units.html">Native Units</a>);</li>
-<li>its representation of each type, holding every value the language's
-    rules admit -- the C backend gives a type the C compiler lacks (<code>i128</code>,
-    <code>u128</code>, <code>f16</code>) a struct and helper functions, and the C preprocessor,
-    not <code>zc</code>, picks between that and the compiler's own type;</li>
-<li>what a reached unit needs of its toolchain, and the refusal of a
-    toolchain that lacks it, by name and before anything is compiled -- the C
-    backend's are a unit's links, sources and refusals in its
-    <code>nativec.zd</code>: <code>system.quadfloat</code> needs <code>__float128</code>, which tcc and
-    MSVC have none of and only x86-64 targets have, and links libquadmath;
-    <code>sqlite</code> needs its vendored C source compiled (a <code>source</code> with its
-    <code>defines</code>), which the driver builds into its object cache with the
-    compiler that links.</li>
+<li>The names are composed once, at the start, by <code>cnameOf</code>, and stored in <code>Ctx.cnames</code> by type id. All other code reads them with <code>ctxCname</code>.</li>
+<li>A member is named by its kind and position (<code>memberC</code>), as <a href="./representation_of_types.html#names">Names</a> shows.</li>
+<li>A local is <code>z_v</code> and its variable id. Two scopes can use one name in the source, but the backend can put both into one C block. The id also keeps a local apart from the macros of system headers, such as <code>near</code> and <code>errno</code>.</li>
+<li>Functions written in C by hand, such as <code>z_io_open</code>, and the entry point <code>z_main</code> keep their names.</li>
+<li>A constant in the <code>as</code> block of a type has the type's id and its own name.</li>
 </ul>
-<h3 id="runtime-backed-stdlib-units"><a href="#runtime-backed-stdlib-units">8.3. Runtime-backed stdlib units</a></h3>
-<p>Five stdlib units -- <code>system</code>, <code>core</code>, <code>collections</code>, <code>io</code>,
-<code>os</code> -- are <em><strong>runtime-backed</strong></em>: their types (String, File,
-the collections, the numerics) and their <code>is native</code> functions are
-implemented in C by the rows of each unit's <code>nativec.zd</code>
-(<code>lib/system/&lt;unit&gt;/nativec.zd</code>), which <code>zc</code> carries in itself. The
-emitter never generates structs or type-method bodies for them;
-instead native FREE functions are <em><strong>declaration-driven</strong></em>: one
-emitter (<code>emitNativeFreeFnCall</code>) derives the C symbol
-<code>z_&lt;unit&gt;_&lt;name&gt;</code> from the resolved declaration and lowers every
-argument from the declared parameter types (StringView / StringLike
-params take a by-value view, class and borrowed-List params pass by
-pointer, <code>take</code> params pass the owned value, scalars pass
-verbatim) -- for both the dotted (<code>io.remove</code>) and bare same-unit
-call shapes. The C implementation is the fragment of the function's row,
-keyed by its name, in its unit's <code>nativec.zd</code>. Adding a native to a
-convention unit is a declaration plus a row -- no emitter edits; a new
-native-bearing unit is a <code>nativec.zd</code> of its own and a place in the
-foundation's <code>order</code> (<code>system/nativec.zd</code>), which is the order
-<code>emitRuntimeUnit</code> walks. The <code>make native-guard</code> ratchet (run in
-<code>make ci</code>, <code>zc natives check rows</code>) asserts that each <code>is native</code>
-declaration of a unit with rows has a row, that every hole a text spells
-names a declared type, arm or member, and that the numeric conversions'
-rows are the ones the numeric rule gives.</p>
-<p>A class's <em><strong>native methods</strong></em> are rows of their own, keyed
-<code>&lt;Class&gt;.&lt;method&gt;</code> in its unit's file, whose fragment defines
-<code>&lt;Class&gt;_&lt;method&gt;</code> called with the receiver's address and each
-argument by one rule decided by its type (a value view by value, an
-owned collection by address); a protocol slot takes the same, so a
-native method fills a vtable as it is. An entry of the unit's <code>classes</code>
-(with <code>live</code> and <code>destroy</code>) makes a class the runtime's: its struct
-is written ahead of the fragments that read it, once the class is live
-or used, and <code>destroy</code> is the C that releases what the declaration
-cannot show (an fd, a database handle). <code>io.File</code>,
-<code>net.Listener</code> / <code>net.Conn</code> and <code>sqlite</code>'s classes are all this
-one mechanism. A row names its unit and type by spelling, and applies
-only to a declaration that is native or declares something native, so a
-user unit that shadows a stdlib one by name gets none of its rows.</p>
-<p><em><strong>Bodied free functions</strong></em> in these units are ordinary emitted
-zerolang (<code>io.walk</code> is the living example). They are
-demand-gated end to end, as every unit's are: resolved when a reference
-reaches them and walked with every other resolved body; the emitter
-correspondingly skips undemanded bodies in <code>emitFnsIn</code> and the
-literal pool, so an unused stdlib body cannot drag runtime fragments
-or unmaterialized monos into unrelated programs. Sibling
-natives may be called bare or dotted -- both shapes resolve through
-the declaration-driven native emitter -- and <code>.take</code> references to
-bodied stdlib functions work like any function reference (natives
-themselves have no reference form; they are call-only).
-A <em><strong>type method</strong></em> in these units may be a <code>.z</code> body, and
-<code>u8.times</code> and its seven siblings are: they construct an <code>intrange</code>
-and hand it back, and they emit and run like any other method.</p>
-<p>A method body is demanded per MEMBER, as a free function is: resolving a
-type walks only the bodied members the program uses
-(<code>bodiedMemberDeferred</code>), asked from <code>usedMemberDecl</code>. A walk MINTS
-whatever the body constructs, so walking every member of every type a
-program touches would land those types in its C -- every program touches
-the scalars, so a bodied <code>u8.times</code> would be walked and emitted by every
-compile. Code that is never reached must parse; it is not
-typechecked, and <code>zc check</code> and <code>zl lint --full</code> check it.</p>
-<p>A use is any reference that reaches the member, not only a dotted read: an
-operator, a construction (a written <code>create</code>), a call or <code>for</code> over a
-callable object (its <code>call</code>), a list's <code>contains</code>, <code>==</code>
-and <code>sort</code> (the element's <code>==</code> or <code>compare</code>), a Map or Set key (its
-<code>hash</code> and <code>==</code>), the generated <code>==</code> every value type is emitted with
-(each part's own), and a function field naming a sibling method. A
-implementation uses every member its spec names, on the implementer and on each
-link of a typedef standing in for it: the vtable wrapper is emitted from
-the implementation row, not from a use site. A use of a generic instance's
-member uses the template's too, whose walk reports on the body, and each
-instance -- of a generic type or of a generic unit -- walks and emits only the
-members used on it (<code>instanceMemberOwed</code>), revisited when a later use
-reaches another. A use found
-after the owner walked has its member walked then (<code>walkLateUsedBodies</code>).
-<code>forceOwnerMember</code> is asked BELOW the gate, because forcing a member mints
-its return type and would drag the types in regardless. The emitter writes a
-method body only when the checker walked it. <code>zc check</code> walks every body
-written in the unit it checks.</p>
-<p>With the gate, a bodied <code>times</code> on all eight scalars costs ONE line of
-C in a program that never iterates.</p>
-<h3 id="c-name-generation"><a href="#c-name-generation">8.4. C Name Generation</a></h3>
-<p>C names are the emitter's business -- the type checker composes none. At
-the start of <code>emitC</code> a single pass over the type registry fills a
-<code>tid</code>-indexed table on <code>Ctx.cnames</code>, and every emission site reads it
-back through <code>ctxCname</code> (a hole minted by <code>allocType</code> gets <code></code>). The
-table is built once from a frozen model, so a name cannot go stale, and one
-function composes every name, so a definition and its references cannot
-disagree.</p>
-<p>The composer is <code>cnameOf</code> (<code>src/zemitterc/emitplan.z</code>). Outside the table builder only two
-sites call it, both naming a symbol that no registered type owns: the
-flattened <code>{base}.{member}</code> of a dotted member access, and an <code>as</code>-block
-constant's <code>{type}.{label}</code>. Variable names go through
-<code>mangleVarName</code> (<code>src/zemitterc/localnames.z</code>; C-keyword mangling of the emitted identifier
-only). The test runner's pins kind (run by <code>make test</code>) pins the
-emitter's by-name resolution sites at their current floors and caps the
-<code>z_t{id}</code> spelling at the composer itself (src/ztestrunner/expected.z
-holds each pin).</p>
-<h3 id="id-based-naming"><a href="#id-based-naming">8.5. Id-based naming</a></h3>
-<p>A type's (and a non-native function's) C name <strong>is</strong> its monotonic id under
-the <code>z_</code> namespace prefix: the type <code>point</code> with id 525 becomes
-<code>z_t525_t</code>, its <strong>add</strong> method (a function type of its own, id 527)
-<code>z_t527</code>. Derived symbols append a literal suffix to that base --
-<code>z_t525_create</code>, <code>z_t525_destroy</code>, <code>z_t525_meta_create</code>. Because the
-id is unique by construction, names cannot collide: there is no dedup set
-and no on-collision suffix.</p>
-<p><code>--readable-names</code> switches the table to <code>cnameOf</code>, which appends the
-source name to the same base -- <code>z_t525_point_t</code>, <code>z_t527_point_add</code>.
-Nothing else changes, because the id is the unique part in both schemes and
-the name is pure decoration; it costs about 16% of the emitted file. A
-method's owner name comes from <code>ZType.ownerTid</code>, the id <code>newType</code> is
-handed at mint: the registry stores the id, never a composed string.</p>
-<p>Three kinds of symbol keep a source name in <em><strong>both</strong></em> schemes. The
-hand-written runtime ABI -- native functions (<code>z_io_open</code>,
-<code>z_String_create</code>, ...) and the C entry point <code>z_main</code> -- must match C
-written by hand. An <code>as</code>-block constant is named
-<code>z_t{owner_id}_{type}_{label}</code>, because several constants share their
-owner's id and only the label separates them. And a struct member has no id
-space at all: its namespace is the struct, so nothing but a C reserved word
-can collide with it, and a field named <code>default</code> would emit
-<code>int64_t default;</code>. Every spelling of a member therefore goes through
-<code>memberCName</code> -- the declaration, the reads and writes, the constructor
-parameters, the destructor, the generated <code>_eq</code>, and the four spellings of
-an interface vtable slot that <code>cSlotName</code> keeps in step. They must agree:
-a mangler applied at the declaration and not at a read emits
-<code>b.v_default</code> against a field named <code>default</code>.</p>
-<p>Local variables have an id space of their own: a binding the type checker
-gave a variable id emits <code>z_v{id}</code>, and only a site no id reached falls
-back to the source name through <code>mangleVarName</code>, which dodges the C
-reserved words. <code>--readable-names</code> puts the source name in front of the
-id (<code>n_5</code>). The id is still what makes the name unique: a source name is
-unique only inside the scope that binds it, while a bare block is flattened
-into its enclosing C block, so two sibling scopes binding <code>n</code> emit
-<code>n_5</code> and <code>n_9</code>. It also keeps a local clear of the macros system
-headers define -- <code>near</code> and <code>FAR</code> in <code>windows.h</code>, <code>errno</code> and
-<code>stdin</code> in the C runtime -- which no list of reserved words could cover.</p>
-<p>The native C (the rows, templates and fixed files of the <code>nativec.zd</code>
-files) is written with the <strong>canonical</strong> type spelling <code>z_@Name@</code>: each
-<code>@Name@</code> is a hole, and each <code>@@KEY@@</code> in a template a key its writer
-binds. Every native text -- a row's body, a template, a fragment, a fixed
-file -- is parsed once, when it is first read
-(<code>RtTexts</code>): cut into literal stretches, holes and keys, with its member
-sections or row pieces found. A fill walks the stretches once, binding every
-hole to the id-named cname the registry gives that canon (collection monos,
-<code>z_CpIter</code>, parse-result monos included) and every key to the text its
-writer bound, and writes only the sections and pieces the program keeps; a
-value put in a hole is never searched again. A hole naming nothing the loader
-can resolve is fatal. Pure-C helpers (<code>z_panic</code>, <code>z_xmalloc</code>,
-<code>z_siphash_*</code>) spell no hole and are untouched.</p>
-<h3 id="type-emission"><a href="#type-emission">8.6. Type Emission</a></h3>
-<p>Each zerolang type maps to a C representation:</p>
+<h3 id="native-units"><a href="#native-units">7.5. Native units</a></h3>
+<p>A unit with a <code>nativec.zd</code> file has C of its own. <code>zc</code> carries the files of the library in itself. The <a href="./native_units.html">native units page</a> says how such a file is written. In the backend:</p>
 <ul>
-<li>Records → C structs (stack-allocated value types)</li>
-<li>Classes → C structs, stack-allocated and passed by pointer; single-owner, with a generated destructor when they own heap-backed fields</li>
-<li>Unions → tagged struct (tag + void* to data), stack-allocated; the active subtype's data is heap-allocated behind the void*</li>
-<li>Variants → tagged struct with inline data union (stack-allocated)</li>
-<li>Protocols → vtable struct + instance struct (dynamic dispatch via function pointers)</li>
-<li>Facets → vtable + inline data union (value-type dynamic dispatch)</li>
-<li>Enums → integer constants with a tag enum type</li>
+<li>The declaration decides how a native function is called. <code>emitNativeFreeFnCall</code> makes the name <code>z_&lt;unit&gt;_&lt;name&gt;</code> and passes each argument by the type of its parameter. A new native function needs a declaration and a row, and no change in the backend.</li>
+<li>A row belongs to a declaration that is native. A unit of the program that hides a library unit gets none of the library's rows.</li>
+<li>The text of a row is read once and cut at its holes, such as <code>@String@</code>. Filling it puts the C names into the holes. The filled text isn't searched again.</li>
+<li>The program gets only the rows that it uses, and only the pieces of each that it needs.</li>
+<li>The units are written in the order that the list <code>order</code> in <code>system/nativec.zd</code> gives.</li>
 </ul>
-<h3 id="memory-management"><a href="#memory-management">8.7. Memory Management</a></h3>
-<p>The emitter implements ownership-based memory management without a garbage
-collector.</p>
-<p>String data buffers are heap-allocated and freed via <code>z_String_free()</code>.
-Class instances with owned fields are freed via generated
-<code>z_&lt;type&gt;_destroy()</code> functions that recursively free those fields.</p>
-<p>The emitter tracks variables that need cleanup in a per-function scope. At
-scope exit (function return or fall-through), all owned variables are destroyed
-in reverse declaration order. Each type carries <code>needsFieldCleanup</code>,
-<code>destructorName</code>, and <code>isHeapAllocated</code> metadata set by the type
-checker, so the emitter delegates cleanup decisions to the type system.</p>
-<p>Temporary values (intermediate results within a statement) are tracked
-separately and freed at the end of each statement. When a temporary is
-assigned to a named variable, ownership transfers and the temporary is removed
-from the free list. A temporary can end sooner: the checker records each value
-inside a statement that holds none of the temporaries made for it
-(<code>valueEndsTemps</code>, <code>settleValueTemps</code> in <code>src/ztypecheck/stdtypes.z</code>). The
-emitter reads such a value into an <code>_evN</code> temp, destroys those temporaries
-and sets each to zero, then yields the temp (<code>endValueTemps</code> in
-<code>src/zemitterc/values.z</code>). The destroy the statement still owes, at its end
-or on a path that leaves it early, then frees nothing.</p>
-<p>A value that has no address -- a call's result handed to a parameter that takes
-a pointer, a receiver read through, a value read twice -- is bound to a
-statement temporary first (<code>hoistForAddress</code> in <code>src/zemitterc/argforms.z</code>). Every
-such temporary owes a destroy by one rule: exactly when the checker's
-temporary for that value node still owns what it holds where it dies
-(<code>scopeOwnsTemp</code>, read from the checker's per-scope temporary record). A
-borrow the call's result shares, a value moved out on the way, and a pointer
-into storage something else owns owe none. The emitter never decides ownership
-from the shape of what it hoists; a hoist with no node to ask about holds a
-value that owns nothing, and says why where it is written.</p>
-<p>A value written where a protocol or a facet is expected, without a projection
-of its own, stands in for the spec. The type checker records each stand-in that
-holds (<code>standInOf</code>, keyed by the value's node, with the spec and whether the
-place owns it), and the emitter boxes that node as the spec wherever a slot
-spells it -- an argument of any call form, an operator operand, a field, an
-element, a reassigned value, a return (<code>implementationArgText</code>): the box a
-<code>P.create from: x</code> of the same value builds, owned where the place owns a
-protocol value, borrowed otherwise.</p>
-<p>The <code>.take</code> operation transfers ownership from one variable to another,
-nullifying the source to prevent double-free.</p>
-<h3 id="unrecoverable-errors"><a href="#unrecoverable-errors">8.8. Unrecoverable Errors</a></h3>
-<p>A program ends on an unrecoverable error through one of two helpers in
-the prelude of the emitted C:</p>
+<p>A unit can have both native functions and functions with a body. The second kind is ordinary zerolang. <code>make native-guard</code> checks that each native declaration has a row, and that each hole names something that exists.</p>
+<h3 id="what-is-written"><a href="#what-is-written">7.6. What is written</a></h3>
+<p>A body is written if it is used. For a function of a unit that is easy to see: something names it. A member of a type is used in more ways:</p>
+<ul>
+<li>something reads or calls it, or uses its operator;</li>
+<li>it is the <code>create</code>, the <code>call</code> or the <code>iterate</code> of a value that is made, called or visited;</li>
+<li>a collection needs it: <code>contains</code> needs <code>==</code>, <code>sort</code> needs <code>compare</code>, and the keys of a map need <code>==</code> and <code>hash</code>;</li>
+<li>the generated <code>==</code> of a type needs the one of each part;</li>
+<li>it implements a method of a protocol or a facet that is used.</li>
+</ul>
+<p>The checker decides this and records it (<code>usedMemberDecl</code>), and it checks only those bodies. An unused body must have correct syntax, and nothing else. <code>zc check</code> and <code>zl lint --full</code> check all of them. If a use is found after the type was handled, its body is checked then (<code>walkLateUsedBodies</code>). Each instance of a generic type has its own list of used members.</p>
+<p>This keeps programs small. Every program uses <code>u8</code>, and a body that is written for <code>u8</code> costs nothing if nobody calls it.</p>
+<h3 id="ends-of-values"><a href="#ends-of-values">7.7. Ends of values</a></h3>
+<p>The backend writes the calls that end values, but it doesn't decide who owns a value. The checker records what each scope owns, and the backend reads that.</p>
+<ul>
+<li>At the end of a scope, at a <code>return</code> and at a <code>break</code>, the values that the scope owns are ended, the last one first.</li>
+<li>A temporary is a value that has no name. It is ended at the end of its statement, unless it was given a name or was moved.</li>
+<li>A temporary can end earlier, when the call that uses it has returned and the result holds nothing of it. The checker records this (<code>valueEndsTemps</code>). The backend then stores the result, ends the temporaries and sets them to zero, so that the end of the statement does nothing for them (<code>endValueTemps</code>).</li>
+<li>A result that must have an address, for example because it is passed by pointer, is stored in a temporary first (<code>hoistForAddress</code>). That temporary is ended only if the checker says that it owns its value (<code>scopeOwnsTemp</code>).</li>
+<li>A move sets its source to zero, and the destroy function does nothing for zero.</li>
+</ul>
+<p>A value can be written where a protocol or a facet is expected. The checker records this (<code>standInOf</code>), and the backend makes the value of the protocol there (<code>implementationArgText</code>).</p>
+<h3 id="order-of-evaluation"><a href="#order-of-evaluation">7.8. Order of evaluation</a></h3>
+<p>The parts of a call and of an operator run in the order in which they are written. C doesn't promise an order. Where it matters, the backend stores a part in a temporary first, named <code>_o0</code>, <code>_o1</code> and so on.</p>
+<table>
+<colgroup>
+<col style="width: 44%">
+<col style="width: 55%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Part</th>
+<th style="text-align: left">When it needs a temporary</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>a constant or an address</td>
+<td>never</td>
+</tr>
+<tr>
+<td>a part that only reads, such as <code>p.x</code></td>
+<td>if a later part can write</td>
+</tr>
+<tr>
+<td>a part that can write, such as a call</td>
+<td>if a later part isn't constant</td>
+</tr>
+</tbody>
+</table>
+<p>So <code>a + b</code> and <code>p.x + p.y</code> are plain C. In <code>h.bump + h.count</code> the call <code>h.bump</code> gets a temporary. The test case <code>order_pure_parts</code> runs each combination.</p>
+<h3 id="narrowed-arms"><a href="#narrowed-arms">7.9. Narrowed Arms</a></h3>
+<p>Where a name is narrowed to one arm, it stands for the payload of that arm. The backend writes the place of the payload wherever the source has the name: <code>s_3.data.a0_circle</code> for a variant, <code>(*(z_t40_Named_t*)e_14.data)</code> for a reftype in a union. This text is the name's <em><strong>alias</strong></em> (<code>armAliasText</code>). Nothing is copied, and a write to the payload reaches the variable.</p>
+<p>A <code>match</code> on a variable reads the variable itself. A <code>match</code> on another value stores it in a temporary first. At the end of an arm, the name gets back the meaning that it had around the <code>match</code>.</p>
+<h3 id="binding-aliases"><a href="#binding-aliases">7.10. Binding Aliases</a></h3>
+<p>Some bindings need no storage of their own, because their source can't change while they live. The lock makes sure of that. The backend then writes the source wherever the new name stands. With <code>--readable-names</code> or without, a comment in the C says so: <code>/* alias: name =&gt; source */</code>.</p>
+<table>
+<colgroup>
+<col style="width: 50%">
+<col style="width: 50%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Binding</th>
+<th style="text-align: left">In C</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>with a: c do</code>, <code>with v: r.f do</code></td>
+<td>the source</td>
+</tr>
+<tr>
+<td><code>b: a</code>, where <code>a</code> is a reftype</td>
+<td>the source; it is a borrow</td>
+</tr>
+<tr>
+<td><code>b: a.borrow</code>, if <code>b</code> is assigned later</td>
+<td>a pointer</td>
+</tr>
+<tr>
+<td><code>r: h.items</code>, <code>e: xs.get i</code></td>
+<td>the field or the element, by a pointer if needed</td>
+</tr>
+<tr>
+<td><code>b: a</code>, where <code>a</code> is a valtype</td>
+<td>a copy</td>
+</tr>
+<tr>
+<td><code>b: f x</code></td>
+<td>a local with the result</td>
+</tr>
+<tr>
+<td>a <code>Map</code> or a <code>Set</code></td>
+<td>the pointer, which is the reference already</td>
+</tr>
+</tbody>
+</table>
+<p>A field that is a reftype must not be copied into the local. The copy would have its own length and the same data, and an append through one of them would leave the other wrong.</p>
+<h3 id="panics"><a href="#panics">7.11. Panics</a></h3>
+<p>The C has two functions that end the program:</p>
 <pre><code class="language-c">static Z_NORETURN void z_panic_at(uint64_t at, const char* msg);
 static Z_NORETURN void z_panic(const char* msg);</code></pre>
-<p><code>z_panic_at</code> writes <code>zpanic: &lt;path&gt;:&lt;line&gt;:&lt;col&gt;: &lt;msg&gt;</code> on
-stderr and exits with code <code>1</code>. Its first argument is a place in the
-source as one value, <code>Z_PLACE(file, line, column)</code>: the number of the
-file, the line and the column. <code>z_place_file</code> gives the file's path,
-as zc's diagnostics write it, from a table that the emitter writes at
-the end of the C, and only in a program that calls it. Place 0 names
-no place: the message is written alone. <code>z_panic</code> writes
-<code>zpanic: &lt;msg&gt;</code>. Allocation failure in <code>z_xmalloc</code> /
-<code>z_xcalloc</code> / <code>z_xrealloc</code> and <code>z_unreachable</code> use it, because
-no place in the source causes them.</p>
-<p>The place is where the program's own code made the call that failed:</p>
+<p><code>z_panic_at</code> writes <code>zpanic: &lt;path&gt;:&lt;line&gt;:&lt;col&gt;: &lt;msg&gt;</code> to standard error and exits with 1. <code>at</code> is the place, made by <code>Z_PLACE(file, line, column)</code>. The table of the paths is in the C only if a panic can name a place. <code>z_panic</code> writes no place. It is for errors that no line of the source causes, such as no memory.</p>
+<p>The place is the one in the program's own code:</p>
 <ul>
-<li>A <code>panic</code> statement names its own place, or the place <code>at</code> it
-    is given (<code>panic msg: m :at</code>).</li>
-<li>A check the emitter writes in the code -- <code>orPanic</code> on a value
-    result, an <code>error</code> behind a run-time guard, a list append past the
-    range of its index type -- names the place of that code.</li>
-<li>A native function that can panic for its caller -- a bounds check,
-    an integer division, a pop, a substring, a lock -- takes the place of
-    the call as its first parameter, <code>uint64_t _at</code>, and names it. A row
-    or a template section marks such a function with <code>place</code> (a value
-    row names the place as its <code>@AT@</code> hole), and the emitter passes the
-    place of each call of it. A call that no source writes -- a
-    destructor's join, the decimal formatter's division by ten -- passes
-    0.</li>
-<li>A zerolang function takes its caller's place through a parameter
-    declared <code>at: z.callerPlace</code> (the specification's Default
-    values), and passes it on with <code>:at</code>: the default is the place of
-    each call, written where the call leaves it out.</li>
+<li>A <code>panic</code> statement names its own place, or the one that <code>at</code> gives.</li>
+<li>A check that the backend writes, such as <code>orPanic</code>, names the place of the expression.</li>
+<li>A native function that can panic for its caller has the place as its first parameter, <code>uint64_t _at</code>. Its row says <code>place</code>.</li>
+<li>A zerolang function gets the place of its caller with a parameter <code>at: z.callerPlace</code>, and passes it on with <code>:at</code>.</li>
 </ul>
-<p>Formatted messages (bounds with indices, numeric cast overflow)
-use a small stack buffer and <code>snprintf</code> to build the full message
-before invoking the helper. The helpers take a plain
-<code>const char*</code> -- no variadic <code>&lt;stdarg.h&gt;</code> is pulled in.
-<code>Z_NORETURN</code> is C17's <code>_Noreturn</code> (tcc's attribute form under
-tcc), and lets the C compiler's control-flow analysis drop "control
-may reach end of non-void function" diagnostics in callers that panic
-on every path.</p>
-<h3 id="collection-choice"><a href="#collection-choice">8.9. Collection Choice</a></h3>
-<p>Compiler data structures follow a measured policy. Id-keyed tables (node
-stamps, declarations, registries) are <code>IdMap</code> / <code>IdSet</code>: a stack struct
-that costs no allocation while empty, a dense insertion-ordered entry array
-with no tombstone and no stored hash, and a slot taken from the key's own
-bits. Nothing is ever removed from one, which is what buys all three. A
-<code>Map</code> is what remains for the keys an id space cannot express -- a String,
-or a composite record -- and it is the only container of the two that is a
-heap object.</p>
-<p><strong>The representation crossing is inside the container, not in the code
-that uses it.</strong> An IdMap below its small-mode ceiling has no index array at
-all and <code>find</code> scans the dense entries; past it the index appears and the
-scan becomes a probe. So a declaration's namespace is one field that answers
-both questions asked of it -- <code>children.get</code> is the lookup and the same
-entries in order are the walk -- and no reader carries the crossing as a
-branch.</p>
-<p>Small, per-instance state that <em><strong>deletes</strong></em> (the emitter's narrowing and
-alias lists) stays an <strong>assoc-list</strong>: at a handful of entries a linear row
-scan beats a probe, and an append-only container cannot serve it at all.
-Hot String-keyed lookups are avoided outright: resolution goes through
-interned ids and two-argument (unit, name) probes rather than composed
-"unit.name" key strings.</p>
-<h3 id="stamp-driven-emission"><a href="#stamp-driven-emission">8.10. Stamp-Driven Emission</a></h3>
-<p>The emitter is a mechanical typed-AST-to-C pass: it reads what the type
-checker stamped and compares by id, never re-resolving names. An atom
-reference carries <code>atomVariableId</code> (a local) or <code>refDecl</code> (the
-declaration it resolved to); a call carries its <code>callKind</code>, which routes
-constructions to their owning handler ahead of the probe chain. Member
-types are canonicalized at the end of typechecking
-(<code>canonicalizeShellChildren</code>), so a field or parameter type id is the
-real defining type, not a name-minted shell. Ownership, mono-origin and
-String/StringView tests compare enum values and cached canonical ids
-(<code>declOwnershipOfId</code>, <code>originIsTid</code>, <code>ctx.strTid</code> / <code>svTid</code>).
-The residual by-name sites -- generic-template re-emission, the
-probe-chain fallbacks -- are counted and pinned by the pins kind.
-Internal impossibilities (an unresolvable typedef base, an unspellable
-field type) <strong>panic</strong> with a <code>zemitterc:</code> message instead of
-emitting a silent fallback type.</p>
-<h3 id="evaluation-order"><a href="#evaluation-order">8.11. Evaluation Order</a></h3>
-<p>A call's arguments and an operator's operands are evaluated in the order they
-are written (spec: Call Arguments, Operations), and C leaves both unsequenced.
-The emitter keeps the order with <strong>ordered temps</strong>: a part is read into an
-<code>_oN</code> temp ahead of the call, in a comma expression, when something evaluated
-after it could change what it reads or see what it does. A part that only
-<strong>reads</strong> -- no call, assignment, increment, comma or block, as the facts its
-producer states say -- needs no temp when every part after it only reads too:
-<code>a + b</code>, <code>p.x + p.y</code> and <code>pair a: y.v b: (y.v + 1)</code> are plain C. A part
-that may write needs one only when a part that is not constant follows it.
-<code>h.bump + h.count</code> keeps a temp for <code>h.bump</code>, and <code>x.v + (addTo c: x d: 1)</code>
-one for <code>x.v</code>. A literal, a folded constant and a plain address never need
-one. <code>order_pure_parts</code> pins each case by running it.</p>
-<h3 id="narrowed-arms"><a href="#narrowed-arms">8.12. Narrowed Arms</a></h3>
-<p>The checker decides where a name is narrowed to one arm of a sum (see
-<a href="./typechecker.html#type-narrowing">type narrowing</a>); the emitter
-decides how that arm's payload is <strong>named</strong> in C, and it names it one way
-wherever the narrowing comes from -- an <code>if</code> predicate, a guard that
-diverges, a match arm, a match <code>else</code> left with one arm. <code>armAliasText</code>
-builds an <strong>alias</strong>: the payload where it lies in the subject's storage, a
-union's cell cast to the payload type (<code>(*(z_t18_t*)z_v4.data)</code>, or the arm's
-inline member) or a variant's <code>data</code> member (<code>_m0.data.a1</code>). The alias is
-seeded into <code>ctx.narrow</code> under the variable's id, and every read of the name
-in the narrowed scope spells the alias instead, so no copy of the payload is
-made, a write to the payload reaches the variable, and a name with an alias is
-never read as a pointer (a method's <code>this</code> included). A match reads its
-subject through its storage: a union variable itself, otherwise the <code>_mN</code>
-temporary the match evaluates the subject into. The payload's C types are
-recorded where an alias is read, not where it is built, so an arm that never
-reads its payload spells no cast. When an arm ends, the narrowing an enclosing
-scope gave the name is put back.</p>
-<h3 id="binding-aliases"><a href="#binding-aliases">8.13. Binding Aliases</a></h3>
-<p>Certain bindings do not produce a new storage location at all — the
-compiler emits the new name as an alias for the source expression. The
-existing Borrow-scoped Lock guarantees the source slot stays valid and
-unmutated for the alias's lifetime, so there is no observable
-difference between "fresh copy" and "alias" semantics, and the alias
-saves the copy.</p>
-<p>Aliasing applies to:</p>
+<h3 id="tables-in-the-compiler"><a href="#tables-in-the-compiler">7.12. Tables in the compiler</a></h3>
+<p>A table whose key is an id is an <code>IdMap</code> or an <code>IdSet</code>. These cost nothing while they are empty, and most tables of a node or a declaration are small or empty. A <code>Map</code> is for keys that aren't ids. A table of ids keeps its order, so one table serves for a lookup and for a visit in order.</p>
+<p>A short list from which things are also removed, such as the names narrowed at the moment, is a plain list that is searched from the start.</p>
+<h2 id="the-compiler-compiles-itself"><a href="#the-compiler-compiles-itself">8. The compiler compiles itself</a></h2>
+<p><code>zc</code> is written in zerolang. To build it, only a C compiler is needed, because the repository has the C of the compiler: <code>bootstrap/zc.c</code>, the <em><strong>seed</strong></em>.</p>
 <ul>
-<li><code>with name: Path do body</code> whose RHS is a bare name
-  (<code>with a: c do ...</code>), a dotted-valtype path
-  (<code>with v: r.f do ...</code>), or inline <code>.take</code> / <code>.borrow</code> on either
-  (<code>with a: c.take do ...</code>).</li>
-<li>Inline <code>.take</code> or <code>.borrow</code> in a plain assignment
-  (<code>d: c.take</code>, <code>y: r.f.borrow</code>).</li>
-<li>A reftype read out of a field (<code>r: h.items</code>, <code>r: h.p</code>) or out
-  of a container (<code>e: l.get i: 0</code>). The binding is a second name for
-  that storage, so a write through it reaches the field or the element.
-  Binding it by value instead would copy the struct and share its heap
-  with the owner: an append through the copy grew the copy's length and
-  left the owner's buffer stale, and past its capacity the realloc left
-  the owner pointing at freed memory.</li>
-<li>A reftype bound from a bare name (<code>b: a</code>). The binding borrows,
-  so it is a second name for the source's storage and aliases it as
-  <code>b: a.borrow</code> does. A VALTYPE copies, and a bare name that resolves
-  to a type or a function constructs or calls rather than naming
-  storage.</li>
+<li><code>make zc</code> builds the seed, and uses it to compile <code>src/</code> to <code>bin/zc</code>.</li>
+<li><code>make test-bootstrap</code> checks that this comes to an end: the seed builds a compiler, that one builds the next, and the C of the last two must be the same to the byte. <code>make ci</code> does it with gcc, clang and tcc, and all three must give the same C.</li>
+<li><code>make bump-seed</code> writes the seed again from the current compiler. It is needed when the seed can no longer compile <code>src/</code>.</li>
 </ul>
-<p>Aliasing does NOT apply to:</p>
-<ul>
-<li>Call or constructor right-hand sides -- the returned value must
-  materialize into a real local. A member read that LOWERS to a call is
-  one of these: a protocol- or facet-typed field builds a fat pointer
-  out of its base rather than naming a place.</li>
-<li>A path rooted at anything but a variable -- a type name
-  (<code>Value.nul</code> constructs), a unit constant, a literal. What each
-  yields is a value with no place of its own.</li>
-<li>A <code>Set</code> or a <code>Map</code>. Both live on the heap and the local IS
-  the pointer, so the pointer is already the reference and there is no
-  address to take.</li>
-</ul>
-<p>The generated C contains <code>/* alias: name =&gt; source */</code> comments at
-the substitution site for readability; references to the alias name in
-the body emit as the source expression directly. A binding that names a
-PLACE -- a field read or a bare name -- takes its pointer type from the
-storage rather than from its declared type, because storage reached
-through a <code>.view</code> root is <code>const</code> in the C and the declared type
-does not say so.</p>
-<h2 id="bootstrapping-self-hosting"><a href="#bootstrapping-self-hosting">9. Bootstrapping &amp; self-hosting</a></h2>
-<p>The compiler is self-hosted: it is written in zerolang (<code>src/*.z</code>) and
-compiles itself. A C toolchain is the only requirement to build and test
-it.</p>
-<h3 id="the-bootstrap-chain"><a href="#the-bootstrap-chain">9.1. The bootstrap chain</a></h3>
-<p>The sources are compiled by a <strong>seed</strong>: <code>bootstrap/zc.c</code>, a committed,
-self-emitted C dump of the compiler. <code>cc bootstrap/zc.c</code> alone yields a
-working <code>zc</code>.</p>
-<ul>
-<li><code>make bin/zc</code> builds the seed (<code>out/zc-seed</code>), then uses it to emit and compile the current <code>src/*.z</code> into <code>bin/zc</code>, the live self-hosted compiler.</li>
-<li><code>make test-bootstrap</code> proves the loop converges: the seed builds a compiler, which rebuilds itself to a byte-identical fixpoint (<code>b2 == b3</code>). Under <code>make ci</code> it runs that chain for gcc, clang and the vendored tcc, and asserts the three emit byte-identical C — so "any C toolchain" means they agree, not merely that each works.</li>
-<li><code>make bump-seed</code> regenerates <code>bootstrap/zc.c</code> from a fresh <code>bin/zc</code> when the sources have drifted far enough that the seed lags.</li>
-</ul>
-<h3 id="building-and-testing"><a href="#building-and-testing">9.2. Building and testing</a></h3>
-<p>The test runner, the style linter and formatter, and the gate tool are
-themselves zerolang programs (<code>src/ztestrunner.z</code>, <code>src/zl.z</code>,
-<code>tools/zgate/</code>), so the whole build-and-test pipeline runs on any platform
-with a C compiler. <a href="./testing.html">Testing</a> says what each make
-target runs and how to add a test.</p>
+<p>The test runner, the linter and formatter and the gate tool are zerolang programs too. <a href="./testing.html">Testing</a> says what each <code>make</code> target runs.</p>
 </main>
 </body>
 </html>

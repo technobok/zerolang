@@ -79,67 +79,65 @@
 <ul>
 <li><a href="#introduction">Introduction</a>
 </li>
-<li><a href="#pipeline-position">Pipeline Position</a>
-</li>
-<li><a href="#core-data-structures">Core Data Structures</a>
+<li><a href="#data">Data</a>
 <ul>
-<li><a href="#ztype-the-unified-type-descriptor">ZType -- the unified type descriptor</a>
+<li><a href="#ids">Ids</a>
 </li>
-<li><a href="#zvariable-per-binding-ownership-carrier">ZVariable -- per-binding ownership carrier</a>
+<li><a href="#types-ztype">Types (ZType)</a>
 </li>
-<li><a href="#zentry-an-overlay-row">ZEntry -- an overlay row</a>
+<li><a href="#declarations-decl">Declarations (Decl)</a>
 </li>
-<li><a href="#ztyping-the-typecheck-output-container">ZTyping -- the typecheck-output container</a>
+<li><a href="#variables-zvariable">Variables (ZVariable)</a>
 </li>
-<li><a href="#zsymboltable-the-body-walk-s-state">ZSymbolTable -- the body walk's state</a>
+<li><a href="#what-is-true-at-one-place-zentry">What is true at one place (ZEntry)</a>
+</li>
+<li><a href="#the-state-of-the-walk-zsymboltable">The state of the walk (ZSymbolTable)</a>
+</li>
+<li><a href="#the-results-ztyping">The results (ZTyping)</a>
 </li>
 </ul>
 </li>
-<li><a href="#the-files-of-the-checker">The files of the checker</a>
+<li><a href="#files">Files</a>
 </li>
-<li><a href="#entry-points-of-the-checker">Entry points of the checker</a>
-</li>
-<li><a href="#dispatch-mechanism">Dispatch Mechanism</a>
-</li>
-<li><a href="#demand-driven-resolution">Demand-Driven Resolution</a>
-</li>
-<li><a href="#resolution-stack-and-cycle-detection">Resolution Stack and Cycle Detection</a>
-</li>
-<li><a href="#type-name-resolution-and-the-canonical-id-rule">Type-name resolution and the canonical-id rule</a>
-</li>
-<li><a href="#unit-members-three-passes-each-keyed-on-the-value-s-arm">Unit members: three passes, each keyed on the value's ARM</a>
-</li>
-<li><a href="#the-numeric-id-spaces">The numeric id spaces</a>
-</li>
-<li><a href="#cross-cutting-concerns">Cross-Cutting Concerns</a>
+<li><a href="#finding-definitions">Finding definitions</a>
 <ul>
-<li><a href="#ownership-enforcement">Ownership enforcement</a>
+<li><a href="#only-what-is-reached">Only what is reached</a>
 </li>
-<li><a href="#lock-checking">Lock checking</a>
+<li><a href="#definitions-that-need-each-other">Definitions that need each other</a>
 </li>
-<li><a href="#borrow-correctness-for-parameters">Borrow correctness for parameters</a>
+<li><a href="#one-rule-for-names">One rule for names</a>
 </li>
-<li><a href="#monomorphisation">Monomorphisation</a>
+<li><a href="#a-type-is-its-id">A type is its id</a>
 </li>
-<li><a href="#type-narrowing">Type narrowing</a>
-</li>
-<li><a href="#numeric-literal-coercion">Numeric literal coercion</a>
-</li>
-<li><a href="#synthesis-toolkit">Synthesis toolkit</a>
-</li>
-<li><a href="#auto-call-coercion">Auto-call coercion</a>
-</li>
-<li><a href="#unified-call-dispatch">Unified call dispatch</a>
+<li><a href="#definitions-of-a-unit">Definitions of a unit</a>
 </li>
 </ul>
 </li>
-<li><a href="#error-reporting">Error Reporting</a>
+<li><a href="#generics">Generics</a>
 </li>
-<li><a href="#what-lives-elsewhere">What Lives Elsewhere</a>
+<li><a href="#ownership-and-locks">Ownership and locks</a>
+<ul>
+<li><a href="#owned-or-borrowed">Owned or borrowed</a>
 </li>
-<li><a href="#reading-order">Reading Order</a>
+<li><a href="#what-a-value-keeps-locked">What a value keeps locked</a>
 </li>
-<li><a href="#related-documents">Related Documents</a>
+<li><a href="#paths">Paths</a>
+</li>
+<li><a href="#locks-of-a-call">Locks of a call</a>
+</li>
+<li><a href="#temporaries">Temporaries</a>
+</li>
+<li><a href="#private-members">Private members</a>
+</li>
+</ul>
+</li>
+<li><a href="#narrowing">Narrowing</a>
+</li>
+<li><a href="#numbers-without-a-type">Numbers without a type</a>
+</li>
+<li><a href="#reads-that-are-calls">Reads that are calls</a>
+</li>
+<li><a href="#errors">Errors</a>
 </li>
 </ul>
 </li>
@@ -147,1004 +145,450 @@
 </nav>
 <main id="content">
 <h2 id="introduction"><a href="#introduction">1. Introduction</a></h2>
-<p>This document is the architectural map of the zerolang typechecker.
-It is intended to be read <em><strong>before</strong></em> opening
-the checker's files -- <code>src/ztypecheck.z</code> and the files of
-<code>src/ztypecheck/</code> -- after reading it,
-a contributor should know which structures the typechecker
-maintains, how its code is partitioned, and where a particular
-feature lives.</p>
-<p><a href="./compiler.html">The compiler overview</a> gives the whole
-pipeline and the stages around the typechecker. This document is the
-typechecker's own: the rules it applies while it checks -- demand-driven
-resolution, ownership and locks, literal coercion, narrowing -- and the
-structures and code that apply them. <a href="./ownership.html">Ownership</a>
-states the ownership rules as a program meets them; this document says
-how the checker enforces them.</p>
-<p><strong>Audience.</strong> A new contributor who has already read
-<code>spec.pdoc</code>, <code>ownership.pdoc</code>, and <code>compiler.pdoc</code>.</p>
-<h2 id="pipeline-position"><a href="#pipeline-position">2. Pipeline Position</a></h2>
-<p>The typechecker sits between the parser and the C emitter:</p>
-<pre><code class="language-text">zast.ProgramData  (frozen post-parse)
-    ↓   typecheck(program)
-ztyping.ZTyping  (mutable, holds all typecheck output)
+<p>This page is a map of the checker, for people who are going to change it. It says which data the checker keeps, which file does what, and how the main rules are carried out. Read <a href="./compiler.html">The Compiler</a> first: it shows the whole way from the source to the C. <a href="./spec.html">The language reference</a> and <a href="./ownership.html">Ownership</a> say what the rules are.</p>
+<p>The checker gets the syntax tree and gives back four things: the errors, the registry of types, the tree of declarations, and what it found out about each node.</p>
+<pre><code class="language-text">zast.Ast                  the syntax tree, not changed any more
+    ↓  typecheck
+ztypes.ZTypeRegistry      the types and variables
+ztyping.ZTyping           the declarations, and the results for each node
     ↓
-zemitterc / zsqldump</code></pre>
-<p>The parser hands the typechecker a <code>zast.ProgramData</code> -- an immutable
-tree of <code>Node</code> values, each with a monotonic <code>nodeid</code>. The
-typechecker does not mutate AST nodes; instead it writes its results
-into a single mutable container, <code>ztyping.ZTyping</code>, keyed by
-<code>nodeid</code>. After <code>typecheck()</code> returns, the emitter and SQL dumper
-read from both the <code>ProgramData</code> (shape) and the <code>ZTyping</code> (types,
-ownership, locks, monomorphisations) without further analysis.</p>
-<p>The emitter takes the AST, the type registry and the <code>ZTyping</code>
-(<code>emitC program: reg: typing:</code>), never the symbol table, which is the
-walk's. The checker functions it calls -- the value a body's last line hands
-back, the declaration that minted a type, a unit's name -- answer from the
-registry and the <code>ZTyping</code> alone, and its own state, such as the instance
-being emitted, lives in its <code>Ctx</code>.</p>
-<p><strong>Demand-driven, single pass.</strong> Resolution starts at <code>main</code> and
-descends only into names that are actually referenced. Names that
-are never reached are never typechecked. The same property gives
-cycle detection for free -- a name that is encountered while it is
-already on the resolution stack is reported as a circular
-dependency. See <a href="#demand-driven-resolution">Demand-Driven Resolution</a>.</p>
-<h2 id="core-data-structures"><a href="#core-data-structures">3. Core Data Structures</a></h2>
-<p>The typechecker is built around four core record types, the
-declaration tree, and one mutable output container. Reading this
-section first makes the checker's files considerably easier to follow,
-because nearly every function in them produces, mutates, or consults one
-of these.</p>
-<h3 id="ztype-the-unified-type-descriptor"><a href="#ztype-the-unified-type-descriptor">3.1. ZType -- the unified type descriptor</a></h3>
-<p><code>ZType</code> (in <code>src/ztypes.z</code>) is the <em><strong>only</strong></em> type
-representation in the compiler. There is no separate "kind",
-"shape", or "schema" object: every type -- record, class, variant,
-union, protocol, facet, function, unit, numeric, native -- is a
-<code>ZType</code> with a <code>typetype</code> discriminator (the <code>ztypetype</code>
-enum) and a set of optional fields.</p>
-<p>Key fields:</p>
-<ul>
-<li><code>name</code>: the simple name (e.g. <code>Point</code>)</li>
-<li><code>typetype</code>: the <code>ztypetype</code> enum
-    (<code>RECORD</code>, <code>CLASS</code>, <code>VARIANT</code>, <code>UNION</code>, <code>PROTOCOL</code>,
-    <code>FACET</code>, <code>FUNCTION</code>, <code>UNIT</code>, numerics, ...)</li>
-<li><code>returnTypeId</code>, <code>thisParamNameId</code>:
-    populated for function types</li>
-<li>generic-state fields: <code>genericOriginId</code>,
-    <code>isTagGenericOrigin</code>, and the specialization trie --
-    <code>typeChildren</code> keyed by an argument's type id, <code>valueChildren</code> by
-    the value at a numeric parameter level -- with the instance's ordered
-    arguments in <code>genericArgs</code></li>
-<li>layout / memory metadata: <code>needsDestructor</code>,
-    <code>isHeapAllocated</code>, <code>isBox</code> (see
-    <code>representation_of_types.pdoc</code>)</li>
-<li><code>ownerTid</code>: the type owning this one as a member, or 0.
-    The emitter composes C names from it; nothing else reads it</li>
-<li><code>def</code>: the <code>Decl</code> that minted the type, or 0</li>
-<li><code>typeId</code>: monotonic id for SQL dumps</li>
-</ul>
-<p>A <code>ZType</code> carries identity-data only. <em><strong>Per-member</strong></em> metadata --
-parameter ownership annotations, field defaults, the lock-field and
-function-pointer-slot marks -- lives on the member's own <code>Decl</code>,
-not on the parent <code>ZType</code>. Member <em><strong>visibility</strong></em> is likewise
-structural, held by the type's <code>publicNs</code> declaration subtree.</p>
-<p>A member's declaration must therefore exist <em><strong>before</strong></em> any metadata
-write, which is why every synthesis site declares the member and then
-types it, in that order: <code>declSetMemberType</code> stamps the member's type
-onto its declaration, and a method's declaration is what claims its own
-function type, which every later parameter write reaches through.</p>
-<h3 id="zvariable-per-binding-ownership-carrier"><a href="#zvariable-per-binding-ownership-carrier">3.2. ZVariable -- per-binding ownership carrier</a></h3>
-<p><code>ZVariable</code> (<code>src/ztypes.z</code>) is one runtime variable: a row of
-the registry's <code>variableById</code>, its vid the row index (row 0 is the
-sentinel). A variable is minted only for <em><strong>named runtime bindings</strong></em>
--- function parameters, locals introduced by assignment,
-<code>with</code>-bindings, for-loop iterators, and synth temps -- and referenced
-from <code>Decl.varId</code>; type and function definitions carry no variable.
-<code>newVariable</code> mints the row and returns the vid; the getters and
-setters on the registry (<code>variableTypeOf</code>, <code>variableOwnershipOf</code>,
-<code>setVariableBorrowOrigin</code>, ...) are the only access.</p>
-<ul>
-<li><code>ztypeId</code>: the variable's resolved type</li>
-<li><code>ownership</code>: <code>OWNED</code> or <code>BORROWED</code> (the
-    2-state model; see <a href="#ownership-enforcement">Ownership enforcement</a>)</li>
-<li><code>isPrivateAccess</code>: carried through <code>.private</code>
-    typedef projections</li>
-<li><code>borrowOrigin</code>: the name id of the root of the path this
-    variable borrows from; 0 for an owned variable and for parameters</li>
-<li><code>synthOrigin</code>: the rewrite that synthesised the variable
-    (<code>anf</code> for a hoisted call temp; see
-    <a href="#synthesis-toolkit">Synthesis toolkit</a>), <code>unsaid</code> for a
-    written one</li>
-<li><code>origin</code>: how the variable came to be -- a parameter, a
-    local binding, or synthesised</li>
-</ul>
-<p>Keeping ownership off <code>ZType</code> lets the same type be bound in two
-scopes with different ownership, which is the common case.</p>
-<h3 id="zentry-an-overlay-row"><a href="#zentry-an-overlay-row">3.3. ZEntry -- an overlay row</a></h3>
-<p><code>ZEntry</code> (<code>src/ztypes.z</code>) is one overlay row of the body walk: a
-take, a narrowing, or a lock laid over a local while the scope that laid
-it is open. A local itself is a <code>localDecl</code> in the declaration tree;
-the row points at it.</p>
-<ul>
-<li><code>entryId</code>: monotonic id</li>
-<li><code>declId</code> (the local's declaration -- its name, type and
-    variable are read off it), <code>defSeq</code> (the row's place among the
-    scope's locals, for the dump)</li>
-<li><code>ztypeId</code>: the type the row presents (a narrowing changes it)</li>
-<li><code>hasLock</code>, <code>lockType</code>, <code>lockScope</code>, <code>lockHolder</code>,
-    <code>lockPath</code>: lock state -- the lock kind, whether it is on the leaf or
-    an intent on a prefix, its holder, and the addressable path as name
-    ids <code>(root, f1, f2, ...)</code></li>
-<li><code>narrowedSubtype</code>, <code>excludedSubtypes</code>: type narrowing for
-    union / variant subjects in match arms, as arm name ids</li>
-<li><code>originalZtypeId</code>: the un-narrowed type, so the
-    emitter can generate the C-level unwrap</li>
-<li><code>isTaken</code>, <code>takenAt</code>: consumed-binding state</li>
-</ul>
-<p>Rows live on <code>ZSymbolTable.entries</code> and die with their scope; the
-local's declaration persists, so the walk can return to it.</p>
-<h3 id="ztyping-the-typecheck-output-container"><a href="#ztyping-the-typecheck-output-container">3.4. ZTyping -- the typecheck-output container</a></h3>
-<p><code>ZTyping</code> (<code>src/ztyping.z</code>) is the single mutable container
-holding everything the typechecker computes. It is intentionally
-ECS-shaped: instead of decorating parsed AST nodes with extra
-columns, the typechecker writes into a set of per-<code>nodeid</code>
-component maps.</p>
-<p>The declaration tree lives here: <code>decls</code> (every <code>Decl</code> row, id =
-index, row 0 the sentinel; see <code>src/ztyping.z</code>), <code>declByTypeId</code>,
-<code>publicNsByOwner</code>, <code>refDecl</code> (reference node -&gt; resolved declaration)
-and the unit-root anchors (<code>programRoot</code>, <code>coreUnitRoot</code>).</p>
-<p>Per-node stamps (each keyed by parsed-node <code>nodeid</code>): <code>nodeType</code>
-(dense) and <code>nodeConst</code> / <code>memberConst</code> (the compile-time value
-domain), <code>callKind</code>, <code>atomVariableId</code>, <code>implicitCreate</code>, the
-dotted-path stamps (<code>dpTaggedParent</code>, <code>dpArmPredicate</code>,
-<code>dpTagRead</code>), the post-guard and branch-fold stamps
-(<code>postGuard*</code>, <code>foldedBranch</code>, <code>truthyCondArm</code>), the per-variable
-facts (<code>variableMutated</code>, <code>variableMoved</code>), and the
-2-arm-sum facts (<code>sumPairFirstArm</code> / <code>sumPairSecondArm</code>).
-The class comment in <code>src/ztyping.z</code> is the authoritative list. The
-container also carries the error accumulator (<code>errors</code>, <code>isError</code>),
-the implementation rows, and the singleton types: <code>singletons</code> holds,
-keyed by its tid, each instance's numeric generic parameter as a type (the
-instance, the parameter's name and the one value), and <code>singletonAt</code> finds
-that tid from the instance and the name. ZTyping holds only what is read downstream
--- by the emitter, the SQL dump and zls. What the checker records while it
-walks and reads back itself -- the demand queue (<code>pendingDefs</code>), the
-pending-borrow slot, the function being walked, an instance's argument
-bindings (<code>monoParamSubst</code>) -- is a <code>WalkState</code> (<code>src/zenv.z</code>),
-held by the symbol table as <code>walk</code>.</p>
-<p>The SQL dumper (<code>src/zsqldump.z</code>) writes one row per component entry of
-the tables it projects, so every table has a direct SQL representation.</p>
-<h3 id="zsymboltable-the-body-walk-s-state"><a href="#zsymboltable-the-body-walk-s-state">3.5. ZSymbolTable -- the body walk's state</a></h3>
-<p><code>ZSymbolTable</code> (<code>src/zenv.z</code>) is the body walk's state over the
-declaration tree. A scope is a <code>scopeDecl</code> under the scope or
-declaration enclosing it and a local is a <code>localDecl</code> under the scope
-it is written in, so both persist and can be returned to; the table holds
-what is transient: the stack of open scopes (<code>open</code>, innermost last,
-each an <code>openscope</code> with the scope's row, its parent, and where its
-overlay rows begin),
-the overlay rows laid over locals (<code>entries</code>, see ZEntry above), the
-scopes whose remainder proved unreachable, and the rows snapshotted for the
-dump when a scope closes. Its <code>mode</code>, a <code>walkmode</code> value, is how the
-walk reads what it meets (a reassignment target, a signature it does not
-re-bind, a bare name that is not a construction); a walk that changes a mode
-saves the whole value and puts it back. It owns the type registry and the
-typing tables outright, so every method reads metadata through <code>this.reg</code> /
-<code>this.typing</code>. Nothing downstream holds the table: zc hands the emitter its
-<code>reg</code> and <code>typing</code>.</p>
-<p>A local resolves by climbing the open scope chain; a scope's parent that
-is not a scope -- the function declaration -- ends the climb, so two
-functions never see each other's locals whatever order their bodies are
-walked in.</p>
-<p>The scope a resolver works in is an explicit <code>scope:</code> argument, never
-an ambient cursor: a declaration resolves in its parent's scope
-(<code>declParentIdOf</code>), a body walk opens its base scope under the
-declaration (<code>push name: parent:</code>), and every resolver it reaches is
-handed the scope it should resolve from. The table's <code>curScope</code> is the
-body walk's own position -- the innermost open scope that has a row --
-and only <code>pushScope</code> / <code>materialiseTop</code> / <code>pop</code> move it. Key APIs:</p>
-<ul>
-<li><code>pushScope</code> / <code>pushBlock</code> / <code>pushCall</code> / <code>pop</code> / <code>popTo</code>
-    -- open and close scopes (a block scope that declares nothing mints no
-    row)</li>
-<li><code>defineVar</code> / <code>define</code> / <code>lookup</code> / <code>lookupVarId</code>
-    -- local definition and name -&gt; type / variable resolution</li>
-<li><code>tryLock</code> -- attempt to install a lock; returns the
-    installed lock or a conflict description. The multi-granularity
-    rule is in <code>lockAcquireConflict</code></li>
-<li><code>findExclusiveLock</code>, <code>isPathLocked</code> -- access-
-    site enforcement (used by lock-escape checks)</li>
-<li><code>narrow</code>, <code>exclude</code> -- install a narrowing or
-    exclusion overlay row in the current scope</li>
-</ul>
-<p>The lock conflict logic lives in <code>zenv.z</code>, not in
-the checker's files. The typechecker only chooses <em><strong>when</strong></em> to
-install a lock; the rule for whether it conflicts is owned by
-the scope module.</p>
-<h2 id="the-files-of-the-checker"><a href="#the-files-of-the-checker">4. The files of the checker</a></h2>
-<p>The checker is one unit, <code>ztypecheck</code>, written in seventeen files: the
-unit's own file and the sixteen files of the folder <code>src/ztypecheck/</code>.
-Each file in the folder is an implementation subunit: private to the unit,
-reading the unit's own definitions by their bare names, and named by the
-unit's other files as <code>file.name</code> (<code>declare.resolveFunction</code>). Outside
-the unit only the names of the <code>public:</code> block in <code>src/ztypecheck.z</code>
-are seen; a name that lives in a subunit is listed there as an alias
-(<code>name: file.name</code>).</p>
+the C backend, the SQL dump, the language server</code></pre>
+<p>Nothing after the checker analyses the program again. What a later stage needs is in these tables.</p>
+<h2 id="data"><a href="#data">2. Data</a></h2>
+<h3 id="ids"><a href="#ids">2.1. Ids</a></h3>
+<p>Each kind of thing has its own number type, defined as a type over <code>u32</code> or <code>u64</code>. So the compiler refuses a type's id where a node's id is expected. Row 0 of each table stands for none.</p>
 <table>
+<colgroup>
+<col style="width: 22%">
+<col style="width: 22%">
+<col style="width: 55%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Id</th>
+<th style="text-align: left">Defined in</th>
+<th style="text-align: left">What it numbers</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>nodeid</code></td>
+<td><code>zast</code></td>
+<td>a node of the syntax tree</td>
+</tr>
+<tr>
+<td><code>nameid</code></td>
+<td><code>zast</code></td>
+<td>a name, or another text of the source</td>
+</tr>
+<tr>
+<td><code>tid</code></td>
+<td><code>ztypes</code></td>
+<td>a type</td>
+</tr>
+<tr>
+<td><code>declid</code></td>
+<td><code>ztypes</code></td>
+<td>a declaration</td>
+</tr>
+<tr>
+<td><code>vid</code></td>
+<td><code>ztypes</code></td>
+<td>a variable</td>
+</tr>
+<tr>
+<td><code>fsno</code></td>
+<td><code>zvfs</code></td>
+<td>a file</td>
+</tr>
+</tbody>
+</table>
+<p><code>isZero</code> and <code>notZero</code> test for none. A few places hold more than one kind and use a plain number: the holder of a lock is a variable or a call, and an argument of a generic is a type or a number.</p>
+<h3 id="types-ztype"><a href="#types-ztype">2.2. Types (ZType)</a></h3>
+<p>Each type is one <code>ZType</code>, in <code>src/ztypes.z</code>. Its <code>typetype</code> says what it is: a record, a class, a function, a unit and so on. The rest depends on that. For example, a function has <code>returnTypeId</code>, and an instance of a generic has <code>genericOriginId</code> and <code>genericArgs</code>.</p>
+<p>A <code>ZType</code> says only what the type is. What belongs to one of its members, such as a default or a marker of a parameter, is in the declaration of the member.</p>
+<h3 id="declarations-decl"><a href="#declarations-decl">2.3. Declarations (Decl)</a></h3>
+<p>Everything that has a name in the source is a <code>Decl</code>, in <code>src/ztyping.z</code>: a unit, a type, a function, a member, a parameter, a local. The declarations are a tree. A declaration knows its parent and its children, its node, its type, and how far the checker has got with it. A name is looked up by walking this tree from the inside to the outside.</p>
+<p>The members in the <code>public:</code> block of a type are a subtree of their own (<code>publicNsByOwner</code>). A member is public if it is found there.</p>
+<h3 id="variables-zvariable"><a href="#variables-zvariable">2.4. Variables (ZVariable)</a></h3>
+<p>A parameter, a local, the binding of a loop and a temporary each have a <code>ZVariable</code>. It holds the variable's type, and whether the variable owns its value or borrows it. This isn't in the type, because one type has owners and borrowers.</p>
+<h3 id="what-is-true-at-one-place-zentry"><a href="#what-is-true-at-one-place-zentry">2.5. What is true at one place (ZEntry)</a></h3>
+<p>While the checker walks through a body, things change that aren't part of a declaration: a local was moved, a name is narrowed to an arm, a path is locked. Each of these is a <code>ZEntry</code>, a row laid over the local (<code>declId</code>). It ends with the scope that laid it.</p>
+<ul>
+<li>A lock has <code>lockType</code> (exclusive or shared), <code>lockScope</code> (this path, or a longer path that begins with it), <code>lockHolder</code> and <code>lockTail</code> (the fields after the local).</li>
+<li>A narrowing has <code>narrowedSubtype</code> and <code>excludedSubtypes</code>, as the ids of the arms' names, and <code>originalZtypeId</code>.</li>
+<li>A move sets <code>isTaken</code>, <code>takenAt</code> and <code>takenMaybe</code> (moved on some of the paths).</li>
+</ul>
+<h3 id="the-state-of-the-walk-zsymboltable"><a href="#the-state-of-the-walk-zsymboltable">2.6. The state of the walk (ZSymbolTable)</a></h3>
+<p><code>ZSymbolTable</code>, in <code>src/zenv.z</code>, holds what the walk needs while it runs: the open scopes, the rows laid over locals, and the <code>WalkState</code>, which has one part for each concern. For example, <code>walk.fn</code> is about the function being walked, and <code>walk.value</code> about the value.</p>
+<p>The file also holds the rule for when two locks are in conflict. The checker decides when a lock is needed. Whether it can be had is decided here.</p>
+<p>Nobody uses this table after the check.</p>
+<h3 id="the-results-ztyping"><a href="#the-results-ztyping">2.7. The results (ZTyping)</a></h3>
+<p><code>ZTyping</code> has one table for each fact, with the node's id as the key. The most used are:</p>
+<table>
+<colgroup>
+<col style="width: 33%">
+<col style="width: 66%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Table</th>
+<th style="text-align: left">What it says</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>nodeType</code></td>
+<td>the type of a node</td>
+</tr>
+<tr>
+<td><code>nodeConst</code></td>
+<td>the value of a node, if it is known</td>
+</tr>
+<tr>
+<td><code>refDecl</code></td>
+<td>the declaration that a name refers to</td>
+</tr>
+<tr>
+<td><code>atomVariableId</code></td>
+<td>the variable that a name refers to</td>
+</tr>
+<tr>
+<td><code>callKind</code></td>
+<td>what a call does: a call, a construction, an operator</td>
+</tr>
+<tr>
+<td><code>implicitCreate</code></td>
+<td>a type's name that stands for a new value</td>
+</tr>
+<tr>
+<td><code>usedMemberDecl</code></td>
+<td>a member that the program uses; its body must be checked and written</td>
+</tr>
+<tr>
+<td><code>scopeDestroy</code></td>
+<td>the values that a scope ends</td>
+</tr>
+<tr>
+<td><code>typing.errors</code></td>
+<td>the errors so far</td>
+</tr>
+</tbody>
+</table>
+<p>The comments in <code>src/ztyping.z</code> describe all of them. <code>zc dump</code> writes them as SQL.</p>
+<h2 id="files"><a href="#files">3. Files</a></h2>
+<p>The checker is the unit <code>ztypecheck</code>: its own file and the files in <code>src/ztypecheck/</code>, which are private to it. What the other units may use is in the <code>public:</code> block of <code>src/ztypecheck.z</code>.</p>
+<table>
+<colgroup>
+<col style="width: 20%">
+<col style="width: 40%">
+<col style="width: 40%">
+</colgroup>
 <thead>
 <tr>
 <th style="text-align: left">File</th>
-<th style="text-align: left">What it holds</th>
+<th style="text-align: left">What it does</th>
+<th style="text-align: left">Begin with</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>src/ztypecheck.z</code></td>
-<td>the <code>public:</code> block, the shared types and the helpers every part calls (<code>checkValueAt</code>, <code>envLookup</code>, the error builders)</td>
+<td>public names, shared types and helpers</td>
+<td><code>checkValueAt</code>, <code>envLookup</code></td>
 </tr>
 <tr>
 <td><code>resolve.z</code></td>
-<td>finding a definition on demand: units, scopes, aliases, shells</td>
+<td>the pass itself; finding definitions when they are needed</td>
+<td><code>typecheck</code>, <code>resolveDef</code></td>
 </tr>
 <tr>
 <td><code>declare.z</code></td>
-<td>indexing a unit and declaring its definitions, members and visibility</td>
-</tr>
-<tr>
-<td><code>bodies.z</code></td>
-<td>walking a function body, and the instances of a generic one</td>
-</tr>
-<tr>
-<td><code>flow.z</code></td>
-<td>statements and control flow: arms, narrowing facts, what a block leaves</td>
-</tr>
-<tr>
-<td><code>valuechecks.z</code></td>
-<td>checking a value: names, literals, bare functions and types read as values</td>
-</tr>
-<tr>
-<td><code>callchecks.z</code></td>
-<td>calls and constructions: arguments, labels, inference, projections</td>
-</tr>
-<tr>
-<td><code>memberaccess.z</code></td>
-<td>member access: private reach, defaults, tags, <code>as</code> aliases</td>
-</tr>
-<tr>
-<td><code>moves.z</code></td>
-<td>ownership of values: moves, pins, receivers and locks</td>
+<td>declaring the definitions of a unit and the members of a type</td>
+<td><code>indexDeclDef</code>, <code>resolveFunction</code>, <code>resolveClass</code></td>
 </tr>
 <tr>
 <td><code>typeref.z</code></td>
-<td>recording a written type name on its node</td>
+<td>the type that a written name means</td>
+<td><code>resolveTyperefShell</code></td>
 </tr>
 <tr>
 <td><code>typeargs.z</code></td>
-<td>the arguments of a type application: defaults, partial types, validation</td>
+<td>the arguments of a generic</td>
+<td><code>validateGenericTypeArgs</code></td>
 </tr>
 <tr>
 <td><code>instantiate.z</code></td>
-<td>instantiating a template: minting, clones, unit instances</td>
+<td>making an instance from a template</td>
+<td><code>getOrMintSpec</code>, <code>mintMono</code></td>
 </tr>
 <tr>
 <td><code>conform.z</code></td>
-<td>specs, implementations, markers, bounds and value operations</td>
+<td>implementations, bounds, operators</td>
+<td><code>checkSpecStandIns</code></td>
+</tr>
+<tr>
+<td><code>bodies.z</code></td>
+<td>the bodies of functions, and of instances</td>
+<td><code>checkFunctionBody</code></td>
+</tr>
+<tr>
+<td><code>flow.z</code></td>
+<td>statements, <code>if</code>, <code>for</code>, <code>match</code>, narrowing</td>
+<td><code>checkStatement</code>, <code>checkCase</code></td>
+</tr>
+<tr>
+<td><code>valuechecks.z</code></td>
+<td>expressions, assignments</td>
+<td><code>checkAssignment</code>, <code>checkDotted</code></td>
+</tr>
+<tr>
+<td><code>memberaccess.z</code></td>
+<td>calls and reads of members</td>
+<td><code>checkCall</code></td>
+</tr>
+<tr>
+<td><code>callchecks.z</code></td>
+<td>arguments, labels, constructions</td>
+<td><code>checkMissingCallArgs</code></td>
+</tr>
+<tr>
+<td><code>moves.z</code></td>
+<td>moves, borrows, the locks of a call</td>
+<td><code>lockCallArg</code>, <code>hoistArg</code></td>
 </tr>
 <tr>
 <td><code>numerics.z</code></td>
-<td>numeric types, literal coercion and layout</td>
-</tr>
-<tr>
-<td><code>stdtypes.z</code></td>
-<td>the standard types the checker mints: collections, iterators, their methods</td>
+<td>number types, converting literals</td>
+<td>–</td>
 </tr>
 <tr>
 <td><code>consteval.z</code></td>
-<td>constant evaluation of an expression: folds, compares, arithmetic</td>
+<td>computing constant expressions</td>
+<td><code>checkLiteralFits</code></td>
 </tr>
 <tr>
 <td><code>statics.z</code></td>
-<td>constants of declarations: members, fields, static lists; why one did not fold</td>
+<td>constants of units and types, lists</td>
+<td><code>resolveConstantDef</code></td>
+</tr>
+<tr>
+<td><code>stdtypes.z</code></td>
+<td>what the checker knows about collections and iterators</td>
+<td>–</td>
 </tr>
 </tbody>
 </table>
-<p>The state the walk keeps is <code>WalkState</code> (<code>src/zenv.z</code>), held as
-<code>st.walk</code>; its parts are records of their own, one a concern:
-<code>st.walk.fn</code> (the function being walked), <code>value</code> (the value or call
-being checked, its temporaries and pins), <code>consts</code>, <code>bounds</code>,
-<code>pendingDefault</code>, <code>resolve</code> and <code>bodies</code>. The fields no one part owns
-stay on <code>WalkState</code> itself.</p>
-<h2 id="entry-points-of-the-checker"><a href="#entry-points-of-the-checker">5. Entry points of the checker</a></h2>
-<p>The functions below are where each part of the check starts; the third
-column names the file each is in. Read the prose below for the semantics.</p>
+<p>To read the checker, begin with <code>src/ztypes.z</code>, <code>src/ztyping.z</code> and <code>src/zenv.z</code> for the data. Then follow one function through it: <code>typecheck</code>, <code>resolveDef</code>, <code>resolveFunction</code>, <code>checkFunctionBody</code>, <code>checkStatement</code>, <code>checkValueAt</code>, <code>checkCall</code>.</p>
+<p>The code finds out what a node is by its <code>nodetype</code>, and then uses <code>cast</code> to read it as that kind of node.</p>
+<h2 id="finding-definitions"><a href="#finding-definitions">4. Finding definitions</a></h2>
+<h3 id="only-what-is-reached"><a href="#only-what-is-reached">4.1. Only what is reached</a></h3>
+<p>First, every definition of every unit is entered in the tree of declarations, but not checked. Then the checker resolves <code>main</code>. A name that it meets leads to a declaration, and this declaration is needed. It goes into a queue (<code>pendingDefs</code>), and <code>resolveDemandedDefs</code> works through the queue. Each body can add more. What is never reached is never checked. The library follows the same rule as the program.</p>
+<p>Some things of a type are always resolved with it: its generic parameters, and which protocols and facets it implements.</p>
+<p>A unit in a file, an inline unit and a subunit are all scopes. If one is reached, its members aren't. Each member is resolved when something names it.</p>
+<p>A type is resolved from the outside to the inside: the type, then its fields, then the signatures of its methods. Only after that are bodies walked. A body that is walked earlier would not know the type of <code>this</code>.</p>
+<h3 id="definitions-that-need-each-other"><a href="#definitions-that-need-each-other">4.2. Definitions that need each other</a></h3>
+<p>A declaration goes through these states:</p>
 <table>
+<colgroup>
+<col style="width: 25%">
+<col style="width: 75%">
+</colgroup>
 <thead>
 <tr>
-<th style="text-align: left">Part</th>
-<th style="text-align: left">Entry points</th>
-<th style="text-align: left">Files</th>
+<th style="text-align: left">State</th>
+<th style="text-align: left">Meaning</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>The pass</td>
-<td><code>typecheck</code> -- starts at <code>main</code>, drives demand-driven
-              resolution and body checking, and returns the error list</td>
-<td><code>resolve.z</code></td>
+<td>–</td>
+<td>nobody has asked for it</td>
 </tr>
 <tr>
-<td>Unit-level names</td>
-<td><code>resolveDef</code> (dispatches over <code>nodetype</code>),
-              <code>resolveUnitBody</code></td>
-<td><code>resolve.z</code></td>
+<td><code>pending</code></td>
+<td>it is in the queue</td>
 </tr>
 <tr>
-<td>Type definitions</td>
-<td><code>resolveFunction</code>, <code>resolveRecord</code>, <code>resolveClass</code>,
-              <code>resolveUnion</code>, <code>resolveVariant</code>, <code>resolveProtocol</code>,
-              <code>resolveFacet</code>, <code>resolveInlineGenericUnit</code>,
-              <code>resolveStaticListInto</code>, <code>refuseReftypeMember</code>,
-              <code>refuseReftypeBounds</code></td>
-<td><code>declare.z</code>, <code>statics.z</code>, <code>memberaccess.z</code></td>
+<td><code>resolving</code></td>
+<td>the checker is working on it</td>
 </tr>
 <tr>
-<td>Names and type references</td>
-<td><code>envLookup</code>, <code>walkLookupTyperef</code>,
-              <code>resolveTyperefShell</code>, <code>dottedParentName</code></td>
-<td><code>ztypecheck.z</code>, <code>bodies.z</code>, <code>typeref.z</code>, <code>memberaccess.z</code></td>
+<td><code>resolved</code></td>
+<td>its type is complete</td>
 </tr>
 <tr>
-<td>Monomorphisation</td>
-<td><code>getOrMintSpec</code>, <code>mintMono</code>,
-              <code>validateGenericTypeArgs</code></td>
-<td><code>instantiate.z</code>, <code>typeargs.z</code></td>
-</tr>
-<tr>
-<td>Bodies</td>
-<td><code>checkBodies</code>, <code>checkMethodBodies</code>,
-              <code>checkFunctionBody</code></td>
-<td><code>resolve.z</code>, <code>bodies.z</code></td>
-</tr>
-<tr>
-<td>Statements</td>
-<td><code>checkStatement</code>, <code>checkStmtInner</code>,
-              <code>checkStmtExpression</code>, <code>checkAssignment</code>,
-              <code>checkReassignment</code>, <code>checkSwap</code></td>
-<td><code>flow.z</code>, <code>valuechecks.z</code></td>
-</tr>
-<tr>
-<td>Expressions</td>
-<td><code>checkValueAt</code>, <code>checkValueArmAt</code>, <code>checkAtomid</code>,
-              <code>checkString</code>, <code>checkDotted</code> (auto-call, and the
-              <code>.take</code> / <code>.drop</code> / <code>.borrow</code> / <code>.view</code> /
-              <code>.private</code> markers)</td>
-<td><code>ztypecheck.z</code>, <code>valuechecks.z</code>, <code>declare.z</code></td>
-</tr>
-<tr>
-<td>Calls</td>
-<td><code>checkCall</code>, <code>checkMissingCallArgs</code>, <code>lockCallArg</code>,
-              <code>installBorrowLocks</code>, <code>checkProjectionCreate</code>,
-              <code>checkTypedefCreate</code>. An infix <code>a op b</code> is a call and
-              takes the same path</td>
-<td><code>memberaccess.z</code>, <code>callchecks.z</code>, <code>moves.z</code>, <code>valuechecks.z</code></td>
-</tr>
-<tr>
-<td>Control flow</td>
-<td><code>checkIf</code>, <code>checkFor</code>, <code>checkWith</code>, <code>checkDo</code>,
-              <code>checkCase</code> (match arms, their narrowing and the
-              exclusion after the match), <code>checkBoxConstruction</code></td>
-<td><code>flow.z</code>, <code>valuechecks.z</code>, <code>instantiate.z</code></td>
+<td><code>walked</code></td>
+<td>its body has been checked</td>
 </tr>
 </tbody>
 </table>
-<h2 id="dispatch-mechanism"><a href="#dispatch-mechanism">6. Dispatch Mechanism</a></h2>
-<p>Per the project convention (<code>CLAUDE.md</code>), the typechecker
-dispatches on the <code>nodetype</code> discriminator rather than runtime
-type tests. The pattern appears in two forms:</p>
-<ul>
-<li><strong>Closed dispatch keyed by <code>nodetype</code></strong> -- e.g. the
-    definition resolvers. Used where the set of cases is closed
-    and known up front (type-definition resolvers, statement-line
-    kinds).</li>
-<li><strong>Inline match on</strong> <code>node.nodetype</code> -- used inside
-    <code>checkValueArmAt</code>, <code>checkStmtInner</code>, and a few similar
-    high-fan-out helpers where a flat match reads more clearly
-    than a table.</li>
-</ul>
-<p>After the discriminator check, <code>cast()</code> narrows the node to the
-concrete <code>Node</code> arm; see <code>lib/system/zast.z</code>.</p>
-<h2 id="demand-driven-resolution"><a href="#demand-driven-resolution">7. Demand-Driven Resolution</a></h2>
-<p>The type checker is demand-driven: it starts from <code>main</code> and resolves
-definitions as they are referenced. Types, functions, and definitions that are
-never reachable from <code>main</code> are never type-checked. This ensures the compiler
-only processes what is needed, and circular dependencies are detected when a
-name is encountered that is already on the resolution stack.</p>
-<p>There is one environment. Every unit's top-level names are indexed before any
-resolution (the declaration tree: each unit is a scope whose children are its
-definitions, each carrying its resolution state -- not yet touched, demanded,
-being resolved, resolved). A reference resolves by walking the scopes from the
-inside out: the enclosing namespace, the current unit, then the prelude
-(<code>core</code>, whose members are re-exports); the first match wins, and a
-qualified <code>unit.member</code> names its unit directly and walks nothing. The
-declaration a reference finds is what it demands -- never a bare name -- so a
-name defined in two units can only ever reach the one the reference could see,
-and the standard library is resolved by exactly the same rule as any other unit.
-Demanded declarations are queued in discovery order and resolved from the top
-level, each one's body scanned for further references only once its own
-resolution completes.</p>
-<p>The rule holds for the unit being compiled exactly as it does for its
-dependencies, which is why that unit must declare a <code>main</code> at all
-(<strong>E0039</strong>): without a root there is nothing to demand from. What a type
-DECLARES is resolved either way -- its generic parameters, the interfaces it
-implements, and the namespaces and inline templates that scope it -- because
-those are properties of the declaration rather than of anything walking a body.</p>
-<p>A namespace -- an inline <code>m: unit { }</code>, a hidden subunit, a <code>public:</code>
-block -- is a scope like a file unit, not a definition resolved whole.
-Demanding one resolves the namespaces and templates it declares; each other
-member resolves when a use names it, and its body is walked when it is used.
-A member of <code>math</code>'s <code>bigint</code> subunit that the program never reaches is
-neither checked nor emitted.</p>
-<p>Resolution is outside-in: a type resolves before its fields, its fields before
-its method signatures, and no method body is walked until that completes. A body
-walked ahead of its owner would bind <code>this</code> to no type at all, and every check
-that hangs off the receiver would quietly stop asking.</p>
-<h2 id="resolution-stack-and-cycle-detection"><a href="#resolution-stack-and-cycle-detection">8. Resolution Stack and Cycle Detection</a></h2>
-<p>Resolution is keyed by <em><strong>declaration</strong></em>, not by synthesized dotted-string
-names. Every definition is one Decl in the tree, found from a reference by
-walking the scopes outward from the scope the reference was written in,
-and that Decl carries its own resolution state -- <code>pending</code> (demanded,
-queued), <code>resolving</code> (grey), <code>defined</code> (its type id is final),
-<code>walked</code> (its body checked). A reference that reaches a declaration
-already <code>resolving</code> is a cycle back-edge: a signature reference needs
-only the DECLARED id, so mutual references between signatures are legal,
-and a reference that needs the definition complete reports E0023 /
-E0100. The flow is:</p>
+<p>If a name leads to a declaration that is <code>resolving</code>, the definitions need each other. In a signature this is allowed, because the id of the type is known already. Where the complete type is needed, for example for a record that has itself as a field, it is an error.</p>
+<h3 id="one-rule-for-names"><a href="#one-rule-for-names">4.3. One rule for names</a></h3>
+<p>A name means the declaration in the nearest scope that has one. If that is the wrong kind of thing, the checker reports an error. It doesn't look further outside for a better one. From the inside to the outside:</p>
 <ol>
-<li>A reference resolves to a Decl (<code>envLookup</code> for a bare name,
-    the qualified walk for <code>unit.member</code>). Defined: return its id.</li>
-<li>Not yet defined: mark it pending and queue it
-    (<code>pendingDefs</code>); <code>resolveDemandedDefs</code> drains the queue from the
-    top level, dispatching to the <code>resolve*</code> resolver by <code>nodetype</code>
-    in the declaration's own scope.</li>
-<li>A nested resolution that re-enters a <code>resolving</code> declaration
-    takes the declared id (or reports the cycle).</li>
-<li>On success the resolver marks the declaration <code>resolved</code> and
-    links its type (<code>declSetType</code>).</li>
+<li>the locals of the block, and of the blocks around it (<code>findLocal</code>);</li>
+<li>the parameters and generic parameters of the function;</li>
+<li>the members of the type around the function. For a function or a constant of the type, the name is read as <code>type.name</code> (<code>bodyMemberAsPath</code>). For a field, it is an error: the program must write <code>this.name</code>;</li>
+<li>the definitions of the unit, and of the units around it;</li>
+<li><code>core</code>.</li>
 </ol>
-<p>The <code>type</code> keyword (in receiver position) resolves to the type
-at the bottom of the resolving stack, so a method body can refer
-to its own enclosing type without naming it. <code>this</code> works
-similarly.</p>
-<h2 id="type-name-resolution-and-the-canonical-id-rule"><a href="#type-name-resolution-and-the-canonical-id-rule">9. Type-name resolution and the canonical-id rule</a></h2>
-<p>A bare type name (the <code>i64</code> in <code>x: i64</code>, the <code>X</code> of an <code>X.implement</code>, a
-field or parameter type) resolves <em><strong>outward</strong></em> from the scope it is
-written in: the enclosing namespace or template, the current unit, then
-the prelude (<code>core</code>, whose members are re-exports of the system units).
-First match wins, so a type defined in the current unit <em><strong>shadows</strong></em> a
-same-named stdlib builtin, and there is no list of stdlib unit names
-anywhere in the resolver. Two functions implement this:</p>
-<ul>
-<li><code>envLookup(ty, scope, nameId)</code> -- the scope walk: which
-    declaration <code>nameId</code> denotes for a reference written in <code>scope</code>.
-    <code>resolveAtomType</code> routes a name atom through it, get-or-declaring
-    the ONE canonical id via <code>declareCanonicalType</code>.</li>
-<li><code>walkLookupTyperef(ast, ty, reg, unitDecl, base)</code> -- the same
-    walk for a type reference, answering a type id, with the declared id
-    for a declaration still resolving.</li>
-</ul>
-<p>Cross-unit references are <em><strong>dotted</strong></em> (<code>zast.Node</code>, <code>io.File</code>),
-resolved by the named unit; bare names never reach across units except
-through the prelude. A unit <code>foo.z</code> with a private <code>foo/</code> directory
-holds implementation subunits, loaded by the parser when referred to.</p>
-<p><strong>The canonical-id rule.</strong> A definition resolves <em><strong>once</strong></em>, into one
-canonical type id keyed by its <code>defn.nodeid</code> (with <code>defined_in_unit</code>
-recording the owning unit). That id <em><strong>is</strong></em> the type's identity -- not
-its name. Downstream passes <em><strong>trust</strong></em> the locked id and never re-resolve
-a type by its name: the C emitter derives a type's C form from the id
-(via <code>typeRefC</code> / <code>scalarCTypeFor</code> / <code>cTypeForNameTid</code>), never from
-the name, so a user type that shadows a builtin scalar
-(<code>i64: record { ... }</code>) emits <em><strong>its</strong></em> struct, while the system <code>i64</code>
-reached through the same name keeps the C scalar. Re-resolving by name
-would collapse the two onto whichever the search-root unit wins -- the
-bug class the <code>make shadow-guard</code> ratchet prevents from returning.</p>
-<p><strong>Mono identity follows the same rule.</strong> A generic instance is identified by
-the specialization trie: each template holds its spec-tree edges in
-<code>genericChildren</code>, one level per parameter in definition order, keyed by
-the argument's type id -- or, for an integer-scalar-constrained parameter
-(<code>str to: 16</code>), by the literal VALUE itself (<code>genericArgIsValue</code> marks
-such ordinals). Ids cannot collide across
-same-named types. An instance carries no name of its own: a message, a dump
-and an editor's card spell it from its structure (<code>writtenTypeName</code>:
-<code>(MapRR String V: i64)</code>), and a readable C name builds its stem the same way
-(<code>readableStem</code>: <code>MapRR_String_i64</code>). The head is the template's own
-DECLARED name, read from <code>templateId</code>: a type has one declaration and any
-number of aliases -- <code>List</code> and <code>ListRef</code> both name
-<code>collections.ListRef</code> -- so neither the spelling a use site reached it by
-nor which mint site ran first can decide what it is called.</p>
-<p><strong>One lookup, nearest first.</strong> The walk outward is the language's one name
-rule (spec, Names and scope): the nearest scope that declares a name answers
-for it in every position, whatever the declaration is, and a declaration of
-the wrong kind is refused as what it is, never skipped. The levels, innermost
-first:</p>
-<ul>
-<li><em><strong>a body's blocks</strong></em> -- its locals and bindings (<code>findLocal</code>),
-    built top to bottom as the walk goes. A definition, a <code>for</code> condition's
-    binding and a <code>with</code> name are bound as their statement begins
-    (<code>zenv.beginLocal</code>), wearing the Decl's grey mark (<code>resolving</code>, the
-    one a declaration wears while it resolves), and completed by
-    <code>defineLocal</code> when the value is done; <code>endLocal</code> binds a failed one
-    typeless. <code>lookup</code> answers none for a grey local, as for a moved one, and
-    a use of one is E0103 (<code>refuseUnreadableLocal</code>, <code>checkLabelValueAt</code>,
-    <code>checkBareCalleeCall</code>). A type position naming a local is refused
-    (<code>refuseLocalAsType</code>, asked by <code>refuseValueTypeArg</code> and
-    <code>refuseLeadingLocalArg</code>).</li>
-<li><em><strong>the function</strong></em> -- its parameters, in its signature too
-    (<code>WalkState.sigFnNode</code> while <code>resolveFunction</code> resolves it;
-    <code>refuseParamAsType</code>), and its <code>as</code> generics.</li>
-<li><em><strong>the enclosing type</strong></em> -- every member stops a type name
-    (<code>memberStopsTypeName</code>), an alias or a generic parameter answering as
-    the type it is; a bare value or callee in a method body that finds a
-    member function or constant is rewritten to <code>type.name</code>
-    (<code>bodyMemberAsPath</code>), and one that finds a field or arm is refused
-    (<code>refuseBodyFieldRead</code>).</li>
-<li><em><strong>the unit</strong></em>, then the prelude, as above.</li>
-</ul>
-<p>A <code>:x</code> shorthand is a <code>labelvalue</code> node: its lookup starts outside the
-declaration it makes, so every leg that would find the declaration itself
-skips it there.</p>
-<h2 id="unit-members-three-passes-each-keyed-on-the-value-s-arm"><a href="#unit-members-three-passes-each-keyed-on-the-value-s-arm">10. Unit members: three passes, each keyed on the value's ARM</a></h2>
-<p>A unit-level definition is dispatched three times, and every one of them
-matches on the shape of the member's VALUE node. Reading only one of
-them is how a shape ends up silently registering nothing:</p>
-<ul>
-<li><code>indexDeclDef</code> (the Decl tree) -- <code>functiondef</code> -&gt; funcDecl,
-    <code>objectdef</code> -&gt; typeDecl, <code>unitdef</code> -&gt; unitDecl, <code>listblock</code> -&gt;
-    staticListDecl, <code>dottedpath</code> and a non-numeric <code>atomid</code> -&gt; reexportDecl
-    (the alias), everything else -&gt; constDecl.</li>
-<li><code>resolveDef</code> (resolution) -- the same definition arms, plus the
-    dotted alias leg; anything else is skipped.</li>
-<li><code>resolveConstantDef</code> (post-demand) -- the literal shapes:
-    a numeric <code>atomid</code>, a suffixed literal (<code>1.u32</code>, a dotted path
-    whose parent is the literal), a constant expression. A dotted value
-    whose parent is neither a literal nor a unit, and a parenthesised
-    call, are constructions and are refused here. A suffixed literal is
-    range-checked here by the same <code>checkLiteralFits</code> a body uses: a
-    unit constant that skipped the check emitted a truncated value and
-    only the C compiler's overflow warning noticed.</li>
-</ul>
-<p>Two consequences worth knowing before adding a leg. A definition's own
-unit is NOT resolvable through the typeref walk while this runs, so a
-same-file type or unit answers only through the Decl tree
-(<code>declOfUnitDef</code>, <code>declDefTypetype</code>, the Decl's <code>kind</code>) -- the
-registry says "no". And <code>origin: Point.create x: 0</code> parses as TWO
-members, the dotted value <code>Point.create</code> and a separate constant
-<code>x: 0</code>, so a construction never arrives as a call unless it is
-parenthesised.</p>
-<h2 id="the-numeric-id-spaces"><a href="#the-numeric-id-spaces">11. The numeric id spaces</a></h2>
-<p>Every id the compiler carries is a zero-overhead typedef over its base
-integer, so one space cannot silently stand in for another: equality is
-same-space only and a sentinel reads <code>isZero</code> rather than <code>== 0</code>
-(<code>notZero</code> for the opposite test).</p>
-<ul>
-<li><strong>nodeid</strong> (<code>u32</code>, <code>zast</code>) -- one node in the single
-    monotonic node space, and the index of its row in <code>Ast.nodes</code>
-    (row <code>0</code> is the sentinel placeholder); a synthesized node reads
-    <code>fsnoForNode == 0</code>.</li>
-<li><strong>nameid</strong> (<code>u32</code>, <code>zast</code>) -- an interned identifier's
-    text in the <code>StringPool</code>.</li>
-<li><strong>tid</strong> / <strong>declid</strong> / <strong>vid</strong> (<code>u64</code>, <code>ztypes</code>) -- a
-    type, a declaration-tree node, a bound variable.</li>
-<li><strong>fsno</strong> (<code>zvfs</code>) -- a source file.</li>
-</ul>
-<p>A typedef stands in for its base as a WHOLE VALUE, never as a
-COMPONENT: a scalar slot (parameter, field, arm payload) carries the
-typedef, while <em><strong>containers do not</strong></em>. A <code>(ListVal u32)</code> of child ids
-and the u64-keyed stamp tables keep their base type, and the id narrows
-(<code>.u64</code>, <code>.u32</code>) or is minted (<code>zast.nodeid.create from: ...</code>) at
-that boundary.</p>
-<p>Residuals that stay bare by design, because the slot genuinely holds
-more than one space: <code>genericChildren</code>'s key, <code>genericArgs</code>,
-<code>genericArgAt</code>'s return (a tid OR a numeric generic value),
-<code>zlockholder.id</code> (a vid OR a node id), and the emitter's
-<code>interpPartNodeId</code>, whose consumers ARE the u64-keyed stamp tables. <code>zvfs</code>
-carries its own <code>dentryid</code> / <code>providerid</code> pair, out of this scope.</p>
-<h2 id="cross-cutting-concerns"><a href="#cross-cutting-concerns">12. Cross-Cutting Concerns</a></h2>
-<p>Each subsection below gives a rule the checker applies across the
-walk and <em><strong>where</strong></em> it lives in the code.</p>
-<h3 id="ownership-enforcement"><a href="#ownership-enforcement">12.1. Ownership enforcement</a></h3>
-<p>The ownership status of each expression is one of two states: OWNED
-(the variable owns the instance and is responsible for its lifetime) or
-BORROWED (a temporary reference; the variable does not own the instance).
-The model is enforced at the assignment and call sites:</p>
-<ul>
-<li><code>checkAssignment</code> -- definition site. Records the
-    new variable's ownership in a fresh <code>ZVariable</code>, consumes
-    the pending borrow by installing a borrow lock.</li>
-<li><code>checkReassignment</code> -- enforces that the LHS variable
-    is currently <code>OWNED</code> and that the RHS provides the
-    appropriate ownership; resets narrowing and re-runs lock
-    escape checks.</li>
-<li><code>checkSwap</code> -- symmetric ownership preservation.</li>
-<li>the argument-site <code>.take</code> -- transfers ownership from
-    the caller's binding into the callee's parameter.</li>
-</ul>
-<p>An unmarked parameter does not take its argument: a reftype one
-borrows it and a valtype one copies it. <code>.take</code>, <code>.borrow</code> and
-<code>.view</code> are the opt-in annotations. The annotations live on the parameter's own
-<code>Decl</code>, not on the parameter <code>ZType</code>.</p>
-<p><strong>The `:name` shorthand at the argument site.</strong> A <code>:name</code>
-argument parses as a <code>labelvalue</code> node, not an <code>atomid</code>, so
-<code>walkCallArgsHoist</code>'s bare-name leg resolves it explicitly, and
-from there it is the written-out <code>name: name</code> form: at a
-<code>.take</code> parameter the shorthand transfers ownership (the source
-is invalidated; a later use is E0200), and at a lock/borrow
-parameter it takes the same call-scoped lock through
-<code>lockCallArg</code> -- EXCLUSIVE unless the parameter is <code>.view</code> --
-laid when the call starts, after its arguments, so a
-readonly binding passed via <code>:name</code> to a mutable-borrow parameter
-is refused with E0200 exactly as <code>b: b</code> is
-(<code>tests/fixtures/errors/shorthand_arg_locks.z</code>).</p>
-<h3 id="lock-checking"><a href="#lock-checking">12.2. Lock checking</a></h3>
-<p>The typechecker chooses <em><strong>when</strong></em> to install a lock; <code>zenv.z</code>
-owns the conflict rule (<code>lockAcquireConflict</code>) and the
-prefix-overlap path test (<code>pathsOverlap</code>).</p>
-<p>Lock keys are <em>paths</em> -- tuples of name ids <code>(root, f1, f2, ...,
-fn)</code>. Overlay rows (<code>ZEntry</code>) are keyed by the root local's
-declaration so the linear scan stays cheap; the full path lives on
-<code>ZEntry.lockPath</code> and is consulted to apply the prefix-overlap
-conflict rule. Two lock scopes exist:</p>
-<ul>
-<li><strong>Call-scoped</strong> -- taken on a call's arguments and receiver
-    (<code>lockCallArg</code>, <code>lockCallPath</code>). Each by-reference argument
-    queues its lock while the arguments are evaluated, and the queue
-    is laid, in argument order, when the call starts (<code>layArgLocks</code>):
-    SHARED intent locks on every intermediate prefix of the source
-    path and, on the leaf, EXCLUSIVE when the callee may write through
-    the reference and SHARED when it only reads (a <code>.view</code>
-    parameter); the row records which (<code>mutable</code>). A call nested in
-    an argument has taken and released its own locks by then. The
-    receiver locks the same way at the receiver's strength. When the
-    call returns its scope is popped and its locks are released. For a
-    non-owned parameter the leaf lock transfers to the return value
-    (installed as a borrow-scoped lock in the parent scope).</li>
-<li><strong>Borrow-scoped</strong> -- installed by <code>installBorrowLocks</code> when
-    a binding takes a borrow (<code>.borrow</code>, <code>.view</code>, <code>.stringView</code>,
-    <code>.listView</code>, <code>with</code>, or a <code>.borrow</code>-param transfer): SHARED
-    on each intermediate prefix and on the leaf (EXCLUSIVE when the pin
-    came from a <code>{:this}</code> receiver), in the scope where the borrow
-    variable is defined. It lasts for that scope; released by scope pop
-    or explicit <code>.drop</code>.</li>
-</ul>
-<p>Conflict check (multi-granularity): same-path locks dedupe when both
-SHARED and conflict when either is EXCLUSIVE; a strict ancestor
-SHARED is intent-shared and permits any lock on descendants; a strict
-ancestor EXCLUSIVE conflicts with any descendant. Sibling paths (no
-prefix relation) never conflict. Enforcement for access / mutation
-sites uses the same prefix-overlap test: any EXCLUSIVE whose path
-prefix-overlaps the target path is a conflict. Two rules on top of
-the strengths: inside one call, a second row over the same value
-conflicts when either row is <code>mutable</code> (two arguments, or an
-argument and the receiver); and a row whose reference a call handed
-back (<code>alias</code> false -- it may point inside the value) conflicts
-with any other holder's <code>mutable</code> row over the same value, in
-either order.</p>
-<p>Key code: <code>tryLock</code> / <code>findExclusiveLock</code> /
-<code>lockAcquireConflict</code> in <code>src/zenv.z</code>; <code>lockCallArg</code> /
-<code>installBorrowLocks</code> and the path-tuple builders and access-check
-helpers in <code>src/ztypecheck/moves.z</code> and <code>src/ztypecheck/valuechecks.z</code>.</p>
-<p>The aggregate-lock-escape check runs at storage sites (field
-writes) and at return sites; it consults <code>isPathLocked</code> on
-the scope chain to reject a write/return that would let a locked
-value escape its scope.</p>
-<p>Self-overlap during a single call (e.g.
-<code>f.method bv: f.byteView</code>) is permitted via the call-identity
-stack and <code>zlockholder</code> tagging: <code>tryLock</code>
-skips the conflict check when the existing holder matches the
-current call's identity.</p>
-<h3 id="borrow-correctness-for-parameters"><a href="#borrow-correctness-for-parameters">12.3. Borrow correctness for parameters</a></h3>
-<p>Deep methods that take a borrow into a return value record the
-source path on the pending-borrow slot (<code>ZTyping.pendingBorrowPath</code>
-and its flags); the binding site (<code>checkAssignment</code> or the
-call-argument check) consumes it with <code>takePendingBorrow</code> and
-installs the borrow lock against the actual destination scope, and
-<code>drainPendingBorrow</code> clears it at statement and call boundaries so
-it cannot leak across statements.
-The dedicated <code>.take</code> / <code>.borrow</code> / <code>.view</code> / <code>.hold</code> /
-<code>.drop</code> / <code>.private</code> handling lives in <code>checkDotted</code>.</p>
-<p><code>public:</code> visibility and <code>.private</code> handles are enforced from that same machinery.
-<code>scanVisibility</code> (run per type in the resolvers) records fields whose
-declared type is a <code>.private</code> handle on the member declaration
-(<code>Decl.grantsPrivate</code>); privacy itself is structural -- a member is public
-exactly when the type's <code>publicNs</code> subtree reaches it. Two gates in
-<code>checkDotted</code> then apply, both keyed on
-<code>baseIsPrivateCapable</code> (is the base <code>this</code> / a same-type receiver, a
-<code>.private</code>-typed variable, or a <code>.private</code>-typed field read): reading a
-private member from a non-capable base raises E0101, and taking <code>.private</code> of
-a non-capable base raises E0102. Construction argument labels never reach
-<code>checkDotted</code>, so naming private fields at construction is unaffected.</p>
-<h3 id="monomorphisation"><a href="#monomorphisation">12.4. Monomorphisation</a></h3>
-<p>Generic types and functions are monomorphised by deep-cloning
-the original AST subtree, binding the generic parameters to
-concrete types, and re-running the standard resolvers on the
-clone.</p>
-<ul>
-<li><code>getOrMintSpec</code> -- the one specialization front
-    door. Walks the template's trie level per definition-order
-    parameter (type-id keys, literal-value keys for numeric
-    parameters); a hit returns the existing instance, a miss
-    materializes one via <code>mintMono</code> and links it into the
-    trie with its ordered <code>genericArgs</code>.</li>
-<li>the instance walk -- a mono's function is walked over its own
-    copy of the template's function (<code>instanceBodyAt</code>): the return type,
-    the parameters and the body, with the instance's arguments bound
-    (<code>monoParamSubst</code>). Every row the walk makes is that instance's own
-    (<code>instanceRows</code>), so what the walk records on a node is the
-    instance's answer and no other's.</li>
-<li><code>mintNumericSingletons</code> -- when an instance is minted, each
-    numeric parameter gets its singleton type: a valtype typedef over the
-    bound, owned by the instance, whose one value is the argument. A
-    template written in a generic unit takes the unit instance's singleton
-    types for the parameters it inherits (<code>shareUnitSingletons</code>), so the
-    same parameter of the same instance is one type. A native template mints
-    none.</li>
-<li><code>validateGenericTypeArgs</code> -- enforces generic
-    constraints on a candidate argument type.</li>
-</ul>
-<p>Node synthesis (the hoist temps, the generator lowering) is described
-in <a href="#synthesis-toolkit">Synthesis toolkit</a>.</p>
-<p><code>is native</code> methods (the compiler-provided collection methods
-on <code>array</code>, <code>List</code>, <code>Map</code>, <code>str</code>, etc.) are <em><strong>not</strong></em>
-special-cased -- they are cloned alongside user methods. The
-only requirement is that their declaration in
-<code>lib/system/system.z</code> or <code>lib/system/collections.z</code> carries
-the <code>is native</code> form. Resolution flows through the standard
-child-lookup path.</p>
-<h3 id="type-narrowing"><a href="#type-narrowing">12.5. Type narrowing</a></h3>
-<p>Narrowing for <code>union</code> and <code>variant</code> subjects in match arms
-is implemented via overlay entries. When a match arm narrows
-subject <code>s</code> to subtype <code>ok</code>, an overlay <code>ZEntry</code> with
-<code>narrowedSubtype: "ok"</code> is pushed onto the arm's scope.
-Inside the arm, name lookup for <code>s</code> finds this entry first and
-returns the narrowed type. The arm scope is popped at end of
-arm; narrowing resets automatically.</p>
-<p>Post-match <em><strong>exclusion</strong></em> is the dual: arms that diverge
-(return, break, panic) contribute their handled subtypes to an
-<code>excludedSubtypes</code> entry placed on the parent scope after the
-match. Subsequent code that re-accesses <code>s</code> as an excluded
-subtype is rejected.</p>
-<p>Assignment-based narrowing (e.g. <code>x: Result.ok 42</code>) places a
-narrowing entry in the current scope at definition time;
-reassignment resets it.</p>
-<p>Narrowing and exclusion are carried as arm name ids on the overlay
-row (<code>narrowedSubtype</code>, <code>excludedSubtypes</code>).</p>
-<h3 id="numeric-literal-coercion"><a href="#numeric-literal-coercion">12.6. Numeric literal coercion</a></h3>
-<p>Bare numeric literals are typed as one of two DECLARED types during
-typecheck: <code>intliteral</code> or <code>floatliteral</code>, declared <code>is native</code>
-in <code>lib/system/system.z</code> beside the sixteen scalars and minted as the
-registry's first two rows, which the declaration then attaches to. Each
-declares exactly the conversions it can reach -- sixteen for the integer
-literal, the four float targets for the float one -- so which suffixes a
-literal accepts is a question for its declaration rather than for the
-checker. Each also declares its operators, as generic natives bounded by
-<code>anynumber</code>, <code>anyint</code> or <code>anyfloat</code>, and the integer literal its
-<code>times</code>, <code>upto</code> and <code>downto</code>. They are compile-time only: <code>create: null</code> says a program
-cannot construct one, so a binding naming either bare is refused by the
-same rule any non-constructible type gets, with no literal-specific
-message. <code>core</code> does re-export the names, so a unit-level alias can
-refer to one. Constant expressions
-built from them stay literal-typed too — the binop folder operates at
-unbounded integer precision when both operands are literal, with no
-intermediate range check. An <code>intliteral</code> only becomes a concrete numeric
-when one of the following fires:</p>
-<ul>
-<li><em><strong>Typed-location coercion</strong></em> via the literal-coercion helpers
-    in <code>src/ztypecheck/numerics.z</code>. The helper reads <code>nodeConst</code>, applies
-    the rule appropriate to the source/target combination (int→int
-    range check; int→float exact mantissa; float→float round-trip;
-    float→int rejected outright), and on success rewrites <code>nodeType</code>
-    to the target. Wired sites: call arguments (<code>checkCall</code>),
-    function implicit return (<code>checkImplicitReturn</code>), reassignment RHS
-    (<code>checkReassignment</code>), match-arm numeric patterns
-    (<code>checkCase</code>), and if-/match-expression branch unification.</li>
-<li><em><strong>Bind-site materialisation</strong></em> via <code>materialiseLiteral</code>.
-    Called from <code>checkAssignment</code> and unit-name resolution so a
-    literal-typed RHS never escapes into long-lived storage
-    (<code>ZVariable.ztypeId</code>, the resolution cache). Also wired into
-    generic-arg inference (<code>inferGenericConstruction</code>,
-    <code>checkBoxConstruction</code>) so the monomorphization key is keyed
-    on the concrete default (e.g. <code>id_i64</code>, not
-    <code>id_intliteral</code>).</li>
-<li><em><strong>Default-resolution late pass</strong></em> -- a final walk invoked from
-    the module-level <code>typecheck</code> entry point after resolution
-    returns. Walks <code>ZTyping.nodeType</code> and blindly replaces any
-    remaining literal-typed entry with its concrete default
-    (<code>i64</code> for <code>intliteral</code>, <code>f64</code> for <code>floatliteral</code>). No
-    range check fires here — that is the coercion sites' job.</li>
-</ul>
-<p>No VALUE of a literal type reaches the emitter: every site that mints a
-type from a value materialises a literal first, as generic-argument
-inference does, so a monomorphisation is keyed on <code>i64</code> / <code>f64</code>. The
-late pass is PARTIAL: symbol-table entries keep their literal ids, and
-nothing reads them afterwards.</p>
-<p>A suffix the literal type DECLARES (<code>65.u8</code>) is dispatched through
-that declaration: the child resolves to the declared method and the
-target is that method's return type, which is the BARE type and never a
-<code>resultval</code> -- a literal's fit is settled at compile time, so it
-either fits or it is an error. The range and exactness checks stay in
-<code>checkLiteralFits</code>, shared by the in-body and unit-level paths,
-because a declaration can say which conversions exist but not that 300
-does not fit a <code>u8</code>.</p>
-<p>Any other member of a literal-typed receiver is looked up on the literal
-type itself, as any type's member is; one it does not declare is no member
-(<code>1.nid</code>: type 'intliteral' has no member 'nid'). A literal's operator
-is a generic native, and its argument binds the parameter by
-<code>argBindingTid</code>: a literal argument of a native whose bound lists the
-literal's own type binds the literal itself, so <code>4 + 5</code> is computed by
-the constant folder and an unfolded one is <code>E0600</code>
-(<code>refuseUnfoldedLiteral</code>); any other binds its default; a singleton binds
-its bound. Against a typed operand the receiver then LANDS
-(<code>landLiteralReceiver</code>): it is checked to fit the type the operator's
-parameter was bound to, as a literal argument is, its node is stamped
-with that type, and that type's member of the same name is demanded. The
-emitter writes a literal type's operator or method as that member -- the
-operator from the receiver's stamp, a method (<code>times</code> lands in
-<code>i64</code>, every member of a string literal in <code>StringView</code>) through
-<code>emitCallByDecl</code> -- so no row of the literal type
-carries C: its rows in <code>system/nativec.zd</code> are bodyless, there only so
-each <code>is native</code> declaration names one.</p>
-<p><code>typesCompatible</code> treats literal-vs-concrete-numeric as
-structurally compatible so multi-arm constructs unify cleanly; the
-range check happens at the typed-location coercion sites, not in the
-compat check.</p>
-<h3 id="synthesis-toolkit"><a href="#synthesis-toolkit">12.7. Synthesis toolkit</a></h3>
-<p>The type checker may need to introduce nodes that did not appear in
-the parsed source -- temporaries introduced by per-call argument
-hoisting and the generator-lowering rewrites. These nodes are
-synthesised by the checker where it needs them (there is no separate
-synthesis module):</p>
-<ul>
-<li>Fresh temp names -- a monotonic counter,
-  <code>WalkState.nextTempId</code>, yields names of the form <code>#t0</code>, <code>#t1</code>,
-  ... in the order they are requested (<code>ZSymbolTable.newTempName</code>).
-  <code>#</code> starts a comment in source, so no identifier holds one: a
-  source name never resolves to a temp, and a temp's lock paths never
-  meet a source name's. The monotonicity matters: tests rely on the
-  numeric suffix to assert source-order evaluation of call arguments.</li>
-<li>Node construction -- synthesised AST nodes are built with a
-  fresh node id, a defaulted source location, and a <code>synthOrigin</code>
-  stamp.</li>
-<li>Symbol-table registration -- a synth temp's <code>ZVariable</code>
-  is registered in the current scope so downstream resolution finds
-  it.</li>
-</ul>
-<p>A synthesised variable's <code>ZVariable</code> carries a <code>synthOrigin</code>, a
-<code>zsynthorigin</code> naming the rewrite that introduced it (<code>anf</code> for
-per-call argument hoisting, <code>discard</code> for a value computed and then
-discarded; <code>unsaid</code> for a written binding). It is persisted in the SQL
-dump (<code>src/zsqldump.z</code>) so rewrite provenance survives into post-mortem
-inspection.</p>
-<p>Current consumers:</p>
-<ul>
-<li><code>hoistArg</code> in <code>src/ztypecheck/moves.z</code> -- per-call atomic
-  processing rewrites every non-trivial call argument to a synth
-  temp inside a per-call sub-scope. See
-  <a href="./ownership.html">ownership</a> (Per-Call Atomic Processing) for the model.</li>
-</ul>
-<h3 id="auto-call-coercion"><a href="#auto-call-coercion">12.8. Auto-call coercion</a></h3>
-<p>A no-user-arg method dotted path read in value position
-(<code>v: s.stringView</code>, <code>p1.distance</code> inside a string
-interpolation) is auto-called to its return type. The coercion
-lives entirely in <code>checkDotted</code> and is gated by a
-coerce-to-return flag. <code>checkCall</code> clears the
-flag when resolving its own callable, so explicit calls
-(<code>obj.method named: arg</code>) see the function type and dispatch
-normally instead of constructing the return type. Path
-resolution itself is context-free: it
-always returns the FUNCTION type for a method path. Behaviour is
-identical for <code>is native</code> and user-defined methods.</p>
-<h3 id="unified-call-dispatch"><a href="#unified-call-dispatch">12.9. Unified call dispatch</a></h3>
-<p>A type used in callable position is rewritten through the
-unified-dispatch route. The bare-name construction call
-<code>Point x: 1 y: 2</code> resolves the callee to the <code>Point</code>
-<code>ZType</code>, then looks up <code>children[create]</code> on that type to
-get the actual constructor. The mechanics live in the return-call
-dispatch; <code>meta.create</code> on the
-parent <code>ZType</code> carries the compiler-generated raw allocator
-when one is needed. <code>create: null</code> in the type's <code>as</code> block
-disables bare-name construction (the case for <code>union</code> and
-<code>variant</code> where subtype selection is required).</p>
-<p>A bare type name in a runtime value position (no call at all) is the
-zero-argument case of the same dispatch. <code>checkAtomid</code> (and the
-unit-qualified leg of <code>checkDotted</code>) stamps eligible atoms in the
-<code>implicitCreate</code> side table (nodeid to constructed type id, beside
-<code>callKind</code> / <code>refDecl</code>); the emitter keys the zero-value
-emission off that stamp. Eligibility is validated up front --
-<code>missingCtorFields</code> must come back empty -- and non-constructible
-families get targeted E0300 diagnostics instead of a stamp. Two gates
-keep the rule honest: the atom must <em><strong>name</strong></em> the type (a value alias
-like <code>true: bool.true</code> resolves to the bool type id but is a value
-use), and the walk mode <code>suppressBareCtor</code> spans dotted-path <em><strong>base</strong></em> walks so
-<code>Counter.create value: 99</code> does not construct its base atom.</p>
-<p>The runtime-backed stdlib units (system/core/collections/io/os)
-implement most of their type methods in the C runtime, but a <code>.z</code>
-body on one is legal and <code>u8.times</code> is the living example. Bodied
-<em><strong>free</strong></em> functions are resolved and body-walked like any other unit's,
-only when the program's demand loop referenced them; a bodied type
-METHOD is demanded at the granularity of its owner, so it is gated
-separately (<code>bodiedMemberDeferred</code>) and walked only where the program
-calls it. See <a href="./compiler.html#runtime-backed-stdlib-units">Runtime-backed stdlib units</a>.</p>
-<h2 id="error-reporting"><a href="#error-reporting">13. Error Reporting</a></h2>
-<p>Type errors are <code>zast.ErrorData</code> value objects, appended to
-<code>ZTyping.errors</code> via the <code>addError</code> helper. Errors are never
-raised as exceptions; the typechecker tries to continue
-collecting errors past the first failure where the AST permits.
-Error codes (the <code>err</code> variant in <code>lib/system/zast.z</code>) are grouped:</p>
-<ul>
-<li>E0001-E0099 -- parser / syntax (raised earlier in the
-    pipeline)</li>
-<li>E0100-E0199 -- type resolution</li>
-<li>E0200-E0299 -- ownership</li>
-<li>E0300-E0399 -- call / argument</li>
-<li>E0400-E0499 -- generic / monomorphisation</li>
-</ul>
-<p>The diagnostic location is taken from the offending AST node's
-<code>loc</code> / <code>Token</code>. After <code>typecheck()</code> returns, the caller
-inspects <code>ZTyping.errors</code> to decide whether to proceed to
-emission.</p>
-<h2 id="what-lives-elsewhere"><a href="#what-lives-elsewhere">14. What Lives Elsewhere</a></h2>
-<p>Module boundaries the typechecker relies on:</p>
-<ul>
-<li><code>src/ztypes.z</code> -- <code>ZType</code>, <code>ZVariable</code>,
-    <code>ZEntry</code>, <code>ZTypeRegistry</code>,
-    plus the <code>ztypetype</code> / <code>zownership</code> /
-    <code>zparamownership</code> / <code>zlockstate</code> / <code>zlockscope</code> /
-    <code>zcontrolkind</code> / <code>zlockholderkind</code> / <code>zlockholder</code> enums,
-    the numeric-literal parser and the shared mangler <code>mangleVarName</code></li>
-<li><code>src/ztyping.z</code> -- the <code>ZTyping</code> container and the
-    <code>Decl</code> tree</li>
-<li><code>src/zenv.z</code> -- <code>ZSymbolTable</code>, the lock-conflict logic
-    (<code>lockAcquireConflict</code>, <code>pathsOverlap</code>), narrowing
-    / exclusion installers</li>
-</ul>
-<p>The checker itself is <code>src/ztypecheck.z</code> and the files of
-<code>src/ztypecheck/</code> (The files of the checker, above).</p>
-<h2 id="reading-order"><a href="#reading-order">15. Reading Order</a></h2>
-<p>When opening the typechecker for the first time, read in this
-order:</p>
+<p>While the value of a new local is being checked, the local exists but can't be used (E0103). <code>beginLocal</code> makes it, and <code>defineLocal</code> completes it.</p>
+<p>The two functions for this are <code>envLookup</code> for a value, and <code>walkLookupTyperef</code> for a type. Both walk the same tree.</p>
+<h3 id="a-type-is-its-id"><a href="#a-type-is-its-id">4.4. A type is its id</a></h3>
+<p>A definition is resolved once and gets one <code>tid</code>. From then on, the id is the type. No later code looks a type up by its name. This matters because two types can have the same name: a program may define its own <code>i64</code> beside the one of the library.</p>
+<p>An instance of a generic is found by the ids of its arguments, or by the number for a parameter such as the size of a <code>str</code>. The template keeps its instances in a tree with one level for each parameter (<code>typeChildren</code>, <code>valueChildren</code>). An instance has no name of its own. A message writes it from its parts (<code>writtenTypeName</code>): <code>(MapRR String V: i64)</code>.</p>
+<h3 id="definitions-of-a-unit"><a href="#definitions-of-a-unit">4.5. Definitions of a unit</a></h3>
+<p>Three functions decide what a definition of a unit is, each by the kind of its node:</p>
 <ol>
-<li><code>src/ztypes.z</code> -- the type definitions in this
-    file are the vocabulary for everything else.</li>
-<li><code>src/ztyping.z</code> -- the <code>ZTyping</code> container makes the
-    component-table architecture concrete.</li>
-<li><code>src/zenv.z</code> -- the scope stack and the lock-conflict
-    rule. The semantics of "what makes two locks conflict" lives
-    here, not in the typechecker.</li>
-<li><code>src/ztypecheck.z</code> -- the public names, the shared types and
-    helpers; then the subunit files, entered by the entry points
-    above. A good first dive is <code>typecheck</code> and <code>resolveDef</code>
-    (<code>resolve.z</code>) → <code>resolveFunction</code> (<code>declare.z</code>) →
-    <code>checkFunctionBody</code> (<code>bodies.z</code>) → <code>checkStatement</code> and
-    <code>checkStmtInner</code> (<code>flow.z</code>) → <code>checkValueAt</code>
-    (<code>ztypecheck.z</code>) → <code>checkCall</code> (<code>memberaccess.z</code>). That
-    path touches almost every cross-cutting concern in turn.</li>
+<li><code>indexDeclDef</code> makes the declaration: a function, a type, a unit, a list, an alias, or else a constant.</li>
+<li><code>resolveDef</code> resolves it.</li>
+<li><code>resolveConstantDef</code> computes a constant.</li>
 </ol>
-<h2 id="related-documents"><a href="#related-documents">16. Related Documents</a></h2>
+<p>If you add a new form of definition, add it to all three. A form that one of them doesn't know has no value and gives no error.</p>
+<h2 id="generics"><a href="#generics">5. Generics</a></h2>
+<p>A generic is a template. For each set of arguments, the checker makes an instance:</p>
+<ol>
+<li><code>validateGenericTypeArgs</code> checks the arguments against the bounds.</li>
+<li><code>getOrMintSpec</code> looks for the instance in the template's tree, and calls <code>mintMono</code> if there is none.</li>
+<li>The instance gets its own copy of the template's nodes, and the ordinary code resolves that copy, with the parameters bound to the arguments (<code>monoParamSubst</code>).</li>
+<li>A body is copied when it is needed (<code>instanceBodyAt</code>) and checked for this instance. So the results for a node of the copy belong to one instance only.</li>
+<li>A numeric parameter gets a type with one value (<code>mintNumericSingletons</code>). In <code>str to: 16</code> that value is 16.</li>
+</ol>
+<p>The library's collections go through the same steps. Their methods have no body, because they are <code>is native</code>, and that is the only difference.</p>
+<h2 id="ownership-and-locks"><a href="#ownership-and-locks">6. Ownership and locks</a></h2>
+<h3 id="owned-or-borrowed"><a href="#owned-or-borrowed">6.1. Owned or borrowed</a></h3>
+<p>Each variable owns its value or borrows it. These functions keep that right:</p>
+<table>
+<colgroup>
+<col style="width: 33%">
+<col style="width: 66%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Function</th>
+<th style="text-align: left">What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>checkAssignment</code></td>
+<td>gives a new local its ownership, and lays the locks of a borrow</td>
+</tr>
+<tr>
+<td><code>checkReassignment</code></td>
+<td>checks that the new value is owned or borrowed as the old one was, and ends its narrowing</td>
+</tr>
+<tr>
+<td><code>checkSwap</code></td>
+<td>checks that both sides are of the same kind</td>
+</tr>
+<tr>
+<td><code>checkDotted</code></td>
+<td>handles the markers, such as <code>.take</code>, <code>.borrow</code> and <code>.drop</code></td>
+</tr>
+</tbody>
+</table>
+<p>An argument is moved only if the parameter says <code>.take</code>, <code>.hold</code> or <code>.drop</code>. The short form <code>:name</code> is checked exactly as <code>name: name</code>.</p>
+<h3 id="what-a-value-keeps-locked"><a href="#what-a-value-keeps-locked">6.2. What a value keeps locked</a></h3>
+<p>A value can refer to other values: a view, or an object that holds a borrow. These other values must stay locked while it lives. The checker records for each value node which paths it keeps locked, and how strongly (<code>ValueDraft</code>). A value that is made from others reads their records. The place that receives the value then lays the locks (<code>pinsOfValue</code>, <code>installBorrowLocks</code>). In the code, such a lock is called a <em><strong>pin</strong></em>.</p>
+<h3 id="paths"><a href="#paths">6.3. Paths</a></h3>
+<p>A lock is on a path: a local and the fields after it, as in <code>a.b.c</code>. There are two kinds of lock: <em><strong>exclusive</strong></em>, for something that may write, and <em><strong>shared</strong></em>, for something that only reads. A lock on <code>a.b.c</code> also lays a shared lock on <code>a</code> and <code>a.b</code>, so that these can't be replaced.</p>
+<table>
+<colgroup>
+<col style="width: 55%">
+<col style="width: 44%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Two locks</th>
+<th style="text-align: left">Conflict</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>on paths that lie side by side, such as <code>a.b</code> and <code>a.c</code></td>
+<td>never</td>
+</tr>
+<tr>
+<td>on the same path</td>
+<td>if one of them is exclusive</td>
+</tr>
+<tr>
+<td>one path is inside of the other</td>
+<td>if the lock on the outer one is exclusive</td>
+</tr>
+</tbody>
+</table>
+<p><code>lockAcquireConflict</code> in <code>src/zenv.z</code> has this rule, and <code>tryLock</code> uses it.</p>
+<h3 id="locks-of-a-call"><a href="#locks-of-a-call">6.4. Locks of a call</a></h3>
+<ol>
+<li>The arguments are evaluated one after the other. Each one that is passed by reference puts its lock in a queue (<code>lockCallArg</code>).</li>
+<li>When the call starts, the locks are laid in the order of the arguments (<code>layArgLocks</code>). So a call inside of an argument has finished by then, and its locks are gone.</li>
+<li>A lock is exclusive if the function can write through the parameter, and shared for <code>.view</code>. The receiver is handled in the same way.</li>
+<li>If one value is given to a call twice, and the function can write through one of the two, it is an error.</li>
+<li>When the call returns, its locks end. If the result refers to an argument, that lock goes to the place that receives the result.</li>
+</ol>
+<h3 id="temporaries"><a href="#temporaries">6.5. Temporaries</a></h3>
+<p>The checker gives a value without a name a temporary, if the value must live until the call ends (<code>hoistArg</code>). Its name begins with <code>#</code>, such as <code>#t0</code>. In source text, <code>#</code> begins a comment, so no name of the program can be the same.</p>
+<p>The checker also decides when each temporary ends, and which values a scope must end. The backend only reads that.</p>
+<h3 id="private-members"><a href="#private-members">6.6. Private members</a></h3>
+<p><code>scanVisibility</code> records what is private when the type is resolved. <code>checkDotted</code> then refuses a private member (E0101), unless the base may see it: it is <code>this</code>, a value of the same type inside of the type, or a <code>.private</code> reference (<code>baseIsPrivateCapable</code>).</p>
+<h2 id="narrowing"><a href="#narrowing">7. Narrowing</a></h2>
+<p>In <code>if r.ok</code> and in an arm of a <code>match</code>, the name <code>r</code> stands for the payload of the arm. The checker lays a row over <code>r</code> with the arm and the payload's type. The lookup of <code>r</code> finds this row first. It ends with the scope.</p>
+<p>If an arm leaves the block, for example with <code>return</code>, then the subject can't have that arm after the <code>match</code>. The checker lays a row that excludes it. If only one arm is left, the name is narrowed to it. An assignment to the name ends both.</p>
+<h2 id="numbers-without-a-type"><a href="#numbers-without-a-type">8. Numbers without a type</a></h2>
+<p>A literal such as <code>5</code> has the type <code>intliteral</code>, and <code>5.0</code> has <code>floatliteral</code>. Both are declared in <code>system</code>, with the conversions and operators that they have. No program can have a value of these types. They become a real type in one of these ways:</p>
 <ul>
-<li><a href="./compiler.html">compiler.pdoc</a> -- the pipeline overview:
-    each stage, what it takes and gives, and the code generator's own
-    detail.</li>
-<li><code>ownership.pdoc</code> -- the full specification of
-    ownership states, parameter annotations
-    (<code>.take</code> / <code>.borrow</code> / <code>.view</code>), and per-call atomic
-    processing.</li>
-<li><code>representation_of_types.pdoc</code> -- type layout
-    (<code>is_heap_allocated</code>,
-    <code>needs_field_cleanup</code>, <code>is_box</code>) and the stack-vs-heap
-    strategy.</li>
+<li>The place says which type it needs: a parameter, a field, a return, the other side of an operator. The literal is checked to fit, and gets that type.</li>
+<li>No place says so. A new local or an argument of a generic then gets the default: <code>i64</code>, or <code>f64</code> (<code>materialiseLiteral</code>).</li>
+<li>The program names the type: <code>65.u8</code>. This is a method of the literal type. The result is a <code>u8</code> and not a <code>resultval</code>, because the checker already knows whether the number fits (<code>checkLiteralFits</code>).</li>
 </ul>
-<p><strong>Anti-duplication note.</strong> The ownership rules as a program meets them
-live in <code>ownership.pdoc</code>; type layout lives in
-<code>representation_of_types.pdoc</code>; the checker's own rules and structure
-live here. Each rule is stated in one place, and the others link to it.</p>
+<p>An expression of literals only, such as <code>4 + 5</code>, is computed at compile time, with as many digits as it needs. If an operator has a literal on the left and a typed value on the right, the literal gets the type of the right side (<code>landLiteralReceiver</code>).</p>
+<p>At the end of the check, a last pass replaces every literal type that is left by its default. So the backend never sees one.</p>
+<h2 id="reads-that-are-calls"><a href="#reads-that-are-calls">9. Reads that are calls</a></h2>
+<ul>
+<li><code>s.length</code>, where <code>length</code> is a method that needs no argument, is a call. <code>checkDotted</code> makes it one, except where the path is the function of a written call.</li>
+<li><code>Point x: 1 y: 2</code>, where <code>Point</code> is a type, is a call of its <code>create</code>. If the type has none, it is a call of <code>meta.create</code>, which every type has. A type that says <code>create: null</code> can't be made in this way.</li>
+<li><code>p: Point</code>, a type's name as a value, is a construction without arguments. The checker records it in <code>implicitCreate</code>, after it has checked that every field has a default. An alias of a value, such as <code>true</code>, isn't one.</li>
+</ul>
+<h2 id="errors"><a href="#errors">10. Errors</a></h2>
+<p>An error is a <code>zast.ErrorData</code>: a code, a text, a place, and notes or a hint. It is added to <code>ZTyping.errors</code>, and the check goes on, so that one run reports as many errors as it can. A node that had an error has no type, and other checks say nothing about it.</p>
+<table>
+<colgroup>
+<col style="width: 28%">
+<col style="width: 71%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Codes</th>
+<th style="text-align: left">About</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>E0001 to E0099</td>
+<td>syntax, files and the project</td>
+</tr>
+<tr>
+<td>E0100 to E0199</td>
+<td>names and types</td>
+</tr>
+<tr>
+<td>E0200 to E0299</td>
+<td>ownership and locks</td>
+</tr>
+<tr>
+<td>E0300 to E0399</td>
+<td>calls and arguments</td>
+</tr>
+<tr>
+<td>E0400 to E0499</td>
+<td>generics</td>
+</tr>
+</tbody>
+</table>
+<p>The codes are listed in <code>lib/system/zast.z</code>, and <a href="./errors.html">Error Codes</a> explains them. If there is an error, nothing is written.</p>
 </main>
 </body>
 </html>
