@@ -388,119 +388,76 @@ something then owns it or the call's result refers to it.
 
 [== The Ownership Methods]
 
-Ownership is two independent axes, not one: [__ who owns the value] and
-[__ may it be written]. Crossing them gives four markers, and every field and
-local sits in exactly one cell. A parameter has a fifth, [~ .drop], for a value
-that ends with the call.
+The markers are written in two places. On the type of a parameter, a field or a result
+they say what it does with its value: [~ "crate: Crate.take"]. On a variable or a field they
+do it: [~ c.take].
 
 [ul]:
-  [* [~ .take] -- owned and mutable. The callee takes the value from the
-  caller and may do anything with it.]
-  [* [~ .hold] -- owned and readonly. Moved in, then frozen: the callee owns
-  it but may only read it.]
-  [* [~ .borrow] -- not owned and mutable. A reference the callee may write
-  through; the caller keeps ownership.]
-  [* [~ .view] -- not owned and readonly. A reference the callee may only
-  read.]
-  [* [~ .drop] -- on a parameter only: owned and mutable, as [~ .take] is, but the
-  value ends when the call returns, so nothing may keep it. See
-  [> to: drop .drop].]
+  [* [~ .take]: owns the value, and may change it.]
+  [* [~ .hold]: owns the value, and only reads it.]
+  [* [~ .borrow]: refers to the value, and may change it.]
+  [* [~ .view]: refers to the value, and only reads it.]
+  [* [~ .drop], on a parameter: owns the value, which ends when the call returns.]
 
-[__ Mutable is the default.] An unmarked reftype parameter behaves as
-[~ .borrow]. Readonly is opt-in, which is what makes [~ .view] worth writing.
+There is one marker at a time. A parameter of a reftype without a marker is as one
+with [~ .borrow].
 
-There are no compound specifiers -- a marker names one cell and nothing else.
-
-[__ Returns] are declared [~ out] or [~ outx], and the type after either takes
-one of the first four markers ([~ .take] is the default and is never written). The
-keyword says whether the result keeps the call's inputs locked; the marker says
-what the result is:
-
-[table cols: "3 3 3 2"]:
-  declaration          |ownership of result |result binding |pins inputs
-  [~ out T]            |owned               |mutable        |no
-  [~ out T.hold]       |owned               |readonly       |no
-  [~ out T.borrow]     |--                  |--             |[__ error]: write [~ outx]
-  [~ out T.view]       |--                  |--             |[__ error]: write [~ outx]
-  [~ outx T]           |owned               |mutable        |yes
-  [~ outx T.hold]      |owned               |readonly       |yes
-  [~ outx T.borrow]    |not owned           |mutable        |yes
-  [~ outx T.view]      |not owned           |readonly       |yes
-
-A reference return ([~ .borrow] / [~ .view]) always keeps its source locked, so
-it is always [~ outx]. See [> outx] below for what a pin is.
-
-A view value -- a [~ StringView], a [~ ListView] -- keeps the storage it reads
-locked in the same way, and so does a view derived from it ([~ substring],
-[~ trim], [~ slice]): the derived view reads the first one's source. Returned,
-a view hands the caller a reference into that storage, so the storage must
-outlive the call. A view of a local, of a field of one, or of a value no name
-holds ([~ (mks n: 1).stringView]) points at storage that dies with the call,
-and returning it is refused ([~ E0200]) whether the function is [~ out] or
-[~ outx]. A view of a parameter or of the receiver is returned through
-[~ outx].
-
-[__ A receiver] is [~ .borrow] when it is a bare [~ :this]. [~ .view] makes it
-readonly, and a class's or a union's method may own its receiver with [~ .take]
-or [~ .drop]: see [> to: owning-receivers Owning Receivers]. No receiver is
-[~ .hold]. Marking one requires an alias, as in [~ {t: this.view}], because
-[~ :this.view] is not a spelling the language has.
-
-These markers appear in two contexts: as type attributes on function
-parameters, fields and returns, and as inline methods on runtime instances.
-
-An inline marker applies to [__ storage]: a variable, or a field reached through
-one. A literal, a unit constant, a list and a list element name no
-storage -- each is its value wherever it is written, with nothing to move,
-lend or freeze -- so a marker on one is refused ([~ E0100]). Write the value
-without it: a constant passes to a [~ .take] parameter as [~ eat s: greeting].
+A marker is written on a variable, or on a field reached through one. Anything else is only
+a value, with nothing to move or to lend:
 
 [code language: zerolang error: E0100 """
   limit: 9
   primes: list { 2 3 5 7 }
 
   main: function is {
-      a: limit.take        # E0100: 'limit' names no storage
-      b: "abc".borrow      # E0100: a string literal names no storage
-      c: primes.0.hold     # E0100: 'primes.0' names no storage
+      a: limit.take  # error E0100: limit is a constant
+      b: "abc".borrow  # error E0100: a text in the source is a constant too
+      c: primes.0.hold  # error E0100: so is an element of a list block
       n: 5
-      m: n.take            # a variable: the marker moves it
+      m: n.take  # n is a variable
   }
   """]
 
+Give such a value as it is: [~ eat s: greeting] is fine for a parameter with [~ .take].
+
+[=== Results]
+
+A result is declared with [~ out] or with [~ outx]. After [~ outx], what the call was lent stays
+locked for as long as the result lives. The marker says what the result is; without one,
+the caller owns it and may change it.
+
+[table cols: "3 3 2 3"]:
+  Declared            |The result is        |It may be changed |The call's inputs stay locked
+  [~ out T]           |owned                |yes               |no
+  [~ out T.hold]      |owned                |no                |no
+  [~ outx T]          |owned                |yes               |yes
+  [~ outx T.hold]     |owned                |no                |yes
+  [~ outx T.borrow]   |a reference          |yes               |yes
+  [~ outx T.view]     |a reference          |no                |yes
+
+A reference always refers to something that was lent, so [~ out T.borrow] and
+[~ out T.view] are refused. See [> to: outx outx].
+
+A view, such as a [~ StringView] or a [~ ListView], refers to what it shows, and so does
+a view made from it ([~ substring], [~ trim], [~ slice]). What it shows has to
+outlive the call. A view of a parameter or of the receiver is returned with
+[~ outx]. A view of a local variable, of a field of one, or of a value without a name is
+never returned (E0200).
+
 [=== .take]
 
-As a parameter attribute ([~ type.take]): the function takes ownership from the
-caller. The caller must provide an owned variable. The function body may do
-anything with the value: store, swap, pass on, return, or destroy it.
-Destruction happens at scope exit if the value is not otherwise consumed.
-
-As a return attribute ([~ out type.take] or just [~ out type] since take is the
-default): the function returns a new owned value to the caller.
-
-As an inline method ([~ x.take]): takes ownership from the variable [~ x].
-For a reftype the name [~ x] is invalidated after the call; a valtype has no
-owner, so its [~ .take] copies it and [~ x] stays usable (a field is not
-emptied). If the result is not assigned or passed, the instance is destroyed.
-A reftype's [~ .take] can only be called on an owned variable: calling it on
-a borrowed one is always an error.
+[ul]:
+  [* [~ "p: T.take"], a parameter: the function owns what it is given. The caller must own it
+    too. The value ends with the call, unless the function gives it on.]
+  [* [~ x.take], for a reftype: the value moves, and [~ x] may not be used afterwards.
+    [~ x] must own it.]
+  [* [~ x.take], for a valtype: the value is copied, and [~ x] stays good.]
+  [* [~ out T.take] says the same as [~ out T], so it is never written.]
 
 [==== .take in Conditional Arms]
 
-If [~ .take] is called on an owned variable (one with a destructor, or any
-reftype) inside any arm of an [~ if] or [~ match], the compiler ensures the
-variable is consumed in [_* all] arms:
-
-[ul]:
-  [* In arms where the programmer calls [~ .take]: ownership transfers
-  normally (the slot is already zeroed).]
-  [* In arms where the programmer does [_* not] call [~ .take]: the compiler
-  auto-destroys the variable after the block.]
-  [* After the [~ if]/[~ match], the variable is invalidated -- using it is a
-  compile error.]
-
-If [_* no] arm takes the variable, it remains valid after the [~ if]/[~ match]
-and no auto-destroy is inserted.
+A variable that moves in one arm of an [~ if] or a [~ match] is gone after the statement.
+On the paths that did not move it, its value ends there:
 
 [code language: zerolang """
   Conn: class { name: String }
@@ -512,474 +469,277 @@ and no auto-destroy is inserted.
   ready: true
   conn: Conn name: "db".string
   if ready then {
-      process c: conn.take    # programmer takes ownership
+      process c: conn.take
   } else {
-      print "not ready"       # compiler auto-destroys conn
+      print "not ready"  # conn ends after this arm
   }
-  # conn is invalid here
+  # conn may not be used here
   """]
 
-A condition runs before its clause's body on every path that reaches the
-clause, so a local a condition moves is consumed in the clauses after it and
-after the [~ if] -- also when the clause's body leaves the function
-([~ if (eat s: q.take) then return 1] consumes [~ q] below it). A conjunct
-after the first, or a later clause's condition, runs only on some paths: the
-local is invalid after the [~ if] all the same, and destroyed at its scope's
-end on the paths that kept it.
+A condition runs before the arm it belongs to. What it moves is gone in that arm, in
+the arms after it and after the statement.
 
-An arm whose value is a bare local answers where the value lands the way the
-same local written alone does. A binding BORROWS it: [~ "b: if c then d else e"]
-is a second name for [~ d] on the path where [~ c] held and for [~ e] on the
-other, and both are locked while [~ b] lives, as [~ "b: d"] locks [~ d]; so is a
-[~ match] ([~ "b: match (m) case fast then d case slow then e"]). A re-point of a
-borrow ([~ b = if c then d else e]) borrows the same way. A [~ .take]
-parameter and a return MOVE it: [~ keep s: (if c then o else z)] moves [~ o] on
-the path where [~ c] held and [~ z] on the other, and both are invalid after the
-[~ if]; a sibling arm may still read [~ o] ([~ if c then o else o.copy]). An arm
-that writes [~ .take] moves its local into a binding or an owned reassignment
-too ([~ "r: if c then o.take else z"]), and a bare local reassigned into an owned
-target is refused as a borrow. A readonly, borrowed or pinned local is refused
-arm by arm with the words its move gets ([~ "r: if c then v.take else z"] with
-[~ "v: String.view"]: "Cannot move readonly variable 'v' with '.take'").
+[_* An arm can be a plain name.] It then does what the same name does alone, in the place
+the whole [~ if] or [~ match] stands in:
 
-An arm that reads storage something else owns answers where the value lands the
-way the same read written alone does. A binding is a second name for it
-([~ "r: if c then h.p else h.q"] pins both fields and frees nothing), and an
-element a call hands back locks its container as [~ "r: l.get i: 0"] does
-([~ "r: if c then (l.get i: 0) else (l.get i: 1)"] refuses a write to [~ l]
-while [~ r] lives), and so does an [~ outx] result ([~ "r: if c then
-s.stringView.trim else s.stringView"] keeps [~ s] locked). A block and a
-[~ with] are one-arm values: their value pins what their last line's would,
-and a view the arm declared itself ([~ "v: { w: h.stringView; w }"]) hands its
-locks on [~ h] to [~ v].
-Readonly is deep through an arm: the binding is readonly when any arm reads a
-place out of a readonly path, as [~ "b: v"] is -- [~ "b: if c then v else w"] with
-[~ "v: T.view"], a [~ .hold] field, or a payload narrowed from a [~ .view] arm --
-and it then writes through none of its arms, so each arm's place is locked
-shared. A [~ with] alias takes the same answer from its value as a binding
-does: over a [~ .view] result ([~ with d: o.peek do]) it is readonly in its
-body ("Cannot assign to 'd.n': 'd' is readonly here").
-An arm cannot yield an element of a container it declared itself: the
-container dies as the arm ends ("Cannot bind this value: it keeps 't' locked,
-which dies with the scope that declares it"). A
-reassignment of an owned local, a return, or a taking slot is refused with the
-words that read gets alone: a field and an element a list still owns never move
-out ([~ keep s: (if c then h.p else made)] is "Cannot move field 'h.p' into a
-`.take` parameter").
+[ul]:
+  [* A new name borrows it. [~ "b: if c then d else e"] is a second name for [~ d] or for
+    [~ e], and both are locked while [~ b] lives.]
+  [* A parameter that owns, and a [~ return], move it. After
+    [~ "keep s: (if c then o else z)"] both [~ o] and [~ z] are gone. Another arm may still
+    read [~ o]: [~ if c then o else o.copy].]
+  [* A variable that owns refuses it, as [~ x = d] is refused. Write
+    [~ if c then o.take else z.take].]
+
+[_* An arm can read a value that something else owns]: a field, an element or a
+view. A new name then refers to it, and each arm's owner is locked while the name lives:
+[~ "r: if c then (l.get i: 0) else (l.get i: 1)"] locks [~ l]. Such a value never moves
+out of its owner, so where an owned value is needed it is refused.
+
+[ul]:
+  [* If one arm is readonly, the whole is.]
+  [* A block and a [~ with] are as an [~ if] with one arm: their last line is the value.]
+  [* An arm can't give a reference to something that it declares itself, because that ends with
+    the arm.]
 
 [==== Ownership Transfer Inside Loops]
 
-A [~ for] loop runs its conditions and its body zero or more times. Moving a
-variable declared [_* outside] the loop on a path that reaches the next
-iteration is therefore always wrong: the first iteration consumes it, and the
-next would find it already consumed.
-
-The compiler refuses [~ .take], [~ .drop], a reassignment
-([~ t = m.take]), passing an outer-scope variable to a [~ .take] or [~ .drop]
-parameter, or calling a method that owns its receiver on one -- in a loop condition, a postcondition, or the body -- whenever the path after the
-move can reach the next iteration: the body falls through, or ends the
-iteration with [~ continue]. A bare binding ([~ "b: m"]) is not among them: it
-borrows, so each iteration takes a fresh reference and consumes nothing. The
-diagnostic is:
-
-[code language: text """
-  cannot transfer ownership of '<name>' inside a loop (executes 0+ times;
-  on later iterations '<name>' would already be consumed)
-  = note: '<name>' is declared outside the loop; move it after the loop, end
-    the iteration that moves it with 'break' or 'return', or declare the
-    value inside the body so each iteration owns a fresh one
-  """]
-
-The move is legal when every path after it [_* leaves] the loop: [~ break]
-(the name stays consumed after the loop, so a later read is refused as any
-use after a move is) or [~ return] / [~ panic]. A move in a condition is
-legal only when the body always leaves the loop, so the condition runs at
-most once; a postcondition move only when the body never falls through. A
-move in the body is legal too when the body refills the local before the
-iteration ends ([~ v = mk]): the next iteration finds it holding a value.
-
-Variables declared [_* inside] the loop body, and the loop's own binding, are
-unaffected: each iteration produces a fresh binding, so taking the local is
-fine. An [~ each] binding itself ([~ for each r: (G s: src) loop]) runs once,
-before the loop, so a move it makes is not repeated -- unless the loop sits
-inside another loop, whose next iteration enters it again. A plain binding
-([~ for r: E loop]) runs at every iteration, so a move inside [~ E] is a move
-in the loop and is refused as one.
+A loop may run its body again, and a value can move only once. So a variable from outside
+the loop may not move in it, unless the loop is left on that path:
 
 [code language: zerolang error: E0200 """
   Crate: class { label: String value: i64 }
 
   a: Crate label: "a".string value: 1
-  for each i: 3.times loop {
-      a.drop              # ERROR: outer-scope variable, next iteration reached
+  for each i: 3.times loop {  # error E0200: a moves, and the next round has no a
+      a.drop
       b: Crate label: "b".string value: 2
-      c: b.take           # OK: b is body-local
+      c: b.take  # b is new in every round
   }
   d: Crate label: "d".string value: 3
   for each j: 3.times loop {
       if j == 1 then {
-          e: d.take       # OK: this path leaves the loop
+          e: d.take  # this path leaves the loop
           break
       }
   }
-  # d is consumed here: reading it is use-after-move
+  # d may not be used here
   """]
 
-The rule fires regardless of whether the emitter would otherwise zero the
-moved source at runtime -- the source intent is rejected at typecheck.
+[ul]:
+  [* This holds for everything that moves or ends a value: [~ .take], [~ .drop], a parameter
+    or a receiver that owns, and [~ t = m.take].]
+  [* It holds for the conditions of the loop as for its body. A condition runs again after
+    each round, so a move in it needs a body that always leaves the loop.]
+  [* The path may end with [~ break], [~ return] or a panic. [~ continue] starts another
+    round.]
+  [* The body may also give the variable a new value before the round ends:
+    [~ v = mk].]
+  [* [~ "for each r: (G s: src)"] makes its iterator once, before the first round, so
+    [~ src] may move there. [~ "for r: E"] evaluates [~ E] in every round, so nothing from
+    outside may move in it.]
 
 [=== .borrow]
 
-As a parameter attribute ([~ type.borrow], or just [~ type] for a reftype,
-which borrows by default): the function borrows the argument. The function
-body can call methods and access fields but cannot store, take, or destroy
-the value. Ownership remains with the caller. For reftypes, borrowing means a
-reference is passed. For valtypes, [~ .borrow] passes the caller's value by
-reference, so the callee's writes are the caller's; an unmarked valtype
-parameter is a copy instead, and the source is not invalidated.
-
-As a return attribute ([~ outx type.borrow]): the function returns a
-reference, and is always [~ outx], since the returned reference points into a
-non-owned ([~ .borrow] or [~ .view]) parameter or the receiver, and [~ outx]
-is what keeps that parent locked for as long as the result lives. A plain
-[~ out type.borrow] is refused.
-
-As an inline method ([~ x.borrow]): for reftypes, returns a borrowed
-reference to [~ x] and exclusively locks [~ x] for the lifetime of the
-borrowed reference. For valtypes, handed to a [~ .borrow] parameter it
-passes [~ x] by reference; anywhere else the value is copied, so a
-BINDING of it ([~ "b: p.borrow"]) would borrow nothing and is refused
-(valtypes have no identity to lock). [~ .borrow] can be called on either
-owned or borrowed variables. When locking applies,
-the lock is placed on the [__ root variable] of the path, not on any
-intermediate field (see [~ Borrow-scoped Locking] below).
+[ul]:
+  [* [~ "p: T.borrow"], a parameter: the function works on the caller's value and may change it.
+    It may not move, store or end it. A reftype is borrowed without the marker too. A
+    valtype is copied without it.]
+  [* [~ x.borrow], for a reftype: refers to [~ x] and locks it exclusively. [~ x] may itself
+    be a borrow.]
+  [* [~ x.borrow], for a valtype: only as the argument of a parameter with [~ .borrow].
+    [~ "b: x.borrow"] is refused.]
+  [* [~ outx T.borrow], a result: see [> to: outx outx].]
 
 [=== .view]
 
-As a parameter attribute ([~ type.view]): the callee receives a reference it may
-only [__ read]. The caller keeps ownership and, because the pin is [__ shared],
-keeps reading the argument across the call -- several [~ .view] references to
-one value coexist, where a [~ .borrow] excludes everything else.
+[ul]:
+  [* [~ "p: T.view"], a parameter: the function reads the caller's value. Others may read it
+    during the call as well.]
+  [* [~ x.view], as an argument: says at the call that the parameter only reads. It is
+    refused for a parameter that may change the value, owns it or copies it. It is
+    written nowhere else: [~ "y: x.view"] is refused.]
+  [* [~ "t: this.view"], a receiver: the method reads its object. It may call other methods
+    that only read.]
+  [* [~ outx T.view], a result: see [> to: outx outx].]
 
-On an argument ([~ "show a: x.view"]): [~ x] is lent read-only, so the
-parameter, or the field a construction fills, must itself be [~ .view]. It says
-at the call what the parameter says at its declaration, and passes exactly what
-a plain [~ x] does. It is refused to a parameter that may write the value, owns
-it or takes a copy, and on a value that names no storage, such as a call's
-result. Nothing else takes it: [~ "y: x.view"] is a compile error.
-
-As a receiver ([~ {t: this.view}]): the method is readonly for its whole body.
-This is not a separate check. The alias holds a shared lock on itself, and the
-ordinary lock rules then refuse every way of mutating through it: writing a
-field, calling a mutating method, passing the receiver to a mutable parameter,
-and the same three through a field of the receiver. Moving a field out -- with
-[~ .take], or by handing it to a [~ .take] parameter -- leaves the field empty,
-so it is a write too, refused through a readonly receiver or binding. A
-[~ .view] method may call other [~ .view] methods on the same receiver, because
-shared locks coexist.
-
-Readonly is [__ deep]: a reftype read off a readonly path is itself readonly, so
-depth does not launder the restriction. A value [__ derived] from a readonly
-reference -- a valtype field read, a comparison, arithmetic -- is a fresh value
-that aliases nothing and carries no restriction.
+[_* Readonly goes all the way down.] What is read through a readonly reference is readonly
+too, however deep. It may not be assigned, changed by a method, passed to a parameter
+that may change it, or moved out. A valtype that is read from it is a copy, and
+free of all this.
 
 [=== .hold]
 
-Owned and readonly: the value is moved in as [~ .take] does, then frozen --
-for a valtype that means copied, and the source stays usable. A
-[~ hold] binding may be rebound only from another owned value
-([~ h = y.hold]); a plain [~ h = y] is an error, and a [~ view] never rebinds.
-The converse holds too: [~ .hold] rebinds only a [~ hold] binding. A
-reassignment keeps the ownership its target was bound with, so
-[~ x = y.hold] into an owned local or field is refused, and so is
-[~ x = y.borrow] into an owned or held one ("Cannot reassign owned 'x' with a
-held value: a reassignment keeps the ownership its target was bound with").
-A refused target walks no value, so the refusal moves nothing out of [~ y].
+The value moves in as with [~ .take], and from then on it is only read. A valtype is copied,
+and its source stays good.
+
+A variable made with [~ .hold] is given a new value only with [~ .hold]: [~ h = y.hold]. No
+other variable is: [~ x = y.hold] is refused when [~ x] owns or borrows. A refused
+assignment moves nothing.
 
 [=== outx]
 
-[~ outx] is the return keyword whose result [__ keeps the call's inputs
-locked]. Where [~ out T] hands back a value and pins nothing, [~ outx T] hands
-back a value that holds a lock on [__ every] [~ .borrow]/[~ .view] parameter
-and on the receiver, for as long as the result lives:
+A function may answer something that refers to what it was given: an element of a list, or a writer
+over a file. [~ outx] says so. It locks what the function was lent for as long as the result
+lives:
 
-[ul]:
-  [* [__ Pin-all.] Every non-owned input is pinned -- bare arguments and
-  path-shaped ones ([~ f from: h.inner] pins [~ h.inner]), the receiver
-  included. [~ .take] and [~ .hold] arguments are moved in and pin nothing.]
-  [* [__ Either family.] A valtype passed to a [~ .borrow]/[~ .view]
-  parameter goes by pointer, so it is pinned exactly as a reftype is -- a bare
-  name, a field path or a temporary, through a concrete or a generic callee. A
-  valtype passed to an [~ unmarked] parameter is a copy: the result cannot
-  point into it, and nothing is pinned. A node or record the result never
-  points into is best taken by copy, which leaves only what it does point
-  into locked.]
-  [* [__ Strength per input.] Every non-owned [__ argument] pins at its
-  parameter's strength: a [~ .borrow] (or unmarked) one [__ EXCLUSIVE] --
-  the caller reaches the source only through the result while it lives --
-  and a [~ .view] one [__ SHARED]: the caller keeps reading the source and
-  may not write, move or drop it. The [__ receiver] pins at the strength the method
-  declares: a bare [~ :this] [__ EXCLUSIVE], a [~ {t: this.view}] receiver
-  [__ SHARED]. [~ listView] and [~ slice] declare that receiver on both list
-  forms; [~ get] and [~ Map.get] cannot, and are whitelisted readers that pin
-  SHARED too.]
-  [* [__ The result's own ownership is the marker's.] [~ outx T] and
-  [~ outx T.hold] are [__ owned] results -- they carry a destructor and may be
-  moved; [~ outx T.borrow] and [~ outx T.view] are references; [~ .hold] and
-  [~ .view] freeze the binding.]
-  [* [__ Over-pinning is valid.] [~ outx W] where [~ W] declares no non-owned
-  field is accepted: the result may need locked access to its inputs to do its
-  work (an iterator over a native container), and the pin is about that, not
-  about the fields.]
-
-A constructor such as [~ BufWriter.create to: Writer.borrow ... outx this]
-hands back an owned value whose [~ sink] field is a reference [__ into] its
-argument, so the argument must outlive the result; [~ outx] is what keeps it
-locked, and [~ outx this] is what a constructor of any class with a
-non-owned field declares.
-
-[code language: zerolang """
+[code language: zerolang body: """
   Src: class { n: i64 }
   W: class { s: Src.view }
 
-  mk: function {from: Src.view} outx W.hold is {
-      return (W s: from)
+  # mk -- a W that refers to `from`
+  mk: function {from: Src.view} outx W is { return (W s: from) }
+
+  main: function is {
+      a: Src n: 1
+      w: mk from: a
+      print "\{a.n} \{w.s.n}"  # w only reads a, so others may read it
+      a.n = 2  # error E0200: w refers to a
+      print "\{w.s.n}"
   }
-  """]
-
-That result may be read through [~ .view] methods, exactly as any frozen
-binding may; writing to it, or calling a mutating method on it, is refused.
-Writing the source while the result is live is refused too, and becomes
-possible again when the result's scope ends.
-
-Four rules keep a declaration honest, all reported at compile time:
+  """ error: E0200]
 
 [ul]:
-  [* [__ L3] -- [~ outx] with nothing to pin (no [~ .borrow]/[~ .view]
-  parameter, no receiver, no reftype parameter at all) is refused: write
-  [~ out], or mark the source the result reads through.]
-  [* [__ L4] -- an owned [~ out W] whose type declares a [~ .borrow]/[~ .view]
-  field must be [~ outx W], for free functions as much as for [~ out this]\:
-  the result holds a reference into an input, and only [~ outx] keeps that
-  source locked.]
-  [* [__ L2] -- an [~ outx] result's non-owned fields must be filled from a
-  [~ .borrow]/[~ .view] parameter or the receiver (a path through one is
-  fine), never from a local or a [~ .take] parameter, which die with the
-  call.]
-  [* [__ L1] -- an [~ outx T.borrow]/[~ .view] return expression is rooted at
-  such a parameter, or is a pinning call on one -- never a local.]
+  [* [_* Everything lent is locked]: each argument for a parameter that borrows, also a field or a
+    value without a name, and the receiver. An argument that moves in, and a copied
+    valtype, are not. So give a function a copy of what its result does not refer to.]
+  [* [_* Each as strongly as its parameter says]: shared for [~ .view], exclusive for
+    [~ .borrow] and for a reftype without a marker. A receiver [~ :this] is locked
+    exclusively, and [~ "t: this.view"] shared. [~ get] on a list and on a map shares the lock
+    too.]
+  [* [_* The marker says what the result is]: see [> to: results Results].]
+  [* [~ outx] may also be used when the type of the result refers to nothing, if the result needs its
+    source to stay as it is.]
+
+The compiler checks the declaration:
+
+[ul]:
+  [* [~ outx] needs something to lock: a parameter that borrows, or a receiver.]
+  [* A result that is owned and has a field with [~ .borrow] or [~ .view] needs [~ outx]. This
+    includes [~ outx this], for a [~ create] of a class with such a field.]
+  [* Those fields are filled from what the function was lent, or from a part of it. A local variable or
+    an owned parameter ends with the call, so it can't be used.]
+  [* The same holds for the value of a result with [~ .borrow] or [~ .view].]
 
 [=== Locks move with the value]
 
-A lock-holding value that is moved -- into another binding ([~ "b: w"],
-[~ "b: w.take"]), reassigned ([~ x = w]), stored in a field or an arm payload,
-or handed to a [~ .take] parameter of a construction or of a native [~ outx]
-function ([~ thread.spawn]), written bare or with [~ .take] -- takes its locks
-with it. So does an [__ owned] value no name
-holds that carries locks: a construction over a borrow ([~ W s: src], passed
-as an argument or reassigned as [~ x = Option.some w]) or an [~ outx] result.
-The new owner must be able to hold them: a destination
-bound in an [__ enclosing] scope is refused (within one scope the lock keeps
-the source alive and unwritten until the scope closes, whatever the
-declaration order, unless ending the value can read the source: see [> to:
-the-order-values-end-in The Order Values End In]), as is a destination that is a parameter (its locks would
-leave with the callee unseen), a destination that is a [__ reference] -- a
-[~ with] alias, a [~ getMut] result, a [~ .borrow] binding, or a field reached
-through one (the value lands in storage the reference's owner holds, while the
-reference, and any lock moved onto it, ends with its own scope) -- and a
-[~ .take] parameter of any function with a body, [~ outx] or not (the body
-could store the value wherever it can write -- a list a [~ .borrow] parameter
-lends, say -- and the locks would not follow it there; a native function's
-body is the runtime's, which keeps nothing it does not hand back). [~ return
-w] from an [~ outx] function carries them to the caller's binding when every
-source is a parameter or the receiver.
+A value that refers to others keeps them locked wherever it goes. When it moves to a new name,
+into a field or an arm, or into a new object, its locks go with it.
 
-[~ swap] moves no lock, so the type it exchanges must refer to nothing the value
-does not own. A view, a class with a [~ .borrow] or [~ .view] field, an iterator, a
-lock guard, a protocol value -- which hides what it holds -- and any type with
-such a part, at any depth ([~ Option Inner], [~ List StringView]), are refused
-whatever the two sides hold. Any other type swaps, even out of a value that holds
-a lock: a number, a String, a [~ List String], a class of these.
+The new place must be able to hold them. These are refused, because the locks would end too soon or
+be lost:
 
-A typedef built where its value is owned ([~ return (Name w)]) takes the value
-it is built from, as a [~ .take] parameter does, and holds that value's locks.
+[ul]:
+  [* a variable declared in a block further out than what the value refers to]
+  [* a parameter, or something reached through a reference: what the reference refers to
+    outlives it]
+  [* an owning parameter of a function written in Zerolang, or of any method, as in
+    [~ xs.append w]: it could store the value anywhere. An element of a comprehension is appended in the same
+    way.]
 
-A value one of whose parts refers to another part of it ([~ w.f = mk b: w.g],
-or a view of its own text, [~ p.v = p.s.stringView]) does not move: nothing
-would keep the part locked at its new place, and a reference to it would go on
-pointing into the storage the value left. Moving it is refused wherever it
-would go, and so is returning it.
+A function whose parameter is marked [~ .drop] can be given such a value, since it can't keep it. A
+native function with [~ outx], such as [~ thread.spawn], can be given one as well, and its result has the
+locks. [~ return w] hands the locks to the caller if the function is [~ outx] and everything
+[~ w] refers to was lent to it.
 
-A method's receiver never takes them. A container cannot tell which of its
-elements holds which lock, so a later call ([~ pop], [~ remove]) could hand a
-value out with none, free to outlive what it points into; any object a method
-stores the value in could do the same. A lock-holding value handed to a
-method's [~ .take] parameter is therefore refused -- [~ xs.append w], a user
-method, a [~ .view] receiver such as a channel's [~ send] -- and so is the
-element of a comprehension, which the loop appends to the list it builds.
+[~ .copy] is the way out: an owned copy locks nothing.
 
-The escape hatch is always [~ .copy]: an owned copy holds no locks.
+[_* swap moves no locks.] So the values it exchanges may not refer to anything: not a view, a class with a
+[~ .borrow] or [~ .view] field, an iterator, a lock's guard, a protocol value, nor a type that has one
+of them inside, such as [~ List StringView]. Every other type can be swapped, also inside an object
+that refers to something.
+
+[_* A value that refers to a part of itself] stays where it is. After [~ p.v = p.s.stringView],
+[~ p] may not be moved or returned, since the view would refer to the place [~ p] has left.
 
 [=== .copy]
 
-An inline method only (not a parameter or return attribute). [~ x.copy]
-answers "a duplicate of the receiver, owned by the caller". What a
-duplicate [_* means] is the method's to say: [~ copy] is an ordinary
-member, and an author may write one that clones everything, shares a
-cache, or refuses.
-
-[_* Independence is therefore a claim each copy makes for itself], not
-one the language makes for all of them. The compiler-provided default on
-a valtype and every [~ copy] the standard library declares do promise it,
-each for a reason stated where it is declared -- see the roster below.
-
-[~ .copy] is the canonical way to break a borrow chain when you need to
-hand an owned value to a destination that requires ownership (a
-constructor field, a list/map insert) but only have a borrowed source:
+[~ x.copy] makes a second value, which the caller owns. It is written on a value only, never on a type.
+Use it when a place wants to own a value that you only borrow:
 
 [code language: zerolang """
   Crate: class { label: String value: i64 }
 
+  # store -- borrows `s`, so the crate gets a copy to own
   store: function {s: String} out Crate is {
-      # `s` is borrowed from the caller; the crate wants to own its label,
-      # so clone the data into a fresh allocation.
       return (Crate label: s.copy value: 0)
   }
   """]
 
-Compare with [~ .take] (transfer the source's ownership to the
-destination, invalidating the source) and inline [~ .borrow] (alias the
-source via a lock, no allocation). Bound to a name -- [~ "b: src.borrow"], or
-[~ with v: src.borrow] -- the alias is a [__ pointer] to the source, not a
-copy: a write through [~ b] is a write to [~ src], and the source is pinned
-EXCLUSIVE for as long as [~ b] lives, so its owner reaches it only through
-[~ b] until then.
-
 [==== Which types have a .copy]
 
-Whether [~ x.copy] exists depends on the type's family, and it is a
-[__ deliberate] split -- not a gap waiting to be filled.
-
 [ul]:
-  [* [__ Valtypes (record, variant, facet) always have one]: the
-  byte copy their assignment already performs. A valtype can never
-  contain a reftype, so copying its bytes copies the whole value and the
-  two are independent afterwards. Writing [~ .copy] is therefore never
-  required -- it is how a reader says "a duplicate is intended here"
-  rather than "an alias".]
-  [* [__ Reftypes (class, union) have none]: the compiler never
-  synthesizes one. A duplicate of a reftype is a design decision -- which
-  fields are cloned, which are shared, what a nested container means --
-  so [__ the author writes the method]. Until one exists, [~ x.copy] on
-  such a type is a compile error naming the type.]
-  [* [__ The standard library's are ordinary methods], declared
-  [~ is native] like any other member and not a special case in the
-  language. Each promises independence for its own stated reason:
-  [~ String.copy] gives a fresh heap buffer over the same bytes;
-  [~ ListVal.copy] a fresh element buffer; [~ SetVal.copy] and
-  [~ MapVV.copy] a fresh entry table and index, copied position for
-  position so insertion order and the stored hashes carry over; and
-  [~ IdMapV.copy] and [~ IdSet.copy] a fresh dense array and index.
-  [~ Bytes] reaches [~ ListVal]'s through its typedef.
-
-  The containers that declare [__ none] are the ones that can hold a
-  REFERENCE -- [~ ListRef], [~ MapRR], [~ MapRV], [~ MapVR], [~ SetRef],
-  [~ IdMapR]. The rule is the family rule again, one level out: a
-  container declares a copy exactly when the LANGUAGE and not the author
-  already decides what happens to the elements. Where an element is a
-  reference, a bitwise copy would give it two owners and anything else is
-  a design decision, so there is nobody but the author to make it.]
-
-A [__ valtype's copy cannot be changed]: its [~ as] block may neither write a
-[~ copy] nor strike it off with [~ "copy: null"] ([~ 'Handle' is a value type:
-its `.copy` is the compiler's byte copy, which cannot be written or struck
-off]). Its bytes are the whole value, so the byte copy is always complete and
-costs what a move costs. A value that must never be duplicated owns something
--- a file descriptor, say -- and is a class, whose single owner the rules
-already enforce. A reftype's only copy is the one its author writes, in the
-[~ as] block:
+  [* [_* Every valtype.] The copy is the one an assignment makes, so [~ .copy] is never
+    needed. It tells a reader that a second value is meant. It can't be changed or
+    removed (E0100).]
+  [* [_* A class or a union only if its author writes one.] What becomes of its parts is the
+    author's decision. The method is an ordinary one, in the [~ as] block. It may copy
+    everything or share something, and its comment should say which.]
+  [* [_* In the standard library], [~ String] and the containers whose elements are valtypes:
+    [~ ListVal], [~ SetVal], [~ MapVV], [~ IdMapV], [~ IdSet] and [~ Bytes]. The copy
+    shares nothing with the original. A container of reftypes has none, because the library can't know
+    how to copy its elements.]
+  [* [_* Not a view.] [~ .string] makes an owned [~ String] from a [~ StringView].]
 
 [code language: zerolang """
   Inner: class {
       n: i64
       label: String
   } as {
+      # copy -- a second object that shares nothing with this one
       copy: function {t: this.view} out Inner is {
-          return (Inner n: t.n label: t.label.copy)   # a reftype's only copy
+          return (Inner n: t.n label: t.label.copy)
       }
   }
   """]
 
-[~ StringView] is a view, not an owner, and has no [~ .copy]: a bare
-binding of one borrows it, as for any reference type. [~ .string] allocates an
-owned [~ String] from it.
+A value that must not be copied, such as an open file, belongs in a class.
 
 [=== .drop]
 
-[~ .drop] ends a value. It is written in three places: as a statement, on an
-argument, and on a parameter's type.
+[~ .drop] ends a value early. It is written as a statement, on an argument, or on a parameter.
 
-As a statement, [~ x.drop] ends the lifetime of the variable [~ x] immediately, as
-if it fell out of scope at that point. The name [~ x] is invalidated and any
-subsequent use is a compile error.
+[_* As a statement], [~ x.drop] ends [~ x] there and then:
 
 [ul]:
-  [* For owned reftypes (classes, unions, strings): the value is destroyed.]
-  [* For owned valtypes (records, enums, integers): just invalidates the name. No destructor call is needed.]
-  [* For borrowed variables (any type): ends the borrow and releases any locks the
-  variable holds on other variables. The source variable becomes unlocked and
-  available again. No destructor is called (the owner is responsible for cleanup).]
+  [* If [~ x] owns a reftype, the value ends.]
+  [* If [~ x] borrows, the borrow ends, and what it kept locked is free. The value stays.]
+  [* If [~ x] is a valtype, only the name ends.]
 
-Error conditions:
-
-[ul]:
-  [* It gives no value: [~ "y: x.drop"] is a compile error. Use [~ .take] to move
-  the value to a new name.]
-  [* Cannot drop a variable that has active locks held by another variable.]
-  [* Cannot drop a top-level definition (static lifetime).]
-  [* Cannot use [~ .drop] on a non-variable path like [~ x.field.drop].]
-
-Example -- early cleanup without nesting:
-
-[code language: zerolang """
-  Crate: class { label: String value: i64 }
+[code language: zerolang body: """
+  Crate: class { label: String }
 
   main: function is {
-      h: Crate label: "hotel".string value: 8
-      print "h alive: \{h.label}"
+      h: Crate label: "hotel".string
+      print h.label
       h.drop
-      print "h dropped -- no 'with' nesting needed"
+      print "h has ended"
   }
+  """ expect: """
+  hotel
+  h has ended
   """]
 
-[~ x.take] and [~ x.hold] are no statements: they move a value to whatever
-receives it, and alone on a line nothing does ("'x.take' moves a value, and
-nothing on this line receives it").
+[~ x] may not be used afterwards. A variable that is locked can't be dropped, and nor can a field
+or a definition of a unit. [~ x.drop] has no value, so [~ "y: x.drop"] is refused.
+
+[~ x.take] and [~ x.hold] are no statements of their own: they move a value, and there
+would be nothing to receive it.
 
 [==== .drop on an Argument]
 
-[~ f x.drop] ends [~ x] with the call: the parameter borrows it, or copies a
-number, as it would the plain name, and when the call returns [~ x] is ended and
-what it kept locked is free. It is refused where the call's result may still
-refer to [~ x].
+[~ f x.drop] lends [~ x] to the call and ends it when the call returns. It is refused if the call's result
+may refer to [~ x].
 
 [==== .drop Parameters]
 
-A parameter marked [~ .drop] owns what it is given and ends it when the call
-returns. The caller gives it an owned variable, written [~ x] or [~ x.drop], or a
-value no name holds. Because the value ends with the call, what it refers to is
-kept locked only until then, and may be written on the next line; a value given
-to a [~ .take] parameter keeps its sources locked for as long as something may
-hold it.
+A parameter marked [~ .drop] owns its value, and the value ends when the call returns. The caller gives it
+a variable that owns, written [~ x] or [~ x.drop], or a value without a name.
 
-The body may read the value, change it, hold it in something that itself ends
-with the call, exchange a part of it, end it early, or hand it to another
-[~ .drop] parameter. It may not let the value outlive the call: returning it,
-storing it in a parameter, and giving it to a [~ .take] parameter are refused,
-and so is a value built from it ("Cannot return 'lid': its value was given to a
-`.drop` parameter, and ends with this call").
+What the value refers to is locked only until the call returns. After a call to a parameter with [~ .take] it
+stays locked for longer, since the function may have kept the value:
 
-[code language: zerolang """
+[code language: zerolang body: """
   Lid: class { label: String.view }
 
   show: function {lid: Lid.drop} is {
@@ -989,27 +749,35 @@ and so is a value built from it ("Cannot return 'lid': its value was given to a
   main: function is {
       s: "jar".string
       a: Lid label: s
-      show lid: a             # a ends here, and s is free again
+      show lid: a  # a ends here, and s is free again
       s.append " of jam"
       show lid: (Lid label: s)
       s.append ", empty"
       print s
   }
+  """ expect: """
+  lid jar
+  lid jar of jam
+  jar of jam, empty
   """]
 
-A spec's [~ .drop] parameter is [~ .drop] in every implementation, and the other
-way about. A field, an arm of a union, a result and the value handed to a
-generator end with what holds them, and none is marked [~ .drop].
+The function may use the value as it likes, and may give it to another parameter with [~ .drop]. It may
+not let the value, or anything made from it, outlive the call: not return it, store it in
+a parameter, or give it to a parameter with [~ .take].
+
+If a parameter of a protocol's method is marked [~ .drop], so is that parameter in every
+implementation, and the other way round. A field, an arm and a result are never marked [~ .drop].
 
 [=== Owning Receivers]
 
-A method of a class or a union may own the object it is called on. Its receiver is
-marked as a parameter is. [~ "t: this.take"] moves the object into the call, and
-the method may keep it or hand it on; [~ "t: this.drop"] ends it when the call
-returns. The call shows no marker, and the method's declaration is what says that
-[~ x.close] is the last use of the variable:
+A method of a class or a union may own the object it is called on. After such a call the variable is
+gone. The call doesn't show it; the method's declaration says it:
 
-[code language: zerolang """
+[ul]:
+  [* [~ "t: this.take"] moves the object into the call. The method may keep it or give it on.]
+  [* [~ "t: this.drop"] ends the object when the call returns.]
+
+[code language: zerolang body: """
   Ticket: class { seat: i64 name: String } as {
       # torn -- the ticket ends with the call
       torn: function {t: this.drop} out i64 is { return t.seat }
@@ -1023,22 +791,26 @@ returns. The call shows no marker, and the method's declaration is what says tha
 
   main: function is {
       a: Ticket seat: 4 name: "Ana".string
-      b: a.given to: "Ben".string     # a is gone
+      b: a.given to: "Ben".string  # a is gone
       print b.name
-      print "\{b.torn}"               # so is b
+      print "\{b.torn}"  # so is b
       print "\{(Ticket seat: 5 name: "Cy".string).torn}"
   }
+  """ expect: """
+  Ben
+  4
+  5
   """]
 
-The receiver follows every rule of an argument given to such a parameter. It is an
-owned variable or a value no name holds; a borrow, a field, and an element that a
-call lends are refused, and so is a variable that something else is reading. It
-moves before the arguments are evaluated, so none of them may name it. After the
-call it may not be read until it is given a new value, and a loop may not call the
-method on a variable declared outside the loop.
+The receiver follows the rules of an argument for such a parameter:
 
-A receiver marked [~ .take] may not hold a lock, because the method may keep it.
-One marked [~ .drop] may, and the lock ends with the call.
+[ul]:
+  [* It is a variable that owns, or a value without a name. A borrow, a field and an element of a
+    container are refused.]
+  [* It moves before the arguments are evaluated, so none of them may use it.]
+  [* With [~ this.take] it may not refer to anything, because the method may keep it. With
+    [~ this.drop] it may.]
+  [* In a loop it may not come from outside the loop.]
 
 [code language: zerolang error: E0200 """
   Ticket: class { seat: i64 name: String } as {
@@ -1048,23 +820,20 @@ One marked [~ .drop] may, and the lock ends with the call.
   Holder: class { ticket: Ticket }
 
   tearHeld: function {h: Holder} out i64 is {
-      return h.ticket.torn         # E0200: a field stays in its owner
+      return h.ticket.torn  # error E0200: a field stays in its owner
   }
 
   main: function is {
       a: Ticket seat: 4 name: "Ana".string
       print "\{a.torn}"
-      print "\{a.seat}"            # E0200: a was given to torn
+      print "\{a.seat}"  # error E0200: a is gone
       h: Holder ticket: (Ticket seat: 5 name: "Ben".string)
       print "\{tearHeld h}"
   }
   """]
 
-A value type's method always borrows: calling it on a number or a record leaves the
-caller's value as it was, and [~ .take] or [~ .drop] on its receiver is refused. A
-protocol's or a facet's spec may not own its receiver either, because a value of
-the interface lends its object to each call. An implementation's receiver has the
-marker its spec has, so a method that owns its receiver implements none.
+A method of a valtype can't own its receiver, and neither can a method of a protocol or a facet. So a method that
+owns its receiver implements none of theirs.
 
 [=== When an Object Ends]
 
