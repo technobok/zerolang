@@ -147,23 +147,19 @@
 </li>
 </ul>
 </li>
-<li><a href="#pinning-and-locks">Pinning and Locks</a>
+<li><a href="#locks">Locks</a>
 <ul>
-<li><a href="#lock-keys-are-paths">Lock Keys Are Paths</a>
+<li><a href="#what-a-lock-covers">What a lock covers</a>
 </li>
-<li><a href="#lock-states">Lock States</a>
+<li><a href="#locks-of-a-call">Locks of a call</a>
 </li>
-<li><a href="#call-scoped-locking-algorithm">Call-scoped Locking Algorithm</a>
+<li><a href="#locks-of-a-loop">Locks of a loop</a>
 </li>
-<li><a href="#per-call-atomic-processing">Per-Call Atomic Processing</a>
+<li><a href="#locks-of-an-assignment">Locks of an assignment</a>
 </li>
-<li><a href="#borrow-scoped-locking">Borrow-scoped Locking</a>
+<li><a href="#methods-that-lend-a-part">Methods that lend a part</a>
 </li>
 <li><a href="#the-order-values-end-in">The Order Values End In</a>
-</li>
-<li><a href="#lock-enforcement">Lock Enforcement</a>
-</li>
-<li><a href="#lock-release-on-scope-exit">Lock Release on Scope Exit</a>
 </li>
 <li><a href="#lock-release-on-one-path">Lock Release on One Path</a>
 </li>
@@ -1323,298 +1319,122 @@ and is valid only for one yield window; using <code>name</code> past the next
 <code>yield</code> is a compile error. To persist the resumed value across
 yields, declare the input <code>U.take</code> -- the generator then owns the value
 for its lifetime.</p>
-<h2 id="pinning-and-locks"><a href="#pinning-and-locks">8. Pinning and Locks</a></h2>
-<p>A non-owned binding or argument <em>pins</em> its source, at the strength its
-marker says: EXCLUSIVE when the reference may write through itself, SHARED
-when it only reads. Pinning is an orthogonal compile-time
-mechanism that prevents aliasing and enforces mutation-safety for
-outstanding borrows, with zero runtime overhead. The machinery that
-enforces pins is called <em>locking</em>, and "lock" is the word compiler
-diagnostics use (e.g. "exclusive lock held by 'b'"); this chapter uses "pin"
-for the relationship a view or borrow establishes, and "lock" for the
-enforcement records the compiler tracks.</p>
-<p><em>The whole model is three rules.</em> Everything below is these worked out in
-detail; if the detail ever seems to say something else, these win.</p>
+<h2 id="locks"><a href="#locks">8. Locks</a></h2>
+<p>While something refers to a value, the value is <a href="./glossary.html#lock">locked</a>: it
+may not change behind the back of what refers to it. The compiler checks that. A lock
+costs the running program nothing.</p>
+<p>Three rules say everything. The rest of this chapter works them out.</p>
 <ol>
-<li><em>Every reference pins its source at its marker's strength.</em>
-  EXCLUSIVE for a reference that may write -- a <code>.borrow</code> binding or a bare
-  one (<code>b: a</code> borrows), a <code>with</code> alias, a <code>.borrow</code> field or union arm,
-  a <code>.borrow</code> or unmarked parameter during its call, the receiver of a
-  <code>this.borrow</code> method (a bare <code>:this</code> is <code>this.borrow</code>), and an
-  <code>outx</code> result over any of these. SHARED for one that only reads -- a
-  <code>.view</code> parameter, field or arm, a <code>this.view</code> receiver, an
-  <code>outx</code> result over only those. A field write or a swap is an exclusive
-  use at statement scope. The rule is the marker's: no type is an exception
-  (a bare <code>StringView</code> parameter borrows too, so a callee that only reads
-  says <code>StringView.view</code>).</li>
-<li><em>A pin lasts as long as its reference.</em>
-  A binding's pins last its scope (or until it is dropped or moved). A call's
-  pins start <em>when the call starts</em> -- after every argument is evaluated,
-  in order -- and end when it returns: a call nested in an argument takes and
-  releases its own pins first, so <code>f :st n: (count :st)</code> is fine. An
-  <code>outx</code> call's pins transfer to its result and live exactly as long as the
-  result does; a result held as an argument of an enclosing call keeps them
-  until that call ends.</li>
-<li><em>Shared and shared coexist. Exclusive coexists with nothing. A
-  holder never conflicts with itself.</em> While an exclusive reference lives,
-  its source is not used by any other name -- not read, written, moved,
-  dropped or passed -- the owner included: read through the reference, or
-  after it ends. One value reaching a call twice (two arguments, or an
-  argument and the receiver) is two references, so it is refused when either
-  may write.</li>
+<li><em><strong>A reference locks what it refers to, as strongly as its marker says.</strong></em> One that
+    may change the value locks it exclusively: <code>.borrow</code>, and a name, an argument or
+    a receiver with no marker. One that only reads shares the lock: <code>.view</code>. The type makes
+    no difference. A function that only reads a <code>StringView</code> says
+    <code>StringView.view</code>.</li>
+<li><em><strong>The lock lasts as long as the reference.</strong></em> For a name, that is until its block
+    ends, or until it is dropped or moved. For an argument and a receiver, it is until the
+    call returns. If the call's result refers to them (<a href="#outx">outx</a>), it is until
+    the result ends.</li>
+<li><em><strong>Shared locks go together, and an exclusive lock goes with nothing.</strong></em> While an
+    exclusive reference lives, no other name may read, change, move, end or pass the value.
+    That includes its owner. While a shared one lives, others may read the value.</li>
 </ol>
-<p>A more permissive rule would need two concepts, and would give up both the
-aliasing guarantee and the guarantee that nobody observes a half-built
-object.</p>
-<p>Consequences worth stating outright, because they surprise people: an iterator
-pins its container for its whole lifetime with the strength its receiver
-declares. <code>iterate</code> is declared on a <code>.view</code> receiver, so it pins
-SHARED: other readers -- including further <code>iterate</code> walks over the same
-container -- stay legal while it runs, and only writes are refused.
-<code>iterateMut</code> and <code>iterateItems</code> are declared on <code>.borrow</code> receivers,
-so they pin EXCLUSIVELY, refusing everything else: <code>xs.length</code> inside an
-<code>iterateMut</code> loop is refused; hoist it, or use an index loop, whose
-element binding dies each iteration. Passing the <em>element</em> out is fine
-in both cases and must stay so.</p>
-<p>Zerolang enforces every pin with one lock primitive, used in two lifetime
-patterns, which this document refers to as:</p>
+<pre><code class="language-zerolang">main: function is {
+    s: "one two".string
+    v: s.stringView.substring from: 0 to: 3
+    print "\{s}, \{v}"  # reading s is fine: v only reads
+    s.append "!"  # error E0200: v refers to the text of s
+    print v
+}</code></pre>
+<h3 id="what-a-lock-covers"><a href="#what-a-lock-covers">8.1. What a lock covers</a></h3>
+<p>A lock covers a variable, or one part of it. Two fields of one object are two values,
+and so are two elements that are written with their numbers, as <code>arr.0</code> and <code>arr.1</code>.
+Each can be locked by itself. A lock on an object covers all its parts, and using the
+whole object uses every part, the locked one too:</p>
+<pre><code class="language-zerolang">Pair: class { left: String right: String }
+
+main: function is {
+    p: Pair left: "a".string right: "b".string
+    r: p.left
+    p.right = "c".string  # another field, and free
+    print "\{r} \{p.right}"
+    p.left = "d".string  # error E0200: r is p.left
+    print r
+}</code></pre>
+<p>What is locked exclusively may not be used by its own name in any way: read, assigned,
+swapped, moved, dropped, passed, or as the receiver of a method.</p>
+<p><code>r: p.left</code> borrows, since a field always stays in its owner. For a value that lasts past a
+change of the field, write a copy, <code>r: p.left.copy</code>, or end the block of <code>r</code> first.</p>
+<p>Some names lock nothing:</p>
 <ul>
-<li><em>Call-scoped Locking</em> -- locks held only during a function or
-  method call, used to prevent aliasing between arguments and receiver.
-  Acquired by the call-dispatch machinery; released automatically when
-  the call returns.</li>
-<li><em>Borrow-scoped Locking</em> -- locks held for the full scope of a
-  borrowing variable (<code>.borrow</code>, <code>.stringView</code>, <code>.listView</code>, non-owned fields,
-  the results of <code>outx</code> functions). Acquired when
-  the borrow is bound; released when the borrowing variable falls out of
-  scope or is explicitly dropped with <code>.drop</code>.</li>
+<li>A copy of a valtype. It is a value of its own.</li>
+<li>A <code>data</code> block. Nothing can change it.</li>
+<li>An <code>if</code>, a <code>match</code> and a <code>with</code> themselves. What is written inside them locks as
+    anywhere else, and the name a <code>with</code> gives locks as any name does. In an arm of a
+    <code>match</code>, <code>.take</code> may move the subject: see
+    <a href="#take-in-conditional-arms">.take in Conditional Arms</a>.</li>
 </ul>
-<p>Both use the same EXCLUSIVE/SHARED states and the same storage; they
-differ only in lifetime and acquisition policy.</p>
-<h3 id="lock-keys-are-paths"><a href="#lock-keys-are-paths">8.1. Lock Keys Are Paths</a></h3>
-<p>Lock targets are <em>paths</em>, not bare variable names. A lock path is a
-tuple <code>(root, f1, f2, ..., fn)</code> where <code>root</code> is a bound variable
-(including <code>this</code>) and <code>f1..fn</code> are addressable descents: field
-names, labels, or numeric indices. Array indexing extends the path
-exactly like a field access -- <code>arr.0</code> and <code>arr.1</code> are distinct
-leaves, not a special case. Method calls terminate the path: a method's
-return value starts a fresh path rooted at the call's result binding.
-A valtype ARGUMENT is a copy and takes no lock; there is no identity to
-protect. A valtype RECEIVER is not a copy -- <code>this</code> is passed by reference
-in both families (see Passing Conventions) -- so a method call locks it
-exactly as it locks a class receiver: exclusively for <code>:this</code>, shared for
-<code>t: this.view</code>, for the call's duration. A <code>.view</code> valtype parameter
-holds a readonly lock on itself, so a mutating method on it is refused the
-same way a field write is.</p>
-<h3 id="lock-states"><a href="#lock-states">8.2. Lock States</a></h3>
-<p>Each path can have locks placed on it:</p>
+<h3 id="locks-of-a-call"><a href="#locks-of-a-call">8.2. Locks of a call</a></h3>
+<p>A call's arguments are evaluated from left to right. The locks of the call begin when the last one
+is done, and end when the call returns.</p>
+<p><em><strong>A value may be reached once by a call that may change it.</strong></em> Two arguments, or an argument and the
+receiver, may not be the same value, or a value and a part of it, unless both only
+read. The function would otherwise change a value that it knows under another
+name:</p>
+<pre><code class="language-zerolang">Pair: class { left: String right: String }
+
+join: function {to: String more: String.view} is { to.append more.stringView }
+
+main: function is {
+    p: Pair left: "a".string right: "b".string
+    join to: p.left more: p.right  # two fields are two values
+    print p.left
+    join to: p.left more: p.left  # error E0200: one value, twice
+}</code></pre>
+<p>The rule holds for a reftype, for a valtype given to a parameter with <code>.borrow</code> or
+<code>.view</code>, and for a receiver of either family. A valtype given to an unmarked
+parameter is a copy and does not count.</p>
+<p><em><strong>A call inside an argument is over before the outer call begins</strong></em>, so both may use
+the same value: <code>add :xs n: (count :xs)</code>, and <code>ns.append ns.length</code>.</p>
+<p><em><strong>The receiver comes first.</strong></em> Two things follow:</p>
 <ul>
-<li>unlocked -- no locks held on this path (default)</li>
-<li>exclusive -- full control over the path and its entire subtree</li>
-<li>shared -- intent access along the path; other shared locks on
-  overlapping paths are permitted but exclusive acquisition on any
-  overlapping path is not</li>
+<li>No argument may move the variable that the receiver is, or is a part of:
+    <code>a.kids.append a</code> is refused.</li>
+<li>A receiver that has no name keeps what it refers to locked while the arguments are
+    evaluated. <code>(s.lock).value.append (s.lock).value.length</code> is refused, because the
+    first <code>s.lock</code> still holds <code>s</code>.</li>
 </ul>
-<p><em>Conflict rule</em>. Two locks conflict exactly when their paths overlap
-(one is a non-strict prefix of the other) AND the combination is not
-permitted by multi-granularity semantics:</p>
+<h3 id="locks-of-a-loop"><a href="#locks-of-a-loop">8.3. Locks of a loop</a></h3>
+<p><code>for each</code> keeps what it walks locked until the loop ends, as strongly as the
+iterator needs:</p>
 <ul>
-<li>Same path: conflict iff at least one is exclusive. Two shared
-  locks on the same path dedupe.</li>
-<li>Strict ancestor/descendant: the ancestor shared is <em>intent
-  shared</em> -- it permits any lock (shared or exclusive) on a descendant.
-  An ancestor exclusive, by contrast, owns the whole subtree and
-  conflicts with any descendant lock.</li>
-<li>Sibling paths (no prefix relation): never conflict.</li>
+<li><code>iterate</code>, which a plain <code>for each x: xs</code> uses, only reads. Inside the loop
+    others may read <code>xs</code>, or walk it too, and nothing may change it.</li>
+<li><code>iterateMut</code> and <code>iterateItems</code> can change what they walk. Inside the loop
+    nothing else may use it, not even <code>xs.length</code>. Read the length before the
+    loop.</li>
 </ul>
-<p>Intent-shared on ancestors is the rule that makes the standard
-acquisition pattern (shared on every intermediate prefix plus exclusive
-on the leaf) self-consistent.</p>
-<p>A reftype can only appear once as an argument or as a receiver in a single
-function call (enforced by the Call-scoped Locking algorithm below, on both
-axes: argument-versus-argument and argument-versus-receiver). This prevents
-aliasing and is the property <code>docs/spec.pdoc</code> calls 'no aliasing for
-reftypes'. Top-level <code>data</code> items are exempt -- they are immutable and
-never locked.</p>
-<p>A valtype passed by pointer obeys the same rule: a receiver, or an argument
-to a parameter written <code>.borrow</code> or <code>.view</code>. Both alias the caller's
-value exactly as a reftype argument does, so <code>twoB a: q b: q</code> with two
-<code>point.borrow</code> parameters, a <code>.borrow</code> beside a <code>.view</code> of the same
-value, and <code>q.addFrom o: q</code> with a <code>point.view</code> parameter are all
-refused. An unmarked valtype parameter takes a copy, which aliases nothing
-and locks nothing. For either family, two <code>.view</code>s of one value take two
-shared locks, which never conflict, and sibling fields (<code>p.l</code> and
-<code>p.r</code>) are different values.</p>
-<p>A field never moves out of its owner: it is borrowed whatever owns the owner,
-and only <code>swap</code> exchanges its value (see Moving a borrowed value into an
-owner).</p>
-<p>An assignment writes its place after its value is evaluated. The value may
-read the place (<code>a.count = a.count + 1</code>), but it may not move the variable
-the place is a part of: <code>a.next = (Option Node).some a</code> is refused, because
-a value cannot be put inside itself. A bare name is not a part of anything:
-<code>a = wrap n: a</code> hands the old value on, and then <code>a</code> holds the new one. A generator's local is an ordinary local, though the instance keeps it
-across suspensions: it moves as any local does.</p>
-<h3 id="call-scoped-locking-algorithm"><a href="#call-scoped-locking-algorithm">8.3. Call-scoped Locking Algorithm</a></h3>
-<p>When a function is called, locks are taken on argument paths and the
-receiver path, then released when the call returns:</p>
-<ol>
-<li>Each argument is evaluated left to right, and the locks it asks for
-  are queued; they are laid, in argument order, when the call starts --
-  after the last argument -- and checked then against what is live.</li>
-<li>If the argument is a top-level <code>data</code> item, no lock is taken
-  (immutable, freely shared).</li>
-<li>For an argument whose source is a path <code>(root, f1, ..., fn)</code>
-  resolving to a reftype leaf, or to a valtype leaf passed by pointer, a
-  <em>shared</em> lock is taken on every
-  intermediate prefix (<code>(root,)</code>, <code>(root, f1)</code>, ...,
-  <code>(root, f1, ..., fn-1)</code>) and the parameter's lock on the leaf
-  <code>(root, f1, ..., fn)</code>: <em>exclusive</em>, or <em>shared</em> for a <code>.view</code>
-  parameter. The intent-shared ancestors permit
-  sibling paths to be locked independently by later arguments.</li>
-<li>For an argument written as <code>x.borrow</code> (and
-  similarly for stringView/listView), the call-scoped lock targets the
-  <em>source path</em> -- the parent of the lifting suffix -- not the
-  syntactic path with the suffix appended. <code>m.borrow</code> passed as an
-  argument locks path <code>(m,)</code>, not <code>(m, borrow)</code>. This holds for every
-  ownership and access marker, at any depth: the path builder classifies
-  each dotted segment by name, so <code>rec.field.borrow</code> locks
-  <code>(rec, field)</code> and <code>this.private.borrow</code> locks <code>(this,)</code>.
-  Position cannot decide this -- in the latter, both trailing segments
-  are markers.</li>
-<li>If the requested lock conflicts with an outstanding lock on an
-  overlapping path (see Conflict rule above), it is an error.</li>
-<li>If the argument is a sub-call, locking is applied recursively, and
-  the sub-call takes and releases its own locks before the enclosing call
-  starts: after it, its argument locks are cleared or assigned to its
-  result, which holds them until the enclosing call ends.</li>
-<li>A receiver is evaluated before the arguments. One that is a value no
-  variable holds -- a call's result, or a path that passes one, such as
-  <code>(s.lock).value</code> or a view a method lends, <code>h.firstRow</code> -- keeps what
-  it holds locked while the arguments are processed:
-  <code>(s.lock).value.append (s.lock).value.length</code> is refused, because the
-  guard the receiver reads still holds <code>s</code> when the argument locks it
-  again, and so is <code>(h.firstRow).append from: (h.rows.pop).pop</code>, whose
-  argument would free the row the receiver writes to.</li>
-<li>While the arguments are processed, none of them may move the variable
-  the receiver's path starts at: <code>a.kids.append a</code> and <code>a.adopt a</code> are
-  refused, because the call would work on a value that has moved, and the
-  first would also put the value inside itself. An argument may read the
-  receiver: <code>xs.append xs.length</code> is legal.</li>
-<li>After all arguments are processed, locks are taken on the receiver
-  path -- shared on each intermediate prefix, exclusive on the leaf.
-  For a bare-receiver call <code>x.method</code>, this is exclusive on <code>(x,)</code>.
-  For a method call via a field path <code>this.sub.method</code>, it is shared
-  on <code>(this,)</code> and exclusive on <code>(this, sub)</code>, leaving other fields
-  of <code>this</code> freely accessible inside the call.</li>
-<li>The call is made.</li>
-<li>After the call, for an <code>outx</code> return, the locks on every
-  <code>.borrow</code>/<code>.view</code> argument and on the receiver transfer to the returned
-  value and become Borrow-scoped Locks held by it, each at the strength the
-  call took. For an <code>out</code> return every argument and receiver lock is
-  released when the call scope pops.</li>
-</ol>
-<p><code>for</code> loops over a reftype iteration target take the lock the iterator's
-receiver declares, held for the duration of the body: <code>iterate</code> (a
-<code>.view</code> receiver) pins the target SHARED, while <code>iterateMut</code> and
-<code>iterateItems</code> (<code>.borrow</code> receivers) pin it EXCLUSIVELY. Either way
-the pin prevents mutation of the container or iterator from outside the
-loop. Per-iteration method dispatch takes and releases an exclusive lock
-on the iterator for each <code>call</code>. See the pin lifecycle walkthrough below
-for a worked example.</p>
-<h3 id="per-call-atomic-processing"><a href="#per-call-atomic-processing">8.4. Per-Call Atomic Processing</a></h3>
-<p>The locking algorithm above is implemented through a per-call
-<em>sub-scope</em> model: every call -- not only those whose result is
-bound to a name -- opens its own scope while the typechecker
-processes it, and pops that scope when the call resolves. The
-sub-scope owns three things:</p>
-<ul>
-<li>A <em>call identity</em> (<code>call:&lt;nodeid&gt;</code>). Locks taken while
-  processing this call -- on the receiver, on argument source paths, or
-  by recursion into nested calls -- carry this identity as their Holder,
-  which is what scopes their release. It grants no exemption: every
-  acquisition is checked against every outstanding lock, whoever holds
-  it. Self-composition needs no exemption, because the prefixes an
-  acquisition takes are <em>shared</em> and an existing shared ancestor is
-  intent-shared -- so a prefix never blocks the leaf it was taken for.
-  What remains is the one-appearance rule: two overlapping <em>exclusive</em>
-  locks across one call mean the same reftype was reached twice, and that
-  is an error. A mutable receiver plus an argument borrowing inside it
-  (<code>f.poke side: f.a.borrow</code>) is therefore rejected -- inside the
-  callee, <code>this.a</code> and <code>side</code> would alias. Two <em>different</em> calls
-  get different identities and live in their own sub-scopes. Call
-  identities are never named in a diagnostic; a conflict across calls
-  reports the paths instead.</li>
-<li>A list of <em>synth temps</em> (<code>#t0</code>, <code>#t1</code>, ...) for any
-  argument that is not a bare name or literal. Each non-trivial
-  argument is rewritten in place to a fresh <code>AtomId(#tN)</code> reference,
-  with the original expression hoisted into a synth <code>#tN: &lt;expr&gt;</code>
-  Assignment that lives in the sub-scope. A temp's name starts with
-  <code>#</code>, which starts a comment in source, so no source name can reach
-  it. Temps are ordinary variables
-  in their sub-scope, so the existing scope-exit machinery releases
-  their locks and runs destructors on un-taken reftype temps when the
-  sub-scope pops. No special per-temp lifetime metadata is required.</li>
-<li>A drained <em>preamble</em> of synth Assignment statements.
-  Source-order is preserved by the left-to-right argument walk: the
-  temp counter is monotonic, so the temp for the first argument always
-  sorts before the second.</li>
-</ul>
-<p>When an argument is itself a call, the typechecker recurses: the
-inner call opens its own sub-scope, hoists its own arguments, and
-pops on resolution. Lock effects propagate naturally through the
-parent-scope mechanism -- locks the inner call's <em>return value</em>
-carries become locks on the outer-scope binding (after rewriting
-the inner call's call-identity Holder to the outer call's identity
-where applicable), exactly as they would for any nested expression.</p>
-<p>A method whose return is locked to its receiver or to a parameter
-declares the source as a non-owned parameter -- e.g.
-<code>function {t: this.borrow} outx T.borrow</code> for a receiver-bound
-borrow, or <code>function {s: T.borrow} outx T.borrow</code> for an explicit
-arg. The standard non-owned-param transfer at call resolution
-propagates the source lock into the outer scope. The shorthand
-<code>:this</code> cannot carry a marker directly, so receiver-locked
-methods must spell the parameter out (any non-<code>this</code> name works,
-e.g. <code>t</code> or <code>h</code>; using the literal <code>this</code> as the parameter
-name self-binds and is rejected). There is no syntactic special-
-case for <code>.byteView</code> / <code>.listView</code> / <code>.stringView</code> / <code>.slice</code>
--- they are ordinary native methods declared in <code>lib/system/*.z</code> with
-the standard marked-receiver alias, and the standard
-transfer drives the propagation uniformly.</p>
-<h3 id="borrow-scoped-locking"><a href="#borrow-scoped-locking">8.5. Borrow-scoped Locking</a></h3>
-<p>A Borrow-scoped Lock -- the enforcement record behind a pin -- is
-acquired whenever a variable is bound to a
-borrow or view construct: <code>.borrow</code>, <code>String.stringView</code> or
-<code>str.stringView</code> (both produce a <code>StringView</code> class borrowing the
-source), <code>String.substring</code> and the analogous <code>List.listView</code> /
-<code>List.slice</code>, the writable windows <code>span</code> / <code>spanSlice</code> a list
-or an array lends (a <code>SpanVal</code>), a <code>with name: Path do
-body</code> whose right-hand side is a bare name or dotted path (borrow by
-default, same rule as function parameters), the transfer from
-non-owned parameters to a return value, and non-owned fields on
-classes. The lock targets the <em>source path</em>:</p>
-<ul>
-<li><em>shared</em> on every intermediate prefix of the source path.
-  For <code>v: rec.field.stringView</code> the intermediate is <code>(rec,)</code>.</li>
-<li>the reference's own strength on the leaf of the source path:
-  <em>exclusive</em> for one that may write (<code>.borrow</code>, a bare binding, a
-  <code>with</code> alias, a <code>span</code>), <em>shared</em> for a view (<code>.stringView</code>,
-  <code>.substring</code>, <code>.listView</code>, <code>.slice</code>). For
-  <code>v: rec.field.stringView</code> the leaf is <code>(rec, field)</code>; for
-  <code>v: s.stringView</code> the leaf is <code>(s,)</code>.</li>
-<li>held for the full scope of the borrowing variable; released
-  automatically on scope exit or via <code>.drop</code>.</li>
-</ul>
-<p>Path-scoped placement preserves all the safety properties of the
-previous root-only model (any access that overlaps the locked path is
-caught -- see <code>Mutation-Site Enforcement</code> below) while allowing
-sibling paths to be borrowed or mutated independently. A method that
-takes a view over <code>this.a</code> can, in the same block, mutate
-<code>this.b</code> -- the two operations target disjoint paths.</p>
-<p>The same rule is what lets the two halves of a split window be written
-at once. <code>w.split at: k</code> answers a <code>SpanPair</code> whose <code>lo</code> and <code>hi</code>
-are two fields, so <code>(p, lo)</code> and <code>(p, hi)</code> are sibling paths: both
-may be passed <code>.borrow</code> to one call. The pair holds its exclusive lock
-on <code>w</code>, and <code>w</code> holds its own on the list it was lent by.</p>
+<p>The element itself may be passed on in both.</p>
+<pre><code class="language-zerolang">main: function is {
+    xs: List String
+    xs.append "a".string
+    for each x: xs loop {
+        print "\{x}, one of \{xs.length}"
+        xs.append "b".string  # error E0200: the loop reads xs
+    }
+}</code></pre>
+<h3 id="locks-of-an-assignment"><a href="#locks-of-an-assignment">8.4. Locks of an assignment</a></h3>
+<p>An assignment works out its value first and writes it afterwards. So the value may
+read the place it goes to: <code>a.count = a.count + 1</code>. It may not move the variable that the place
+is a part of, since a value can't be put inside itself:
+<code>a.next = (Option Node).some a</code> is refused. <code>a = wrap n: a</code> is fine, because <code>a</code> as
+a whole gets the new value.</p>
+<h3 id="methods-that-lend-a-part"><a href="#methods-that-lend-a-part">8.5. Methods that lend a part</a></h3>
+<p>A method whose result refers to its receiver names the receiver, so that it can mark it:
+<code>function {t: this.borrow} outx T.borrow</code>, or <code>this.view</code> for one that only reads. The
+name is any but <code>this</code>. The views of the library (<code>stringView</code>, <code>listView</code>,
+<code>slice</code>) are declared in the same way and follow the same rules.</p>
+<p>A window can be split into two that are written at the same time. <code>w.split at: k</code> gives a
+<code>SpanPair</code>. Its <code>lo</code> and <code>hi</code> are two fields, so both can be given to one call.</p>
 <h3 id="the-order-values-end-in"><a href="#the-order-values-end-in">8.6. The Order Values End In</a></h3>
 <p>Locals end in the reverse of the order they are
 declared in, and the parts of one object in the order of its fields. A temporary
@@ -1635,60 +1455,7 @@ field it refers to.</p>
     m: (sync.MutexVal i64) value: 5
     kept = (Option (sync.MutexGuardVal i64)).some m.lock
 }</code></pre>
-<h3 id="lock-enforcement"><a href="#lock-enforcement">8.7. Lock Enforcement</a></h3>
-<p>While an exclusive Borrow-scoped Lock is outstanding on some path <code>P</code>,
-every operation whose target path overlaps <code>P</code> is rejected -- both
-reads and writes. Overlap means <code>P</code> is a prefix of the target path
-or vice versa; sibling paths do <em><strong>not</strong></em> overlap.</p>
-<ul>
-<li>reading the locked path or any descendant of it (<code>p.f</code>,
-  <code>p.f.sub</code>) -- a whole-record read of an ancestor (<code>p</code>) also
-  overlaps and is rejected.</li>
-<li>reassignment or field reassignment on an overlapping path
-  (<code>p.f = v</code>, or <code>p = ...</code> for any ancestor).</li>
-<li>swap with either side on an overlapping path.</li>
-<li>method calls whose receiver path overlaps the locked path.</li>
-<li>further <code>.borrow</code>, <code>.stringView</code>, <code>.listView</code>, <code>.take</code>,
-  or <code>.drop</code> on an overlapping path.</li>
-<li>passing a value with an overlapping path as an argument.</li>
-</ul>
-<p>Sibling-path accesses remain permitted: while <code>(p, f)</code> is exclusively
-locked, reading or writing <code>(p, g)</code> is fine. The only code that can
-access the locked sub-tree is the lock Holder (the borrow or view
-variable) through its own interface.</p>
-<p>A reftype field bound to a local (<code>r: h.p</code>) is such a holder: a field is
-always borrowed, whatever owns its parent, so the binding is a second name for
-the field and pins its path for the binding's scope, as <code>r: h.p.borrow</code> does
-(readonly through a readonly root). While <code>r</code> lives, <code>h.p = v</code>,
-<code>h.p.take</code> and a mutating method on <code>h</code> are refused; <code>h.q</code> stays free. To
-keep the value past a write, bind a copy (<code>r: h.p.copy</code>) or narrow the
-binding's block.</p>
-<p>This path-scoped approach prevents aliasing through field reads (which
-would create references that bypass the lock) while supporting
-field-granular independence -- essential for classes whose methods need
-to read one of their fields and mutate another in the same body.</p>
-<p><code>match</code> does <em><strong>not</strong></em> lock its subject. Match arms are mutually exclusive
-and the subject is evaluated once, so there is no aliasing or re-evaluation
-concern. <code>.take</code> is allowed on the match subject inside arm bodies for
-ownership transfer. See <a href="#take-in-conditional-arms">.take in Conditional Arms</a>
-for the auto-destroy rule when <code>.take</code> appears in some but not all arms.</p>
-<p><code>if</code> does not lock anything. Condition expressions are evaluated like any
-other expression: any intermediate locks taken during evaluation are released
-before control enters the branch body. There is no variable-binding form for
-<code>if</code> in Zerolang. However, <code>.take</code> in an <code>if</code> arm triggers the same
-auto-destroy rule as <code>match</code>.</p>
-<p><code>with</code> does not lock its target either. The <code>with name: value do expr</code>
-form is sugar for a scoped name binding; lock handling is delegated to the
-assignment semantics of <code>name: value</code> and to operations inside <code>expr</code> that
-take their own locks via the function-call algorithm. When <code>name</code> falls out
-of scope at the end of <code>with</code>, any locks it holds -- including those
-transferred from non-owned fields of the bound value -- are released.</p>
-<h3 id="lock-release-on-scope-exit"><a href="#lock-release-on-scope-exit">8.8. Lock Release on Scope Exit</a></h3>
-<p>When a variable falls out of scope, every pin it holds ends: all locks it
-holds on other variables are
-released. If the variable is borrowed, the borrow ends. If the variable is
-owned, it is destroyed (reftypes) or forgotten (valtypes).</p>
-<h3 id="lock-release-on-one-path"><a href="#lock-release-on-one-path">8.9. Lock Release on One Path</a></h3>
+<h3 id="lock-release-on-one-path"><a href="#lock-release-on-one-path">8.7. Lock Release on One Path</a></h3>
 <p>A <code>.drop</code>, a <code>.take</code> or a reassignment of a variable releases the locks the
 variable holds. When the release is in an arm of an <code>if</code> or a <code>match</code>, or
 in the body of a loop, it releases them on that path only. The other arms still
@@ -1730,7 +1497,7 @@ pick: function {k: bool} is {
 <p>After the statement, the locks end when the variable was moved out on some
 path, because the program cannot read it again. They also end when every arm
 that reaches the end of the statement released them.</p>
-<h3 id="temporary-expressions-in-lock-context"><a href="#temporary-expressions-in-lock-context">8.10. Temporary Expressions in Lock Context</a></h3>
+<h3 id="temporary-expressions-in-lock-context"><a href="#temporary-expressions-in-lock-context">8.8. Temporary Expressions in Lock Context</a></h3>
 <p>A value no name holds -- a call's result -- is a <em>temporary</em>. An ownership
 marker on one (<code>.borrow</code>, <code>.take</code>, <code>.hold</code>) is refused: a marker states
 what happens to a named place, and a temporary's disposition is already fixed.</p>
@@ -1808,7 +1575,7 @@ w: {
     (mk k: 3).p                            # so does the block's
 }
 print "\{b.s} \{w.s}"</code></pre>
-<h3 id="binding-aliases"><a href="#binding-aliases">8.11. Binding Aliases</a></h3>
+<h3 id="binding-aliases"><a href="#binding-aliases">8.9. Binding Aliases</a></h3>
 <p>Certain bindings do not produce a new storage location at all — the
 compiler emits the new name as an alias for the source expression. The
 existing Borrow-scoped Lock guarantees the source slot stays valid and
