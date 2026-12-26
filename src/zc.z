@@ -1768,29 +1768,35 @@ reportParseError: function {
     prog: zast.Ast.view
     vfs: zvfs.ZVfs
     fallbackFsno: zvfs.fsno
+    # the unit the command line names; empty for a data file
+    unitname: ""
 } is {
-    io.eprintln (parseErrorMessage :prog :vfs :fallbackFsno)
+    io.eprintln (parseErrorMessage :prog :vfs :fallbackFsno :unitname)
     stopWithCount n: 1
 }
 
 # parseErrorMessage -- the error a failed parse left as the root row of `prog`,
-# rendered
+# rendered. When no source root holds the unit `unitname` and the working
+# directory does, a hint says how to name that file.
 parseErrorMessage: function {
     prog: zast.Ast.view
     vfs: zvfs.ZVfs
     fallbackFsno: zvfs.fsno
+    unitname: ""
 } out String is {
     progRoot: prog.nodes.getView i: prog.root
     match (
         progRoot
     ) case error then {
-        return (
-            errorMessage
-            e: (zast.errorDataOf ast: prog row: progRoot)
-            :vfs
-            ast: prog
-            :fallbackFsno
-        )
+        e: zast.errorDataOf ast: prog row: progRoot
+        # the one error that names no place: the unit itself has no file
+        if e.err.badReference when (e.lineno == 0) and (unitname.length > 0) then {
+            here: "\{unitname}.z"
+            if (io.exists path: here) then {
+                e.hint = "the file is in the current folder: write '\{here}'"
+            }
+        }
+        return (errorMessage :e :vfs ast: prog :fallbackFsno)
     } else null
     return String
 }
@@ -1822,9 +1828,15 @@ ErrorReport: class {
     # addCheck -- add every error the check `r` found: the parse error of a tree
     # that has none other, else each subunit that did not load and each error
     # the typecheck found
-    addCheck: function {t: this r: zcheck.CheckResult mainFsno: zvfs.fsno} is {
+    addCheck: function {
+        t: this
+        r: zcheck.CheckResult
+        mainFsno: zvfs.fsno
+        # the unit the command line names; empty for a data file
+        unitname: ""
+    } is {
         if r.parseOk.not then {
-            t.add text: (parseErrorMessage prog: r.prog vfs: r.vfs fallbackFsno: mainFsno)
+            t.add text: (parseErrorMessage prog: r.prog vfs: r.vfs fallbackFsno: mainFsno :unitname)
             return
         }
         t.addAll errs: r.unloaded vfs: r.vfs prog: r.prog :mainFsno
@@ -2512,7 +2524,12 @@ checkUnit: function {
         :prelude
     )
     mfn: "\{cf.unitname.stringView}.z"
-    report.addCheck :r mainFsno: (r.vfs.walk parent: r.vfs.rootid name: mfn.stringView)
+    (
+        report.addCheck
+        :r
+        mainFsno: (r.vfs.walk parent: r.vfs.rootid name: mfn.stringView)
+        unitname: cf.unitname.stringView
+    )
     p: nativecFileOf vfs: r.vfs rootid: r.vfs.rootid unitName: cf.unitname.stringView
     if p.length > 0 then {
         df: (
@@ -2626,7 +2643,13 @@ compileUnit: function {
     # test is a call, not a binding, so no shared lock on `prog.nodes` outlives
     # it -- typecheck below takes the tree exclusively.
     if (zast.isErrorAt ast: prog id: prog.root) then {
-        reportParseError :prog :vfs fallbackFsno: mainFsno
+        (
+            reportParseError
+            :prog
+            :vfs
+            fallbackFsno: mainFsno
+            unitname: cf.unitname.stringView
+        )
     }
     # a dump of a unit with no `main`, which no build starts from, is of all that is
     # written in the unit, as `zc check` reads it

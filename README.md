@@ -98,8 +98,8 @@ main: function is {
 Run it:
 
 ```bash
-./bin/zc run hello                  # build it and run it
-./bin/zc build hello -o hello       # build it only
+./bin/zc run hello.z                # build it and run it
+./bin/zc build hello.z -o hello     # build it only
 ./hello
 ```
 
