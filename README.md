@@ -41,6 +41,22 @@ Start with the [tutorial](https://technobok.github.io/zerolang/tutorial.html).
 - [Language specification](https://technobok.github.io/zerolang/spec.html)
 - [`zc` command reference](https://technobok.github.io/zerolang/zc.html)
 
+## State of the project
+
+This is an alpha version, for people who want to try the language and tell us what
+they find. The language and the library can still change in ways that break
+programs. [CHANGELOG.md](CHANGELOG.md) says what each version contains and what is
+missing.
+
+| Platform | C compilers | State |
+|---|---|---|
+| Linux on x86-64 | gcc, clang, tcc | supported |
+| Windows 11 on x86-64 | MSVC, gcc of MinGW-w64, tcc | supported |
+| Linux on arm64 | gcc | in part: only the mathematics and SQLite programs are tested, in an emulator |
+| macOS | | not tested |
+
+The type `f128` exists only on x86-64 with gcc or clang.
+
 ## Quick Start
 
 ### What you need
