@@ -38,523 +38,180 @@ settled, with the reason, so that it is not reopened; one marked
 see [> to: ./spec.html the specification] and
 [> to: ./ownership.html the ownership model].
 
-[== enum]
+[== Introduction]
 
-Enums today are unions or variants whose subtypes carry no data (see the
-[~ case] example in [~ examples/]). A [~ data] block drives the tag type
-and per-arm constant values ([~ as { tag: mydata_key.tag }]), with
-collision and overflow errors -- see the spec's Enumerated Types notes. What
-is open here is only the per-arm [_* default]-value idea below (arm
-defaults spelled inline on the variant).
+This page collects ideas for the language and the compiler that are not built. The first part holds questions that are open. The second part holds questions that were settled, with the reason, so that they aren't asked again. Nothing here describes what zerolang does, unless it says so.
 
-How do we differentiate between a static value usable as the tag and a default
-value for the constructor of that subtype? One option is to drive the tag type
-from a [~ list] (which can have named members):
+[== Open questions about the language]
 
-[code language: zerolang """
-  t: list { first: 1 second: 2 third: 3 }
+[=== A default value for an arm]
 
-  myenum: variant {
-      first: null
-      second: null
-      third: null
-  } as {
-      tag: t.tag
+An arm without a payload could carry a value of its own, given where the arm is declared:
+
+[code language: zerolang check: none """
+  level: variant { low: 1 middle: 5 high: 10 }
+  """]
+
+Today a variant can take the numbers of its arms from a [~ data] block or a list, with [~ "as { tag: levels.tag }"]. See [> to: ./spec.html the language reference].
+
+The question is what the number would mean. It could be the arm's tag, or a default that a construction can replace. Two meanings for one form would be confusing.
+
+[=== A create for a whole union]
+
+[code language: zerolang check: none """
+  result: union { ok: i64 err: String }
+
+  a: result.ok 42       # today
+  b: result.create 42   # the idea: the arm follows from the type
+  """]
+
+The compiler would choose the one arm that accepts the argument, and refuse a call where two arms do. Open: arms without a payload, and arms whose type is a generic parameter. It may not be worth a second way to write the same thing.
+
+[=== Option without an arm]
+
+[~ "n: String"] makes an empty text. [~ "o: (Option String)"] is refused, because a union must name its arm. It could make [~ none].
+
+For it: [~ none] is the natural empty value. Against it: the program no longer says that it chose [~ none], and the rule would hold for some unions only, since the first arm of a [~ Result] needs a value.
+
+[=== References from a generator]
+
+A generator gives out values that it owns. This is refused (E0200):
+
+[code language: zerolang check: none """
+  Items: generator { bag: Bag } as {
+      call: function out Bag.borrow is { yield this.bag }
   }
   """]
 
+To allow it, the result must be an option that holds a reference, and the generator must stay locked while the reference is used. Open: whether the lock is on the generator or on what it refers to, whether a [~ for] loop borrows each value or copies it, and whether a valtype can be given out by reference. Until then, a generator can offer its state by a method that is [~ outx].
 
-[code language: zerolang check: none """
-  MyEnum1: union { first: none second: none third: none }
+[=== The members of a Box]
 
-  myenum2: variant {
-      first: null
-      second: null
-      third: null
-  }
+[~ b.x] on a [~ Box] reads [~ x] of the value inside. Every other type has only the members that it declares, so [~ Box] is an exception to the rule. It could have an explicit [~ .element], or declare the members that it passes on. It could also stay as it is: a pointer that is made to be used through.
 
-  # each of these would have a constructor that defaults to 1, 2 or 3
-  # but you could pass in a different value. The discriminator would always
-  # be 0, 1, 2
-  myenum3: variant {
-      first: 1
-      second: 2
-      third: 3
-  }
-  """]
+[=== More about the program itself]
 
-[== compile-time numeric constant types]
+A type has [~ meta.create]. The name [~ meta] could offer more, computed at compile time:
 
-A richer compile-time constant-type lattice than the one currently shipping
-(the language models integer and float literals with ONE type each,
-[~ intliteral] and [~ floatliteral] -- declared types since the literal-type
-arc, but still one per kind rather than one per value). At unit level:
+[table cols: "3 6"]:
+  Name                 |What it would give
+  [~ meta.function]    |the function around it: its name and its full path
+  [~ meta.object]      |the type around it: its name, its path, the type itself
+  [~ meta.unit]        |the same for the unit
+  [~ meta.definition]  |the name, path and type of a definition that the program names
+  [~ meta.source]      |the file and the line
+  [~ meta.compiler]    |the name and version of the compiler
 
-x: 4
+Part of this exists in other places. [~ z.build] has the target and [~ z.project] what the project file says, and a parameter with the default [~ z.callerPlace] has the place of a call. New names should not repeat them.
 
-would be equivalent to:
+[=== Generics of generics]
 
-x: cast 4 as 4
+A generic parameter that is a generic itself: a type that is given [~ List] and not [~ (List String)]. No form and no use for it has been worked out.
 
-so [~ x] is specifically of type '4' but also an 'i64'. The const types would
-live at a synthetic namespace, eg. [~ system.const.i64_4].
+[=== A type for each constant]
 
-Each type has different methods for 'call' which determines their default
-runtime type, and other conversion methods provided this constant can
-losslessly be converted to those types. Some rules:
+A literal has one of two types, [~ intliteral] and [~ floatliteral]. There could be one type for each value, or for each size, such as a positive number that fits in 8 bits. Each would have the conversions that can't fail. The program would then know more about a constant, but the compiler already checks each conversion of a constant, and reports one that doesn't fit.
+
+A numeric generic parameter already works in this way: in an instance, its type has one value.
+
+[=== Static data]
+
+These are not built, because nothing has needed them:
 
 [ul]:
-  [* default numeric type is i64 for all integer constants that can be stored in
-    an i64. Larger numbers have no 'call' method and must be explicitly converted
-    to a runtime type.]
-  [* default numeric type is f64 for all float constants that can be stored in an
-    f64. Larger numbers have no 'call' method and must be explicitly converted to
-    a runtime type.]
-  [* negative constants have no 'u' methods (eg 'u64') since negative numbers
-    cannot be converted to an unsigned type]
+  [* [~ data] and [~ choice] in a unit with generic parameters]
+  [* printing a value of a [~ data] or a [~ choice] type]
+  [* a list that is made from other lists]
+  [* loops over static data that run while the program is compiled]
+  [* static lists inside of a function]
 
-The constant types:
+[=== Smaller ideas]
 
 [ul]:
-  [* [~ cip8] - constant positive int that can fit in 8 bits (supported methods: u8
-    u16 i16 u32 i32 u64 i64 u128 i128 c8 c32) - note, not i8 because it may not
-    fit. Default (result of 'call') is i64.]
-  [* [~ cin8] - constant negative int that can fit in 8 bits (supported methods: i8
-    i16 i32 i64 i128). Default (retult of 'call') is i64.]
-  [* [~ cip16] - supports methods as for [~ cip8] but NOT u8, i8, c8]
-  [* [~ cin16] - supports methods as for [~ cin8] but NOT i8]
-  [* [~ cip32]]
-  [* [~ cin32]]
-  [* [~ cip64]]
-  [* [~ cin64]]
-  [* [~ cip128] - no default (result of call method)]
-  [* [~ cin128] - no default (result of call method)]
-  [* [~ cf16] - constant float that can fit in a f16]
-  [* [~ cf32] - constant float that can fit in a f32]
-  [* [~ cf64] - constant float that can fit in a f64]
-  [* [~ cf128] - constant float that can fit in a f128]
-  [* [~ cc8] - constant character that can fit in 8 bits, always positive (supported
-    methods: u8 u16 i16 u32 i32 u64 i64 u128 i128 c8 c32) - note, not i8 because
-    it may not fit. Default (result of 'call') is c8]
-  [* [~ cc16] - constant character that can fit in 8 bits, always positive
-    (supported methods: u8 i8 u16 i16 u32 i32 u64 i64 u128 i128 c8 c32). Default
-    (result of 'call') is c32]
+  [* An array where a view of a list is expected. Today the program writes [~ a.listView].]
+  [* A swap of a [~ Box] and a value of its type. Today the program moves the value out and makes a new box.]
+  [* A channel for values that the receiver may only read. A [~ .hold] value can't be moved, so today a program sends a [~ .copy].]
+  [* A pool of database connections, which lends a connection to one thread at a time. Today each thread opens its own.]
 
-The language has one narrow case of a type per value. In each instance of a
-template, a numeric generic parameter is a [_* singleton type]: a typedef over
-its bound whose one value is the instance's argument (see the generic types
-section of the specification). It has the bound's members, it passes where
-the bound is expected, and a bare read of it folds. Unit constants and
-literals keep one type per kind.
+[== Open questions about the compiler]
 
-[== single [~ create] constructor for unions]
+[=== One C function for equal ones]
 
-Could a union have a single [~ create] constructor that takes one argument of
-any valid subtype? It would match the first subtype whose type matches the
-argument. Would fail at compile time if more than one subtype matches the
-argument type (ambiguous). This would be in addition to the per-subtype
-constructors ([~ MyUnion.subtype expr]).
-
-[code language: zerolang check: none """
-  Result: union { ok: i64  err: String  none: null }
-
-  # per-subtype constructor (current)
-  a: Result.ok 42
-
-  # single 'create' constructor (proposed)
-  b: Result.create 42       # matches ok (i64)
-  c: Result.create "hello"  # matches err (string)
-  # Result.create           # none takes no argument: what would match it?
-  """]
-
-Open questions: how to handle null subtypes (no argument)? How to handle
-generic subtypes where the type may not be known? Is the convenience worth
-the potential ambiguity?
-
-[== meta namespace]
-
-[~ meta.create] is the only part of this implemented today -- the canonical
-constructor for every object type (the one raw allocator; user constructors
-route through it). The remaining [~ meta.*] surfaces below are open proposals,
-none implemented.
-
-'meta' is a special, dynamic namespace provided by the compiler at compile-time
-only. All items are readonly (?)
-
-meta can sort-of be used to add additional [~ keywords]
+Two functions can have the same checked body, for example two instances of a generic. The compiler could write one C function for both.
 
 [ul]:
-  [* meta.create - the one true constructor for the current object (since,
-    '.create' is automatically used (see Sugar), can also just call [~ meta ...])]
+  [* In the C of the compiler, 1.7% of the functions are equal except for the name. In the test programs, it is 3.2%.]
+  [* If types with different names were treated as equal, it would be up to 26%. Most of these are the methods of lists with different elements. They can share code only if the elements have the same layout.]
+  [* The instances of an [~ array] for different sizes are never equal, because the size is part of their code.]
 
-meta.function: current function. Error if not in a function
+A C compiler such as gcc already joins equal functions. Another backend may not. Open: whether to build it, between the checker and the backend, and whether it should always be on.
 
-[ul]:
-  [* meta.function.name - short name (label)]
-  [* meta.function.path - fully qualified name (dotted)]
-  [* meta.function.reference - the function itself (pointer)... can be used for
-    recursive calls without using the name?]
-  [* meta.function.parent - link to containing object (same as meta.object)]
+A program can avoid copies for each array size today. It writes the function for a view, which has its length at run time:
 
-
-meta.object: containing object (class/record...). Error if not in an object
-  definition. Its [~ path] is what the spec once offered as [~ meta.name] -- the
-  enclosing object's fully qualified name -- and, like the rest, is not
-  implemented.
-
-[ul]:
-  [* meta.object.name - short name (label)]
-  [* meta.object.path - fully qualified name (dotted)]
-  [* meta.object.reference - the object itself, can be used for self referential
-    structures without using the parent's name]
-  [* meta.object.parent - link to containing unit (same as meta.unit)]
-
-meta.unit: details about the current unit
-
-[ul]:
-  [* meta.unit.name - short name (label)]
-  [* meta.unit.path - fully qualified name (dotted)]
-  [* meta.unit.reference - the object itself, can be used to refer to the current
-    unit without using its name]
-  [* meta.unit.parent - link to containing unit (compilation error if there is no
-    parent unit (at top level))]
-
-meta.definition: details about a named definition ('name' - can be a name
-within the current scope or a fully qualified varname, it is no withing parens
-and the name is NOT evaluated).
-
-[ul]:
-  [* meta.definition name - the root of the meta namespace for 'name'.]
-  [* (meta.definition name).name - short name (label)]
-  [* (meta.definition name).path - fully qualified name (dotted)]
-  [* (meta.definition name).reference - this name's definition (why would you
-    ever use this?)]
-  [* (meta.definition name).parent - parent container of this name?
-    (function/object/unit)]
-  [* (meta.definition name).type - type of this name (as a fully qualified string?)]
-
-meta.source: details about the current source file
-
-[ul]:
-  [* meta.source.name - current filename]
-  [* meta.source.path - current filename full path]
-  [* meta.source.line - current linenumber]
-
-meta.define: compiler 'definitions' (like c compiler defines/command line
-[~ -D] values)
-
-[ul]:
-  [* meta.define NAME - return the string value of the definition NAME. The
-    definitions can be passed in on the command line invocation of the compiler
-    ([~ -D name=value])]
-
-meta.environment: access to environment variables (should this be done? Or just
-use defines?)
-
-[ul]:
-  [* meta.environment 'NAME' - return the string value of the environment variable
-    NAME. The name provided is a string because environment variable names may be
-    very flexible.]
-
-meta.compiler: details about the compiler and language
-
-[ul]:
-  [* meta.compiler.name - name of the compiler]
-  [* meta.compiler.version - version of the compiler]
-  [* meta.compiler.commandline - the commandline passed to the compiler?]
-
-meta.language: - details about the language being compiled
-
-[ul]:
-  [* meta.language.name - name of the language being compiled ('ZeroLang' ?)]
-  [* meta.language.version - version being compiled by the compiler]
-
-meta.error: force a compile time error?
-
-
-Should [~ type], the name of the enclosing type inside its own definition, move
-to [~ meta.type]?
-
-[== higher-kinded types?]
-
-How would this even look? A generic field that takes a generic field as an
-argument?...
-
-
-[code language: zerolang check: none """
-  R: class {
-      i: thing.generic
-      j: generic # ...
-
-  }
-  """]
-
-[== deep copy for user-defined reftypes (decided)]
-
-The compiler synthesises no [~ .copy] for a class or a union. Which fields a
-duplicate clones and which it shares, and what a nested container means, are
-the author's decisions, so the author writes the method in the type's [~ as]
-block; until then [~ x.copy] on such a type is a compile error naming the type.
-A value type's copy is its bytes and is always complete. See
-[> to: ./ownership.html ownership], "Which types have a .copy".
-
-[== bare Option/Result names as their falsy arms]
-
-The zero-value rule (spec: Implicit Construction, Zero Values) gives
-bare type names in runtime value position a zero-argument
-construction. Unions deliberately stay excluded: a bare
-[~ (Option u64)] could plausibly construct [~ .none] -- the falsy arm
-is tag zero by layout convention, so the zero struct already reads as
-[~ none] -- and the symmetry with numerics/String is attractive.
-Against it: an [~ Option] default hides a meaningful choice at exactly
-the places the falsy-first design wants it explicit, [~ Result] has no
-payload-less falsy arm ([~ err] carries a value) so the rule could
-never be uniform across tagged sums, and the targeted "select an arm"
-error currently teaches the arm-construction form. Open: whether
-payload-less-falsy-arm unions (Option-shaped) should default at all,
-and if so whether only in binding position. Until decided, every
-union/variant keeps the arm-selection error.
-
-[== reference yields from generators]
-
-A generator's [~ call] is declared [~ out T] and the lowering wraps [~ T]
-in an [~ Option]; a [~ .borrow] or [~ .view] leaf on that type
-([~ "call: function out Bag.borrow is { yield this.bag }"]) is refused
-today ("a generator cannot yield a reference"). The typecheck collapse
-maps every reftype element to an [__ owned] [~ Option], so the
-reference leaf was accepted and ignored, and the emitter then moved the
-yielded field out of the generator as if it were owned -- invalid C
-and, had it compiled, a use after free. The refusal is the honest
-interim, not the design.
-
-Supporting it would mean an [~ OptionView]-shaped wrapper whose payload
-points into the generator's own field, a resume slot that stores that
-pointer rather than a boxed value, and a [~ call] that is [~ outx] so
-the caller's binding keeps the generator (and, through its non-owned
-fields, the source) locked while the yielded reference is live. Open:
-whether the pin should reach the source through the generator or be
-taken on the source directly; whether a [~ for] loop over such a
-generator binds its element borrowed (as container iterators do) or
-copies; and whether a valtype leaf may be yielded by reference at all.
-Until decided, a generator yields owned values only, and a reference
-into its captured state is exposed through an ordinary [~ outx] method
-instead.
-
-[== short-circuit disjunction (decided)]
-
-[~ if a when b then] is the short-circuit conjunction: [~ b] runs only
-when [~ a] held. The language has no short-circuit [_* operators] -- an
-operator is a call, and a call evaluates every argument -- so [~ bool]'s
-[~ or] evaluates both operands, and a guarded disjunction -- "empty, or its
-first byte is a space" -- is written as two statements, or as an [~ if] /
-[~ else if] pair with the body repeated.
-
-A clause that short-circuits the other way, [~ if a else when b then x]
-([~ x] when [~ a] held, and otherwise [~ b] asked), is not built. The
-repeated bodies it would save are rare and plain: across the compiler, the
-library and the examples, 713 runs of consecutive one-line [~ if]s share a
-body, 662 of them a [~ return], [~ continue] or [~ break], and each reads
-as written.
-
-[code language: zerolang check: none """
-  # the body twice, or two statements
-  if s.isEmpty then return true
-  if ((s.byteAt 0).or d: 0) == 32 then return true
-  """]
-
-[== a view pins its owner (decided)]
-
-A view ([~ .view], or the [~ outx] result of a [~ get]) locks the place it
-was read from for as long as it lives, and a call that lends the whole
-owner -- [~ ctx], [~ ast], [~ st] -- is then refused while it does. Code
-that reads one table and then calls with the context it lives in has
-three ways out today, and all three are in the compiler's source:
-
-[ul]:
-  [* end the view before the call -- a bare block around it, or
-  [~ name.drop] after its last use. [~ .drop] is the spelling (decided
-  2026-10-01, and the bare blocks that only scoped a pin were rewritten
-  to it);]
-  [* copy what was read ([~ .copy]), so nothing pins;]
-  [* split the owner. Sibling fields lock independently -- a view of
-  [~ o.tables] does not conflict with lending [~ o.state] mutably -- so a
-  structure that is set up once and then only read (name tables, the
-  natives table, the cname table) can live beside the state that changes,
-  and a function that needs both takes them as two parameters.]
-
-The third is the structural answer, and the pattern for new code.
-[~ .hold] keeps its meaning: the slot may be replaced, its contents may
-not.
-
-The split is not applied to the emitter's [~ Ctx] or to the checker's
-[~ st] / [~ ast] pair. The places there that copy a field to avoid lending
-the whole context are a handful, against nearly a thousand functions that
-take it, and a split would rewrite each of those signatures to remove them.
-
-[== one emitted function for identically shaped ones]
-
-Two functions whose checked bodies are identical -- the same statements, the
-same types, the same variable and parameter names -- could be emitted once and
-shared. Normalising names away (alpha-equivalence) is deliberately out of
-scope: too much work for what it would add. The duplicates come from two
-places: a user writing the same function twice, and generic instances that
-come out identical. Arrays are the case in mind: each order of an
-[~ array] is its own instance, and code meant to apply across orders is
-multiplied with them.
-
-Measured 2026-10-10 on the C the compiler emits:
-
-[ul]:
-  [* functions identical apart from their own name: 1.7% of the
-    self-compile's 6,770 (13 KB of C), 3.2% across the corpus -- mostly
-    small collection helpers;]
-  [* comparing the callees too, Merkle-style (a function's identity
-    includes the identities of the functions it calls, by partition
-    refinement so that mutual recursion works): no gain over plain text;]
-  [* with type identities blanked as well: 26% of the self-compile's
-    functions (12% of the corpus). That is an upper bound: it is mostly a
-    container's methods per element type, which differ in layout
-    ([~ List i64] against [~ List u8]), so only layout-identical types could
-    really share.]
-
-The C backend gets this today from the C compiler. gcc's identical-code
-folding ([~ -fipa-icf], on at [~ -O2]) finds 1,114 equal functions in
-[~ bin/zc.c], working after compilation where type names no longer matter.
-Other backends will not have that, so the question is whether the compiler
-should do it itself, ahead of every backend.
-
-Array orders are not caught by any hashing: the order is part of each
-instance's code ([~ """data[3]"""] and [~ if (_idx >= 3)] against [~ """data[5]"""]). A
-user template's numeric parameter is per-instance code only where a body
-reads it bare: [~ cap] is the instance's value, so [~ if cap > 4] and
-[~ "to: cap"] differ per instance. A slot of its type ([~ "stored: cap"],
-[~ "c: cap"]) is read at run time, so a method that reads only slots has the
-same body in every instance, apart from the types it names.
-What makes one function serve every order is [_* size erasure]: the function
-takes a view, which carries its length at run time, and is instantiated once
-per element type. That works today:
-
-[code language: zerolang """
+[code language: zerolang body: """
   total: function {xs: (ListViewVal i64).view} out i64 is {
       s: 0
       for each x: xs loop s = s + x
       return s
   }
 
-  a: array t: i64 to: 3
-  b: array t: i64 to: 5
-  # one `total`, emitted once, for both orders
-  print "\{total xs: a.listView} \{total xs: b.listView}"
+  main: function is {
+      a: array t: i64 to: 3
+      b: array t: i64 to: 5
+      print "\{total xs: a.listView} \{total xs: b.listView}"
+  }
+  """ expect: """
+  0 0
   """]
 
-Open:
+[=== How values are stored]
+
+Each of these would save time or memory, and make the compiler larger. Open: which of them gain enough to be worth it.
 
 [ul]:
-  [* whether to build the deduplication in the compiler. If built, it
-    belongs between the checker and the emitters, so every backend benefits.
-    It would key on the checked body (types by identity, or by layout so that
-    layout-identical instances share) and use the callee-aware partition
-    refinement above.]
-  [* whether it is always on or opted into by a command-line setting. An
-    always-on pass cannot change what a program does, and every setting
-    doubles what the tests must cover; an opt-in keeps debug builds simple.]
-  [* whether an array may be passed directly where a view of its element
-    type is expected, rather than through [~ .listView] -- today that is a
-    type mismatch.]
-  [* whether a method of [~ array] that never reads its order should be
-    compiled once against the view automatically.]
+  [* A [~ String] of up to 15 bytes could be stored in its own struct, without memory on the heap.]
+  [* [~ append] could build the new element in the list. Today it is built first and then copied.]
+  [* The compiler could leave out more copies, where the source isn't read again.]
+  [* A [~ Box] or a list could use memory from an area that the program provides, which is freed at once.]
 
-[== "threads: a task is a class (decided)"]
+[== Settled questions]
 
-A task is a class that declares [~ "task: (thread.Task R)"] and a [~ call]
-method; its fields are what it captures, each with its ownership written out
-([~ .view], [~ .borrow], [~ .take]), which is what lets the handle carry the
-right locks. A closure literal would save the class for one-off work, but the
-language has no closures and none are planned, so a task stays a class.
+[=== Copying a class or a union]
 
-[== "threads: one SQLite connection shared without a Mutex (decided)"]
+The compiler doesn't make a [~ .copy] for them. Only the author knows which fields a copy must own and what it may share. The author writes the method, and until then a call of it is an error. A valtype can always be copied.
 
-A connection is [~ thread.Unshareable]: it moves to a thread, or threads share
-one through [~ sync.Mutex sqlite.Database], each use holding the lock (SQLite
-is built [~ THREADSAFE=2], which keeps no lock per connection). A second
-connection type opened in SQLite's SERIALIZED mode, locking inside each SQLite
-call, was considered and dropped: it is the same lock moved into SQLite, with
-no more parallelism and no safety the Mutex lacks.
+[=== Else when]
 
-Noted for later, if a need shows: a connection pool ([~ sqlite.Pool]), the
-shape threads that share a database usually want. It opens connections to one
-file and lends one to a thread for as long as the thread holds it; on a file
-in WAL mode, readers then run beside a writer. A connection per thread already
-gives that today; the pool would only reuse them.
+[~ "if a when b then"] evaluates [~ b] only if [~ a] is true. There is no such form for "or". [~ or] is a method of [~ bool], and a call evaluates all its arguments. A program writes two statements:
 
-[== "threads: sending a held value (deferred)"]
+[code language: zerolang check: none """
+  if s.isEmpty then return true
+  if ((s.byteAt 0).or d: 0) == 32 then return true
+  """]
 
-A [~ Sender] takes owned values that hold no lock. A [~ .hold] value is not
-sendable -- a held value is never moved out ([~ h.take] is refused), and
-receiving it would give the other thread a value it could change -- so it is
-sent as [~ .copy], written out. A channel of held values, received as held,
-would need held twins of [~ Sender], [~ Receiver] and [~ ReceiverIter].
+In the compiler, the library and the examples, 713 places have two [~ if] statements with the same body. Nearly all of these bodies are one word, such as [~ return], and are easy to read. A new form isn't worth it.
 
-[== static data: what is not built yet]
+[=== A view locks what it was read from]
 
-The static data arc ([~ list], [~ data], [~ choice]) left these open, by
-decision or for lack of a use:
+While a view of a part lives, the whole can't be given to a function that changes it. There are three ways to deal with that:
 
 [ul]:
-  [* a run-time reader for [~ .z] data files: configuration read when the
-    program runs rather than built into it]
-  [* per-unit native entries: each unit carrying its own rows. The rows
-    are per backend, since the source must not bind to the C backend]
-  [* generic static types, and [~ data] and [~ choice] declared in a
-    generic unit]
-  [* printing a static value; [~ ==] and [~ hash] exist]
-  [* [~ ==] by pointer over content-interned values]
-  [* compile-time loops over static data]
-  [* static literals inside function bodies]
-  [* composing lists from lists]
-  [* rejected\: a compiler-derived run-time twin of a static type
-    ([~ runtimeof T], [~ .listVal]) -- a program builds its own; functional
-    update ([~ (base with key: ...)])]
+  [* End the view first, with [~ .drop].]
+  [* Copy what is needed, with [~ .copy].]
+  [* Split the object. Two fields of one object lock separately. So tables that are only read can stand beside the state that changes, and a function gets each as its own parameter. New code should be built like this.]
 
-[== a typedef's surface is its base's (decided)]
+[=== The members of a typedef]
 
-A typedef forwards its base's signatures: [~ "Celsius: typedef f64"] has
-[~ f64]'s methods and operators exactly as [~ f64] declares them, so
-[~ c + 1.5] takes and gives the base's types. It stays so: it costs nothing,
-and the surface is the one the base already documents. A typedef that wants a stricter surface writes it by hand in its
-[~ as] block: [~ "+: null"] strikes a member off, and a typed member
-([~ "<: function {a: this.view b: type} out bool"]) replaces the
-base's.
+[~ "celsius: typedef f64"] has all members of [~ f64], and [~ "c + 1.5"] gives an [~ f64]. This stays. A typedef that should allow less says so: [~ "+: null"] in its [~ as] block removes an operator, and a method with the same name replaces one.
 
-[== a Box's members are its element's (open)]
+[=== A thread's task is a class]
 
-A value's methods are declared on its own type, and member lookup is the
-ordinary lookup on that type: a literal's operators are [~ intliteral]'s own,
-not [~ i64]'s. A [~ Box] is the one type that still reads its members
-elsewhere. It is a heap pointer around one value type and declares no
-operators, fields or methods of its own, so [~ b.x], [~ b + c] and [~ b.area]
-are looked up on the boxed element, while the ownership markers stay the
-box's ([~ b.take] moves the box). The open question is whether that is the
-right model -- an explicit [~ .element] read, or members the Box type forwards
-by declaration -- or whether a Box is better left as it is: a pointer whose
-target is meant to be used through it.
+A task is a class with a [~ call] method. Its fields are what it uses, and each says whether it is owned or borrowed. The locks of the thread follow from that. A function literal would be shorter, but the language has none, and none is planned.
 
-[== memory representation: ideas not built (open)]
+[=== One database connection for several threads]
 
-Each of these would change how a value is laid out or allocated, and none is
-built. Each is a question of whether the gain is worth the cost:
+Threads share a connection with [~ "sync.Mutex sqlite.Database"]. SQLite can also lock each of its calls itself. That would add a second type of connection, and it would be neither faster nor safer.
 
-[ul]:
-  [* a short string held inline: should a [~ String] of up to 15 bytes keep
-    its bytes in the struct, its size's high bit marking the inline form, so
-    that it needs no heap allocation? The same size-first layout would then
-    apply to [~ StringView], [~ List] and [~ ListView].]
-  [* an element built in place: should [~ append] construct its element in
-    the list's buffer, from the construction's arguments, rather than build it
-    on the stack and copy it in?]
-  [* a box swapped with a value: should a [~ (Box T)] swap with a [~ T]?
-    Today it does not, and a program unboxes and boxes again.]
-  [* copies elided: should the compiler skip a struct copy when it can prove
-    the source is not read after it?]
-  [* arenas\: should a [~ Box] or a [~ List] allocate from an arena the
-    program provides?]
+[=== A second type for static data]
+
+The compiler doesn't make a run-time type from a [~ data] or [~ choice] type. A program that needs one declares it.
