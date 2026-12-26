@@ -35,277 +35,158 @@
   zc <command> [arguments] [flags]
   """]
 
+[~ zc] is the zerolang compiler. It compiles a unit and everything that the unit uses to one executable, by way of C and a C
+compiler. It also runs programs and tests, checks code, and shows what it knows about a program.
 
-[== Description]
+The first argument is always a command:
 
-[~ zc] is the self-hosted zerolang compiler. A [b command] is required: it
-compiles a zerolang unit ([~ .z]) and links it into a native executable
-([b build]), builds and runs it ([b run]), builds and runs its tests
-([b test]), reports every compile error in it ([b check]), emits C
-([b emit]), dumps the
-compiler's internal model ([b dump]), explains a diagnostic code
-([b explain]), prints resolved settings ([b env]), or lints and formats
-source ([b lint] / [b fmt], thin shims for the standalone [~ zl] tool).
+[table cols: "3 7"]:
+  Command                             |What it does
+  [~ zc build SOURCE]                 |makes an executable
+  [~ zc run SOURCE]                   |makes an executable and runs it
+  [~ zc test]                         |runs the tests of a unit or a project
+  [~ zc check]                        |reports every error in a unit or a project, and makes nothing
+  [~ zc init]                         |makes a folder a project
+  [~ zc emit SOURCE]                  |writes the C of a program
+  [~ zc cobj FILE]                    |compiles the C libraries that a program from [~ zc emit] needs
+  [~ zc data FILE]                    |checks a data file and prints its values
+  [~ zc explain CODE]                 |explains an error code
+  [~ zc env]                          |prints the folders and the settings in use
+  [~ zc lint], [~ zc fmt]             |run the linter and the formatter: see [> to: ./zl.html zl]
+  [~ zc dump SOURCE], [~ zc natives]  |show the inside of the compiler: see [> to: commands-for-work-on-the-compiler Commands for Work on the Compiler]
+  [~ zc version]                      |prints the version
+  [~ zc help]                         |prints a summary, and with a command's name the help for that command
 
-The compiler operates on [_* units] — each source file defines a unit, and
-dependencies are discovered automatically through the Virtual File System
-(VFS), which mounts the user source directory over the system library so
-user units shadow system units of the same name.
-
-The unit named on the command line must declare [~ "main: function is { ... }"].
-Compilation is demand-driven: [~ main] is the root, and what it reaches is what
-gets checked and emitted, so a unit without one has nothing to compile it from
-([b E0039]). Such a unit is a [_* library] — compile the program that opens it
-instead. [b test] needs no [~ main] either: its roots are the unit's tests.
-Nor does [b check], which reads all that the unit holds.
-Nor does [b dump], which shows the model of a unit rather than building it.
-
-[~ zc] is [b self-locating]: run from any directory, it finds its bundled
-standard library and runtime relative to its own executable (see
-[> to: tree-resolution Tree resolution]), so ordinary use needs no flags.
+[code """
+  zc run hello.z                  # build and run hello.z
+  zc run hello.z -- --name Ada    # the program gets --name and Ada
+  zc build hello.z --release      # make the executable hello, optimised
+  zc check                        # report every error in the project
+  zc explain E0200                # explain an error code
+  """]
 
 
-[== Commands]
+[== Naming the Source]
 
-The first argument is always a command. A bare unit name with no command is
-an error — use [~ zc build <src>].
+[~ SOURCE] is the unit that holds [~ main]. It is written in one of two ways:
 
 [ul]:
-  [* [b build] [~ <src>] — compile to a native executable; output is
-    [~ -o OUT], else [~ <unit>] in the project's directory (or its
-    [~ outputDir]), or outside a project in [~ ./]. In a project whose
-    [~ project.zd] lists [~ programs], [~ <src>] may be left out: every
-    program is built, in the order listed, stopping at the first that
-    fails.]
-  [* [b run] [~ """<src> [-- args...]"""] — build to a temporary file, then run it
-    with an inherited terminal, passing it the [~ args] written after [~ --]
-    and propagating the program's exit code. It takes no [~ -o]: the
-    executable is temporary.]
-  [* [b test] [~ """[src]"""] — build the tests of [~ <src>] and run each one
-    in a process of its own (see [> to: testing Testing]). With no [~ <src>],
-    every unit directly in each source directory is tested.]
-  [* [b check] [~ """[src]"""] — report every compile error in [~ <src>], in code
-    that is used and in code that is not, and build nothing (see
-    [> to: checking Checking]). With no [~ <src>], every unit directly in each
-    source directory is checked.]
-  [* [b emit] [~ <src>] — emit standalone C source to [~ -o OUT] (or stdout).]
-  [* [b dump] [~ <src>] — write the typecheck model as SQL ([~ -o] or
-    stdout); [~ --canon] writes the id-normalized model instead. The model of a
-    unit that declares [~ main] holds what a build of it checks. The model of
-    any other unit holds all that is written in the unit, and what that uses, as
-    [~ zc check] reads it. It reads no C runtime: type checking needs none.]
-  [* [b natives] — the C rows [~ zc] carries, through four subcommands; bare,
-    it prints their usage. A build reads the standard library's
-    implementation files from [~ zc] itself, which carries them as they were
-    when it was built.
-    [~ show WHAT] prints what [~ zc] carries for [~ WHAT]: a unit's rows by
-    key; one row, named [~ <unit>.<key>], with every variant of it, its
-    fields and its C; a template, by name; or one of the fixed files every
-    program's C starts with ([~ hash]), or one piece of it ([~ hash.mul128]).
-    A row of a foundation group is named [~ <group>.<key>]
-    ([~ prelude.@panic]), a structural row by its key alone. Each comes with
-    the file and line of the [~ nativec.zd] it is written in: the line
-    [~ zc emit --mark-natives] names. With [~ --c] it prints only the C, holes
-    as written, for a C test or benchmark to include: the thread shim's test
-    includes [~ zc natives show prelude.@zthread --c].
-    [~ check rows] checks the rows against the standard library's
-    declarations: every native function has a row, every hole a text spells
-    names a declared type, arm or member, a value row's body calls nothing,
-    every native operator has a row and every operator row a native operator,
-    and every numeric conversion is declared, answers a [~ resultval] exactly
-    when it can fail, and has the row the numeric rule gives
-    ([~ make native-guard]). [~ check rows UNITDIR] checks one unit of your
-    own the same way: [~ UNITDIR] is the unit's folder, holding its
-    [~ nativec.zd] beside the unit's own file. Every native function of the
-    unit has a row, every row's key names a declaration of the unit (a
-    mistyped key implements nothing, and is found here rather than as the
-    declaration's missing row at a build), and every hole names a known type,
-    arm or member.
-    [~ check needs --emitter FILE] checks that every text calling what a piece
-    defines needs that piece: the rows, the templates, and the emitter's
-    source (the test runner's piece kind, in [~ make test]). [~ FILE] is the file of the emitter unit;
-    the files of its subunits are read with it. [~ check views --emitter FILE
-    --register REG] checks that a native method's receiver marked [~ .view]
-    is const in the C function that takes it, and that a const one is marked:
-    the C compiler then proves the native never writes through a viewed
-    receiver. A valtype native with no C function is judged by its row's
-    body. The data file [~ REG] places each receiver that no C function the
-    check reads takes, and an entry that places none is a finding
-    ([~ make view-guard]).
-    [~ conversions] prints the 256 numeric conversion rows the numeric rule
-    gives, one line each as [~ system/nativec.zd] writes them. The rows are
-    generated rather than written by hand: a bound wrong on a pair no program
-    happens to use is not something the test corpus can catch, and
-    [~ check rows] requires the rows [~ zc] carries to be these.
-    [~ source FILE] writes into [~ FILE] the unit [~ nativec] that every build
-    serves from memory beside [~ z.z]: [~ runtime.zd] as the unit
-    [~ runtime], each [~ <unit>/nativec.zd] as the unit [~ <unit>c] with its
-    text as written, [~ units] listing every unit's implementation by its
-    name, and [~ sources] giving the length and hash of each file it was made
-    from. A build reads those files only when its program names
-    [~ nativec].]
-  [* [b data] [~ <file.zd>] — check a data file and print every value it
-    defines, one definition a line, each data value with all its fields and a
-    nested unit as a [~ unit { }] block. The file's units are found in its own
-    directory first, then in each [~ --src DIR], then in the system directory
-    ([~ --system DIR]). An error is reported as a compile error is, and the exit
-    code is 1.]
-  [* [b explain] [~ <code>] — print an explanation for a diagnostic code,
-    for example [~ zc explain E0200] ([~ e0200], [~ 0200] and [~ 200] too). A
-    zl rule code -- an architecture rule [~ A001], a lint [~ L013] -- is
-    [~ zl explain]'s; zc refuses it, naming that command, and exits 2.]
-  [* [b env] — print resolved tool paths and settings (see
-    [> to: inspecting-the-environment Inspecting the environment]).]
-  [* [b cobj] [~ <file.c>] — build the C sources an emitted file's units
-    need (its [~ "zcsrc:"] header lines) with the compiler that will link it
-    ([~ --cc], [~ --target], [~ --cc-mode], [~ --tcc-lib]; the sanitizers in
-    [~ --cflags]), and print each
-    cached object's path, one a line, to link after the [~ .c] (see
-    [> to: c-sources-a-unit-builds C sources a unit builds]).]
-  [* [b init] [~ """[dir]"""] — make [~ dir] (default [~ .]) a project: write its
-    [~ project.zd] and [~ .zerolang/], and a [~ main.z] when it holds no unit
-    (see [> to: projects Projects]).]
-  [* [b lint] [~ """[args...]"""] and [b fmt] [~ """[args...]"""] — thin shims that
-    locate the sibling [~ zl] binary (the standalone linter/formatter), forward
-    the arguments, inherit the terminal, and propagate its exit code. The rules,
-    flags and formatter semantics live in [~ docs/zl.pdoc]. [~ make check]
-    invokes [~ bin/zl] directly.]
-  [* [b version] — print the version line (see
-    [> to: the-version-line The version line]).]
-  [* [b help] [~ """[command]"""] — print usage, or detailed help for one command.]
+  [* as a file: [~ hello.z], [~ ./sub/hello.z]. Its folder is then the folder in which the units that it uses are looked for.
+    [~ --src] is refused with a file, because the folder is known already.]
+  [* as a unit's name: [~ hello]. The unit is looked for in the source folders: those given with [~ --src], else those of the
+    project, else the current folder.]
 
-For [~ run], a [~ --] separator starts the program's arguments: everything
-after it is passed to the program as written, a flag of the program's own
-among them. Nothing before [~ --] is passed. There [~ zc] reads every flag as
-its own, before the unit or after it, and refuses a flag it does not know and
-a second plain argument:
+[~ zc] finds the units that a program uses by itself. It looks in the source folders in order, and then in the standard library.
+So a unit of your own hides a unit of the library that has the same name.
+
+
+[== Building and Running]
+
+[~ zc build SOURCE] makes an executable. Its name is the name of the unit, and it is written to the current folder, or in a
+project to the project's folder. [~ -o OUT] gives another path. In a project whose settings list programs, [~ SOURCE] may be left
+out: [~ zc build] then builds each program, in order, and stops at the first that fails.
+
+[~ zc run SOURCE] makes an executable in a temporary place and runs it. The arguments for the program follow [~ --]. Everything
+before it is for [~ zc]\:
 
 [code """
-  $ zc run hello arg1
-  zc: unexpected argument 'arg1': the unit is already 'hello'; the program's arguments go after `--`
+  zc run hello --release -- one --verbose
   """]
 
-In a project, where [~ run] needs no unit, [~ zc run name] runs the unit
-[~ name] and [~ zc run -- name] passes [~ name] to the project's program.
+Here [~ --release] is a flag of [~ zc], and the program gets [~ one] and [~ --verbose]. In a project with one program,
+[~ SOURCE] may be left out: [~ zc run -- one].
 
-[code """
-  zc build hello                # build ./hello
-  zc run hello -- arg1 arg2     # build + run, passing arg1 arg2
-  zc run hello --release -- a   # --release is zc's flag, a is hello's argument
-  zc run hello -- --verbose     # --verbose goes to hello
-  zc build hello --release -o hello
-  zc emit hello -o hello.c
-  zc explain E0200
-  """]
+A build checks the code that the program uses. Of the rest it checks only that it parses. To check all of it, use [~ zc check].
 
-[~ -h] / [~ --help] and [~ -V] / [~ --version] are also accepted in any
-position after a command, so [~ zc build --help] prints the help for
-[~ build]. A command line that [~ zc] refuses reports its error and prints no
-help.
+[=== Debug and Release]
+
+Without a flag the executable is a debug build: it is made quickly, and holds what a debugger needs. [~ --release] makes an
+optimised one. Both do the same checks while they run: an index out of range or a division by zero ends either of them with a message.
 
 
 [== Checking]
 
-A build checks what the program uses, and passes over the rest: a function
-nothing calls must parse, and no more. [~ zc check <src>] checks all that is
-written in the unit [~ <src>]: each definition and each function body, both
-branches of an [~ if] whose condition is constant, the units nested in it, its
-[~ "tests:"] block, and each implementation subunit in its folder, named by the
-unit or not. The unit needs no [~ main]. No C is written and no executable is
-built.
+[~ zc check SOURCE] reports every error in the unit, in code that is used and in code that is not. It reads each function, both
+branches of an [~ if] whose condition is a constant, the inline units, the [~ "tests:"] block, and every subunit in the unit's
+folder. The unit needs no [~ main]. Nothing is made.
 
-Of the other units, [~ zc check <src>] checks what [~ <src>] uses, as a build
-does: an error in a function of another unit is reported when [~ <src>] reaches
-that function. The rest of that unit is for its own check.
+Of the other units, it checks what this unit uses. The rest of them is for their own check.
 
-With no [~ <src>], [~ zc check] checks every unit directly in each source
-directory ([~ --src], or the project's [~ sourceDirs]), in name order. An error
-that several units reach is written once. One count for them all comes last, and
-the exit code is 1. When there is no error, nothing is printed and the exit code
-is 0.
+Without [~ SOURCE], [~ zc check] checks every unit that stands directly in a source folder, in the order of their names:
 
 [code """
   $ zc check
-  error[E0100]: return type mismatch: function expects i64, got textliteral
-   --> src/app.z:7:12
-     7 |     return "text"
-       |            ^
   error[E0023]: Unknown type 'nosuch'
-   --> src/zone.z:3:11
-     3 |     edge: nosuch
-       |           ^^^^^^
+   --> src/app.z:4:20
+     4 | edge: function {e: nosuch} is { }
+       |                    ^^^^^^
+  error[E0100]: return type mismatch: function expects i64, got textliteral
+   --> src/app.z:2:12
+     2 |     return "text"
+       |            ^
   2 errors found
   """]
 
-One error can stop others from being found:
+When there is no error, it prints nothing.
+
+Two things can hide an error from [~ zc check]\:
 
 [ul]:
-  [* A unit that does not parse is reported, and the units that do not name it are
-    checked. A unit that names it is checked once it parses.]
-  [* A generic definition is checked with its parameters unknown. A member used on a
-    type parameter is checked in each instance (see "What a bound promises" in
-    [> to: ./spec.html the language specification]).]
+  [* A unit that doesn't parse. The units that use it are checked once it parses.]
+  [* A generic definition whose error depends on a type argument. It is reported where the definition is used with that type.]
 
-Three kinds of error belong to a build, because only a build knows which code
-runs or writes C: an [~ error] call that the program reaches ([b E0601]), a
-[~ native] function with no C row ([~ zc natives check rows] finds these for a
-unit of your own), and C that the chosen compiler cannot build ([~ f128] with
-[~ --cc tcc]). A unit's [~ nativec.zd] is itself checked as a data file, with the
-unit.
-
-[~ zc check] takes the flags of [~ build] that say where units are found and what
-the generated [~ z] unit records ([~ --src], [~ --system], [~ --target],
-[~ --release] and the rest of the first list in
-[> to: build-flags Build flags]), and not [~ -o].
+Three kinds of error are found by a build only: an [~ error] call that the program reaches ([~ E0601]), a native function that has no
+C ([~ E0501]), and something that the chosen C compiler lacks ([~ E0500]).
 
 
 [== Testing]
 
-A unit's tests are the functions written directly in its [~ "tests:"] block,
-and in the [~ "tests:"] block of each unit nested in it and of each
-implementation subunit in its folder, named by the unit or not (see the Tests
-blocks section of [> to: ./spec.html the language specification]).
-[~ zc test <src>] builds them into one executable whose roots are the tests
--- not [~ main], which a test build does not run -- and runs each test in a
-process of its own, at most one a processor at once, so a test that panics
-or crashes fails alone. A test passes when its process exits with status 0;
-the checks of the [> to: ./stdlib_test.html test] unit end it with status 1
-when they fail.
-[~ zc test] then prints each test's verdict in source order, named by its
-unit, the units nested in it and its own name; under a failing test, the
-output its process wrote; and last the count. Its exit code is 1 when a test
-failed, else 0.
+[~ zc test SOURCE] runs the tests of a unit: the functions in its [~ "tests:"] block, and in those of its inline units and of the
+subunits in its folder. Without [~ SOURCE] it tests every unit that stands directly in a source folder.
 
 [code """
   $ zc test geo
-  ok    geo.shapes.buildsAShape
-  ok    geo.agreesWithSquare
+  ok    geo.agreesWithTable
   FAIL  geo.failsAfterPrinting (exit status 1)
       area of 2 is 4
-      geo.z:12:9: test.equal: got 4, want 5
+      geo.z:7:9: test.equal: got 4, want 5
 
-  2 passed, 1 failed
+  1 passed, 1 failed
   """]
 
-With no [~ <src>], [~ zc test] tests every unit directly in each source
-directory ([~ --src], or the project's [~ sourceDirs]), in name order, and
-prints one count for them all; a unit with no tests is passed over, and with
-none anywhere it prints [~ no tests]. A unit whose tests do not compile stops
-the run, as a failing build does. [~ zc test] takes the flags of
-[~ build] but [~ -o]: the executable is temporary.
+Each test runs in its own process, so a test that panics fails alone. Tests run at the same time, as many as the computer has
+processors, and are reported in the order of the source. What a test printed is shown only if it fails.
+
+A test fails if its process ends with a status other than 0. The unit [> to: ./stdlib_test.html test] has functions that compare
+values and end the test if they differ. [> to: ./spec.html#tests-blocks The specification] says how to write tests.
 
 
 [== Projects]
 
-A [b project] is a directory holding a [~ project.zd]: the user's file of
-settings, and the marker of the project's root. [~ zc], [~ zl] and [~ zls]
-find it by walking up from where they start -- [~ zc] from the directory of a
-unit named by its file, else the working directory -- and stop at the first,
-nearest one. With none anywhere above, each behaves exactly as without
-projects.
+A [_* project] is a folder with a file [~ project.zd], which holds the settings of a program. [~ zc], [~ zl] and [~ zls] look for the
+file in the current folder, then in the folder around it, and so on, and use the first that they find. If the source is
+given as a file, [~ zc] starts from the folder of that file. A project is optional: without one, the flags and their defaults
+apply.
+
+[~ zc init DIR] makes the folder [~ DIR] a project, or without [~ DIR] the current folder. It writes a [~ project.zd] that lists every
+setting with a comment. In a folder with no unit it also writes a first program:
+
+[code """
+  $ mkdir hi
+  $ zc init hi
+  wrote hi/project.zd
+  wrote hi/main.z
+  wrote hi/.zerolang/.gitignore
+  $ cd hi
+  $ zc run
+  Hello, world! (built for x86_64-linux)
+  """]
+
+[=== Settings]
+
+[~ project.zd] is a data file (see [> to: ./zdata.html zdata]) with one value, [~ project]\:
 
 [code language: zdata """
-  # project.zd
   project: (
       toolchain.project
       sourceDirs: list { "src" }
@@ -314,634 +195,273 @@ projects.
   )
   """]
 
-[~ project.zd] is a data file (see [> to: ./zdata.html zdata]). Its
-[~ project] is a [~ toolchain.project] value: the type is a schema in the
-stdlib, [~ lib/system/toolchain.zd], and lists every setting below with its
-default. The file is checked against the schema of the driver's own stdlib (its
-[~ --system], or the one installed with it), not the stdlib the project names,
-so a setting the type does not have and a value of the wrong type are each an
-error at its line, and stop the driver. A setting the file leaves out takes its
-default: an empty string or [~ false], which mean the driver's own default. A
-path is relative to the project directory. A [b flag fully overrides] the
-file's value; a unit named by its file is its own source root.
+A setting that the file leaves out has its default. A setting that doesn't exist, or a value of the wrong type, is an error. Paths
+are relative to the project's folder. A flag on the command line replaces the setting.
 
-[ul]:
-  [* [~ sourceDirs] -- the source roots, the first searched first (each a
-    [~ --src]): always a list, [~ list { "src" "lib" }], even with
-    one root. Unset is the project directory itself ([~ "\"\""] names it);
-    an empty list ([~ list {} out staticlist text]) is no source root at all]
-  [* [~ systemDir] -- the stdlib ([~ --system])]
-  [* [~ programs] -- the project's programs, each a unit declaring
-    [~ main]: always a list, [~ list { "app" }], even with one. A
-    [~ build] that names no unit builds them all; [~ run] / [~ emit] /
-    [~ dump] naming none compile the one listed, and are refused, naming
-    them, when several are -- as is a bare [~ build -o], since [~ -o] names
-    one file. A unit the list leaves out still builds when named: the list
-    says what the project's programs are, for a bare [~ build] and for
-    [~ zls], which searches each of them for references. A program named
-    twice is an error]
-  [* [~ target] -- the triple to build for ([~ --target])]
-  [* [~ outputDir] -- where [~ build] writes the executable when [~ -o]
-    names no file; unset is the project directory]
-  [* [~ release], [~ fastHash], [~ readableNames] -- the switches
-    ([~ --release], [~ --fast-hash], [~ --readable-names])]
-  [* [~ cCompiler], [~ cCompilerMode], [~ cFlags], [~ linkFlags],
-    [~ tccLibDir] -- the C toolchain ([~ --cc], [~ --cc-mode], [~ --cflags],
-    [~ --ldflags], [~ --tcc-lib])]
+[table cols: "3 2 5"]:
+  Setting            |Flag                  |Meaning
+  [~ sourceDirs]     |[~ --src]             |the folders that hold the project's units, in the order in which they are searched
+  [~ programs]       |                      |the units that hold a [~ main]: [~ zc build] builds them all, and [~ zls] looks for uses in them
+  [~ outputDir]      |                      |the folder for executables
+  [~ release]        |[~ --release]         |make optimised executables
+  [~ target]         |[~ --target]          |the system to build for
+  [~ cCompiler]      |[~ --cc]              |the C compiler
+  [~ cCompilerMode]  |[~ --cc-mode]         |how to run the C compiler
+  [~ cFlags]         |[~ --cflags]          |more arguments for the C compiler
+  [~ linkFlags]      |[~ --ldflags]         |more arguments for the linker
+  [~ tccLibDir]      |[~ --tcc-lib]         |the folder with the files that tcc needs
+  [~ fastHash]       |[~ --fast-hash]       |use the fast hash in maps and sets
+  [~ readableNames]  |[~ --readable-names]  |write the source's names in the C
+  [~ systemDir]      |[~ --system]          |the folder of the standard library
 
-The compiler's own folder, [~ .zerolang/], sits beside [~ project.zd] and is
-disposable: it holds a [~ .gitignore] of [~ *] and the [b generated] unit
-[~ z] each build writes -- [~ z.build] says what the build is
-([~ z.build.os], [~ z.build.main], ...) and [~ z.project] holds the project's
-settings (see [~ z_unit.pdoc]). Outside a project that unit lives in the user's
-cache directory instead. [~ project.zd] itself is no unit of the program.
+[=== The Folder .zerolang]
 
-[~ """zc init [dir]"""] makes a directory a project: it writes [~ project.zd] with
-its source roots set and every other setting commented out at its default, and
-[~ .zerolang/]. In a directory with no [~ .z] file it also writes [~ main.z],
-printing a greeting, and lists it in [~ programs], so [~ zc build && ./main]
-works at once. It refuses a directory that already holds a [~ project.zd].
-
-The zerolang repository is itself a project: its [~ project.zd] names
-[~ src], [~ lib/system] and its five programs ([~ zc], [~ zl], [~ zls],
-[~ ztestrunner], [~ picodoc]), so a plain [~ zc build] anywhere in the tree builds them
-all, and [~ zls] searches each of them for references.
-
-
-[== The source argument]
-
-[b build], [b run], [b emit], and [b dump] take a [b <src>] — either a
-unit name ([~ hello]) or a path to a [~ .z] file ([~ hello.z],
-[~ ./sub/hello.z]). A path — anything containing [~ /] or ending in [~ .z] —
-sets [~ --src] to the file's directory and the unit to its base name. With
-[~ --src] given, a path is refused: the file's directory is then no root, and
-its base name could reach another file of that name. Name the unit instead.
-
-Because the command always comes first, a unit whose name collides with a
-command is reached through the explicit form: [~ zc build run] or
-[~ zc build ./run.z] to build a unit named [~ run].
+[~ zc] keeps files of its own in [~ .zerolang], beside [~ project.zd]. You can delete the folder at any time, and it needs no place in
+version control. It holds the generated unit [~ z], through which a program reads how it was built: see
+[> to: ./z_unit.html the unit z].
 
 
 [== Flags]
 
-[=== Global flags]
+A flag may stand before or after the other arguments. A flag with a value is written [~ --name VALUE] or [~ --name=VALUE]. Each
+command accepts only the flags that mean something to it, and refuses others.
 
-These are accepted in any position.
+[=== Flags for a Build]
 
-[ul]:
-  [* [~ -h] / [~ --help] — print usage; after a command, print that
-    command's help. Under [~ run] they are [~ zc]'s only before [~ --].]
-  [* [~ -V] / [~ --version] — print the version line (see
-    [> to: the-version-line The version line]).]
+[~ build], [~ run], [~ test] and [~ emit] accept these, except that [~ -o] belongs to [~ build] and [~ emit] only:
 
-[=== Build flags]
+[table cols: "3 7"]:
+  Flag                  |Meaning
+  [~ -o OUT]            |the path of the result. For [~ emit], without it the C goes to standard output.
+  [~ --release]         |make an optimised executable
+  [~ --src DIR]         |a folder to look for units in. It may be given more than once, and the folders are searched in that order.
+  [~ --system DIR]      |the folder of the standard library
+  [~ --target TRIPLE]   |the system to build for: see [> to: building-for-another-system Building for Another System]
+  [~ --cc CC]           |the C compiler: see [> to: c-compilers C Compilers]
+  [~ --cc-mode MODE]    |[~ spawn] or [~ inproc]: see [> to: c-compilers C Compilers]
+  [~ --cflags STR]      |more arguments for the C compiler, separated by spaces
+  [~ --ldflags STR]     |more arguments for the linker, separated by spaces
+  [~ --tcc-lib DIR]     |the folder with the files that tcc needs
+  [~ --fast-hash]       |hash the keys of maps and sets in a faster way. Someone who chooses the keys can then make a map slow, so use it only with keys that you trust. The program's output doesn't change.
+  [~ --readable-names]  |write the source's names into the names of the C, which is then easier to read
+  [~ --save-temps]      |keep the C file, and print its path. Not for [~ emit].
+  [~ --time]            |print how long each step takes
+  [~ --line-marks]      |write [~ #line] directives, so that a tool that works on the C, such as a debugger, reports lines of the zerolang source
+  [~ --mark-natives]    |write a comment before each part of the C that comes from a native unit: see [> to: ./native_units.html Native Units]
 
-A command takes its own flags only. An option the command does not read, an
-option with no value and a second unit are each refused with exit 2 and one
-sentence on stderr; only under [~ run] do the arguments after [~ --] go to
-the program, and every other command refuses them. A value is written [~ --name VALUE] or [~ --name=VALUE], and
-[~ -o OUT] or [~ -oOUT].
-
-[ul]:
-  [* [~ build], [~ run], [~ emit], [~ dump] and a unit with no command take
-    [~ --src], [~ --system], [~ -o], [~ --release], [~ --cc], [~ --cc-mode],
-    [~ --tcc-lib], [~ --target], [~ --cflags], [~ --ldflags], [~ --fast-hash]
-    and [~ --readable-names]. These are the settings the
-    generated [~ z] unit records, which a program may read whatever the
-    command writes.]
-  [* The commands that write C -- [~ build], [~ run], [~ emit] and a unit
-    with [~ --emit-c] -- also take [~ --time], [~ --mark-natives],
-    [~ --line-marks] and [~ --nativec-files].]
-  [* [~ test] and [~ check] take the first list but [~ -o];
-    [~ test] also takes the second, and [~ --save-temps].]
-  [* [~ --save-temps] belongs to [~ build] and [~ run], [~ --canon] to
-    [~ dump].]
-  [* [~ env] takes [~ --system], [~ --cc], [~ --cc-mode], [~ --tcc-lib] and
-    [~ --target]; [~ cobj] takes those and [~ --cflags].]
+[=== Flags for Other Commands]
 
 [ul]:
-  [* [~ --src DIR] — user source directory (default: the current directory).
-    May be given more than once: every directory is a root, they are searched in
-    the order written, and the first one that answers a unit name wins.]
-  [* [~ --system DIR] — system library directory (default: self-located).]
-  [* [~ -o OUT] — output path (the executable for [~ build], the C file
-    for [~ emit], the model for [~ dump]).]
-  [* [~ --release] — optimize ([~ -O2]); the default is a debug build
-    ([~ -O0 -g]).]
-  [* [~ --save-temps] — keep the generated C file and print its path
-    ([~ build] / [~ run]).]
-  [* [~ --cc CC] — the C compiler to invoke: gcc, clang, tcc or MSVC's
-    [~ cl] (the emitted C is ISO C17). A bare [~ tcc] resolves to the one this
-    tree vendors (see [> to: the-vendored-tcc The vendored tcc]). [~ cl]
-    builds only for Windows: on Windows the one on [~ PATH] (a shell set up by
-    [~ vcvars64.bat]), elsewhere under wine with [~ --target
-    x86_64-pc-windows-msvc]. It refuses [~ f128], which it has no type for.]
-  [* [~ --cc-mode spawn|inproc] — how to reach that compiler: run it as a
-    child process (the default), or load it into this one. Orthogonal to
-    [~ --cc], which names the compiler itself. There is no [~ auto] and no
-    fallback: an unavailable [~ inproc] is an error, not a silent [~ spawn].]
-  [* [~ --tcc-lib DIR] — where tcc's runtime payload lives; only tcc reads
-    it (see [> to: the-vendored-tcc The vendored tcc]).]
-  [* [~ --target TRIPLE] — cross-compile (see
-    [> to: cross-compilation Cross-compilation]).]
-  [* [~ --cflags STR] / [~ --ldflags STR] — extra compiler / linker flags,
-    split on spaces.]
-  [* [~ --fast-hash] — emit Map / Set hashing on the wyhash-style fast
-    path instead of the default seeded SipHash-1-3. Faster, but not
-    hash-flood resistant: use only when map keys are trusted input.
-    Program output is unaffected (iteration order is insertion order).]
-  [* [~ --readable-names] — name emitted types and functions
-    [~ z_t{id}_{name}] instead of the default [~ z_t{id}], and locals
-    [~ {name}_{id}] instead of [~ z_v{id}]. The id alone
-    is unique, so the source name is decoration: it costs about 16% of
-    the emitted file and is worth paying only when reading the C, as
-    when debugging the compiler. Pairs with [~ --save-temps].]
-  [* [~ --mark-natives] — before each piece of C that a unit's
-    [~ nativec.zd] rendered, write a comment line that names the row, piece,
-    template or fixed file and the file and line it is written at:
-    [~ /* nativec: row io.eprintln, lib/system/io/nativec.zd:365 */]. The
-    rows are then read from their [~ nativec.zd] files, checked, rather than
-    from the copy [~ zc] carries; the two give the same C. Without the
-    comment lines the C is the same as without the flag. To see a marked row,
-    run [~ zc natives show] with the name the mark gives.]
-  [* [~ --line-marks] — write [~ #line] directives that name the source
-    file and line the C of each statement and of each function came from:
-    [~ #line 12 "src/hello.z"]. A tool that reads C positions -- a coverage
-    counter, a debugger -- then reports zerolang files and lines. Each
-    instance of a generic names the lines of the one definition it was made
-    from. The C that comes from no statement -- the runtime, the types, the
-    helpers [~ zc] writes itself -- keeps its own position in the C file. A
-    file is named as a diagnostic names it. Without the directives the C is
-    the same as without the flag.]
-  [* [~ --time] — report per-phase wall time (parse / typecheck / emit)
-    on stderr.]
-  [* [~ --canon] — [~ dump] only: write the id-normalized model.]
-  [* [~ --emit-c FILE] / [~ --dump-sql FILE] — with a unit and no command,
-    write the unit's C, or its model as SQL, to [~ FILE] ([~ -] is standard
-    output): [~ zc hello --emit-c hello.c]. Under [~ emit] and [~ dump] each
-    names the file as [~ -o] does.]
-  [* [~ --nativec-files] — read the standard library's C rows from its
-    [~ nativec.zd] files, checked, rather than from the copy [~ zc] carries.
-    The two give the same C ([~ make nativec-agree-guard]).]
+  [* [~ check] accepts the flags that change which units are found or what the unit [~ z] says: all in the table above except [~ -o]
+    and the last four.]
+  [* [~ data] accepts [~ --src] and [~ --system].]
+  [* [~ env] accepts [~ --system], [~ --cc], [~ --cc-mode], [~ --tcc-lib] and [~ --target], and [~ cobj] accepts these, [~ --cflags] and
+    [~ --link].]
+  [* Every command accepts [~ -h] and [~ --help], which print its help, and [~ -V] and [~ --version], which print the version. After
+    [~ --] they are arguments for the program.]
 
 
-[== Tree resolution]
+[== C Compilers]
 
-[~ zc] locates its system library by this precedence, first match wins:
+[~ zc] writes C17 and calls a C compiler to make the executable. These work: gcc, clang, tcc, and [~ cl], the compiler of
+Microsoft's Visual Studio. [~ zc] uses the first of these that is given:
 
-[ul]:
-  [* an explicit [~ --system] flag;]
-  [* [~ $ZEROLANG_SYSTEM];]
-  [* [~ $ZEROLANG_ROOT] (a whole tree: [~ $ZEROLANG_ROOT/lib/system]);]
-  [* the executable's own location — [~ os.exePath] gives the real binary
-    path (resolving a [~ bin/zc] symlink) and the root is its grandparent;
-    [~ <root>/lib/system];]
-  [* the current directory ([~ lib/system]) — the final fallback.]
+[ol]:
+  [* the flag [~ --cc], or the setting [~ cCompiler];]
+  [* for another system, [~ TRIPLE-gcc], for example [~ x86_64-w64-mingw32-gcc];]
+  [* the environment variable [~ CC];]
+  [* [~ cc], and on Windows [~ gcc].]
 
-Inside a project, its [~ systemDir] and [~ tccLibDir] come
-before the environment. [~ --src] (user code) defaults to the project's
-[~ sourceDirs], else the current directory, never the install tree. Repeating it adds a root rather than replacing the previous one,
-which is how a program in one tree reaches units in another — the smoke
-harnesses under [~ tests/unit] reach the compiler's own units in [~ src] that
-way. The C compiler is chosen as [~ --cc] > [~ --target]-derived
-([~ <triple>-gcc]) > [~ $CC] > [~ cc] ([~ gcc] on Windows).
+[=== tcc]
 
-tcc's runtime payload follows the same chain: [~ --tcc-lib] > [~ $ZEROLANG_TCC]
-> [~ $ZEROLANG_ROOT/lib/tcc] > [~ <root>/lib/tcc] > [~ out/tcc-lib].
+tcc is a small, fast C compiler, and is installed with [~ zc]: [~ --cc tcc] uses that copy. It compiles several times faster than gcc,
+and the program that it makes is slower. It lacks the type [~ f128], and a program that uses this type is refused with
+[~ E0500].
 
+With [~ --cc-mode inproc], [~ zc] loads tcc as a library and doesn't start it as a program, which saves a little more time. This
+works with tcc only.
 
-[== The vendored tcc]
+If you use a tcc of your own, give its folder of headers and libraries with [~ --tcc-lib].
 
-The compiler vendors [b tinycc] ([~ vendor/tinycc]) and [~ make install]
-lays it down as [~ bin/tcc] beside the three tools, with its runtime payload
-— [~ libtcc1.a], tcc's own headers — in [~ lib/tcc]. [~ --cc tcc] finds it:
-the install symlinks only [~ zc], [~ zl] and [~ zls] onto [~ PATH], so a
-plain lookup never would.
+[=== cl]
 
-On Windows the same tree builds [~ tcc.exe], which loads [~ libtcc.dll], and a
-payload laid out as a Windows tcc reads it: its headers and [~ libtcc1.a],
-plus import lists generated from the system's own DLLs. That tcc links the
-Universal CRT, as gcc and MSVC programs on Windows do, so a program prints
-the same whichever compiler built it ([~ vendor/tinycc/VERSION.md] lists
-what the vendored tree changes for it).
-
-tcc cannot locate that payload on its own. The directory is fixed when tcc is
-[b configured], so a tree that has moved has to be told, and until it is,
-tcc cannot resolve even [~ stddef.h]. [~ zc] passes [~ -B] for you whenever
-the compiler it resolved is a tcc and a payload directory exists; point
-[~ --tcc-lib] at a different one when you are using a tcc of your own.
-
-[~ --cc-mode inproc] loads that same tcc into [~ zc] rather than running it
-as a child, through [~ libtcc.so] in the payload directory ([~ libtcc.dll] on
-Windows). It applies to tcc and to nothing else, so [~ --cc gcc --cc-mode
-inproc] is an error naming the compiler it resolved, and an unloadable
-libtcc is an error naming the
-path it tried -- never a silent fall back to spawning. Only the [b compile]
-happens in-process: the executable is still written to disk and still run as
-its own process, so exit codes, signals and leaks are what they always were.
-
-tcc compiles the corpus in about a fifth of gcc's time and rejects a handful
-of programs that use a quad-precision float. The C backend knows what
-[~ system]'s [~ quadfloat] subunit needs — [~ __float128] — so you get a
-message naming the unit, the feature and the compiler instead of a parse
-error naming a type you never wrote;
-[~ tests/known/tcc.zd] records which programs are in which state,
-and [~ make test-tcc] holds that set steady.
-
-A program using [~ math] builds under tcc and gives the same results through
-the portable C forms of the word primitives: tcc has no [~ __int128] and no
-carry builtins, and it compiles none of [~ math]'s inline asm kernels. Its big-number
-arithmetic is slower for it; build with gcc or clang for speed (see
-Performance and toolchains in [> to: ./stdlib_math.html math]).
+[~ --cc cl] needs a command window in which [~ vcvars64.bat] has run. It lacks [~ f128] too. On Linux, [~ cl] works under wine, with
+[~ --target x86_64-pc-windows-msvc].
 
 
-[== Building and running]
+[== Building for Another System]
 
-[b build] type-checks the unit, emits self-contained C to a temporary
-file, and invokes the C compiler to produce an executable. Because the
-runtime is inlined at emit time, the single [~ .c] needs no extra include
-paths. The debug default is [~ -O0 -g]; [~ --release] is [~ -O2].
-[~ --save-temps] keeps that temporary [~ .c] and prints its path.
-gcc and clang are also handed the discarded-qualifier warning as an error
-([~ -Werror=discarded-qualifiers], or clang's own spelling of it): a
-[~ .view] receiver or parameter is [~ const] in the C, so a write through
-one that the checker did not refuse fails the C compile instead of
-compiling to a mutation. tcc has no such warning and is not handed the flag.
-
-The link libraries come from the program, not from a fixed list: a unit
-states what it needs from the host toolchain in the [~ links] of its C
-implementation file ([~ <unit>/nativec.zd]), and the requirement applies only
-to programs that reach that unit. [~ build]
-and [~ run] pass them automatically. [~ emit] records them on the second
-line of the generated C, so a hand-run [~ cc] can read them off the file:
+[~ --target TRIPLE] builds for another system than the one [~ zc] runs on. The triple names an architecture and an operating system,
+joined with [~ -]\:
 
 [code """
-  head -2 hello.c
-  /* Generated by zerolang compiler */
-  /* zlink: */
+  zc build hello --target x86_64-w64-mingw32
   """]
-
-An empty list means the program needs nothing beyond libc and [~ -lm] (on
-Windows, nothing beyond the C runtime, which holds the math functions too);
-[~ /* zlink: quadmath */] means it reaches [~ system]'s [~ quadfloat]
-subunit and must link [~ -lquadmath]. The list holds every library the
-program links, a user unit's and the standard library's alike, and
-[~ zc build] reads it back off the C it emitted. It is written for the
-target: a C backend row may speak for some operating systems only, so a
-program reaching [~ net] lists [~ ws2_32] when built for Windows and nothing
-for Linux, one reaching [~ os] lists [~ advapi32] and [~ shell32] for
-Windows, and one reaching [~ thread] lists [~ pthread] only off Windows.
-
-[=== C sources a unit builds]
-
-A unit may need a C library of its own built and linked -- [~ sqlite]
-needs SQLite. Its [~ nativec.zd] names the source under the vendor
-directory and the defines it is compiled with
-([~ (c.source path: "sqlite/sqlite3.c" defines: list { "SQLITE_THREADSAFE=0" ... })]),
-and a program
-that reaches the unit records each one on its own header line:
-
-[code """
-  /* Generated by zerolang compiler */
-  /* zlink: */
-  /* zcsrc: sqlite/sqlite3.c SQLITE_THREADSAFE=0 SQLITE_DQS=0 ... */
-  """]
-
-The line names the [_* source], not an object: the object depends on the
-compiler that links the program, which [~ emit] does not know.
-[~ build] and [~ run] compile each source once into the [b object cache]
-and link the object after the program's C; [~ zc cobj <file.c>] does the
-same for a hand-run compiler and prints the objects' paths. An object is
-keyed by the source's content, the compiler (its real path, or libtcc
-under [~ --cc-mode inproc]), its family, the target triple and the flags --
-always [~ -O2 -DNDEBUG -w] and the row's defines, whatever the program is
-built with, so a debug build does not rebuild a library. A sanitizer is the
-exception: a [~ -fsanitize=...] in [~ --cflags] is added to every object
-too, since a sanitizer watches only the code it instrumented --
-ThreadSanitizer cannot see a race inside a library built without it -- and
-[~ zc cobj] takes [~ --cflags] for the same reason. The first build
-pays the compile (well under a second for SQLite under tcc, about 15 s under
-gcc -O2); every later one links the cached object. Builds running at once
-share one compile: the first claims the key, the others wait for its object.
-
-The cache is [~ $ZC_OBJ_CACHE], else [~ zerolang/obj] under the user's cache
-directory ([~ $XDG_CACHE_HOME], else [~ ~/.cache]); deleting it is always
-safe. The vendor directory is [~ $ZEROLANG_VENDOR], else
-[~ $ZEROLANG_ROOT/lib/vendor], else the installed tree's [~ lib/vendor],
-else the development tree's [~ vendor]. A source missing from it is refused
-by name.
-
-[b run] builds the same way to a temporary location, then spawns the
-executable with the parent's stdin / stdout / stderr (a live terminal),
-passes it the arguments written after [~ --], and exits with the program's own
-exit code.
-
-
-[== Cross-compilation]
-
-[~ --target TRIPLE] selects a cross compiler: when [~ --cc] is not given,
-the compiler name is [~ <triple>-gcc] (for example
-[~ x86_64-w64-mingw32-gcc]). The executable name gains a [~ .exe] suffix
-for windows triples.
-
-The triple is [b parsed], not searched for substrings: it is split on
-[~ -] and each component is matched whole, against this vocabulary:
 
 [ul]:
-  [* operating systems — [~ linux]; [~ windows] (also [~ mingw32],
-    [~ mingw], [~ msvc]); [~ darwin] (also [~ apple], [~ macos]);]
-  [* architectures — [~ x86_64] (also [~ amd64]); [~ aarch64] (also
-    [~ arm64]).]
+  [* The architectures are [~ x86_64] (also [~ amd64]) and [~ aarch64] (also [~ arm64]).]
+  [* The operating systems are [~ linux], [~ windows] (also [~ mingw32], [~ mingw] and [~ msvc]) and [~ darwin] (also [~ apple] and [~ macos]).]
 
-A triple naming no operating system, or two, is an error listing what is
-accepted. It does not fall back to the host, and it does not resolve to
-whichever spelling happens to be tested last. [~ z.build.os] and
-[~ z.build.arch] are written from that parse, and so is the [~ .exe]
-suffix — which is why [~ x86_64-w64-mingw32] gets one despite containing
-no [~ windows] anywhere.
+A C compiler for that system has to be installed. By default [~ zc] calls [~ TRIPLE-gcc]. A compiler that builds only for the system
+it runs on, such as the tcc that is installed with [~ zc], is refused.
 
-When the target is not the host, the resolved compiler has to be evidently
-able to build for it: its name must be the [~ <triple>-] prefixed driver,
-which is exactly what [~ --cc]-less resolution produces. An explicit
-[~ --cc] that disagrees is an error, not a silent host build — [~ --cc tcc
---target x86_64-windows] once produced a Linux ELF that printed
-[~ os=windows]. The vendored tinycc is refused for every non-host
-target: one backend and one [~ config/] triple are vendored.
-
-[b "Windows:"] a program built with [~ --target x86_64-w64-mingw32] runs on
-Windows natively: [~ io], [~ net], [~ os] and the threads use Win32, and
-paths are spelled as Windows spells them (the [~ path] unit). Its standard
-streams are in binary mode, so output bytes are exactly those written —
-[~ """\n"""] is not turned into [~ """\r\n"""]. Built by gcc it links the
-compiler's runtime libraries (libgcc, winpthreads, libquadmath)
-statically, so the [~ .exe] runs with no DLL beside it; tcc's own runtime
-is always linked in, so a tcc build is not handed [~ -static]. The
-vendored tcc links the Universal CRT (ucrtbase.dll), as MSVC and MSYS2's
-UCRT64 gcc do. Its main thread has an 8 MiB stack, as on Linux and as a
-thread gets (see [> to: ./stdlib_thread.html thread]), where Windows' own default
-is 1 MiB: gcc, clang, tcc and cl are each handed the linker option that
-reserves it.
-[~ make test-mingw] builds the whole run corpus with mingw-w64 gcc and
-runs it under wine, and [~ make test-tcc-mingw] with a Linux-hosted build
-of the vendored tcc; [~ tests/known/mingw.zd] and
-[~ tests/known/tccmingw.zd] list each program that does not
-pass, and why.
+An executable for Windows gets the ending [~ .exe] and runs without other files beside it. It writes a line's end as the program does:
+[~ """\n"""] stays one byte.
 
 
-[== The version line]
+[== Compiling the C Yourself]
 
-[~ zc --version] (also [~ -V], also the [~ version] command) prints one
-line: the release number, the commit the binary was built from as SemVer
-build metadata, that commit's date, and the C compiler that built it.
+[~ zc emit] writes the whole program as one C file, which needs no other files to compile:
+
+[code """
+  zc emit hello -o hello.c
+  gcc -std=c17 -o hello hello.c -lm
+  """]
+
+The first lines of the file say what else it needs. The line [~ "zlink:"] lists libraries of the system. A line [~ "zcsrc:"] names a C
+library that a unit brings along, as [> to: ./stdlib_sqlite.html sqlite] does. [~ zc cobj] compiles these libraries with the same C compiler
+and prints the paths of the results. With [~ --link] it also prints the arguments for the libraries of the system:
+
+[code """
+  zc emit store -o store.c
+  gcc -std=c17 -o store store.c $(zc cobj store.c --cc gcc --link) -lm
+  """]
+
+[=== The Cache of Compiled Libraries]
+
+[~ zc] compiles each such library once for each C compiler and system, and keeps the result in a cache. So the first program that
+uses SQLite takes longer to build than the next. The cache is in [~ zerolang/obj] in your cache folder, or in the folder that the
+environment variable [~ ZC_OBJ_CACHE] names. You can delete it at any time.
+
+The libraries are always optimised, in a debug build too. If [~ --cflags] turns on a sanitizer ([~ -fsanitize=…]), they are compiled
+with it as well.
+
+
+[== Errors]
+
+An error has a code, a message and a place. Below the place stands the line of the source, with a mark under the part that is wrong. A note says
+more about the reason, and a hint says what to do:
+
+[code """
+  error[E0300]: unknown argument 'heigth'
+   --> plot.z:4:28
+     4 |     print "\{area width: 1 heigth: 2}"
+       |                            ^^^^^^
+       = hint: did you mean 'height'?
+  """]
+
+The place is the file, the line and the column. Editors and terminals read this form as a link. The file's path is
+relative to the current folder if its source folder was given so.
+
+[~ zc] reports all errors that it finds in one run, each once, and then their number. All of this goes to standard error.
+
+[=== Error Code Numbering]
+
+The first digits of a code tell the kind of error:
+
+[table cols: "3 7"]:
+  Codes                   |Kind
+  [~ E0001] to [~ E0099]  |the source is not well formed
+  [~ E0100] to [~ E0199]  |a type or a member doesn't fit
+  [~ E0200] to [~ E0299]  |an ownership rule is broken
+  [~ E0300] to [~ E0399]  |the arguments of a call don't fit
+  [~ E0400] to [~ E0499]  |a generic definition can't be filled in
+  [~ E0500] to [~ E0599]  |the code is correct, but no C can be made for it
+  [~ E0600] to [~ E0699]  |a value can't be computed while compiling
+
+[~ zc explain CODE] says more about a code. [> to: ./errors.html Error Codes] lists them all, each with an example. The codes of the linter's
+rules are explained by [~ zl explain].
+
+[=== Exit Status]
+
+[table cols: "1 8"]:
+  Status  |Meaning
+  0       |The command succeeded. [~ zc check] found no error, and with [~ zc test] every test passed.
+  1       |The program has errors, or a test failed.
+  2       |The command line is wrong.
+
+After [~ zc run] the status is that of the program. If the C compiler fails, the status is that of the C compiler.
+
+
+[== Where zc Finds Its Files]
+
+[~ zc] needs the standard library. It uses the first of these folders that is given:
+
+[ol]:
+  [* the flag [~ --system];]
+  [* in a project, the setting [~ systemDir];]
+  [* the environment variable [~ ZEROLANG_SYSTEM];]
+  [* [~ lib/system] in the folder that the environment variable [~ ZEROLANG_ROOT] names;]
+  [* [~ lib/system] in the folder where [~ zc] is installed;]
+  [* [~ lib/system] in the current folder.]
+
+The files of tcc are found in the same way: with [~ --tcc-lib], [~ tccLibDir], [~ ZEROLANG_TCC], or in [~ lib/tcc] in the same folders. The
+C libraries that units bring along are in the folder [~ ZEROLANG_VENDOR], or else in [~ lib/vendor].
+
+An installed [~ zc] needs none of this: it finds its files from any folder.
+
+[~ zc env] prints what is in use, one setting a line. It accepts the flags of a build that matter here, so it can answer a question
+about another system:
+
+[code """
+  zc env --target x86_64-w64-mingw32
+  """]
+
+[ul]:
+  [* [~ ZC_CC] is the C compiler that [~ zc] calls. [~ ZC_BUILD_CC] is the one that [~ zc] itself was made with.]
+  [* [~ ZC_PROJECT] is the [~ project.zd] in use. It is empty outside a project.]
+
+
+[== The Version Line]
+
+[~ zc version] prints the version, the commit that [~ zc] was built from with its date, and the C compiler that built it:
 
 [code """
   zc (zerolang) 0.1.0+2ad0b065 (2026-08-07) [gcc 15.2.0]
-  zc (zerolang) 0.1.0+2ad0b065.dirty (2026-08-07) [gcc 15.2.0]
-  zc (zerolang) 0.1.0 [gcc 15.2.0]
   """]
 
-The [~ .dirty] suffix means the tree had uncommitted changes. A build with
-no git available — a release tarball, an exported tree — carries no build
-metadata at all and prints the third form; the compiler is always named,
-since it comes from that compiler's own predefined macros.
+[~ .dirty] after the commit means that the source had changes that were not committed. If [~ zc] was built without git, the commit and the date
+are left out.
 
-[~ zl] and [~ zls] print the same line under their own names. The date is
-the [b commit] date, not the build date, so two builds of one commit are
-identical.
-
-Your own programs can carry the same stamp: [~ os.buildCommit] and its
-companions read it, and [~ --cflags] passes the define through. See
-[~ docs/stdlib_os.pdoc].
-
-[code """
-  zc build myprog --cflags '-DZC_BUILD_COMMIT="a1b2c3d4"'
-  """]
-
-
-[== Inspecting the environment]
-
-[~ zc env] prints the resolved tool paths and settings as [~ KEY=VALUE]
-lines — [~ ZEROLANG_ROOT], [~ ZEROLANG_SYSTEM],
-[~ ZC_CC], [~ ZC_CC_MODE], [~ ZC_TCC], [~ ZC_TCC_LIB], [~ ZC_TARGET],
-[~ ZEROLANG_VENDOR] and [~ ZC_OBJ_CACHE] (where a unit's C sources are
-found and their objects kept, see
-[> to: c-sources-a-unit-builds C sources a unit builds]),
-[~ ZC_PROJECT] (the [~ project.zd] in effect, empty outside a project),
-[~ ZC_VERSION],
-[~ ZC_COMMIT], [~ ZC_BUILD_DATE], [~ ZC_BUILD_CC], and [~ ZC_EXE]. It
-honours the same flags and project as a build, so
-[~ zc env --target x86_64-w64-mingw32] reports the cross compiler that would
-be used.
-
-Note that [~ ZC_CC] and [~ ZC_BUILD_CC] answer different questions:
-[~ ZC_CC] is the compiler [~ zc] would [b invoke] to build your program,
-[~ ZC_BUILD_CC] the one that [b built] [~ zc]. [~ ZC_VERSION] is the
-release number alone; the full build line is what [~ --version] prints.
-
-[code """
-  zc env
-  zc env --target x86_64-w64-mingw32
-  """]
+A program of your own can carry its commit in the same way: see [> to: ./stdlib_os.html os.buildCommit].
 
 
 [== Installation]
 
-[~ make install] builds the three tools ([~ bin/zc], the [~ zl]
-linter/formatter, and the [~ zls] language server) and copies a
-self-contained, GOROOT-style tree to [~ ROOT] (default
-[~ ~/.local/lib/zerolang]), symlinking each into [~ BINDIR] (default
-[~ ~/.local/bin]):
+[~ make install] builds [~ zc], [~ zl] and [~ zls] and copies them with the standard library, tcc and this documentation to
+[~ ~/.local/lib/zerolang]. It puts links to the three programs in [~ ~/.local/bin]. Two variables change the folders:
 
 [code """
-  make install
   make install ROOT=/opt/zerolang BINDIR=/usr/local/bin
   """]
 
-The tree contains [~ bin/{zc,zl,zls}], [~ bin/tcc], [~ lib/system],
-[~ lib/tcc],
-[~ lib/vendor] (the C sources units build, from [~ vendor]), [~ docs], and
-[~ src]. Because [~ os.exePath]
-resolves the symlink to the real binary, each installed tool finds its
-stdlib and runtime from any working directory. (A bare [~ make] builds the
-same three tools without installing.)
+[~ make] without a target builds the three programs in [~ bin] and installs nothing.
 
 
-[== Exit Codes]
+[== Commands for Work on the Compiler]
+
+These commands show the inside of the compiler.
+
+[~ zc dump SOURCE] writes what the compiler knows about a program, its names, types and definitions, as SQL:
+
+[code """
+  zc dump hello.z -o hello.sql
+  sqlite3 hello.db < hello.sql
+  """]
+
+For a unit with a [~ main], the result holds what a build checks. For another unit it holds what [~ zc check] checks. With
+[~ --canon], the numbers that identify types are replaced, so that the dumps of two versions of the compiler can be compared.
+
+[~ zc natives] is about the C that implements native functions. The C is written in files named [~ nativec.zd], and [~ zc] has those of the standard
+library built in:
 
 [ul]:
-  [* [~ 0] — Success. For [~ build] the executable was produced; for
-    [~ run] the program ran (its own exit code is propagated); for [~ emit]
-    and [~ dump] the output was written; for [~ check] no error was found.]
-  [* [~ 1] — Compilation failed. One or more errors were found during
-    parsing or type checking. Error messages are written to stderr.]
-  [* [~ 2] — Usage error. Unknown or missing command, invalid unit name,
-    or invalid directory paths.]
-  [* other — for [~ build] / [~ run], a non-zero exit from the C compiler
-    or from the program itself is propagated unchanged.]
+  [* [~ zc natives show NAME] prints a unit's C ([~ io]), that of one function ([~ io.eprintln]), or a template ([~ List]), with the file
+    and line that it comes from. [~ --c] prints the C only.]
+  [* [~ zc natives check rows DIR] checks the native unit in the folder [~ DIR]: each native function has its C, and each name in the
+    file is declared. See [> to: ./native_units.html Native Units]. Without [~ DIR] it checks the standard library.]
+  [* [~ zc natives check needs], [~ check views], [~ conversions] and [~ source] serve the compiler's own build and tests.
+    [~ zc help natives] describes them.]
 
-
-[== Error Format]
-
-The compiler's error format is designed for readability and tool
-integration. Each error includes an error code, source location,
-and the relevant source line with a caret pointing to the error.
-
-[=== Basic Error Format]
-
-[code """
-  error[E0023]: Unknown reference 'x'
-   --> myfile.z:5:11
-     5 |     print x
-       |           ^
-  """]
-
-The first line contains the error code ([~ E0023]) and the error message.
-The second line shows the file path, line number, and column number in
-the [~ "File:line:col"] format that C compilers and editors read.
-The path is the file's root as given on the command line (the [~ --src] or
-[~ --system] directory it was found under) joined with its path under that
-root, so it opens from where [~ zc] ran: an error in the stdlib's [~ ranges]
-subunit reads [~ lib/system/system/ranges.z] under [~ --system lib/system].
-The joined path is cleaned as the [~ path] unit's [~ clean] does: a leading [~ ./] and [~ .] steps go, a [~ ..] step takes
-the component before it, and the separators are the system's own -- on Windows
-[~ """lib\system\system\ranges.z"""], whichever separator the root was given with.
-The source line is displayed with a caret marker pointing to the exact
-location of the error.
-
-[=== Notes and Hints]
-
-Some errors include additional context as [_* notes] (explaining why the
-error occurred) or [_* hints] (suggesting how to fix it):
-
-[code """
-  error[E0300]: unknown argument 'b'
-   --> myfile.z:3:12
-     3 |     f a: 1 b: 2
-       |            ^
-       = hint: did you mean 'a'?
-  """]
-
-[=== Error Code Numbering]
-
-Error codes are grouped by category:
-
-[ul]:
-  [* [~ E0001–E0099]: Parser and syntax errors — malformed source code,
-    unexpected tokens, missing delimiters, invalid definitions]
-  [* [~ E0100–E0199]: Type resolution errors — type mismatches,
-    undefined types, incompatible assignments]
-  [* [~ E0200–E0299]: Ownership errors — invalid take/hold/borrow/view or
-    [~ outx] usage, use after ownership transfer, pin violations, reftype
-    aliasing]
-  [* [~ E0300–E0399]: Call and argument errors — wrong number of arguments,
-    named argument mismatches, type mismatches in function calls]
-  [* [~ E0400–E0499]: Generic and monomorphization errors — missing type
-    arguments, failed type inference, invalid generic constraints]
-  [* [~ E0500–E0599]: Emitter errors — reported after type checking
-    succeeded: a construct the C emitter cannot emit ([~ E0500], a compiler
-    gap), or an [~ is native] declaration no row of its unit's [~ nativec.zd] implements
-    ([~ E0501], the program's error)]
-  [* [~ E0600–E0699]: Compile-time evaluation errors — a value the
-    compiler was asked for at compile time and could not produce: division by
-    a constant zero, a result out of range, a constant defined in terms of
-    itself, or an expression that is not statically evaluable]
-
-[> to: ./errors.html Error Codes] lists every code the compiler reports, with
-its meaning and a program that shows it.
-
-Run [~ zc explain <code>] for a longer description of any code (for example
-[~ zc explain E0200]). An error count summary is printed at the end:
-
-[code """
-  3 errors found
-  """]
-
-The compiler checks the whole program and reports every error it finds in
-one run: an error in one place does not hide an error in another. Each
-mistake is reported once. It is not reported again for each instance of a
-generic definition that holds it, nor for the instance that a refused call
-asks for.
-
-
-[== Compiling Emitted C]
-
-[~ zc build] and [~ zc run] invoke the C compiler for you. If you instead
-[~ emit] C, the result is a standalone file that compiles with any C17
-compiler — the runtime is inlined, so no extra include paths are needed:
-
-[code """
-  zc emit hello --src examples -o hello.c
-  gcc -std=c17 -o hello hello.c
-  ./hello
-  """]
-
-A program that reaches a unit with C sources of its own (its header has
-[~ "zcsrc:"] lines) also links their objects, which [~ zc cobj] builds with
-the same compiler and prints. With [~ --link] it prints after them the
-libraries of the [~ "zlink:"] line, as that compiler names them ([~ -lX], or
-[~ X.lib] for cl): the whole of what the C file links but libc and [~ -lm].
-
-[code """
-  zc emit store --src app -o store.c
-  gcc -std=c17 -o store store.c $(zc cobj store.c --cc gcc --link) -lm
-  """]
-
-For development, compile emitted C with the sanitizers to catch memory
-errors:
-
-[code """
-  gcc -std=c17 -fsanitize=address,undefined -o hello hello.c
-  ./hello
-  """]
-
-
-[== Examples]
-
-Build and run a program:
-
-[code """
-  zc run hello --src examples
-  """]
-
-Build a release executable at a chosen path:
-
-[code """
-  zc build myapp --src src --release -o build/myapp
-  """]
-
-Report every compile error in a project, in unused code too:
-
-[code """
-  zc check
-  """]
-
-Build straight from a file path:
-
-[code """
-  zc build ./examples/hello.z
-  """]
-
-Emit C and compile it yourself:
-
-[code """
-  zc emit hello --src examples -o hello.c && gcc -std=c17 -o hello hello.c && ./hello
-  """]
-
-Generate SQL diagnostics:
-
-[code """
-  zc dump hello --src examples | sqlite3 :memory:
-  """]
-
-Dump the typecheck model of a library:
-
-[code """
-  zc dump mylib --src lib
-  """]
-
-Explain an error code, and inspect the resolved toolchain:
-
-[code """
-  zc explain E0200
-  zc env
-  """]
+The flag [~ --nativec-files] makes a build read the [~ nativec.zd] files of the standard library, and not the copy that is
+built in. Use it after a change to one of these files.
