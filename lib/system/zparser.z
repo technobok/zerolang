@@ -4542,6 +4542,8 @@ Parser: class {
             t.followMember :vfs :rootid item: (t.reach.work.get :i)
             i = i + 1
         }
+        # the declaration that failed, and those after it, are for a later load to reach
+        if (Parser.isError node: t.failed) when i > 0 then t.reach.giveBack from: i - 1
         t.reach.work.clear
     }
 
@@ -4689,7 +4691,9 @@ Parser: class {
                 t.reach.enterFile ast: t.ast nid: found parent: at :folder dataFile: u.dataFile
             }
         }
-        t.reach.setMember :at :name nid: found
+        # a subunit that does not parse is there: a later load that names it fails on
+        # it too
+        if (Parser.isError node: t.failed).not then t.reach.setMember :at :name nid: found
         return found
     }
 
@@ -4712,8 +4716,11 @@ Parser: class {
             outBody: read
         )
         if read.length == 0 then {
-            # a source file may still name a source unit
-            if dataFile.not then t.reach.fileUnits.set key: name value: noUnit
+            # a source file may still name a source unit, and a file that does not
+            # parse is there: a later load that names it fails on it too
+            if dataFile.not when (Parser.isError node: t.failed).not then {
+                t.reach.fileUnits.set key: name value: noUnit
+            }
             return 0
         }
         nid: read.get i: 0
@@ -5155,7 +5162,7 @@ Reach: class {
     # each unit's `public:` entries, by the same key
     listed: (MapVV u64 v: zast.nodeid)
     # the declarations reached, and those of them not yet followed
-    seen: IdSet zast.nodeid
+    seen: (MapVV zast.nodeid v: bool)
     work: ListVal reachitem
     # the unit each declaration that is a second name for something names, 0 for none
     aliases: (IdMapV zast.nodeid v: u64)
@@ -5175,7 +5182,7 @@ Reach: class {
             core: 0
             members: (MapVV u64 v: zast.nodeid)
             listed: (MapVV u64 v: zast.nodeid)
-            seen: IdSet zast.nodeid
+            seen: (MapVV zast.nodeid v: bool)
             work: ListVal reachitem
             aliases: (IdMapV zast.nodeid v: u64)
             everything: false
@@ -5314,7 +5321,25 @@ Reach: class {
 
     # add -- the declaration `nid` of the unit at `at` is reached
     add: function {r: this at: u64 nid: zast.nodeid} is {
-        if (r.seen.add item: nid) then r.work.append (reachitem :nid :at)
+        if (r.seen.has key: nid) then return
+        r.seen.set key: nid value: true
+        r.work.append (reachitem :nid :at)
+    }
+
+    # giveBack -- the declarations of `work` from the place `from` on were not walked: they
+    # are not reached, nor is a unit whole that holds one. What second names lead to is
+    # asked again, for it may be a unit the failed load read
+    giveBack: function {r: this from: u64} is {
+        i: from
+        for i < r.work.length loop {
+            item: r.work.get :i
+            r.seen.remove key: item.nid
+            u: r.units.get i: item.at
+            u.whole = false
+            r.units.set i: item.at val: u
+            i = i + 1
+        }
+        r.aliases = IdMapV zast.nodeid v: u64
     }
 
     # takeWhole -- every declaration of the unit at `at` is reached, and of the units

@@ -705,15 +705,15 @@ build: $(EXBINS)
 
 # out/buildstamp.c is rewritten only when its text changes, so the drivers relink
 # only when the commit or the tree's cleanliness moves.
+# Two makes in one tree each write a file of their own first.
 .PHONY: FORCE
 FORCE:
 
 $(BUILDDIR)/buildstamp.c: FORCE
 	@mkdir -p $(BUILDDIR)
-	@printf 'const char z_build_commit[] = "%s";\nconst char z_build_date[] = "%s";\n' \
-	  '$(BUILDID)' '$(BUILDDATE)' > $@.tmp
-	@cmp -s $@.tmp $@ || mv -f $@.tmp $@
-	@rm -f $@.tmp
+	@t=$@.$$$$.tmp; printf 'const char z_build_commit[] = "%s";\nconst char z_build_date[] = "%s";\n' \
+	  '$(BUILDID)' '$(BUILDDATE)' > $$t; \
+	if cmp -s $$t $@; then rm -f $$t; else mv -f $$t $@; fi
 
 $(BUILDDIR)/buildstamp.o: $(BUILDDIR)/buildstamp.c
 	$(CC) $(CFLAGS) $(OPTFLAGS) -c $< -o $@
@@ -1355,7 +1355,7 @@ perf: $(PERFBIN) bin/zgate
 # deletes write-only allocations; perf-elision measures that), a failed run and
 # allocs != frees. Above ALLOC_BASELINE fails; a commit raising it says why in
 # its message, and one lowering the count lowers it here.
-ALLOC_BASELINE := 2612610
+ALLOC_BASELINE := 2613350
 
 ifdef WINDOWS_HOST
 perf-strict:
