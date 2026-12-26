@@ -471,144 +471,75 @@ with these types.
 
 [== Definitions]
 
-A program is comprised of one or more [> to: unit-types units]. Units are made
-up of zero of more definitions.
+A program is one or more [> to: unit-types units], and a unit is a set of definitions. The program begins at the function
+[~ main] of the unit that the compiler is given. The compiler finds every other unit through the names that the program
+uses. See [> to: ./units.html units].
 
-The entry point for a standalone program is the function called [~ main] in the
-initial unit. The name of initial unit is provided to the compiler as the
-compilation target and all referenced units are determined by tracing out
-references used in that initial unit.
-
-Definitions are one of:
+A definition is a name and what it stands for:
 
 [ul]:
-  [* [> to: function function]]
-  [* objects\: [> to: unit unit], [> to: record record], [> to: class class],
-    [> to: variant variant], [> to: union union], [> to: facet facet],
-    [> to: protocol protocol]]
-  [* constant [> to: if-definition if] definition]
-  [* [> to: static-lists static list]]
-  [* typeref (aliases?)]
-
-The descriptions of the syntax for each of these are described in their
-respective sections, but at a high level, they are built from
-[> to: keywords keywords] and [> to: blocks blocks].
-
-A definition's blocks share one namespace. A function's parameters (its
-[~ in] block) and its generic parameters and other [~ as] members, and an
-object's [~ is] members (fields, arms) and [~ as] members (generic
-parameters, methods, constants, aliases, implementation labels), must all have different
-names, as the items of any one block must: [~ "f: function as { k:
-anyval.generic } in { k: k }"] and a field beside an [~ as] method of the same
-name are both refused.
+  [* a [> to: function function]]
+  [* a type\: [> to: record record], [> to: class class], [> to: variant variant], [> to: union union],
+    [> to: facet facet], [> to: protocol protocol]]
+  [* a constant, a [> to: static-lists static list] or [> to: static-data static data]]
+  [* a [> to: unit-types unit] inside the unit]
+  [* another name for something, or an [> to: if-definition if] that chooses one of several]
 
 [=== Blocks]
 
-The larger components of the language syntax are built from blocks.
+Most things in a program are blocks: a list of items between braces. A file is the block of its unit, and has no braces. An item
+ends where the next one begins, or at the end of its line.
 
-Blocks are used wherever a series of optionally named items is required, eg.
-declarations, function arguments, function body, function calls,
-record/class/list/union members etc.
+[table cols: "3 2 3"]:
+  Block                         |Label                  |What an item is
+  a unit                        |always                 |a definition
+  the parameters of a function  |always                 |a type, or a default value
+  the body of a function        |for a new name         |a statement
+  a record or a class           |always                 |a type, or a default value
+  a variant or a union          |always                 |a type, or nothing
+  a protocol or a facet         |always                 |the signature of a function
+  a [~ list]                    |if the element has a name |a constant
 
-Blocks are delimitered by the beginning and end of file for a [~ unit] file and by
-matched braces [~ {}] in all other cases.
+The arguments of a call are written in the same way, without braces: see [> call-arguments].
 
-The general format of a block body is a list of items each being: a 'key' (an
-identifier with a colon [_* or] a keyword) then a 'value'. In some contexts, the
-key or the value may be omitted.
+[~ :arg] is short for [~ "arg: arg"], in every block and in a call (see [> to: labels labels]).
 
-A shortened form of key and value is permitted when a variable of the same name
-as the required key holds the value. In this case, the identifier with a
-leading colon can be used to represent both the key and the value.
-
-[code language: zerolang """
-  myfunc: function {arg: i64} is {
-      print "\{arg}"
-  }
-
-  # Given:
-
-  arg: 0
-
-  # then:
-  myfunc :arg
-  """]
-
-The call is [~ myfunc arg: arg] written short ([~ zl fmt] writes it so).
-
-Each item in the block body ends with the beginning of the next item (the next
-key) or by a delimiter or a newline or EOF.
-
-Blocks of code also define a unit of scope (see
-[> to: names-and-scope Names and scope]).
-
-The 'value' depends on context but is one of:
-
-[ul]:
-  [* type declaration or type reference ([> declarations-and-references])]
-  [* an [> to: expressions expression]]
-  [* for statement lines in function bodies, can be expression, assignment, swap,
-    'continue', 'break', 'return']
-
-Summary of uses:
-
-[table cols: "3 1 3"]:
-  Context              |Key                 |Value
-  Unit body            |Required            |Constant definition
-  Function Parameters  |Required            |Type (includes default values)
-  Function Body        |Optional            |Expression + assignment/swap/control flow
-  Call Arguments       |Optional (see below)|Expression
-  Record/Class member  |Required            |Type
-  Union/Variant member |Required            |Type (may be missing: [~ null])
-  Protocol/Facet member|Required            |Function signature (spec), function
-  Data Literal         |Optional            |A constant expression
-
-Special cases:
-
-For calls and call-like syntax (ie. type references with generic parameters)
-the key for the first argument is optional (see [> call-arguments] and
-[> declarations-and-references]). All other arguments must be supplied by name.
-
-For data literals, the optional key names the element. An integer key is a
-name like any other: it does not place the element at that index.
+The names in one definition are all different. Its parameters, its fields or arms, and everything in its [~ as] block count
+together, so a method can't have the name of a field (E0028).
 
 
 [=== Names and scope]
 
-One rule finds what a name means, at every level: a use finds the
-[_* nearest] declaration of the name. Where the declarations are and when they
-are available follows two models.
+A name means its [_* nearest] declaration. The search goes outwards:
 
-[ul]:
-  [* [_* Definitions] -- at unit level and in a type -- are declarations
-    only, written in any order: each is in scope throughout the scope that
-    declares it, its own declaration included, which is what lets a function
-    call itself and a type refer to one declared after it. A cycle among them
-    is an error: a constant that reaches itself is defined in terms of itself
-    (E0600).]
-  [* [_* Code] -- a function's body -- runs top to bottom, and its scope is
-    built the same way: a local is in scope from the statement that declares
-    it to the end of its block, and before that statement the name means what
-    it meant already.]
+[ol]:
+  [* the blocks of the function's body, from the inside out. Each arm of an [~ if] or a [~ match], a loop, the body of a
+    [~ with] and a bare block is one.]
+  [* the function: its parameters and its generic parameters]
+  [* the type that the function is a method of]
+  [* the unit, then the units around it: see [> to: ./units.html#finding-a-unit Finding a unit]]
 
-The scopes nest:
+[_* Order.] Definitions of a unit and of a type may stand in any order. So a function can call itself, and a type can name one
+that comes later. In a function's body a name exists from its statement to the end of its block. Before that, the name
+means what it means outside:
 
-[ul]:
-  [* the unit;]
-  [* a type: its [~ is] and [~ as] items, and the signatures and bodies of
-    its methods;]
-  [* a function: its [~ as] generics and its parameters, which its
-    signature sees as well as its body;]
-  [* the function's body, and each block nested in it -- an [~ if] or
-    [~ match] arm, a loop's header and its body, a [~ with] body, a bare
-    block.]
+[code language: zerolang body: """
+  y: 7
 
-A use finds the [_* nearest] scope that declares the name, in every position:
-a value, a type, a type argument, a field's or a parameter's type or default,
-an [~ out]. No position skips a declaration because of what kind it is. What
-the use finds must suit the position; otherwise it is refused, saying what it
-found -- a parameter, a local, a field, a method, an arm, a constant of the
-type or the function that declares it:
+  main: function is {
+      print "\{y}"  # the y of the unit
+      y: 5
+      print "\{y}"
+  }
+  """ expect: """
+  7
+  5
+  """]
+
+A block can declare a name only once (E0003). An inner block may use the name again for something of its own.
+
+[_* The nearest one counts, whatever it is.] If it doesn't fit the place, the program is refused. The compiler does not look
+further:
 
 [code language: zerolang error: E0100 """
   # error E0100: inside f, u8 is the parameter and not the type
@@ -619,23 +550,12 @@ type or the function that declares it:
   }
   """]
 
-An outer declaration of a name a nearer scope declares is reached through the
-unit that declares it: [~ system.u8], [~ zast.nodeid], or a unit's own name
-for its own members.
+A hidden name is reached through its unit: [~ system.u8] in this example.
 
-[code language: zerolang """
-  f: function {u8: i64 m: system.u8} out system.u8 is { return m }
+[_* In a method], the constants and functions of the type's [~ as] block are used by their names. A field belongs to a value, and is read
+through it:
 
-  main: function is {
-      print "\{f u8: 1 m: 2}"
-  }
-  """]
-
-A type's members are in scope in its methods' bodies, nearer than anything
-outside the type: a bare static or constant there is the type's own. A field
-or an arm is an instance's, read through a value of the type.
-
-[code language: zerolang """
+[code language: zerolang body: """
   cfg: record { v: i64 } as {
       bonus: 5
       helper: function {n: i64} out i64 is { return n + 1 }
@@ -646,53 +566,31 @@ or an arm is an instance's, read through a value of the type.
       c: cfg v: 3
       print "\{c.use}"
   }
+  """ expect: """
+  9
   """]
 
-[b A local while its statement runs.] A local holds nothing until its
-statement is done: while its value -- or a loop's or a [~ with]'s binding
-expression -- is checked, a use of the name finds the local and is refused
-(E0103), whatever an outer scope declares by that name:
+[_* A declaration sees its own name.] In [~ "n: n + 1"] the second [~ n] is the new one, which has no value yet:
 
 [code language: zerolang error: E0103 """
   main: function is {
       n: 4
       if n > 0 then {
-          # error E0103: this n is the new one, which has no value yet
+          # error E0103: this n is the new one
           n: n + 1
           print "\{n}"
       }
   }
   """]
 
-Before its statement, the name is still the outer one:
-
-[code language: zerolang """
-  y: 7
-
-  main: function is {
-      print "\{y}"         # the unit's y: 7
-      y: 5
-      print "\{y}"         # the local: 5
-  }
-  """]
-
-A nested block's local ends with its block, so the enclosing block may declare
-the name after it; a loop's, a [~ with]'s and a match arm's bindings are their
-own. A parameter is available throughout the body.
-
-[b A declaration names itself.]
-Because a declaration is in scope at its own value, [~ "x: x"] binds [~ x] to itself:
-[~ "nodeid: nodeid"] as a field is the field (refused: no type), and
-[~ "point: point x: 10"] or [~ "n: n + 1"] as a local uses the local while its
-statement runs. The [> to: labels label shorthand] [~ :x] is the declaration
-whose value is [~ x] as it is named [_* outside] the declaration it makes, so
-it is never circular:
+A constant that needs itself is refused in the same way (E0600), and so is a field [~ "nodeid: nodeid"]. Write [~ :nodeid]. Its value is the
+[~ nodeid] outside the declaration:
 
 [code language: zerolang """
   nodeid: record { v: u32 }
 
   row: record {
-      :nodeid        # the field nodeid, of the unit's type nodeid
+      :nodeid  # a field nodeid, of the type nodeid
   }
 
   main: function is {
@@ -701,264 +599,118 @@ it is never circular:
   }
   """]
 
-For the same reason a receiver is not named [~ this]: in
-[~ "this: this.view"] the [~ this] of the type would be the parameter itself.
-The [~ :this] shorthand declares the receiver [~ this]; any other receiver
-takes a name of its own ([~ "t: this.view"]). See [> to: this this].
+For the same reason a receiver with a marker has a name other than [~ this]: [~ "t: this.view"].
 
-A field's value is looked up the same way: [~ "x: i64"] beside a method
-[~ i64] of the type is a function slot holding that method (see
-[> to: default-values Default values]), and [~ "x: system.i64"] is the scalar.
+A method can hide a type in the same way. In a type with a method [~ i64], a field [~ "x: i64"] holds that method, and
+[~ "x: system.i64"] holds a number.
 
 [=== if definition]
 
-An [~ if] may be used as a definition at the [> to: unit-types unit] level. The
-syntax is similar to an [> to: if if] expression, but there are different
-contraints. Each clause of an [~ if] definition must evaluate to a constant. Each
-[~ then] arm of an [~ if] definition is permitted to produce a constant item of a
-completely different type and the result of the definition will be the exact
-type of the first arm whose predicate evaluates to true.
+An [~ if] can choose a definition when the program is compiled. Its conditions are constants, and it stands for the first arm
+whose condition is true. The arms may be of different types. See
+[> to: conditional-compilation conditional compilation].
 
 [== Expressions]
 
-Expressions are parts (typically a line) of executable code. [> to: flow-control-expressions Flow control items] are also expressions as they
-can be used to generate values. Some expressions do not return useful runtime
-values, so may not be able to be used in all locations eg. assignment,
-reassignment and swap all return [~ null]: these cannot be used where a value
-is expected at runtime (right hand side of assignments, [~ if] conditions etc.)
-
-[ul]:
-  [* [> if]]
-  [* [> for]]
-  [* [> with]]
-  [* [> match]]
-  [* [> break]]
-  [* [> continue]]
-  [* [> yield]]
-  [* [> return]]
-  [* [> swap]]
-  [* [> assignment]]
-  [* [> reassignment]]
-  [* [> to: calls call]   # labelled]
-  [* [> to: binary-operations operation]]
+Statements and expressions make up the body of a function. An expression has a value, and most statements are expressions:
+[> to: calls a call], [> to: binary-operations an operation], [> if], [> match], [> for], [> with]. The others have no value to
+use: [> assignment], [> reassignment], [> swap], [> return], [> break], [> continue], [> yield].
 
 [=== assignment]
 
-In a body, a label and a value ([~ "name: value"]) define a new name in the
-current scope and bind it to the value. The name's type is the value's type:
-there is no separate type annotation, and a bare type name as the value binds
-that type's zero value ([~ "n: u64"] is 0; see Zero Values under Implicit
-Construction). A valtype value is copied. A reftype value that another name
-holds is borrowed: the source stays locked while the new name is in scope,
-and [~ .take] moves the value instead ([~ "c: m.take"]). A new value -- a
-construction or a call's result -- belongs to the new name. A name is defined
-once in its scope; [> reassignment] gives it a new value.
+[~ "name: value"] in a body makes a new name. Its type is the type of the value, and is written nowhere else. The name of a type
+alone gives its empty value: [~ "n: u64"] is 0.
+
+A valtype is copied. A new reftype value, such as the result of a call, belongs to the name. If something else owns the value, the name
+borrows it, and [~ "c: m.take"] moves it instead. See [> to: ./ownership.html#a-bare-bind-borrows ownership].
 
 [=== reassignment]
 
-Reassignment replaces the value bound to an existing name or field, in
-the ownership mode the target was bound with. For valtype targets the
-RHS is copied into the slot. For an owned reftype target the existing
-value is destroyed first, the RHS -- an owned value: [~ .take] of a
-name, a construction, a call's result -- is moved into the slot, and a
-[~ .take] source name is invalidated; use-after-move on it is a
-compile-time error. A bare name is a borrow, and an owned target refuses
-it. This "drop-and-transfer" rule keeps both sides free of aliasing while
-guaranteeing that no storage is lost to a leak and no value is freed
-twice. A borrowed name is instead re-pointed at what the RHS borrows (see
-[> to: ./ownership.html ownership]).
+[~ "name = value"] gives a variable or a field another value. A valtype is copied into it. For a reftype it depends on
+what the variable does:
 
-[code """
-  Holder: class { msg: string }
-  h: Holder msg: "initial".string
-  fresh: "updated".string
-  h.msg = fresh.take  # destroys the old msg, moves fresh in
-  # using `fresh` here is an error.
-  """]
+[ul]:
+  [* If it owns its value, the new value has to be one to own: a new object, the result of a call, or [~ other.take]. The old
+    value ends.]
+  [* If it borrows, it borrows something else from then on.]
 
-Reassigning an owned reftype field from a borrow -- a bare name, a
-borrowed parameter, [~ .borrow] -- is an ownership error: the field keeps
-the mode it was declared with.
+[code language: zerolang body: """
+  Holder: class { msg: String }
 
-The target must be an addressable location: a variable, or a field
-reached through one (see the grammar's addressability rule). A call, a
-literal, a unit constant, a type, a function or a method names no
-storage, and reassigning one is [~ E0100]. A slot of a singleton type -- a
-local or a field typed by a numeric generic parameter ([~ "c: cap"]) -- holds
-the type's one value and is never written: reassigning it is [~ E0100] too
-(see [> to: generic-types generic types]). Reassigning a borrowed name
-re-points it -- at an owned value through a companion that holds it --
-and handing it [~ .take] or [~ .hold] is [~ E0200].
+  main: function is {
+      h: Holder msg: "initial".string
+      fresh: "updated".string
+      h.msg = fresh.take  # "initial" ends here
+      print h.msg
+      print fresh  # error E0200: fresh has moved
+  }
+  """ error: E0200]
 
-Use [~ swap] when both sides need to remain initialised and
-addressable: no move occurs, the two slots exchange contents and
-both stay valid.
+What stands on the left has to be a variable, or a field reached through one. Anything else is refused (E0100): a constant, a function,
+the result of a call. So is a variable or field whose type is a [> to: generic-types generic number], since that type has a single value.
+
+[> to: ./ownership.html#a-reassignment-keeps-the-mode Ownership] has all the rules.
 
 [=== swap]
 
-[~ a swap b] exchanges the contents of two locations. Nothing is moved,
-copied or destroyed: after the swap each side holds the value the other
-held, and both stay valid.
+[~ a swap b] exchanges the values of two variables or fields. Nothing is copied and nothing ends:
 
-[ul]:
-  [* Both sides are write targets and are checked as a reassignment's
-  target is: each must name something ([~ E0023] otherwise), be an
-  addressable location -- a variable or a field reached through one
-  ([~ E0100] otherwise) -- and be free of any lock that would forbid the
-  write. A slot of a singleton type is never written, so it is no side of a
-  swap ([~ E0100]).]
-  [* Both sides must be owned. A borrowed name -- a parameter, or a
-  [~ with] alias of a path -- cannot be swapped on either side
-  ([~ E0200]).]
-  [* Both sides hold the same type, or a typedef and the type it wraps
-  in either order; both keep their own type after the swap. No numeric
-  coercion applies, since neither side is a destination the other
-  converts to: [~ i64 swap i32] is [~ E0300].]
-  [* A swap writes both names, so narrowing on either ends, as it does
-  at a reassignment. A narrowed name swaps as its whole declared type.]
-  [* The type exchanged has no part, at any depth, that refers to something
-  the value does not own ([~ E0200]): a swap moves no lock, so such a value
-  would leave without what keeps its source in place. A view, a [~ .borrow] or
-  [~ .view] field, a [~ Referring] type and a protocol value refer.]
-  [* A swap locks both sides while it writes them, as a call locks two
-  arguments it may write, so the same place twice, or a side that is a part of
-  the other ([~ o swap o.next]), is refused ([~ E0200]).]
-
-[code language: zerolang """
+[code language: zerolang body: """
   point: record { x: i64 y: i64 }
 
-  a: "left".string
-  b: "right".string
-  a swap b            # a is "right", b is "left"; both still owned
-  p: point x: 1 y: 2
-  p.x swap p.y        # two fields of one record
+  main: function is {
+      a: "left".string
+      b: "right".string
+      a swap b
+      print "\{a} \{b}"
+      p: point x: 1 y: 2
+      p.x swap p.y  # two fields of one record
+      print "\{p.x} \{p.y}"
+  }
+  """ expect: """
+  right left
+  2 1
   """]
 
+[ul]:
+  [* Both sides are something that can be reassigned (E0100), and both own their values. A parameter that borrows can't be swapped, nor the
+    name of a [~ with] (E0200).]
+  [* Both have the same type, or one is a typedef of the other. Numbers aren't converted (E0300).]
+  [* The two are different places, and neither is a part of the other (E0200).]
+  [* The values refer to nothing that they don't own (E0200). See
+    [> to: ./ownership.html#locks-move-with-the-value ownership].]
+  [* What a [~ match] or an [~ if] has found out about either name no longer holds afterwards, as with a reassignment.]
 
 [=== Calls]
 
-A call executes a function by passing zero or more arguments and usually
-returning a value or owned reference.
+A call is written in one of three ways:
 
-They are one of the following forms:
+[table cols: "2 2 5"]:
+  Name                   |Example          |Use
+  function call syntax   |[~ f x a: 1]     |any function
+  method call syntax     |[~ x.f a: 1]     |a method. [~ x] is its receiver
+  operator syntax        |[~ x f 1]        |a method with one argument, mostly an operator: [~ x + 1]
 
-[ul]:
-  [* the function name followed by its arguments ([_* function call syntax])]
-  [* the receiver object followed by a dot then the function name followed by its
-    arguments ([_* method call syntax])]
-  [* the receiver object followed by the method name followed by it's single
-    unnamed argument ([_* operator syntax]).]
+A call has no parentheses around its arguments. Put them around the whole call where it is a part of something else:
+[~ print (f x a: 1)].
 
-A function is called only in a function body. Outside one, an operation on
-constant values is folded at compile time instead (see
-[> to: constant-folding Constant Folding]): [~ "third: 1.0 / 3.0"] defines a
-constant. Type specifiers are used only where types are required -- parameter
-definitions, the members of classes, records, units and so on.
+The name of a function is a call, also without arguments, and so is a variable, a parameter or a field that holds a reference to
+one. For the reference itself write [> to: copy-on-function-names .copy].
 
-Note that parentheses are not used for function calls but as the call itself is
-an expression, the entire call may be surrounded by parentheses for grouping or
-precedence purposes.
-
-A function call without arguments is still a function call (not a function
-pointer). A bare function name used as a statement or as a value is therefore a
-call, evaluated for its effect or result -- and so is a local, a parameter or
-a field holding a function reference. Use
-[> to: copy-on-function-names .copy] on the function name to retrieve a
-function reference instead.
+Functions are called in the bodies of functions. Outside of them the compiler computes with constants:
+[~ "third: 1.0 / 3.0"]. See [> to: constant-folding constant folding].
 
 [==== Call Arguments]
 
-Named arguments can be specified in any order. Arguments are evaluated left to
-right as specified in the call, whatever the order of the parameters they bind;
-a method's receiver is evaluated before its arguments.
-An argument passed by value -- a number, a record, a field read -- is its value
-at the point it is evaluated, so a later argument that changes its source does
-not change it. An argument passed by reference -- an instance of a class, a
-[~ .borrow] or [~ .view] parameter -- is the object itself, which the callee
-sees as it is once every argument has been evaluated.
+[_* The first argument may stand without a label. Every other one has the label of its parameter], and those may stand in any
+order.
 
-Function parameters that have default values may be omitted in the call and
-will use those defaults in the body of the call. If the caller does specify
-that argument, it must be of the same type as the default value. A call through
-a variable, a parameter or a field holding a function takes the defaults of that
-variable's own type, whichever function it holds. A call through a protocol or a
-facet takes the defaults the interface declares, whichever type implements it.
-
-[b A call gives each parameter exactly once.] It is refused when it leaves out a
-parameter that has no default, when a label names no parameter, and when it
-gives one parameter twice: by the unlabelled argument and again by its label, or
-by one label written twice. The rule is the same for every call: a function, a
-method, a function held in a variable or a field, a call at unit level, and each
-spelling of a construction, [~ meta.create] and the payload of an arm included.
-
-[code language: zerolang error: E0300 """
-  area: function {w: i64 h: i64} out i64 is {
-      return w * h
-  }
-
-  main: function is {
-      # error E0300: 2 is already w
-      a: area 2 w: 3 h: 4
-      print "\{a}"
-  }
-  """]
-
-Generic arguments must be specified in a call [_* or] must be able to be
-derived from another argument declared to be of that generic type. They must be
-a member of the union or implement the protocol specified as the 'type' in the
-parameter definition.
-
-Parameters declared with [~ .take] on their type take ownership of the
-supplied reftype argument in the function body. The variable supplied to a
-[~ .take] parameter is not valid after the call returns. Ownership transfer
-is performed implicitly; the caller does not need to call [~ .take] explicitly
-(though it may do so for clarity).
-
-Parameters with no ownership annotation are [__ borrowed] by default. For
-reftypes (string, file, bufreader, user classes) that is [~ .borrow]: a
-pointer-pass at the C ABI -- mutations through the parameter are visible to
-the caller, and the caller retains ownership at scope exit. For valtypes it is
-a copy: the callee reads and writes its own value. Writing [~ .borrow] on a
-valtype parameter passes the caller's value by reference instead, so the
-callee's writes are the caller's; [~ .view] passes it by reference, readonly. The implicit-take
-logic at call sites correctly skips these. Native functions
-([~ is native] body) follow the same convention: each native is annotated
-based on what its body does with the input — read-only natives take
-[~ StringView] (no allocation, no ownership question), and natives that
-store the input directly into a receiver use [~ .take] (no per-call
-deep-copy).
-
-Returning a borrowed parameter as owned (i.e. a function declared
-[~ out T] returning a [~ .borrow]-bound or default-borrow parameter) aliases
-the caller's heap data and is rejected at type-check time. Storing such a
-borrowed parameter into an aggregate field ([~ Box label: borrowed_s]) is
-rejected for the same reason. Remediations are [~ .copy] (clone),
-[~ .take] on the parameter (transfer ownership in), or
-[~ outx T.borrow] + a non-owned parameter (return a borrow tied to a
-pinned source). See [> to: ./ownership.html ownership] for details.
-
-A call carries [_* at most one] unlabelled argument, and it must come first.
-Every other argument names the parameter it binds to, and named arguments may
-be written in any order. The grammar enforces the first half: a call is a term,
-an optional folded binop argument, then labelled arguments only — see
-[~ grammar.pdoc].
-
-The unlabelled argument is the callee's [_* first parameter that the dot has not
-supplied]. A method's receiver, the parameter typed [~ this], is always declared
-first (see [> this]), so:
+The argument without a label is for the first parameter that the dot hasn't given:
 
 [ul]:
-  [* in [_* function call syntax] no dot supplies anything: the unlabelled
-    argument is the first parameter, the receiver of a method or the first
-    parameter of any other function ([~ "Item.plus x n: 3"], [~ add 3])]
-  [* in [_* method call syntax] the dot supplies the receiver: the unlabelled
-    argument is the parameter after it ([~ x.plus 3])]
-
-A variable holding a function is called in function call syntax, as no receiver
-comes with it. With [~ "f: Item.plus.copy"], [~ "f x n: 3"] is
-[~ "Item.plus x n: 3"], and [~ "f 3 i: x"] is refused: [~ 3] is given for the
-receiver. A field typed by a spec is called the same way ([~ "h.op x n: 3"]): the
-dot reads the field and supplies nothing.
+  [* in [~ f x] it is the first parameter]
+  [* in [~ Item.plus x n: 3] it is the first parameter too, which is the receiver, because [~ Item] is a type]
+  [* in [~ x.plus 3] it is the one after the receiver, because [~ x] is a value]
 
 [code language: zerolang """
   Item: class {
@@ -978,223 +730,112 @@ dot reads the field and supplies nothing.
   }
   """]
 
-When no such parameter is left -- a method whose only parameter is its receiver,
-called through a value -- the unlabelled argument binds nothing, and the call is
-an error rather than a dropped value:
+A variable that holds a function has no receiver to give, so [~ f] in this example gets [~ x] as its first argument. The same goes for a
+field that holds one, as in [~ "h.op x n: 3"].
+
+[_* Each parameter is given exactly once.] A call is refused (E0300) if it leaves out a parameter that has no default, if a label names no
+parameter, or if a parameter is given twice:
 
 [code language: zerolang error: E0300 """
-  xs: List String
-  # error E0300: length has no parameter for the 3
-  n: xs.length 3
+  area: function {w: i64 h: i64} out i64 is {
+      return w * h
+  }
+
+  main: function is {
+      a: area 2 w: 3 h: 4  # error E0300: 2 is already w
+      xs: List String
+      n: xs.length 3  # error E0300: length has no parameter for the 3
+  }
   """]
 
-Nothing here reads the spelling of a name or counts the segments of a path.
-[~ io.open "f" mode: _.read] needs no special case: the base is a unit, which
-supplies no receiver, so the unlabelled argument is the first parameter of
-[~ open]. Where a local binding shadows a type's name, the name is a value, and
-the call is a method call on it.
+This holds for every call, and for making an object too.
 
-In a type specifier the same rule applies with no receiver in play: the
-unlabelled argument is the first generic parameter, as in [~ (List u8)]. A
-construction reads its fields the same way, as in [~ point 5 y: 2]. A generic
-typedef is the exception: its unlabelled argument is [~ from], the value of its
-base, so its type arguments are always labelled (see
-[> to: typedef typedef]). A singleton type, the type of a numeric generic
-parameter, takes no argument at all: its create makes its one value.
+[_* A parameter with a default may be left out:]
 
-The rules above are designed to:
+[code language: zerolang body: """
+  calc: function {a: i64 b: 10 c: 20} out i64 is { return a + b + c }
 
-[ul]:
-  [* unambiguously document the arguments to a call or type specifier]
-  [* allow arguments in any order at the call site]
-  [* not overburden a call with a name for the one argument whose meaning the
-    function's or type's own name already carries]
+  main: function is {
+      print "\{calc 1} \{calc a: 1 b: 5} \{calc 1 c: 3 b: 2}"
+  }
+  """ expect: """
+  31 26 6
+  """]
+
+A default is a constant: see [> to: default-values default values]. A call through a variable uses the defaults of the variable's type. A call
+through a protocol or a facet uses those that the interface declares.
+
+[_* Order.] The receiver is evaluated first, then the arguments from left to right as they are written. A valtype argument has the
+value of that moment. An argument that is borrowed is the object itself, as it is when the call begins.
+
+[_* Ownership.] The parameter's marker says what becomes of an argument: see
+[> to: ./ownership.html#passing-conventions passing conventions]. An argument needs no marker, and may show one, as in
+[~ taker m.take].
+
+[_* Generic parameters] are given with a label, or found from the other arguments. See [> to: generic-types generic types].
+
+[_* Types] follow the same rule: in [~ (List String)] and [~ point 5 y: 2] the first argument needs no label. A
+[> to: typedef typedef] of a generic type does need labels for its generic arguments.
+
+[~ _] stands for the type of the parameter: [~ "open name mode: _.read"]. See [> to: underscore underscore].
 
 [===== Supplying the receiver]
 
-A method's receiver is supplied in one of two ways, and [_* exactly one] of
-them:
+In a call through the type, the receiver may also have a label, as every parameter: its name in the method. For [~ "i: this.view"] that is
+[~ "i:"], and for [~ :this] it is [~ "this:"].
 
-[ul]:
-  [* as the call's unlabelled argument, which is what the function-style form
-    is for]
-  [* by its [_* declared parameter name] — [~ "t:"] for a receiver declared
-    [~ "t: this"], and [~ "this:"] for the [~ :this] shorthand, which declares a
-    parameter literally named [~ this] — in any position among the other
-    labelled arguments]
-
-Supplying it twice is an error, and so is supplying it not at all. Because the
-receiver answers to its declared name, that name is part of the call surface:
-renaming it breaks callers that use the label, even though the name is [_* not]
-part of the signature a protocol is satisfied by (see [> this]). [~ "this:"] is
-not a universal alias — a receiver declared [~ "t: this"] is named [~ "t:"].
-
-The function-style form and the method call form are one call: [~ T.m v a: x]
-is [~ v.m a: x], and [~ T.m v] is [~ v.m]. So the receiver of a call through a
-type is a value of that type, and it is never converted. A value of another
-type has members of its own -- a typedef of the type, and a type that
-implements a protocol the call names, included -- and is refused; call the
-member on the value itself. A literal has no type of its own until it lands, so
-it takes the type, as it does as an argument of that type: [~ i64.u64 5]
-converts the [~ i64] 5 to a [~ u64] result, where [~ 5.u64] writes a [~ u64]
-literal.
+The receiver is a value of exactly that type. A value of another type is not converted, also not one of a typedef. A plain number becomes one, as
+anywhere: [~ i64.u64 5].
 
 [code language: zerolang error: E0300 """
-  ys: ListVal i64
-  # error E0300: ys is no List String
-  n: (List String).length ys
+  main: function is {
+      ys: ListVal i64
+      n: (List String).length ys  # error E0300: ys is no List String
+  }
   """]
 
 [===== Three paths are an operation]
 
-A second unlabelled argument is not refused so much as read as something else.
-An [_* odd] number of paths is the operator form — receiver, operator, argument
-— so [~ plain 10 3] asks for the method named [~ 10] on [~ plain] rather than
-passing two arguments. An operator is an identifier and a numeric literal names
-no method, so that is reported as what it is.
-
-Argument evaluations are also subject to ownership locking. See [> ownership].
-
-The expression for an argument value is evaluated in the current scope. An
-argument that names an arm of its parameter's type, or constructs one, without
-spelling the type writes [~ _] for it -- [~ "mode: _.read"] -- see
-[> to: underscore Underscore].
+An operation has a value, an operator and a value. So [~ calc 1 2] reads as the operator [~ 1] between [~ calc] and [~ 2], and is refused because
+[~ 1] is no operator (E0300). Give the second argument its label.
 
 [==== Call Examples]
 
-The examples call these declarations: a function [~ f] whose parameters have
-defaults, a type [~ ParentType] with a method [~ f] whose receiver is declared
-[~ "r: this"], an instance [~ parent] of it, and two values:
+All of these call [~ f], a function of the unit, or [~ ParentType.f], a method with a receiver [~ r]\:
 
-[code language: zerolang name: calls """
+[code language: zerolang body: """
   f: function {a: 0 b: 0} out i64 is { return a + b }
 
   ParentType: class { n: i64 } as {
       f: function {r: this a: 0 b: 0} out i64 is { return r.n + a + b }
   }
 
-  parent: ParentType n: 1
-  arg1: 2
-  arg2: 3
-  """]
-
-Basic function call (no argument):
-
-[code language: zerolang after: calls]:
-  result: f
-
-Basic function call (single unnamed argument):
-
-[code language: zerolang after: calls]:
-  result: f arg1
-
-Using named parameters:
-
-[code language: zerolang after: calls]:
-  result: f a: arg1 b: arg2
-
-Via a parent (unit, record, class) namespace. [~ ParentType] is the parent type,
-[~ parent] is an instance of [~ ParentType] ([_* function call syntax]). The
-base resolves to a type, so the unlabelled argument is the receiver:
-
-[code language: zerolang after: calls]:
-  result: ParentType.f parent a: arg1 b: arg2
-
-Or with the receiver under its declared name, which frees it to be written in
-any position. [~ f] declares its receiver [~ "r: this"] here:
-
-[code language: zerolang after: calls]:
-  result: ParentType.f r: parent a: arg1 b: arg2
-  result = ParentType.f a: arg1 r: parent b: arg2
-
-Or, [_* method call syntax] ([~ parent] will be passed as the first [~ this]
-argument):
-
-[code language: zerolang after: calls]:
-  result: parent.f a: arg1 b: arg2
-
-Operator syntax. Names cannot be specified. Must always be a binary operation
-(the receiver and one argument): here [~ parent], the method [~ f], and
-[~ arg1]. The method would tend to usually be one of the operator names.
-
-[code language: zerolang after: calls]:
-  result: parent f arg1
-
-An error; the dot already supplied the receiver, so naming it as well supplies
-it twice:
-
-[code language: zerolang after: calls error: E0300 """
-  # error E0300: the dot gives the receiver, and so does r
-  result: parent.f r: (ParentType n: 2) a: arg1 b: arg2
-  """]
-
-An error for the same reason, from the other side — the unlabelled argument of
-a function-style call [_* is] the receiver:
-
-[code language: zerolang after: calls error: E0300 """
-  # error E0300: the first argument is the receiver, and so is r
-  result: ParentType.f parent r: parent a: arg1
-  """]
-
-Naming an arm of the argument's type:
-
-[code language: zerolang """
-  mode: variant { read: null write: null }    # an enumeration
-  FileHandle: class { name: String }
-
-  open: function {name: String :mode} out FileHandle is {
-      return (FileHandle name: name.copy)
-  }
-
-  # `_` in an argument is the type of the parameter it fills, so an arm
-  # of the parameter's type is written `_.read`
-  fh: open "MyFile.txt".string mode: _.read
-
-  # the same, with the type named; from another unit `io.openmode.read`
-  fh2: open "MyFile.txt".string mode: mode.read
-  """]
-
-A [~ .take] argument needs no parameter name of its own: the unlabelled slot
-takes an argument whatever its ownership. The move is tracked either way, so a
-later use of the source is rejected:
-
-[code language: zerolang error: E0200 """
-  taker: function {m: String.take} is {
-      print m
-  }
-
-  m: "moved".string
-  taker m  # moves m
-  print m  # error E0200: m has moved
-  """]
-
-Write [~ .take] at the call site when you want the transfer visible there —
-[~ taker m.take] — since a parameter name alone cannot show it: [~ taker arg: m]
-and [~ borrower v: m] read exactly alike.
-
-When a function parameter has a default value, the caller may omit that
-argument and the default value is used in place of the missing one. The
-eligible forms are listed once, for parameters and fields together, under
-[> to: default-values Default values] — a numeric constant or compile-time
-scalar expression, a string that folds (a [~ StringView]), a null-payload
-variant or union subtype, or a function / method reference. Each is a constant:
-anything that has to be built, an interpolated string or an owned [~ String] in
-particular, is refused at the declaration, and so is a marker after a default
-([~ "n: limit.view"]). Bare numeric
-defaults follow the literal default rules described in
-[> to: numeric-defaults Numeric defaults] —
-integers default to i64, floats to f64.
-Function references (functions with bodies) serve as both the type and the
-default value. Specs (functions without bodies) provide only the type, with no
-default; a marker on a function's name there ([~ "f: double.take"]) is refused,
-so a function-typed parameter with no default names a spec.
-
-[code language: zerolang """
-  calc: function {a: i64 b: 10 c: 20} out i64 is { return a + b + c }
   main: function is {
-      calc 1                   # b=10, c=20 -> 31
-      calc a: 1 b: 5           # c=20 -> 26
-      calc a: 1 b: 2 c: 3     # -> 6
+      print "\{f} \{f 2} \{f b: 3} \{f 2 b: 3}"
+      p: ParentType n: 1
+      print "\{p.f} \{p.f 2} \{p.f b: 3 a: 2}"
+      print "\{p f 2}"
+      print "\{ParentType.f p a: 2} \{ParentType.f a: 2 r: p}"
+  }
+  """ expect: """
+  0 2 3 5
+  1 3 6
+  3
+  3 3
+  """]
+
+These give the receiver twice:
+
+[code language: zerolang error: E0300 """
+  ParentType: class { n: i64 } as {
+      f: function {r: this a: 0} out i64 is { return r.n + a }
+  }
+
+  main: function is {
+      p: ParentType n: 1
+      q: ParentType n: 2
+      print "\{p.f r: q}"  # error E0300: the dot gives it, and so does r
+      print "\{ParentType.f p r: q}"  # error E0300: p is the receiver already
   }
   """]
 
