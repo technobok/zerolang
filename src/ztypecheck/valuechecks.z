@@ -2521,6 +2521,17 @@ checkNarrowedTargetWrite: function {
     st.endNarrowingByWrite nameId: nmId
 }
 
+# wholeTargetType -- the type an assignment to the bare name `nameId` writes. A
+# narrowed name is written as its whole declared type, not as the payload `lvt`
+# its arm carries, which may be of the other family.
+wholeTargetType: function {
+    st: zenv.ZSymbolTable.view nameId: zast.nameid lvt: ztypes.tid
+} out ztypes.tid is {
+    if nameId.isZero then return lvt
+    if (st.readsPayload :nameId).not then return lvt
+    return ((st.declaredTypeOf :nameId).or d: lvt)
+}
+
 # refuseBorrowedWrite -- a swap of a bare name bound to a BORROWED variable, or
 # a reassignment of a value-type reference -- a parameter passed by reference
 # (`.borrow`, `.view`), or a local naming a value a call lent (`xs.getMut i: 0`)
@@ -2684,11 +2695,12 @@ checkReassignment: function {
     }
     # a borrowed reftype local or parameter is re-pointed, not written through;
     # a value-type parameter is its own copy, and is not reassigned whole
-    if hbNmId.notZero when (st.reg.isReftypeOf tid: lvt) then {
+    whole: wholeTargetType :st nameId: hbNmId :lvt
+    if hbNmId.notZero when (st.reg.isReftypeOf tid: whole) then {
         # a borrowed local whose value moved out is re-pointed all the same
         bvo: st.writeTargetVarId nameId: hbNmId
         if bvo.some when (moves.isBorrowedVar :st vid: bvo) then {
-            checkRepoint :st :unitDecl :ast :rasgn xVid: bvo :lvt
+            checkRepoint :st :unitDecl :ast :rasgn xVid: bvo lvt: whole
             return
         }
     }

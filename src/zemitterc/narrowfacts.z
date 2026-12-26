@@ -303,7 +303,18 @@ wholeLocalName: function {
 } out String is {
     al: vidFind xs: ctx.narrow.aliases :vid
     if al > 0 then return (entryText xs: ctx.narrow.aliases at: al - 1 :facts)
-    return (localnames.localNameText :prog :ctx :vid :name :facts)
+    t: localnames.localNameText :prog :ctx :vid :name :facts
+    return (wholePointee :ctx :vid text: t.stringView)
+}
+
+# wholePointee -- the C text of the whole variable `vid`, whose own C name is
+# `text`, where a narrowing aliases its name to a payload. isPtrVid answers no
+# there, so a pointer parameter is spelt as what it points at, and its members
+# are read with `.` as those of any narrowed name.
+wholePointee: function {ctx: Ctx.view vid: ztypes.vid text: StringView} out String is {
+    if (varEntryHas xs: ctx.narrow.box :vid).not then return text.string
+    if (ctx.stmt.ptrVids.contains item: vid).not then return text.string
+    return "(*\{text})"
 }
 
 # emitLocalAtomNameAt -- emitLocalAtomNameWith for the read at `nid`, which sees
@@ -339,7 +350,7 @@ aliasResolveAt: function {
     )
     al: vidFind xs: ctx.narrow.aliases :vid
     if al > 0 then return (ctx.narrow.aliases.get i: al - 1).val.copy
-    return name.string
+    return (wholePointee :ctx :vid text: name)
 }
 
 # aliasResolvesToSelfAt -- aliasResolvesToSelf for the read at `nid`.
@@ -573,6 +584,11 @@ emitRepointStmt: function {
     ap: varEntryPtrOf xs: ctx.narrow.aliases vid: xv
     if ap.length > 0 then {
         ptr.append ap
+    } else if (ctx.stmt.ptrVids.contains item: xv) then {
+        # the pointer's own name, also where a narrowing spells the variable by
+        # what it points at (wholePointee)
+        ptrF: exprfacts
+        ptr.append (localnames.localNameText :prog :ctx vid: xv name: "" facts: ptrF)
     } else if (isPtrVid :ctx vid: xv) then {
         ptr.append tv
     }
