@@ -4244,7 +4244,113 @@ recordTagBase: function {
         declared = tb
         listSourced = declared.isZero
     }
-    if listSourced.not then numerics.refuseTagTooNarrow :st :ast :objId :arms :declared
+    if tb.some then refuseSecondTag :st :ast :objId
+    if listSourced then {
+        source: unionCustomTagId :st :scope :ast :unitDecl :objId
+        if source.row != 0 then checkTagNumbers :st :ast :objId row: source.row
+        return
+    }
+    numerics.refuseTagTooNarrow :st :ast :objId :arms :declared
+}
+
+# refuseSecondTag -- a sum's arms are numbered once: a second `X.tag` in the
+# `as` section of the sum at `objId` is refused.
+refuseSecondTag: function {st: zenv.ZSymbolTable ast: Ast objId: zast.nodeid} is {
+    orf: objRefAt :ast nid: objId
+    first: zast.nameid
+    k: u64
+    for k < orf.nas loop {
+        am: argRefAt :ast nid: (zast.objAsItemAt :ast nid: objId i: k)
+        k = k + 1
+        if am.nid.isZero or (memberaccess.opIsTagRef :ast :am).not then continue
+        if first.isZero then {
+            first = am.name
+            continue
+        }
+        name: zast.nameTextAt :ast ref: am.name
+        (
+            addResolveErrorAt
+            :st
+            nodeid: am.nid
+            lineno: am.lineno
+            colno: am.colno
+            e: zast.err.typeError
+            msg: "'\{name}' is a second tag: '\{(
+                zast.nameTextAt
+                :ast
+                ref: first
+            )}' numbers the arms already"
+            width: name.length
+        )
+    }
+}
+
+# checkTagNumbers -- the arms of the sum at `objId` take their numbers from a
+# list (`tag: levels.tag`), whose constants are `row`: it labels every arm, and
+# nothing else, with a whole number no other arm has. A number the list does not
+# give would be a wrong one, and two arms that share one cannot be told apart.
+checkTagNumbers: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    objId: zast.nodeid
+    # the list's constants
+    row: u32
+} is {
+    pos: zast.posOf n: (ast.nodes.getView i: objId)
+    orf: objRefAt :ast nid: objId
+    seen: MapVV i128 v: zast.nameid
+    k: u64
+    for k < orf.nis loop {
+        arm: argRefAt :ast nid: (zast.objIsItemAt :ast nid: objId i: k)
+        k = k + 1
+        if arm.nid.isZero then continue
+        name: zast.nameTextAt :ast ref: arm.name
+        number: tagNumberOf :st :row arm: arm.name
+        msg: String
+        if number then {
+            other: seen.get key: number
+            if other then msg = "the tag's list gives '\{name}' the number of '\{(
+                zast.nameTextAt
+                :ast
+                ref: other
+            )}'"
+            seen.set key: number value: arm.name
+        } else {
+            msg = "the tag's list gives no whole number for the arm '\{name}'"
+        }
+        if msg.length > 0 then (
+            addResolveErrorAt
+            :st
+            nodeid: arm.nid
+            lineno: arm.lineno
+            colno: arm.colno
+            e: zast.err.typeError
+            :msg
+            width: name.length
+        )
+    }
+    items: (st.typing.constAggs.get i: row.u64).itemCount.u64
+    if items <= orf.nis then return
+    (
+        addResolveErrorAt
+        :st
+        nodeid: objId
+        lineno: pos.line
+        colno: pos.col
+        e: zast.err.typeError
+        msg: "the tag's list has \{items} elements for \{orf.nis} arms: it labels each arm once, and nothing else"
+        width: 1
+    )
+}
+
+# tagNumberOf -- the whole number the list whose constants are `row` labels with
+# `arm`: one outside i64, which its row in the big integers stands for, comes
+# after every one inside. None when the list has no such number.
+tagNumberOf: function {st: zenv.ZSymbolTable.view row: u32 arm: zast.nameid} out optionval i128 is {
+    value: st.typing.aggLabelItem id: row label: arm
+    if value.kind.ivalKind.not then return (optionval.none i128)
+    if value.bigId != 0 then return (optionval.some value.bigId.i128 + (1.i128 << 64))
+    return (optionval.some value.ival.i128)
 }
 
 # attachVariantTag -- the discriminator member a concrete variant carries: the
