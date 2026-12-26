@@ -32,507 +32,214 @@
 [== Synopsis]
 
 [code """
-  zl lint    [--full] [--arch] [--complexity N] [--casing] [--docs] [--docs-params] [--docs-fields] [--docs-private] [--docs-quality] [--docs-all] [--counts] [--complexity-table FILE] [--src DIR] [--system DIR] [--line-length N] <files...>
-  zl fmt     [--check | --stdout | --diff] [--full] [--src DIR] [--system DIR] [--line-length N] [--collapse] <files...>
-  zl format  an alias of fmt
-  zl explain <code>
+  zl lint FILES       # report what could be better
+  zl fmt FILES        # lay the files out in the standard way
+  zl explain CODE     # explain a rule
   """]
 
-The command is the first word. The flags and the files after it may come in
-any order. A flag that takes a value takes the next word, or is written as one
-word, [~ --line-length=100]. After a bare [~ --], every word is a file, so a
-file whose name starts with [~ -] can be named.
+[~ zl] is the linter and the formatter for zerolang. The linter reports code that is correct for the compiler, and yet is probably a mistake,
+says something twice, or breaks the [> to: ./styleguide.html Style Guide]. The formatter lays out a file, so that all zerolang code
+looks alike.
 
-Each command takes its own flags only. A command line zl does not accept --
-a flag the command does not have, a flag with no value after it, a value that
-is no number, a flag that takes no value written with one -- is refused in one
-sentence on stderr, such as [~ "zl: unknown option '--chek'"], and zl exits
-with 2 before it reads a file.
+Both read source files ([~ .z]) and data files ([~ .zd]). [~ zc lint] and [~ zc fmt] do the same as [~ zl lint] and [~ zl fmt].
 
 
-[== Description]
+[== The Linter]
 
-[~ zl] is the zerolang linter and formatter, a
-separate binary from [~ zc] so the compiler stays lean. It builds on the same
-front-end the compiler uses ([~ lib/system/zlexer.z], [~ zparser.z],
-[~ zast.z]), exposed publicly as the [~ tokenize] and [~ ast] preview APIs.
+[code """
+  $ zl lint app.z
+  warning[L028]: `== false` / `!= true` negates: write `.not`
+   --> app.z:6:9
+     6 |     if (b.items == 0) == false then return n
+       |         ^^^^^^^^^^^^^^^^^^^^^^^
+  """]
 
-[~ zl] reads data files ([~ .zd], see [> to: ./zdata.html zdata]) as well. A
-data file is written in zerolang's grammar, so [b fmt] lays it out as it lays
-out a source file. [b lint --full] checks it as [~ zc data] does: its own
-directory is its first root, and what a data file cannot hold is reported. The
-unused-definition rules do not apply to a data file: its definitions are read by
-the program that opens it, which the check does not see.
+Each report has a code. [~ zl explain L028] says more about it, and [> to: rules Rules] lists them all. The exit status is 0 if there is
+nothing to report, 1 if there is, and 2 if the command line is wrong.
 
-One engine drives both verbs. Rules emit [_* diagnostics]; a diagnostic may
-carry a [_* fix] — a set of byte-range edits over the original source.
-[b lint] reports; [b fmt] applies the [_* safe] fixes. Because both share one
-rule registry, the linter and formatter can never drift.
+[=== Fast Lint and Full Lint]
 
-[== The validity guarantee]
+Without a flag, the linter reads each file by itself. This is fast enough to run whenever a file is saved, and works for a file that has type
+errors.
 
-[~ zl] edits [__ only] code that parses. Both verbs default to lex + parse of a
-single file — no typecheck — so they are fast enough to run on save. The gate
-is a clean parse; a file with a parse error is reported and left
-byte-for-byte untouched. Every applied fix is re-parsed to confirm the result
-still parses before it is written. So a whitespace edit on parseable source
-is safe even when the file has a type error.
+Some rules have to know the types, or where a name is used. They run with [~ --full], which checks the whole unit as [~ zc check] does:
 
-The minority of type-dependent rules run only under [~ --full], which
-additionally builds the project graph and typechecks (and so is much slower):
-every declaration of the file's own unit -- its nested units, its types'
-members, both sides of a branch decided at compile time -- whether or not
-anything uses it, and the units it opens as far as it reaches them, as a build
-does. A mistake in a part of another unit the file does not reach is that
-file's own lint's to report. [~ --src DIR] and [~ --system DIR] locate the project for that
-pass. [~ --src] may be repeated, and every root counts as project source —
-which is what lets A007 see that a test under one root reads an export
-declared under another. Without [~ --src], a file under one of a project's
-[~ sourceDirs] (the project being the nearest [~ project.zd] at or above the
-file; see [~ zc.pdoc]) is checked against every root of the project, and any other file -- one in
-no project, or one of the project's tree outside its sources, such as a test
-fixture -- from its own directory and then from [~ .]; without [~ --system], the stdlib is the project's [~ systemDir],
-else found as [~ zc] finds it ([~ $ZEROLANG_SYSTEM], then [~ $ZEROLANG_ROOT],
-then the tree the executable sits in, then [~ lib/system]). The pass mounts the
-project's generated [~ z] unit, as a build does, and needs no C runtime.
+[code """
+  zl lint --full src/app.z
+  """]
 
-A file is checked as the unit it IS, found by where it lies and never
-re-resolved by name. A file in a folder [~ <u>/] beside a unit file [~ <u>.z]
-is that unit's subunit: the parse starts from the topmost unit (whose own
-directory is the root when no [~ --src] is given), and the rules judge the
-subunit inside its parent, reading what the parent declares. A diagnostic found
-in another file is shown at that file's path and line.
+For this [~ zl] has to find the units that the file uses. If the file belongs to a project (see
+[> to: ./zc.html#projects Projects]), it uses the project's settings. Otherwise it looks in the file's folder, in the current
+folder and in the standard library. [~ --src DIR], which may be given more than once, and [~ --system DIR] name other folders.
 
-The pass is never skipped in silence. When it cannot run — a root that is not
-a directory, a file whose unit is under none of the src roots, a file no loaded
-unit comes from (a subunit its parent never names), or a unit it loads that
-does not parse — [~ zl] reports an error naming the reason and
-exits non-zero, so a clean [~ --full] run means the file was typechecked.
+If the check cannot be done, because a unit doesn't parse or cannot be found, [~ zl] reports that as an error. So a
+[~ --full] run without a report means that the file was checked.
+
+[=== Flags of the Linter]
+
+[table cols: "3 7"]:
+  Flag                                  |Meaning
+  [~ --full]                            |also run the rules that need types
+  [~ --src DIR], [~ --system DIR]       |where to look for units, for [~ --full]
+  [~ --line-length N]                   |also report lines with more than [~ N] characters
+  [~ --casing]                          |also run the rule about the names of arms
+  [~ --docs]                            |also report definitions without a comment
+  [~ --docs-params], [~ --docs-fields]  |the same for parameters, and for fields, arms and generic parameters
+  [~ --docs-private]                    |with one of these, also look at what a [~ "public:"] block leaves out
+  [~ --docs-quality]                    |also report comments that say nothing new
+  [~ --docs-all]                        |all the [~ --docs] flags together
+  [~ --arch]                            |also run the rules about the structure of the code
+  [~ --complexity N]                    |report functions that are more complex than [~ N]; [~ --arch] does this with 15
+  [~ --counts]                          |print a line [~ "code file number"] for each rule and file, and no reports
+  [~ --complexity-table FILE]           |write each function that is too complex to [~ FILE], the most complex first
 
 
-[== Commands]
+[== The Formatter]
 
-[ul]:
-  [* [b lint] [~ <files...>] — report diagnostics for each file. Exits
-    non-zero if any diagnostic is found. [~ --full] additionally runs the
-    typecheck-tier rules; [~ --arch] enables the architecture rules (the
-    [~ A] codes below), which are advisory and ratcheted by the corpus runner
-    against [~ tests/fixtures/arch_baseline.zd]; [~ --complexity N] sets the
-    threshold A008 reports against (15 under [~ --arch]) and turns that rule
-    on by itself. [~ --docs], [~ --docs-params]
-    and [~ --docs-fields] enable the doc-coverage rules; [~ --docs-private] is a
-    modifier on those, measuring a unit's whole surface rather than only the
-    names its [~ "public:"] block exports. Without it a unit that exports a
-    handful of names reports almost nothing — the compiler's own
-    [~ zemitterc] unit exports 9 of 1,680 definitions — so a green run there
-    means only that the exported names are documented. [~ --docs-quality]
-    judges the docs that exist rather than counting the ones that are missing,
-    and [~ --docs-all] turns on every doc flag at once. The doc codes are
-    ratcheted the same way the [~ A] codes are, against
-    [~ tests/fixtures/doc_baseline.zd], but only under [~ make ci]: it is a
-    full-corpus lint pass and too slow for the fast gate. [~ --counts] prints,
-    in place of the diagnostics, one row per code to stdout in the form of a
-    baseline row, [~ <code> <file> <count>]; this is what both ratchets read.
-    A row adds up its findings' weights. A weight is 1, except for A008, where
-    it is how far over the threshold the function scores, so an A008 row
-    counts points, not functions. [~ --complexity-table FILE] writes every
-    A008 function to [~ FILE], one [~ score file:line function] row each
-    (tab-separated) under a header, highest first, and prints one line
-    naming how many there are and the highest; [~ make check] writes
-    [~ out/cognitive-complexity.tsv] so.]
-  [* [b fmt] [~ <files...>] — the safe fixes, then the whole file laid out
-    by a document printer ([~ src/zfmt.z] over [~ src/zdoc.z]) at
-    [~ --line-length] columns, default 100, and written in place. Parentheses
-    that only group are removed where the printer re-inserts them on a break; a
-    newline the author left right after an opening delimiter keeps that group
-    open ([~ --collapse] ignores it); comments are never moved across a
-    delimiter. The printed text is reparsed and compared with the input tree
-    before it is written, so a file with a parse error, or one the printer
-    cannot reproduce, is refused and left untouched. [b format] is an alias.]
-  [* [b explain] [~ <code>] — print the registry entry for a rule code, for
-    example [~ zl explain L003].]
+[~ zl fmt] rewrites each file in the standard layout: four spaces for each level, one statement a line, at most 100 characters a
+line where that is possible. There is nothing to configure but the length of the line.
 
-[~ zc lint] and [~ zc fmt] are thin shims that exec [~ bin/zl] with the same
-arguments, so the two tools never diverge.
+[code """
+  zl fmt app.z            # rewrite the file
+  zl fmt --check *.z      # name the files that would change, and change nothing
+  zl fmt --diff app.z     # show what would change
+  """]
 
-[== fmt flags]
+A call, a parameter list or a condition stands on one line if it fits, and is otherwise split, with one part on each line:
+
+[code language: zerolang body: """
+  area: function {width: i64 height: i64 depth: i64} out i64 is {
+      return width * height * depth
+  }
+  total: (
+      area
+      width: 1000000000000000000
+      height: 2000000000000000000
+      depth: 3000000000000000000
+  )
+  """]
+
+You can keep a group split that would fit on one line: start a new line directly after its opening parenthesis or brace. The
+formatter then leaves it split. [~ --collapse] ignores this.
+
+The formatter also does these things:
 
 [ul]:
-  [* [~ --check] — exit non-zero and name each file that would change; write
-    nothing. For CI.]
-  [* [~ --stdout] — write the formatted result to stdout instead of in place
-    (a lossless, byte-exact filter).]
-  [* [~ --diff] — print a unified (line-level) diff of the changes; write
-    nothing. Reflects the full result, the printer's layout included.]
-  [* [~ --full] — also apply the typecheck-tier fixes. The project is
-    located as [~ lint --full] locates it, and a file the pass cannot check is
-    reported and left untouched.]
-  [* [~ -V] / [~ --version] — print the version line and exit. Same line
-    [~ zc --version] prints, under this tool's name.]
-  [* [~ --line-length N] — the width the printer lays out at, in codepoints;
-    default 100, the styleguide's soft limit. Every group that does not fit in
-    it breaks, and every group that fits prints flat, so the printer both wraps
-    and joins. Comments and string literals are never reflowed, so a line they
-    make longer stays as written; [~ zl lint --line-length N] reports it (W005).]
-  [* [~ --collapse] — ignore the author's keep-open markers: a newline or
-    comment right after an opening delimiter no longer holds that group open, so
-    a call or declaration written expanded joins back into one line when it
-    fits.]
+  [* It writes parentheses where the grammar needs them or where they make the grouping clear, and removes the others.]
+  [* It keeps at most two blank lines between definitions, and one inside a body.]
+  [* It keeps comments with the code that they belong to. It never changes the text of a comment or of a string, so a line that they
+    make too long stays so.]
+  [* It repairs what the linter reports, if the rule says so in [> to: rules Rules]. The rules that need types are repaired with [~ --full]
+    only.]
 
-[~ --check], [~ --stdout] and [~ --diff] are mutually exclusive.
+[~ zl fmt] doesn't change what a program does. A file that doesn't parse is reported and left as it is. Formatting a file a second time
+changes nothing.
+
+[=== Why Spaces Around Operators Stay]
+
+Operators are ordinary names in zerolang, so [~ a+b] is one name and [~ a + b] is an addition. The formatter can't know which of the two
+you meant, and leaves both alone.
+
+[=== Flags of the Formatter]
+
+[table cols: "3 7"]:
+  Flag                 |Meaning
+  [~ --check]          |change nothing, name each file that would change, and end with status 1 if there is one
+  [~ --stdout]         |write the result to standard output, and don't change the file
+  [~ --diff]           |show the changes, and don't make them
+  [~ --full]           |also repair what the rules that need types report; [~ --src] and [~ --system] are as for the linter
+  [~ --line-length N]  |the length of a line, 100 by default
+  [~ --collapse]       |join groups that fit on one line, even where you have started a new line
+
+Only one of [~ --check], [~ --stdout] and [~ --diff] may be given.
 
 
 [== Rules]
 
-Lint codes are [~ L###]; whitespace/layout codes are [~ W###]. Each rule
-declares a [_* tier] — [b token] and [b parse] run on the fast path;
-[b typecheck] runs only under [~ --full].
+The last column says whether [~ zl fmt] repairs what the rule reports.
+
+[=== Rules That Always Run]
+
+[table cols: "1 8 2"]:
+  Code  |Reports                                                                                                                                                                                         |Repaired
+  L001  |an [~ else] with an empty block                                                                                                                                                                 |no
+  L002  |a [~ then] with an empty block                                                                                                                                                                  |no
+  L004  |a label that may be left out: [~ for while c], [~ match on x], [~ function in {…}], [~ record is {…}], [~ unit as {…}]                                                                          |yes
+  L006  |[~ "name: name"], which is [~ :name] for short                                                                                                                                                  |yes
+  L019  |a unit's [~ "public:"] block that doesn't stand at the top of the file                                                                                                                          |no
+  L021  |a type whose name has the wrong case: valtypes begin with a small letter, reftypes with a capital                                                                                               |no
+  L023  |a generic parameter whose name has the wrong case: small if its bound is a kind of valtype, a capital if it is a kind of reftype                                                                |no
+  L026  |a statement that never runs, because it follows a [~ return], a [~ break], a [~ continue], or a [~ for loop] without a [~ break]                                                                |no
+  L028  |a comparison with [~ true] or [~ false]: [~ x == false] is [~ x.not], and [~ x == true] is [~ x]                                                                                                |yes
+  L029  |[~ for each x: E.iterate], which is [~ for each x: E]                                                                                                                                           |yes
+  L032  |different kinds of operator in one expression without parentheses, such as [~ x == y + 1]. Operators are applied from left to right, so this is [~ (x == y) + 1], and the parentheses show it.  |yes
+  L034  |a method whose receiver has another name than in the other methods of the type                                                                                                                  |if it is named [~ this]
+
+[=== Rules That Run With --full]
+
+[table cols: "1 8 2"]:
+  Code  |Reports                                                                                                                                           |Repaired
+  L003  |the label of the first argument of a generic type: [~ (ListRef T: String)] is [~ (ListRef String)]                                                |yes
+  L005  |a number with a type that it would have anyway: [~ return 0.u64] in a function with [~ out u64]                                                   |yes
+  L011  |a new variable with a written zero or empty value: [~ "s: \"\".string"] is [~ "s: String"], and [~ "n: 0.u64"] is [~ "n: u64"]                    |yes
+  L012  |a definition that is not public and that nothing in its unit uses                                                                                 |no
+  L013  |a local variable that is never read. If that is intended, end it with [~ x.drop].                                                                 |no
+  L014  |a parameter that is never read. If the signature needs it, end it with [~ x.drop].                                                                |no
+  L015  |an argument that is changed to another kind of text for nothing, because the parameter accepts every kind                                         |yes
+  L020  |a parameter of a reftype that is not changed: mark it [~ .view], so that callers can lend a value that others are reading                         |no
+  L022  |a [~ String] that is a copy of another text and is never changed: a view would do. This is advice, because the original has to live long enough.  |no
+  L027  |a method that doesn't change its receiver, which is written [~ :this]: write [~ "t: this.view"]                                                   |no
+  L030  |a parameter of a valtype that is marked [~ .borrow] and not changed: remove the marker                                                            |no
+  L031  |a conversion to a larger number type where the value would be converted anyway                                                                    |yes
+  L033  |[~ x.isZero.not] where the type has [~ notZero], and [~ x.none.not] for [~ x.some]                                                                |yes
+  L035  |a parameter marked [~ .take] whose value the function doesn't pass on: remove the marker, or write [~ .drop] if the value is meant to end there   |no
+
+[=== Rules That a Flag Turns On]
+
+[table cols: "1 8 3"]:
+  Code  |Reports                                                           |Flag
+  L009  |the name of an arm that begins with a capital letter              |[~ --casing]
+  L016  |a type, a function or a method without a comment                  |[~ --docs]
+  L017  |a parameter without a comment                                     |[~ --docs-params]
+  L018  |a field, an arm or a generic parameter without a comment          |[~ --docs-fields]
+  L024  |a comment that only repeats the words of the definition below it  |[~ --docs-quality]
+  L025  |the same comment on more than two definitions of a unit           |[~ --docs-quality]
+  W005  |a line that is too long                                           |[~ --line-length N]
+
+A comment on a parameter or a field is needed only if the name and the type don't say enough. So the reports of L017 and L018 are a list to
+look through, and not a list of mistakes.
+
+[=== Rules About Structure]
+
+[~ --arch] turns these on. They find code that is likely to be hard to change. A011 and A013 are of use only for the compiler itself. None of them is repaired by
+[~ zl fmt].
+
+[table cols: "1 9 2"]:
+  Code  |Reports                                                                                                                      |Needs [~ --full]
+  A001  |a comparison with a text that is written in the code, where an arm, a number or a type could be compared                     |no
+  A002  |a text made of names with a separator, such as [~ "\"\\{unit}.\\{name}\""], which is used as a key: use a record as the key  |no
+  A003  |a comparison with a text that is the name of a type or a unit of the program                                                 |yes
+  A004  |a field that is written and never read in the project                                                                        |yes
+  A005  |a function of more than 150 lines, unless its body is one [~ match]                                                          |no
+  A006  |a function body of eight lines or more that is the same as another in the unit except for the names                          |no
+  A007  |a name in a [~ "public:"] block that no other unit uses                                                                      |yes
+  A008  |a function that is too complex: see [> to: complexity Complexity]                                                            |no
+  A009  |a [~ bool] that is set by several [~ if] statements one after the other: write one condition with [~ or]                     |no
+  A010  |an [~ if] that holds only another [~ if]: write one with [~ when]                                                            |no
+  A011  |a name that is looked up by its text and has a fixed number in the compiler                                                  |no
+  A012  |a unit without a [~ "public:"] block, for which L012 can't tell what is unused                                               |yes
+  A013  |a [~ match] with five or more arms that only call the function again on a part of the value                                  |no
+  A014  |a function with eight parameters or more: values that belong together can be one value                                       |no
+
+[=== Complexity]
+
+A008 gives each function points for what makes it hard to follow:
 
 [ul]:
-  [* [b L001] [_* empty-else] — an [~ else { }] clause with an empty body.
-    (parse)]
-  [* [b L002] [_* empty-then] — a single-condition clause with an empty
-    [~ then { }] body. (parse)]
-  [* [b L003] [_* elide-name] — a generic reference's first argument is
-    labelled with its template's first parameter, a label the spec makes
-    optional ([~ (ListRef T: String)] is [~ (ListRef String)]). The template is
-    the one the checker resolved, a user template as much as a built-in one;
-    the fix deletes the label. (typecheck, [~ --full] only)]
-  [* [b L004] [_* leading-label] — a construct's first argument written with
-    the name it may leave out: [~ for while c], [~ match on x], [~ function in
-    {...}], [~ is] after a type declarator or [~ typedef], [~ unit as {...}].
-    [~ is native] is left as written. The fix removes the name. (token)]
-  [* [b L005] [_* redundant-suffix] — a numeric literal suffix that matches
-    the type its context already pins (e.g. [~ return 0.u64] in a [~ u64]
-    function). The fix removes the suffix. (typecheck, [~ --full] only)]
-  [* [b L006] [_* redundant-label] — a named argument [~ "name: name"] whose
-    label repeats its bare-atom value; the fix collapses it to the [~ :name]
-    shorthand. (parse)]
-  [* [b L009] [_* member-casing] — a [~ variant]/[~ union] arm name that is not
-    [__ lowerCamelCase] (it starts with an uppercase letter). Advisory and [__ opt-in]\:
-    off by default, run [~ zl lint --casing]. The message suggests a rename; when the
-    lowercased form is a keyword or reserved word it suggests a role-suffixed alternative
-    (e.g. [~ CLASS] → [~ classKind] for a type-kind, [~ classDef] for an AST node). Type-
-    reference union arms ([~ :StringView]) are exempt. No autofix — a rename must update
-    every reference. (parse)]
-  [* [b L011] [_* bare-zero-init] — a zero or empty binding initializer written
-    as a literal ([~ "\"\".string"], [~ 0.u64]) where the bare type name constructs
-    the same value ([~ "buf: String"], [~ "n: u64"]). Function-body binding initializers
-    only: fields and parameter defaults keep literal values (a bare type name there
-    is an annotation), and a reassignment right-hand side prefers the coerced bare
-    literal ([~ x = 0]). The bare name must reach the system's type from the unit
-    it is written in: a unit that declares its own [~ String] or [~ u64] gets no
-    report, since writing the name there would name that type. Autofixed by
-    [~ zl fmt --full]. (typecheck, [~ --full] only)]
-  [* [b L012] [_* unused-private-def] — a private definition (a unit-level
-    def, alias, or type member excluded from a [~ "public:"] block) that is never
-    referenced: dead code. Every definition of a hidden subunit is private to
-    its unit, and a use in any file of the unit is a use. No autofix. (typecheck)]
-  [* [b L013] [_* unused-local] — a local binding that is never read;
-    remove it, or end it with [~ x.drop] if the binding is intentional. No autofix. (typecheck)]
-  [* [b L014] [_* unused-parameter] — a parameter that is never read (the
-    receiver is exempt); end it with [~ x.drop] if a signature requires it. No autofix. (typecheck)]
-  [* [b L015] [_* redundant-stringlike-conversion] — a call argument
-    converted to a sibling string form ([~ x.stringView] on a [~ String],
-    [~ sv.string] on a [~ StringView]) where the parameter accepts
-    [~ StringLike] directly: the view form is pointless and the owned form
-    allocates a [~ String] the call only borrows. Autofixed by [~ zl fmt].
-    (typecheck)]
-  [* [b L016] [_* undocumented-def] — a type, free function, or method
-    definition with no leading [~ #] doc comment. [__ Advisory] and [__ opt-in]\:
-    off by default, run [~ zl lint --docs]. No autofix. (parse)]
-  [* [b L017] [_* undocumented-param] — a function parameter with no doc
-    comment: neither a leading [~ #] block above it nor a trailing [~ #] on its
-    line (the [~ :this] receiver is exempt). [__ Advisory] and [__ opt-in]: off by
-    default, run [~ zl lint --docs-params]. No autofix. (parse)]
-  [* [b L018] [_* undocumented-member] — a member with no doc comment (a
-    leading [~ #] block or a trailing [~ #]): a [~ record]/[~ class] field, a
-    [~ variant]/[~ union] arm, or a generic parameter. One code covers all three
-    because they reach a reader the same way — hovered, one line of prose.
-    [__ Advisory] and [__ opt-in]: off by default, run [~ zl lint --docs-fields].
-    No autofix. (parse)]
-  [* [b L019] [_* public-block-placement] — a unit's [~ "public:"] interface
-    block must sit at the top of the file, before any definition (only the header
-    comment may precede it). Default-on. No autofix. (parse)]
-  [* [b L020] [_* unmutated-mutable-parameter] — a user reftype parameter
-    that is mutable by default and never mutated should declare [~ .view], so
-    callers may keep reading the argument across the call. "Mutated" is what
-    the lock rules record ([~ lockCallArg] and [~ checkWriteLock]), so the
-    finding agrees with them by construction. Default-on. No autofix.
-    (typecheck)]
-  [* [b L021] [_* type-casing] — a type name whose casing does not match its
-    kind: [~ record]/[~ variant]/[~ facet] names are lowercase,
-    [~ class]/[~ union]/[~ protocol] names are PascalCase (styleguide Naming).
-    Default-on. No autofix. (parse)]
-  [* [b L022] [_* viewable-local] — a [~ String] local bound from an owning
-    conversion ([~ .string] on a view, [~ .copy], [~ nameTextCopy] /
-    [~ poolTextCopy]) that is never mutated: every use only reads it, so a
-    borrowed view serves and the allocation is avoidable. A local MOVED
-    into an owner needs its allocation and is excluded (transfer recorded
-    at the symtab's invalidate choke point). Two more shapes are excluded
-    because a view would not hold the same bytes for the local's life: a
-    copy of a [b field read] ([~ ctx.mainName.copy] — the save/restore
-    idiom around a setter that rebinds, and so frees, the field), and a
-    copy whose [b source root is written] in the same body (a loop tail
-    that reassigns the source, or a container mutated while a borrowed
-    element is live). [__ Advisory] (INFO): the output is a migration
-    worklist. No autofix. (typecheck)]
-  [* [b L023] [_* generic-param-casing] — a generic parameter whose first
-    character's case differs from its bound's: [~ "t: AnyRef.generic"] should be
-    [~ T], [~ "K: anyval.generic"] should be [~ k] (styleguide Generic
-    Parameters). The bound already names the family, so the case tells a reader
-    at every point of use whether a binding of that parameter copies or moves.
-    Reads the bound as WRITTEN, unwrapping the parenthesised default form
-    ([~ (AnyRef.generic default: null)]); a bound naming a kind rather than a type
-    carries no case and is skipped. Default-on. No autofix. (parse)]
-  [* [b L024] [_* doc-echoes-name] — a doc comment whose every content word
-    already appears in the declaration below it: it re-says the name and the type
-    instead of saying why the thing exists. The bar for a comment is that it adds
-    something the name and the type cannot, and this is that bar made mechanical.
-    It is also the cheapest way to satisfy a doc-coverage ratchet, which is why the
-    ratchet ships paired with it. A declaration sharing its line with others — a
-    parameter in a single-line parameter list — is skipped: the block above it is
-    the function's doc, not its own. [__ Advisory] and [__ opt-in]: off by default,
-    run [~ zl lint --docs-quality]. No autofix. (parse)]
-  [* [b L025] [_* duplicate-doc-body] — the same doc body on more than two
-    definitions of one unit: the unit's file and its subunit files are counted
-    together, and each file reports its own copies. A real invariant stated at forty sites is one
-    invariant and thirty-nine copies: state it once, in the unit header, and leave
-    the sites bare. Blocks under four words are section markers, not docs, and are
-    not counted. [__ Advisory] and [__ opt-in]: off by default, run
-    [~ zl lint --docs-quality]. No autofix. (parse)]
-  [* [b L026] [_* unreachable-statement] — a statement after a
-    [~ return], [~ break] or [~ continue] in the same block, or after a bare
-    [~ for loop] with no [~ break] that leaves it, can never run; the emitter
-    drops it, so only the source carries it. Delete it. A loop whose condition
-    folds true is the compiler's to know, and is not flagged. No autofix.
-    (parse)]
-  [* [b L027] [_* unmutated-receiver] — a receiver written [~ :this] is
-    mutable by default; one the body never mutates should declare
-    [~ "t: this.view"], for the reason L020 gives a parameter. The same
-    mutation evidence answers it, so a call through [~ this] to a mutating
-    method counts as a mutation, in both families: a valtype receiver is
-    passed by reference and locks as a class receiver does. The spelled forms
-    ([~ "t: this.view"], [~ "b: this.borrow"]) are not asked, and neither is a
-    method implementing a member of a spec its type implements: that
-    receiver is the spec's. A generator's [~ call] is not asked either: the
-    compiler supplies its receiver, and the source cannot write one.
-    Default-on. No autofix. (typecheck)]
-  [* [b L028] [_* compare-bool-literal] — a comparison with a boolean
-    literal: [~ x == false] / [~ x != true] is [~ x.not], and [~ x == true] /
-    [~ x != false] is [~ x] itself. Default-on. Safe fix: the comparison
-    becomes the operand (parenthesised when it is an unparenthesised binop)
-    with [~ .not] appended for a negation; a paren group whose bytes do not
-    delimit the operand is reported without a fix. (parse)]
-  [* [b L029] [_* implied-iterate] — [~ for each x: E.iterate] writes the
-    call [~ each] already makes: [~ each] walks a type through its
-    zero-argument [~ iterate] before anything else, so the header is
-    [~ for each x: E]. Default-on. Safe fix: [~ .iterate] is deleted -- the
-    header still walks the same member, because [~ iterate] is asked first; a
-    header whose [~ .] is not where the tree puts it is reported without a
-    fix. (parse)]
-  [* [b L030] [_* valtype-borrow-param] — a parameter of a value type
-    marked [~ .borrow] that the body never mutates. An unmarked valtype
-    parameter is a copy; [~ .borrow] passes it by reference so the callee
-    can write the caller's value, and this one writes nothing. Drop the
-    marker (the argument is copied), or write [~ .view]. The mutation
-    evidence is L020's, and handing the parameter to another [~ .borrow]
-    parameter counts. Receivers are L027's. Default-on. No autofix.
-    (typecheck)]
-  [* [b L031] [_* redundant-widening] — a numeric conversion that only
-    widens ([~ a.u64] on a [~ u32]) written where the destination is that
-    wider type already: a parameter, a field, a return, a reassigned place.
-    The checker widens a builtin numeric losslessly by itself there. A
-    conversion that may lose types as a Result and is never reported, a
-    typedef does not widen by itself and is never reported, and a binding
-    keeps its conversion, which is what gives it the wider type. Default-on.
-    Safe fix: the conversion is deleted. (typecheck)]
-  [* [b L032] [_* mixed-operator-chain] — an operator chain that mixes
-    kinds of operator -- arithmetic ([~ + - * / %]), bitwise ([~ & | ^]),
-    shift ([~ << >>]), comparison, logical ([~ and or]) -- with no
-    parentheses around the left operand. Operators have no precedence and
-    group left to right, so [~ x == y + 1] is [~ (x == y) + 1]; the
-    parentheses change nothing it means and show what it says. Default-on.
-    Safe fix: the parentheses are written, and [~ zl fmt] prints them. (parse)]
-  [* [b L033] [_* negated-twin] — a negated test whose type has the
-    positive twin: [~ x.isZero.not] where the type of [~ x] declares
-    [~ notZero], and [~ o.none.not] on an option, whose other arm is
-    [~ some]. A type with no twin is never reported, nor is a [~ none] arm
-    of a sum type that has more than two arms. Default-on. Safe fix: the twin
-    is written. (typecheck)]
-  [* [b L034] [_* receiver-name] — a method whose receiver has another
-    name than the other methods of its type give theirs. The type's name is
-    the one most of its methods declare, [~ :this] aside; a type whose methods
-    all write [~ :this] is not reported. Default-on. The fix rewrites a
-    [~ :this] receiver as [~ "name: this"] and renames each read of it in the
-    body. It is left out when the body already uses that name, and for a
-    receiver with a name of its own. A call that passes the receiver by its
-    name ([~ Counter.bump this: c]) is not renamed: the compiler reports it.
-    (parse)]
-  [* [b L035] [_* unkept-take] — a parameter or a receiver marked [~ .take]
-    that the body never hands on: the caller gives up an object that only ends
-    here. Drop the marker when the body only reads it, or write [~ .drop] when
-    ending it is the point. A method implementing a member of a spec is not
-    asked: its markers are the spec's. Default-on. No autofix. (typecheck)]
-  [* [b A001] [_* literal-compare] — a [~ ==] / [~ !=] against a string
-    literal: the code routes by spelling what it should compare by id (a name
-    id, a declaration, a type id). [__ Architecture rule], opt-in via
-    [~ zl lint --arch]. No autofix. (parse)]
-  [* [b A002] [_* composed-key] — a string literal shaped like a composed
-    key: interpolation holes joined by a short separator
-    ([~ "\"\\{unit}.\\{name}\""]), standing in for a pair key or a tree walk.
-    Opt-in via [~ --arch]. No autofix. (parse)]
-  [* [b A003] [_* named-literal-compare] — a [~ ==] / [~ !=] against a
-    literal that spells a unit or type name of the program: the thing has a
-    declaration and a type id to compare. Opt-in via [~ --arch --full].
-    No autofix. (typecheck)]
-  [* [b A004] [_* write-only-field] — a record or class field of the
-    linted unit that no dotted read anywhere in the PROJECT reaches: written
-    at construction or assignment and never read. Every [~ .z] under
-    [~ --src] and [~ --system] is parsed for its member reads, so the verdict
-    does not depend on which program is compiled; units under [~ --system]
-    are exempt (a library's surface is not dead for being unread by one
-    project) and so are native types (their fields are the runtime's to
-    read). Opt-in via [~ --arch --full]. No autofix. (typecheck)]
-  [* [b A005] [_* long-function] — a function whose body spans more than
-    150 source lines. The span is raw source lines from the definition to the
-    deepest statement the body reaches, so a doc comment and an exploded
-    parameter list both count toward it. A body that is one [~ match] is
-    exempt: a dispatcher is as long as the arms it names. Opt-in via
-    [~ --arch]. No autofix. (parse)]
-  [* [b A006] [_* duplicate-body] — a function body of eight lines or more
-    with the shape of another in the unit: every arm name, operator and literal
-    equal, and only the names different. One function, with the difference as
-    an argument. A unit's file and its subunit files are read together, the
-    unit's file first and the subunits by name; the first copy is the original
-    and each later one is reported in its own file. Opt-in via [~ --arch]. No autofix. (parse)]
-  [* [b A007] [_* unused-export] — a name in a unit's [~ "public:"] block that
-    no other unit under [~ --src] reads as [~ unit.name]: a private definition
-    wearing a public label. Make it private and let L012 judge it. Units under
-    [~ --system] are exempt: their exports serve examples, tests and the
-    runtime's fragments. Opt-in via [~ --arch --full]. No autofix. (typecheck)]
-  [* [b A008] [_* cognitive-complexity] — a function whose cognitive
-    complexity exceeds the threshold, 15 unless [~ --complexity N] says
-    otherwise. The score: +1 for each [~ if], [~ for] and [~ match] and one
-    more for every level it nests under another; +1 for each [~ else] and
-    [~ else if]; +1 for each [~ when] or [~ while] chain in a header; +1 for
-    each direct recursive call, the function's own name bare or after
-    [~ this.]; a nested function literal nests its body and costs nothing. A
-    [~ match] runs one arm, so it adds the score of its worst arm, not the sum
-    of its arms, plus 1 for each local that an arm reassigns but does not
-    declare; it never adds more than the sum. A long dispatcher whose arms are
-    each simple is therefore not a finding. The message carries the score.
-    Split the function along its nesting. Opt-in via [~ --arch], or
-    [~ --complexity N] alone; the editor reports it at the default threshold.
-    No autofix. (parse)]
-  [* [b A009] [_* flag-accumulator] — a bool local bound to a literal and
-    then set to the other literal by two or more consecutive single-clause
-    [~ if] statements: a disjunction (or, from [~ true], a conjunction) written
-    as a flag. Bind the [~ or] chain instead, one parenthesised term each.
-    Opt-in via [~ --arch], ratcheted. No autofix. (parse)]
-  [* [b A010] [_* nested-if-collapsible] — an [~ if] with one clause and no
-    else whose body holds exactly one [~ if] with one clause and no else: the
-    two conditions are one [~ when] chain. Opt-in via [~ --arch], ratcheted. No
-    autofix. (parse)]
-  [* [b A011] [_* literal-lookup] — a string literal handed to one of the
-    compiler's name-lookup functions ([~ poolFind], [~ nameIdOf],
-    [~ walkLookupTyperef], [~ nameTextEq] and their kin): a name the compiler
-    itself spells is a [~ zast.wellKnown] entry, read by id, never looked up
-    by its spelling. Opt-in via [~ --arch], ratcheted. No autofix. (parse)]
-  [* [b A012] [_* missing-public-block] — a file unit with no [~ "public:"]
-    block. Its surface is then every top-level definition, so L012 can judge
-    none of them unused. List what other units read -- a program lists its
-    [~ main], [~ "public: unit { :main }"] -- and L012 judges the rest. A subunit,
-    hidden or inline, exports nothing past its parent and is exempt; a unit
-    under [~ --system] is not, since the system units are the example code.
-    Opt-in via [~ --arch --full], ratcheted. No autofix. (typecheck)]
-  [* [b A014] [_* wide-signature] — a function head that declares eight
-    parameters or more, the receiver among them. The parameters that travel
-    together are one value: pass that. A head that stays this wide says why
-    in its doc. Opt-in via [~ --arch], ratcheted per file in
-    [~ tests/fixtures/arch_baseline.zd]. No autofix. (parse)]
-  [* [b A013] [_* hand-written-walk] — a function with a [~ match] of five
-    or more arms that only recurse. Each such arm calls the function again on
-    a part of the value, passes every other argument on as it is
-    ([~ :name]), and does nothing else. The function walks the children of
-    the value kind by kind, by hand. Walk them in one arm instead
-    ([~ zast.childCount] and [~ zast.childAt] read a node's children without
-    building a list), and keep arms only for the kinds that do work of their
-    own or skip a child. An arm that changes a second argument, as
-    [~ "inLoop: true"] does, does work of its own. Opt-in via [~ --arch],
-    ratcheted. No autofix. (parse)]
-  [* [b W005] [_* line-length] — a line wider than [~ --line-length N] columns.
-    [__ Advisory] (INFO): it reports but never fails the gate, and is off unless
-    [~ --line-length] is given. Matches the styleguide's soft column guideline. (token)]
+  [* one point for each [~ if], [~ for] and [~ match], and one more for each level that it is nested in another;]
+  [* one point for each [~ else] and [~ else if];]
+  [* one point for each condition with [~ when] or [~ while] parts;]
+  [* one point for each call of the function by itself.]
 
-
-[== Formatter semantics]
-
-[~ zl fmt] is a [__ canonicaliser] in two stages. The safe fixes come first as
-byte-range edits (L004, L006, L015, L028, L029, L032, L034; L003, L005, L011, L031 and L033 under [~ --full]), and the fixed
-text is re-parsed. Then the whole file is laid out again by a document printer:
-the tree is walked in lockstep with its raw token stream, so what the tree does
-not record — clause order, the spelling of [~ is native], comments, blank
-lines — is read from the tokens as the walk passes them, and a
-Wadler-style document is printed at [~ --line-length] columns (default 100).
-Each group of the document prints flat when it fits and breaks otherwise: one
-argument per line for a call, one operand per line with trailing operators for
-a condition, a parameter block on one indented line before one parameter per
-line for a signature. Parentheses are printed where the [_* grammar] requires
-them and nowhere else, so they are a function of the value's shape and its
-position and never of what the author wrote: a shape ranks 0 to 3 — a term, a
-binary operation, a call with no labelled argument, a call with one or a
-control-flow value — and each position carries the lowest rank it has to
-parenthesise. A value that breaks across lines is given a pair whatever its
-rank, the line no longer delimiting it; a newline or comment the author left
-right after an opening delimiter keeps that group open ([~ --collapse] ignores the marker); a
-code block written across lines stays across lines; blank-line runs are capped
-at two between definitions and one inside a body, none inside an expression or
-a parameter list except one between two comments, and one is required before a
-definition's doc block and after a multi-line definition. Comments are never
-reflowed or moved across a delimiter. A comment inside a call's argument list
--- in front of an argument, trailing one, or in front of the call's closer --
-breaks the call one argument per line, so the arguments never stay bunched on
-the call's line above a closer on its own; one inside a last argument's own
-parentheses breaks only that argument, and the call hugs it. To keep a call on
-one line, write the comment after its closer. Two valid files that parse to the
-same tree lay out the same, up to those markers.
-
-The printed text is reparsed and compared with the input tree; a file that does
-not parse, walks out of step with its tokens, or prints to a different tree is
-refused and left untouched.
-The result is [_* idempotent]: laying a laid-out file out again changes
-nothing, and [~ make check] holds every unit in the repository to that. It is
-[_* semantics-preserving]: layout and parentheses reach no emitted byte: the
-C of every program, emitted before and after a reformat of the tree
-([~ zgate cdiff]), compares equal file for file.
-
-[== Why not operator or comma spacing]
-
-Zerolang has [__ no comma token] — a comma is a lexical error, so there is
-nothing for a comma rule to act on. The numeric and comparison operators are
-[__ ordinary identifiers]: [~ a+b] lexes as the single identifier [~ a+b], not
-as [~ a] [~ +] [~ b]. Inserting spaces there would change the token stream and
-so the meaning, which a formatter must never do. Only the colon — a genuine
-structural token — is safely spaced: the printer writes one space after it. See
-[~ docs/styleguide.pdoc] for the identifier-spacing rule this follows.
-
-
-[== Integration]
-
-[ul]:
-  [* [~ make check] — [~ bin/zl lint] over the tool + compiler sources and
-    the relocated front-end (the fast tier), [~ bin/zl fmt --check] over
-    every unit, example and unit test, and [~ make complexity-report], which
-    writes every function over A008's threshold to
-    [~ out/cognitive-complexity.tsv], highest first, and prints one line.]
-  [* [~ make style-lint] — the same with [~ bin/zl lint --full] (the suffix
-    rule).]
-  [* [~ make arch-check] — the architecture ratchet alone: every [~ A] code
-    of the compiler and front-end units against
-    [~ tests/fixtures/arch_baseline.zd], in seconds. [~ make test] runs it
-    too.]
-
-The rule catalogue lives in [~ src/zrule.z]; the analysis facade and rule
-implementations in [~ src/zsource.z]; the diagnostic renderer in
-[~ src/zdiag.z]; the edit applier in [~ src/zfix.z]; the CLI in [~ src/zl.z].
+Only one arm of a [~ match] runs, so a [~ match] counts the points of its worst arm, and one point for each outer variable that an arm sets.
+A long [~ match] with simple arms is therefore not complex. A function with more than 15 points is reported.
