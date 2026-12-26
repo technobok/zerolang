@@ -33,83 +33,44 @@
 
 [== Overview]
 
-The declarations themselves live in [~ lib/system/tcc.z], which is the one
-place they are written. Every definition, field, arm, generic parameter and
-own-line parameter there carries its own doc comment, and [~ zls] surfaces
-each on hover; the corpus runner ratchets that coverage under [~ make ci].
-This page is the prose and the worked examples -- read it for how the unit
-is meant to be used, and the source for the exact surface.
+The unit [~ tcc] compiles C with the small C compiler tcc, without starting another program. [~ zc --cc-mode inproc] uses it. It is much faster than a call
+of gcc or clang, and the program that it makes is slower.
 
-[~ lib/system/tcc.z] compiles C [b in this process], through [~ libtcc].
-It is what [~ zc --cc-mode inproc] uses instead of running a C compiler as
-a child process, and it is available to any program that wants the same.
+The result is an executable file. It runs as a program of its own, so an error in it can't harm the program that compiled it.
 
-It buys the fast [b compile] and nothing else. The result is an executable
-on disk, never a run in memory, so a program built this way still executes
-as its own process: its exit code, its signals and its leaks are observed
-exactly as they would be otherwise, and a program that crashes cannot take
-its compiler down with it.
-
-[p [b Loaded, not linked]]
-
-[~ libtcc] is opened with [~ dlopen] ([~ LoadLibraryW] on Windows) at the
-point of use. tinycc is
-LGPL-2.1 and this tree is dual MIT/Apache, so dynamic loading is what keeps
-a binary built here out of the combined-work question; the
-test runner's statictcc kind fails [~ make test] if a libtcc symbol reaches
-a driver,
-rather than leaving the rule to discipline.
-
-The loader is what needs [~ dl] on POSIX, a fact about the C backend that
-the unit's [~ nativec.zd] records as a link
-([~ (c.link library: "dl" os: list { c.os.linux c.os.darwin c.os.other })]).
-A program that never mentions [~ tcc]
-therefore links no [~ dl] -- the link line is written from the units a
-program actually reaches, not from a list of everything the standard
-library might want.
-
-[p [b Members]]
-
-[ul]:
-  [* [> to: available [b tcc.available]] -- [~ {tccDir: StringView} out bool]]
-  [* [> to: compiletoexe [b tcc.compileToExe]] -- [~ ... out i32]]
+The unit loads the library [~ libtcc] when a function first needs it. A program that uses the unit is not linked with [~ libtcc], and can test whether the
+library is there.
 
 
 [== available]
 
-
-Can libtcc be loaded from [~ tccDir] and driven from here? Loads and
-immediately unloads.
-
-For diagnostics, and for a program deciding what to offer. [~ zc] does
-[b not] ask this before building: [~ --cc-mode inproc] never falls back,
-so it has nothing to decide, and asking would make a compile depend on a
-probe.
+[~ "tcc.available tccDir: dir"] returns whether [~ libtcc] can be loaded.
 
 
 [== compileToExe]
 
+[~ "tcc.compileToExe"] compiles a C source, and links it to an executable.
 
-Compile [~ csrc] and link it to the executable [~ exe].
+[table cols: "1 5"]:
+  Parameter    |Meaning
+  [~ csrc]     |the C source file
+  [~ exe]      |the executable to write
+  [~ tccDir]   |the folder with the files of tcc: the library ([~ libtcc.so], or [~ libtcc.dll] on Windows), [~ libtcc1.a] and its headers
+  [~ release]  |whether to optimize
+  [~ cflags]   |options, as the command [~ tcc] accepts them
+  [~ libs]     |the libraries to link with. [~ m] is always added.
+  [~ objs]     |object files to link with
 
-[~ tccDir] holds tcc's runtime payload -- [~ libtcc1.a], tcc's own headers,
-and libtcc itself ([~ libtcc.so], or [~ libtcc.dll] on Windows). tcc cannot
-find it alone: the path is fixed when tcc is [b configured], so a tcc that
-has moved cannot resolve even [~ stddef.h] until it is told. One directory answers every question, which
-is why there is one parameter and not three.
+The result is a number:
 
-[~ cflags] is parsed by tcc in the spelling it accepts on the command line.
-[~ libs] are the [~ -l] names to link, the same ones the emitted C declares
-on its own second line; [~ m] is added for you.
+[table cols: "1 5"]:
+  Result   |Meaning
+  [~ 0]    |the executable has been written
+  [~ 1]    |the source has errors, or the link failed. tcc has written the messages to standard error.
+  [~ 127]  |[~ libtcc] could not be loaded
 
-[p [b Return]]
 
-[ul]:
-  [* [~ 0] -- the executable was written.]
-  [* [~ 1] -- tcc rejected the program, or the link failed. Diagnostics
-    have already gone to stderr, in the same words the [~ tcc] driver would
-    have printed.]
-  [* [~ 127] -- libtcc could not be loaded. This is the code
-    a shell gives for a program that did not start, so a
-    caller reports a missing compiler and an unloadable one through one
-    path instead of growing a second.]
+[== compileToObject]
+
+[~ "tcc.compileToObject"] compiles a C source to an object file. Its parameters are [~ csrc], [~ obj], which is the file to write, [~ tccDir] and [~ cflags].
+The result is a number as above.

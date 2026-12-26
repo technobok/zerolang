@@ -79,11 +79,11 @@
 <ul>
 <li><a href="#overview">Overview</a>
 </li>
-<li><a href="#where-it-lives">Where it lives</a>
-</li>
 <li><a href="#z-build">z.build</a>
 </li>
 <li><a href="#z-project">z.project</a>
+</li>
+<li><a href="#the-files">The Files</a>
 </li>
 </ul>
 </li>
@@ -91,17 +91,14 @@
 </nav>
 <main id="content">
 <h2 id="overview"><a href="#overview">1. Overview</a></h2>
-<p><code>z</code> is the unit that says what a build is. The compiler <strong>writes</strong> it,
-before the build begins, from the values the build uses after every flag:
-the target, the unit, the switches. A program reads them as ordinary
-constants of an ordinary unit:</p>
+<p>The unit <code>z</code> tells a program how it is built: for which system, with which switches, and with which settings of the project. <code>zc</code> writes the unit for each
+build. Its members are ordinary constants:</p>
 <pre><code class="language-zerolang">main: function is {
     if z.build.os.linux then print "on linux"
     print "built as \{z.build.main} for \{z.build.triple}"
 }</code></pre>
-<p>There is no answer machinery behind it and nothing native about it: the
-values are constants written into a file, so a unit-level <code>if</code> folds on
-them like on any other constant, and a branch it decides never reaches the C.</p>
+<p>An <code>if</code> with such a constant as its condition is decided while the program is compiled. The other branch isn't part of the program. So code for one
+system can stand beside code for another:</p>
 <pre><code class="language-zerolang">exeSuffix: (
     if z.build.os == z.build.oskind.windows then {
         ".exe"
@@ -113,69 +110,71 @@ them like on any other constant, and a branch it decides never reaches the C.</p
 main: function is {
     print "zc\{exeSuffix}"
 }</code></pre>
-<h2 id="where-it-lives"><a href="#where-it-lives">2. Where it lives</a></h2>
-<p>The files are generated into the compiler's own folder, <code>.zerolang/</code>,
-which sits beside a project's <code>project.zd</code> (see <code>zc.pdoc</code>). Outside a
-project it is a folder of the user's cache directory
-(<code>$XDG_CACHE_HOME/zerolang/</code>, else <code>~/.cache/zerolang/</code>), so nothing is
-ever written beside a lone source file. Each target has a folder of its
-own, so builds for several targets sit side by side:</p>
+<h2 id="z-build"><a href="#z-build">2. z.build</a></h2>
+<table>
+<colgroup>
+<col style="width: 28%">
+<col style="width: 71%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Constant</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>os</code></td>
+<td>the operating system: <code>linux</code>, <code>darwin</code>, <code>windows</code> or <code>other</code>, an arm of <code>z.build.oskind</code></td>
+</tr>
+<tr>
+<td><code>arch</code></td>
+<td>the processor: <code>x86_64</code>, <code>aarch64</code> or <code>other</code>, an arm of <code>z.build.archkind</code></td>
+</tr>
+<tr>
+<td><code>triple</code></td>
+<td>the target as a text, such as <code>x86_64-linux</code></td>
+</tr>
+<tr>
+<td><code>main</code></td>
+<td>the name of the program's unit</td>
+</tr>
+<tr>
+<td><code>sourceDirs</code></td>
+<td>the source folders, relative to the project's folder</td>
+</tr>
+<tr>
+<td><code>outputDir</code></td>
+<td>the folder for the executable</td>
+</tr>
+<tr>
+<td><code>release</code>, <code>fastHash</code>, <code>readableNames</code></td>
+<td>whether the switch is on</td>
+</tr>
+<tr>
+<td><code>zcVersion</code></td>
+<td>the version of <code>zc</code></td>
+</tr>
+</tbody>
+</table>
+<p>Test for a system with <code>z.build.os.linux</code>.</p>
+<p><code>os</code> and <code>arch</code> come from the option <code>--target</code>, or from the project's setting <code>target</code>. Without either, they describe the computer that compiles.
+So give <code>--target</code> too if you compile for another system with <code>--cc</code> (see <a href="./zc.html">zc</a>).</p>
+<p>No constant contains an absolute path or the name of the C compiler. So a program doesn't depend on the computer that built it.</p>
+<h2 id="z-project"><a href="#z-project">3. z.project</a></h2>
+<p><code>z.project</code> has a constant for each setting that <code>project.zd</code> can have, such as <code>z.project.sourceDirs</code> and <code>z.project.programs</code> (see
+<a href="./zc.html">zc</a>). A setting that the file leaves out has its default. An option on the command line changes <code>release</code>,
+<code>fastHash</code> and <code>readableNames</code> here too. The unit exists only in a project.</p>
+<h2 id="the-files"><a href="#the-files">4. The Files</a></h2>
+<p><code>zc</code> writes the unit to the folder <code>.zerolang</code> beside <code>project.zd</code>. Outside a project, this is a folder in your cache directory. You can delete it at any
+time. Each target has its own folder:</p>
 <pre><code>.zerolang/
   .gitignore                    -- `*`: the folder is disposable
   targets/x86_64-linux/
     z.z                         -- publishes `build` and `project`
     z/build.z                   -- the build's values
     z/project.z                 -- the project's settings, in a project</code></pre>
-<p><code>z/project.z</code> holds the settings <code>project.zd</code> gives, so
-<code>z.project.programs</code> is the <code>programs</code> the project file lists. A file is
-rewritten only when its text
-changes, and the build reads the text it generated, not the copy on disk,
-so two builds running at once never read each other's values.</p>
-<p>The generated layer is bound <strong>between</strong> the source roots and the
-stdlib: a project's own unit named <code>z</code> shadows it, exactly as a user unit
-shadows the stdlib's.</p>
-<h2 id="z-build"><a href="#z-build">3. z.build</a></h2>
-<ul>
-<li><code>os</code> -- the operating system the build is for, an <code>oskind</code></li>
-<li><code>arch</code> -- the architecture the build is for, an <code>archkind</code></li>
-<li><code>triple</code> -- the <code>--target</code> triple as given (or the project's
-    <code>target</code>), else the host's, as <code>&lt;arch&gt;-&lt;os&gt;</code></li>
-<li><code>main</code> -- the unit the build compiles</li>
-<li><code>sourceDirs</code> -- the source roots, the first searched first, each
-    relative to the project directory (<code>""</code> for one outside it): a
-    <code>staticlist StringView</code></li>
-<li><code>outputDir</code> -- where the executable goes when <code>-o</code> names none</li>
-<li><code>release</code>, <code>fastHash</code>, <code>readableNames</code> -- the
-    switches, <code>true</code> or <code>false</code></li>
-<li><code>zcVersion</code> -- the version of <code>zc</code> that wrote the file</li>
-</ul>
-<ul>
-<li><code>oskind</code> -- <code>variant { linux: null  darwin: null  windows: null  other: null }</code></li>
-<li><code>archkind</code> -- <code>variant { x86_64: null  aarch64: null  other: null }</code></li>
-</ul>
-<p><code>value.arm</code> is always a predicate, so <code>z.build.os.linux</code> and
-<code>z.build.os == z.build.oskind.linux</code> fold alike.</p>
-<p>No value names an absolute path: a path is relative to the project
-directory, so the file has the same shape on every machine. The header
-comment lays out where each root of the build comes from, and names the C
-toolchain the build used -- in the comment only. The toolchain is the C
-backend's business, and no constant a program can read names it.</p>
-<p><strong>Caveat</strong></p>
-<p><code>os</code> and <code>arch</code> come from <code>--target</code> (or the project's <code>target</code>)
-when one is given and from the host otherwise. A cross <code>--cc</code> used
-<strong>without</strong> <code>--target</code> therefore leaves them describing the host while
-the C compiler targets something else.</p>
-<p>The triple is <strong>parsed</strong>, not substring-matched: each <code>-</code> separated
-component is matched whole against the arm names and their aliases, and a
-triple naming no operating system or two of them is refused at the flag.
-See the cross-compilation section of <code>zc.pdoc</code> for the vocabulary.</p>
-<h2 id="z-project"><a href="#z-project">4. z.project</a></h2>
-<p>The project's settings, when there is a project: <code>z.project.sourceDirs</code>,
-<code>z.project.programs</code>, and every other setting of <code>toolchain.project</code> (see
-<code>zc.pdoc</code>, Projects), each at its default where <code>project.zd</code> leaves it out,
-and each switch (<code>release</code>, <code>fastHash</code>, <code>readableNames</code>) as the
-build's flags left it. A string is a <code>StringView</code> constant, a list a
-<code>staticlist StringView</code>, a switch a <code>bool</code>.</p>
+<p>If a project has a unit <code>z</code> of its own, that unit is used in its place.</p>
 </main>
 </body>
 </html>

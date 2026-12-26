@@ -81,9 +81,9 @@
 </li>
 <li><a href="#reading">Reading</a>
 </li>
-<li><a href="#the-tree">The tree</a>
+<li><a href="#getting-a-value-by-its-path">Getting a Value by Its Path</a>
 </li>
-<li><a href="#paths-and-accessors">Paths and accessors</a>
+<li><a href="#the-tree">The Tree</a>
 </li>
 <li><a href="#writing">Writing</a>
 </li>
@@ -93,28 +93,8 @@
 </nav>
 <main id="content">
 <h2 id="overview"><a href="#overview">1. Overview</a></h2>
-<p>The declarations live in <code>lib/system/encoding/zd.z</code>, which is the one place they are
-written; every definition there carries its own doc comment, and <code>zls</code> shows
-each on hover. This page explains how the unit is used.</p>
-<p>The <code>encoding.zd</code> unit reads and writes <a href="./zdata.html">data files</a> (<code>.zd</code>)
-while a program runs. A file that uses it gives it a short name in one line at
-its top, <code>zd: encoding.zd</code>, as the examples on this page do. A read turns the file into a tree of <strong>entries</strong>. Every
-value sits in an <code>Entry</code>, which says where the value was written, under which
-name, at which path, and with which type, and holds a <code>Node</code>: the value
-itself. The node is a union, so a <code>match</code> on it must name every arm.</p>
-<p>A read needs no compiler in the program. It checks each field and arm name
-against the file's own <code>data</code> and <code>choice</code> declarations, and it applies the
-defaults those declarations give. A file that needs the compiler -- one that
-names another unit's type, refers to another definition, or computes a value
-with an operator or an interpolation -- is refused, and the refusal names what
-and where. <code>zc data</code> stays the full check of a data file.</p>
-<h2 id="reading"><a href="#reading">2. Reading</a></h2>
-<p><code>zd.read path:</code> reads a file; <code>zd.parse source: file:</code> reads text that a
-program already holds. Both answer a <code>Result</code>: the file's entry, or a
-<code>zd.Error</code>. An error's text is <code>file:line:column: path: what</code>, and
-<code>orPanic</code> prints it when the program cannot go on.</p>
-<p>A file <code>known.zd</code> that declares <code>failure: data { program: text  stage:
-text }</code> and lists its values in <code>failures: list { ... }</code> reads so:</p>
+<p>The unit <code>encoding.zd</code> reads and writes <a href="./zdata.html">data files</a> while a program runs.</p>
+<p>Suppose that a file <code>known.zd</code> defines the type <code>failure: data { program: text stage: text }</code>, and a list <code>failures</code> of such values. This program prints them:</p>
 <pre><code class="language-zerolang">zd: encoding.zd
 
 main: function is {
@@ -125,54 +105,201 @@ main: function is {
         print "\{program} (\{stage})"
     }
 }</code></pre>
-<h2 id="the-tree"><a href="#the-tree">3. The tree</a></h2>
-<p>A <code>Node</code> is one of eight arms:</p>
+<p>The unit checks names of fields and arms against the types that the file defines, and fills in their defaults. It doesn't contain the compiler. So it refuses a
+file that uses a type of another unit, refers to another definition, or computes a value. The error says where. To check a data file completely, use <code>zc data</code>.</p>
+<h2 id="reading"><a href="#reading">2. Reading</a></h2>
+<table>
+<colgroup>
+<col style="width: 42%">
+<col style="width: 57%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Function</th>
+<th style="text-align: left">Reads</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>zd.read path: p</code></td>
+<td>a file</td>
+</tr>
+<tr>
+<td><code>zd.parse source: text file: name</code></td>
+<td>a text. The name is for the error messages.</td>
+</tr>
+</tbody>
+</table>
+<p>Both return an <code>Entry</code> for the whole file, or a <code>zd.Error</code>. The text of an error has the form <code>file:line:column: path: what</code>. <code>orPanic</code> ends the program with it.</p>
+<h2 id="getting-a-value-by-its-path"><a href="#getting-a-value-by-its-path">3. Getting a Value by Its Path</a></h2>
+<p>A path names a value within an entry. Its parts are separated by dots:</p>
 <ul>
-<li><code>integer</code> -- a number with no fraction: <code>5</code>, <code>-3</code>, <code>0xff</code>,
-    <code>8080.u16</code>. It is read as an <code>i64</code>; a value outside it is refused.</li>
-<li><code>float</code> -- a number with a fraction or an exponent: <code>2.5</code>. An
-    integer written where a float type is declared is read as that float.</li>
-<li><code>text</code> -- a string, its escapes decoded.</li>
-<li><code>boolean</code> -- <code>true</code> or <code>false</code>.</li>
-<li><code>listValue</code> -- <code>list { ... }</code>: the items in order. A labelled
-    item's label is its entry's name.</li>
-<li><code>dataValue</code> -- <code>(T f: v ...)</code>: every field of <code>T</code> in the order
-    its declaration gives them. A field the value leaves out holds its
-    default; one with no default must be written.</li>
-<li><code>choiceValue</code> -- <code>T.arm</code>, or <code>T.arm (payload)</code>: the arm, and
-    the entry it carries (none for an arm declared <code>null</code>).</li>
-<li><code>unitValue</code> -- <code>unit { ... }</code>, and the file itself: its value
-    definitions in order. A file's <code>data</code> and <code>choice</code> declarations are
-    no values and are not in the tree.</li>
+<li>the name of a definition or a field;</li>
+<li><code>[n]</code> for an element of a list, or its label;</li>
+<li>a field of the value that an arm carries.</li>
 </ul>
-<p>An <code>Entry</code> holds <code>file</code>, <code>name</code> (the definition, field or label; empty
-for an unlabelled item), <code>at</code> (line and column), <code>path</code> and <code>type</code> (the
-type written: <code>u16</code>, <code>failure</code>, <code>stage</code>, a list's <code>out</code> type; empty
-when none was written) besides its <code>node</code>.</p>
-<h2 id="paths-and-accessors"><a href="#paths-and-accessors">4. Paths and accessors</a></h2>
-<p>A <strong>path</strong> names an entry below another: a field of a data value or a
-definition of a unit by name, an item of a list by <code>[n]</code> or by its label, and
-a step into what a choice value carries. Steps are joined by <code>.</code>:
-<code>failures[1].stage.count</code>. The empty path names the entry itself.</p>
-<p>Each accessor reads one kind of value at a path, and answers its error when the
-path names nothing or another kind of value:</p>
-<ul>
-<li><code>entryAt</code>, <code>itemsAt</code>, <code>textAt</code>, <code>armAt</code>, <code>payloadAt</code> -- a
-    <code>ResultView</code>: a readonly view into the tree, which stays owned by the
-    entry it was read from.</li>
-<li><code>integerAt</code>, <code>floatAt</code>, <code>booleanAt</code> -- a <code>ResultVR</code> holding
-    the value.</li>
-</ul>
+<p>For example, <code>failures[1].stage.count</code>. The empty path names the entry itself.</p>
+<table>
+<colgroup>
+<col style="width: 28%">
+<col style="width: 71%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Method</th>
+<th style="text-align: left">Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>textAt</code></td>
+<td>a text</td>
+</tr>
+<tr>
+<td><code>integerAt</code></td>
+<td>an <code>i64</code></td>
+</tr>
+<tr>
+<td><code>floatAt</code></td>
+<td>an <code>f64</code></td>
+</tr>
+<tr>
+<td><code>booleanAt</code></td>
+<td>a <code>bool</code></td>
+</tr>
+<tr>
+<td><code>itemsAt</code></td>
+<td>the elements of a list</td>
+</tr>
+<tr>
+<td><code>armAt</code></td>
+<td>the name of the arm of a <code>choice</code> value</td>
+</tr>
+<tr>
+<td><code>payloadAt</code></td>
+<td>the entry that the arm carries</td>
+</tr>
+<tr>
+<td><code>entryAt</code></td>
+<td>the entry, of any kind</td>
+</tr>
+</tbody>
+</table>
+<p>Each method has the parameter <code>path</code>, and returns an error if there is no such value or if it has another kind. Texts, lists and entries are views of the tree, which stays
+as it is.</p>
+<h2 id="the-tree"><a href="#the-tree">4. The Tree</a></h2>
+<p>An <code>Entry</code> is a value together with its place in the file:</p>
+<table>
+<colgroup>
+<col style="width: 16%">
+<col style="width: 83%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Field</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>name</code></td>
+<td>the name of the definition, the field or the label. It is empty for an element of a list without a label.</td>
+</tr>
+<tr>
+<td><code>type</code></td>
+<td>the type, as it is written in the file. It is empty if none is written.</td>
+</tr>
+<tr>
+<td><code>node</code></td>
+<td>the value: a <code>zd.Node</code></td>
+</tr>
+<tr>
+<td><code>path</code></td>
+<td>the path from the file to the entry</td>
+</tr>
+<tr>
+<td><code>file</code>, <code>at</code></td>
+<td>the file, and the line and column</td>
+</tr>
+</tbody>
+</table>
+<p>A <code>zd.Node</code> is a union with these arms:</p>
+<table>
+<colgroup>
+<col style="width: 28%">
+<col style="width: 71%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Arm</th>
+<th style="text-align: left">Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>integer</code></td>
+<td>a number without a fraction. One that doesn't fit in an <code>i64</code> is refused.</td>
+</tr>
+<tr>
+<td><code>float</code></td>
+<td>a number with a fraction or an exponent, or an integer for a field with a float type</td>
+</tr>
+<tr>
+<td><code>text</code></td>
+<td>a string</td>
+</tr>
+<tr>
+<td><code>boolean</code></td>
+<td><code>true</code> or <code>false</code></td>
+</tr>
+<tr>
+<td><code>listValue</code></td>
+<td>a list, as entries in their order</td>
+</tr>
+<tr>
+<td><code>dataValue</code></td>
+<td>a data value, with all its fields in the order of the type. A field that the file leaves out has its default.</td>
+</tr>
+<tr>
+<td><code>choiceValue</code></td>
+<td>an arm, and the entry that it carries</td>
+</tr>
+<tr>
+<td><code>unitValue</code></td>
+<td>a unit or the file itself, with its values in their order. Type definitions are not in the tree.</td>
+</tr>
+</tbody>
+</table>
 <h2 id="writing"><a href="#writing">5. Writing</a></h2>
-<p><code>zd.write path: header: schema: doc:</code> writes the file's unit <code>doc</code> after
-the comment block <code>header</code> and the declarations <code>schema</code>, both written as
-given: a program that writes its own data file knows its types, and keeps them
-as text. <code>zd.format</code> answers the same text without writing it. A program builds the
-entries it writes with <code>zd.entry name: type: node:</code> -- an empty name for a
-list's item, an empty type when none is written -- around a <code>Node</code> it
-builds from the arms: <code>zd.Node.integer 11</code>, <code>zd.Node.listValue items</code>. The values
-are written in the form <code>zl fmt</code> keeps, every field of a data value
-included, so what one program writes another reads back to the same entries.</p>
+<p><code>zd.write path: header: schema: doc:</code> writes a file. <code>zd.format</code> returns the same text without writing it.</p>
+<table>
+<colgroup>
+<col style="width: 16%">
+<col style="width: 83%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Parameter</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>header</code></td>
+<td>a comment for the start of the file</td>
+</tr>
+<tr>
+<td><code>schema</code></td>
+<td>the type definitions, as a text</td>
+</tr>
+<tr>
+<td><code>doc</code></td>
+<td>the values: an entry with a <code>unitValue</code></td>
+</tr>
+</tbody>
+</table>
+<p>You make an entry with <code>zd.entry name: type: node:</code>, and a node with the name of its arm, such as <code>zd.Node.integer 11</code>. The file is laid out as <code>zl fmt</code> does it, and
+each data value has all its fields. Reading the file gives the same entries again.</p>
 </main>
 </body>
 </html>

@@ -32,16 +32,15 @@
 
 [== Overview]
 
-The declarations themselves live in [~ lib/system/encoding/], which is the one
-place they are written, each with its doc comment. This page is the prose.
-The unit's two other formats have pages of their own:
-[> to: ./stdlib_json.html encoding.json] and [> to: ./stdlib_zd.html encoding.zd].
+The unit [~ encoding] holds data formats. Each is a unit of its own:
 
 [table cols: "2 5"]:
-  Unit                  |What it writes and reads
-  [~ encoding.hex]      |Bytes as text, two hex digits each
-  [~ encoding.base64]   |Bytes as text, four characters for each three
-  [~ encoding.csv]      |Rows of fields, as spreadsheets exchange them
+  Unit                                      |What it reads and writes
+  [> to: hex encoding.hex]                  |bytes as text, with two hexadecimal digits for each
+  [> to: base64 encoding.base64]            |bytes as text, with four characters for each three bytes
+  [> to: csv encoding.csv]                  |rows of fields, as spreadsheets exchange them
+  [> to: ./stdlib_json.html encoding.json]  |JSON
+  [> to: ./stdlib_zd.html encoding.zd]      |zerolang's own data files
 
 [code language: zerolang body: """
   base64: encoding.base64
@@ -57,20 +56,13 @@ The unit's two other formats have pages of their own:
   """]
 
 
-[== Index]
-
-[ul]:
-  [* [> to: hex [b hex]] -- [~ "hex.encode bytes"], [~ "hex.decode text"]]
-  [* [> to: base64 [b base64]] -- [~ "base64.encode bytes"], [~ "base64.decode text"], [~ base64.charset]]
-  [* [> to: csv [b csv]] -- [~ "csv.rows text\: t"], [~ "csv.appendRow fields\: f to\: t"]]
-
-
 [== hex]
 
-[~ encode] writes lower-case digits. [~ decode] reads digits of either case and
-nothing else: a space, or a [~ 0x] ahead of the digits, is an error. A
-[~ hex.decodeerror] has the byte of the text the problem is [~ at] and the
-[~ problem], and its [~ string] says both.
+[~ "hex.encode bytes"] returns a [~ String] of digits in lower case.
+
+[~ "hex.decode text"] returns the bytes. It accepts digits in upper and lower case, and nothing else: a space, or [~ 0x] at the start, is an error.
+The error is a [~ hex.decodeerror]. Its field [~ at] is the position of the byte that is wrong, [~ problem] says what is wrong, and [~ string]
+gives both as a text:
 
 [code language: zerolang body: """
   hex: encoding.hex
@@ -88,11 +80,12 @@ nothing else: a space, or a [~ 0x] ahead of the digits, is an error. A
 
 [== base64]
 
-Both functions have two more parameters. [~ alphabet] is a [~ base64.charset].
-[~ standard], the default, writes [~ +] and [~ /]. [~ urlSafe] writes [~ -] and
-[~ _] in their place, which a URL and a file name hold as they are.
-[~ padded], true by default, ends the text with [~ =] until its length is a
-multiple of 4.
+[~ "base64.encode bytes"] returns the text, and [~ "base64.decode text"] the bytes. Both have two more parameters:
+
+[table cols: "2 2 5"]:
+  Parameter     |Default       |Meaning
+  [~ alphabet]  |[~ standard]  |a [~ base64.charset]. [~ standard] uses the characters [~ +] and [~ /]. [~ urlSafe] uses [~ -] and [~ _] in their place, which need no escape in a URL or a file name.
+  [~ padded]    |[~ true]      |whether [~ =] fills the end, so that the length is a multiple of 4
 
 [code language: zerolang body: """
   base64: encoding.base64
@@ -106,17 +99,21 @@ multiple of 4.
   PDw_Pz8-Pg
   """]
 
-[~ decode] accepts the one text that [~ encode] writes for some bytes with the
-same arguments, and no other. A line end, a missing or extra [~ =], and a last
-character with bits that belong to no byte are errors, each a
-[~ base64.decodeerror] with the byte it is [~ at].
+[~ decode] is strict: for the same arguments, each sequence of bytes has one text, and [~ decode] accepts no other. An error is a
+[~ base64.decodeerror], with the same members as that of [~ hex]. These are errors:
+
+[ul]:
+  [* a line end or a space in the text;]
+  [* a [~ =] that is missing, or one too many;]
+  [* a last character with bits that belong to no byte.]
 
 
 [== csv]
 
-[~ "csv.rows text\: t"] walks over the rows of a text. Each step is a
-[~ ResultRV]: the fields as a [~ (List String)], or a [~ csv.rowerror]. The first
-row, which often names the columns, is a row like the others:
+[=== Reading]
+
+[~ "csv.rows text: t"] visits the rows of a text. Each row is a [~ ResultRV]: its fields as a [~ (List String)], or a [~ csv.rowerror]. The
+first row is treated like the others, even if it holds the names of the columns:
 
 [code language: zerolang body: """
   csv: encoding.csv
@@ -136,23 +133,22 @@ row, which often names the columns, is a row like the others:
   Hopper, Grace / New York
   """]
 
-A field in quotes holds separators and line ends, and a quote written twice. A
-line ends with [~ \\n] or [~ \\r\\n]. A line with nothing on it is no row,
-and a byte order mark ahead of the text is left out.
+These rules hold:
 
 [ul]:
-  [* [~ separator] is the byte between fields, a comma by default. A quote or a line's
-    end cannot be one, and panics]
-  [* [~ ragged], false by default, accepts rows with more or fewer fields than
-    the first one. Without it such a row is an error]
+  [* A field in quotes can contain separators and line ends. Two quotes in it stand for one.]
+  [* A line ends with [~ \\n] or [~ \\r\\n].]
+  [* An empty line is skipped, and so is a byte order mark at the start.]
+  [* Each row must have as many fields as the first. Set [~ "ragged: true"] to accept other numbers.]
+  [* [~ separator] is the byte between the fields, which is a comma by default. A quote or a line end is a mistake in the program, and panics.]
 
-An error ends the walk. A [~ csv.rowerror] has the [~ line] of the text and the
-[~ problem], and its [~ string] says both, as in [~ "line 3: a field's quote is not
-closed"].
+The loop ends after an error. The [~ csv.rowerror] has the [~ line] and the [~ problem], and [~ string] gives both, for example
+[~ "line 3: a field's quote is not closed"].
 
-[~ "csv.appendRow fields\: f to\: text"] adds one row to a [~ String], with
-[~ \\r\\n] after it as RFC 4180 has it, and puts a field in quotes only where it
-needs them. What it writes, [~ rows] reads back field for field:
+[=== Writing]
+
+[~ "csv.appendRow fields: f to: text"] appends one row to a [~ String], and ends it with [~ \\r\\n], as the standard RFC 4180 says. A field gets
+quotes only if it needs them. [~ rows] reads back exactly what was written:
 
 [code language: zerolang body: """
   csv: encoding.csv

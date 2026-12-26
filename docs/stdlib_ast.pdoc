@@ -33,78 +33,9 @@
 
 [== Overview]
 
-The declarations themselves live in [~ lib/system/ast.z], which is the one
-place they are written. Every definition, field, arm, generic parameter and
-own-line parameter there carries its own doc comment, and [~ zls] surfaces
-each on hover; the corpus runner ratchets that coverage under [~ make ci].
-This page is the prose and the worked examples -- read it for how the unit
-is meant to be used, and the source for the exact surface.
+The unit [~ ast] turns zerolang source into a syntax tree. It uses the compiler's own parser. It is for tools that work on source, and doesn't check names or types.
 
-The [~ ast] unit exposes the compiler's parser and syntax-tree
-types as a public API.
-[~ ast.parseSource] turns a source string into an [~ Ast] -- a
-table of [~ astnode] rows plus a name pool -- entirely in memory; [~ ast.Parser] drives a full cross-unit parse
-against a [~ zvfs.ZVfs].
-
-[b "Stability: preview."] This surface ships alongside the [~ zl]
-linter/formatter and may change. It is a thin re-export of the
-compiler front-end ([~ lib/system/zparser.z], [~ lib/system/zast.z]);
-the type checker is [b not] exposed -- [~ parseSource] is purely
-syntactic and does not resolve names or types.
-
-Accessed via qualified names only -- [~ ast.parseSource ...],
-[~ ast.Parser.create].
-
-
-[== Index]
-
-[p [b Parsing]]
-
-[ul]:
-  [* [> to: parsesource [b ast.parseSource]] -- [~ function {source: String.take} out Ast]]
-  [* [> to: parser [b Parser]] -- [~ class as { create: function out this  parse: function {t: this vfs: zvfs.ZVfs rootid: zvfs.fsno mainUnitName: String.view} out Ast }]]
-
-[p [b Tree]]
-
-[ul]:
-  [* [> to: node [b astnode]] -- [~ variant { ...26 arms: program, unitdef, functiondef, objectdef, call, dottedpath, ifexpr, statement, error, ... }]]
-  [* [> to: node [b unitrow]] -- [~ record { :nodeid  lineno: u32  colno: u32  kind: unitkind  body: kidspan  isGeneric: bool }] (the [~ unitdef] arm's payload)]
-  [* [> to: pos [b nodepos]] -- [~ record { line: u32  col: u32 }]]
-  [* [> to: pos [b posOf]] -- [~ function {n: astnode.view} out nodepos]]
-
-[p [b Names]]
-
-[ul]:
-  [* [> to: names [b Ast]] -- [~ class { nodes: (ListVal astnode i: nodeid)  names: StringPool  root: nodeid  ... }]]
-  [* [> to: names [b nodeid]] / [> to: names [b nameid]] -- [~ typedef u32] each]
-  [* [> to: names [b StringPool]] -- [~ class as { set  setOwned  find  get  eq  length }]]
-  [* [> to: names [b nameTextEq]] -- [~ function {ast: Ast.view ref: nameid s: StringView} out bool]]
-  [* [> to: names [b nameTextCopy]] -- [~ function {ast: Ast.view ref: nameid} out String]]
-  [* [> to: names [b nameTextAt]] -- [~ function {ast: Ast.view ref: nameid} outx String.view]]
-  [* [> to: names [b poolTextAt]] -- [~ function {pool: StringPool.view ref: nameid} outx String.view]]
-
-[p [b Errors]]
-
-[ul]:
-  [* [> to: errors [b ErrorData]] -- [~ class { :nodeid  lineno: u32  colno: u32  width: u32  :err  msg: String  ... }]]
-  [* [> to: errors [b errorrow]] -- [~ record { ... err: err  msg: nameid  note: nameid  hint: nameid }] (the [~ error] arm's payload)]
-  [* [> to: errors [b err]] -- [~ variant { ...one arm per error kind }]]
-  [* [> to: errors [b errCode]] -- [~ function {c: err} out u32]]
-
-
-[== parseSource]
-
-
-Parse a single source string into an [~ Ast], in memory -- no
-[~ ZVfs], no filesystem, no type checking. The [~ Ast] holds the
-master node table plus the interned name pool; its [~ root] names
-the [~ program] row, which wraps one parsed unit. A node is read
-from the table by id with [~ tree.nodes.get i: id].
-
-A [b syntax error does not fail] the call: the parser embeds an
-[~ astnode.error] row at the point of failure and keeps going, so a
-tool can report every error in one pass. Walk the tree and collect
-the [~ error] arms to find them.
+[b This unit is a preview.] It can change from one version to the next.
 
 [code language: zerolang name: parsed """
   src: "main: function is { print \"hi\" }".string
@@ -114,28 +45,20 @@ the [~ error] arms to find them.
   """]
 
 
-[== Parser]
+[== Parsing]
+
+[~ "ast.parseSource source: s"] parses one text, and returns an [~ Ast]. It doesn't stop at a syntax error. An error becomes a node of the kind [~ error] in the tree, so a tool can
+report all errors together.
+
+[~ ast.Parser] parses a unit from files, together with the units that it uses: [~ "p.parse vfs: rootid: mainUnitName:"].
 
 
-The full parser. [~ parse] loads [~ mainUnitName] and every unit
-it references from the [~ vfs] and returns an [~ Ast] whose
-[~ program] root spans them all -- the entry point the compiler itself uses.
-Use this (rather than [~ parseSource]) when the input references
-other units and cross-file positions must resolve.
+[== The Tree]
 
+An [~ Ast] is a table of nodes. A [~ nodeid] is the number of a node, and [~ "tree.nodes.get i: id"] returns the node. The number 0 means that there is no node. [~ tree.root] is the
+number of the first node.
 
-[== node]
-
-[~ astnode] is the syntax-tree [~ variant] -- 26 arms covering
-definitions ([~ program], [~ unitdef], [~ functiondef],
-[~ objectdef]), expressions ([~ call], [~ atomid],
-[~ dottedpath], [~ atomstring], ...), control flow ([~ ifexpr],
-[~ forexpr], [~ caseexpr], [~ withexpr], ...), statements
-([~ statement], [~ assignment], [~ reassignment], ...), and
-[~ error]. Every arm carries [~ lineno] / [~ colno]. Name-bearing
-operand arms ([~ atomid], [~ labelvalue]) store their identifier as
-a [b name pool id] ([> to: names see Names]), not as text. A row is
-read from [~ Ast.nodes] by its [~ nodeid]; match on it to dispatch:
+A node is an [~ ast.astnode], which is a variant with an arm for each kind of node. A [~ match] selects by the kind:
 
 [code language: zerolang after: parsed """
   id: tree.root    # any node's id
@@ -151,29 +74,20 @@ read from [~ Ast.nodes] by its [~ nodeid]; match on it to dispatch:
   } else null
   """]
 
-
-[== names]
-
-Two zero-overhead typedefs name the tree's id spaces, so one cannot
-stand in for the other: [~ nodeid] (a [~ u32] over the single monotonic
-node space -- a [~ nodeid] indexes [~ Ast.nodes] directly, and row
-[~ 0] is a sentinel placeholder meaning "no node") and [~ nameid] (a [~ u32] over the pool). Both compare
-same-space only and read their sentinel with [~ isZero] (its opposite
-is [~ notZero]); a container
-never carries either, so a [~ (ListVal u32)] of child ids mints at the
-read.
+Each node has the fields [~ lineno] and [~ colno]. [~ "ast.posOf n"] returns the position of a node within an expression. For a definition or a statement it returns the line 0; read the
+fields there.
 
 
-The [~ Ast] holds the tree's name pool. Identifier text is
-[b interned]: [~ atomid] / [~ labelvalue] arms hold a [~ nameid]
-pool id in [~ name] (the id indexes the pool; [~ 0] is a sentinel row
-holding the empty text, so it reads as absent), and equal ids always
-name the same identifier, so id compares replace text compares within
-one tree. [~ nameTextEq] answers "is this node named X" without
-allocating; [~ nameTextCopy] and [~ StringPool.get] return an owned copy
-of the text ([~ "\"\""] for ref 0); [~ nameTextAt] / [~ poolTextAt] return a
-BORROWED view of the text -- allocation-free, and the binding pins its
-source for the scope.
+[== Names]
+
+A node contains the number of a name, a [~ nameid], and not its text. The texts are in the tree. The number 0 stands for the empty text.
+
+[table cols: "4 4"]:
+  Function                                        |Result
+  [~ "ast.nameTextEq ast: tree ref: id s: text"]  |whether the name is this text
+  [~ "ast.nameTextCopy ast: tree ref: id"]        |the text as a [~ String]
+  [~ "ast.nameTextAt ast: tree ref: id"]          |a view of the text, which locks the tree
+  [~ "ast.poolTextAt pool: p ref: id"]            |the same for a pool of names
 
 [code language: zerolang """
   src: "main: function is {}".string
@@ -190,29 +104,12 @@ source for the scope.
   } else null
   """]
 
-Pool ids are [b per-parse]: the pool hashes with a per-process
-seed, so ids must never be persisted or compared across two parses
--- serialize the text instead.
+In one tree, the same name always has the same number, so it is enough to compare the numbers. In another tree the numbers differ. Never store them.
 
 
-[== pos]
+[== Errors]
 
+An [~ error] node has the field [~ err], which is the kind of the error. [~ "ast.errCode c"] returns its number, as in [~ E0001]. The fields [~ msg], [~ note] and [~ hint] are names,
+whose texts you read as above. [~ lineno], [~ colno] and [~ width] say which part of the source is wrong.
 
-[~ posOf] returns the source position of an [b operand-position]
-node (the arms that appear inside expressions). Definition,
-statement, and clause arms are not operand-position and return
-[~ (0, 0)] -- read their [~ lineno] / [~ colno] fields directly
-instead.
-
-
-[== errors]
-
-
-The payload of an [~ astnode.error] row is an [~ errorrow]: its
-[~ msg] (the human message), [~ note] and [~ hint] are pool ids,
-read with [~ nameTextCopy] or [~ nameTextAt]. [~ ErrorData] carries
-the same failure with owned [~ String] texts. In both, [~ err] is
-the classifying [~ variant] and [~ errCode] maps it to its numeric
-[~ E####] code (parser/syntax errors are
-[~ E0001].. [~ E0099]). [~ lineno] / [~ colno] / [~ width] locate
-and underline the offending span.
+An [~ ast.ErrorData] is the same with the texts as [~ String] values.

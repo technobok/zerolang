@@ -33,130 +33,37 @@
 
 [== Overview]
 
-The declarations themselves live in [~ lib/system/os.z], which is the one
-place they are written. Every definition, field, arm, generic parameter and
-own-line parameter there carries its own doc comment, and [~ zls] surfaces
-each on hover; the corpus runner ratchets that coverage under [~ make ci].
-This page is the prose and the worked examples -- read it for how the unit
-is meant to be used, and the source for the exact surface.
+The unit [~ os] gives a program access to the system it runs on: its command line, environment variables, folders, and other programs.
 
-The [~ os] unit exposes process-level primitives: argv,
-environment variables, working directory, process identity,
-platform / architecture descriptors, and running other programs.
-Paired with [~ io] -- where
-[~ io] surfaces failures as [~ Result t: T e: IoError], [~ os]
-primitives are either infallible or use [~ Option] when absence
-is expected.
-
-Accessed via qualified names only -- [~ os.args], [~ os.env
-...], [~ os.exit ...]; there is no unqualified re-export.
-
-[b Design principles.]
-
-[ul]:
-  [* [b Option vs. Result by semantic.] If absence is normal,
-    return [~ Option(T)] ([~ env]). If a syscall can fail,
-    return [~ Result t: T e: IoError] ([~ setEnv], [~ cwd]). No
-    separate [~ os.error] -- errno domain is shared with [~ io],
-    and callers often interleave env mutation with file I/O]
-  [* [b Ambient process state is implicit.] [~ os.args],
-    [~ os.cwd], [~ os.pid] take no handle. Mirrors [~ io.stdin]
-    / [~ io.stdout] / [~ io.stderr]]
-  [* [b Caller owns returned heap.] Every function returning
-    a [~ String] or [~ List] yields freshly-allocated storage.
-    Scope-exit runs the destructor]
-  [* [b Native on each system.] On POSIX the natives use libc
-    ([~ setenv], [~ environ], [~ getcwd], [~ posix_spawnp],
-    [~ getpwuid_r], ...); on Windows the Win32 calls, in UTF-16
-    ([~ GetEnvironmentVariableW], [~ CreateProcessW],
-    [~ GetUserNameW], ...). What a caller sees is the same, but where
-    the system's own notion differs: a path the runtime returns is
-    native ([~ """C:\Users\x"""]), environment names match regardless
-    of case on Windows, [~ homeDir] is [~ %USERPROFILE%] there, and
-    [~ args] comes from the command line itself, split as the C
-    runtime splits it]
+A function whose result can be missing in normal use returns an [~ Option], such as [~ env]. A function that can fail returns a [~ Result] with an
+[~ io.IoError], as in the unit [~ io].
 
 
-[== Index]
+[== Command Line and End]
 
-[p [b Argv]]
-
-[ul]:
-  [* [> to: args [b os.args]] -- [~ function out (List T: String)]]
-
-[p [b Environment]]
-
-[ul]:
-  [* [> to: env [b os.env]] -- [~ function {key: StringView} out (Option T: String)]]
-  [* [> to: setenv [b os.setEnv]] -- [~ function {key: StringView value: StringView} out (Result T: null E: IoError)]]
-  [* [> to: unsetenv [b os.unsetEnv]] -- [~ function {key: StringView} out (Result T: null E: IoError)]]
-  [* [> to: envnames [b os.envNames]] -- [~ function out (List T: String)]]
-
-[p [b Working directory]]
-
-[ul]:
-  [* [> to: cwd [b os.cwd]] -- [~ function out (Result T: String E: IoError)]]
-  [* [> to: absolute [b os.absolute]] -- [~ function {path: StringView} out (Result T: String E: IoError)]]
-  [* [> to: exepath [b os.exePath]] -- [~ function out (Result T: String E: IoError)]]
-  [* [> to: setcwd [b os.setCwd]] -- [~ function {Path: StringView} out (Result T: null E: IoError)]]
-  [* [> to: tempdir [b os.tempDir]] -- [~ function out String]]
-  [* [> to: nulldevice [b os.nullDevice]] -- [~ function out String]]
-
-[p [b Process identity]]
-
-[ul]:
-  [* [> to: pid [b os.pid]] -- [~ function out i32]]
-  [* [> to: ppid [b os.ppid]] -- [~ function out i32]]
-  [* [> to: username [b os.userName]] -- [~ function out (Result T: String E: IoError)]]
-  [* [> to: homedir [b os.homeDir]] -- [~ function out (Result T: String E: IoError)]]
-  [* [> to: hostname [b os.hostname]] -- [~ function out (Result T: String E: IoError)]]
-
-[p [b Build descriptors]]
-
-[ul]:
-  [* [> to: buildcommit [b os.buildCommit]] -- [~ function out String]]
-  [* [> to: builddate [b os.buildDate]] -- [~ function out String]]
-  [* [> to: buildcompiler [b os.buildCompiler]] -- [~ function out String]]
-
-[p [b Process control]]
-
-[ul]:
-  [* [> to: exit [b os.exit]] -- [~ function {code: i32}]]
-  [* [> to: command [b os.Command]] -- a program to start, and how]
-  [* [> to: redirect [b os.Redirect]] -- [~ union { automatic: null  inherit: null  none: null  piped: null  file: String }]]
-  [* [> to: output [b os.Output]] -- how a child ended, and what it wrote]
-  [* [> to: exitstatus [b os.exitstatus]] -- [~ variant { code: i32  signal: i32  timedout: null }]]
-  [* [> to: child [b os.Child]] -- a program [~ Command.spawn] started, which runs beside this one]
-  [* [> to: waitany [b os.waitAny]] -- [~ function {children: List Child} out optionval procexit]]
-
-
-[== args]
-
-
-Program argument vector as passed to [~ main]. Position 0 is the
-program name (as the kernel / shell provided it); subsequent
-elements are the explicit arguments.
-
-The returned list and every string inside are freshly-allocated
-and owned by the caller; scope exit frees both. Repeated calls
-each re-allocate -- cache the result if you iterate multiple
-times.
+[table cols: "2 5"]:
+  Function            |Meaning
+  [~ os.args]         |the command line as a [~ List String]. The first element is the name of the program.
+  [~ "os.exit code"]  |ends the program at once with this status
 
 [code language: zerolang """
   a: os.args
   for each arg: a.listView loop { print arg }
   """]
 
+To check a command line against a description, use the unit [> to: ./stdlib_cli.html cli].
 
-[== env]
+[~ os.exit] writes out what has been printed. It doesn't end the values that still exist, so their [~ final] doesn't run. Where it matters, return from [~ main] in its place.
 
 
-Look up environment variable [~ key]. Returns [~ Option.some
-value] when the variable is set (even to the empty string);
-[~ Option.none] when the variable is not present.
+[== Environment]
 
-Missing-env is [~ Option] (not [~ IoError]) because it is an
-expected everyday condition.
+[table cols: "3 5"]:
+  Function                         |Meaning
+  [~ "os.env key: k"]              |the value of a variable, or [~ none] if it isn't set
+  [~ os.envNames]                  |the names of all variables
+  [~ "os.setEnv key: k value: v"]  |sets a variable for this program and those it starts
+  [~ "os.unsetEnv key: k"]         |removes a variable
 
 [code language: zerolang """
   home: os.env key: "HOME"
@@ -169,240 +76,42 @@ expected everyday condition.
   }
   """]
 
+[~ setEnv] and [~ unsetEnv] fail while another thread runs, because it could be reading the environment. Call them before you start threads.
 
-[== setEnv]
-
-
-Insert or overwrite an environment variable in the current
-process. [~ setenv(key, value, 1)] under the hood -- always
-overwrites.
-
-Errors surface as [~ IoError]; the most common is [~ other]
-(EINVAL on a malformed key). The errno domain is shared with
-[~ io] since env mutation often interleaves with file I/O.
-
-In a program that starts threads ([~ thread.spawn]), it is refused while
-another thread runs -- an error of kind [~ other], saying so: changing the environment
-may move it under a read on that thread, and POSIX promises neither call is
-safe then. Set what the threads need before the first [~ spawn], or after the
-last [~ join].
+On Windows, the names match in upper and lower case.
 
 
-[== unsetEnv]
+[== Folders and Files]
 
-
-Remove [~ key] from the environment. Succeeds whether or not
-[~ key] was previously set; errors only on an invalid key name
-(EINVAL is an error of kind [~ other]).
-Refused while another thread runs, as [~ os.setEnv] is.
-
-
-[== envNames]
-
-
-Snapshot of every environment variable name in the current
-process, in [~ environ] order. The returned list and each of
-its entries are freshly-allocated; scope exit frees both.
-
-Values are omitted from the snapshot to avoid an O(n) string
-copy for callers that filter first; use [~ os.env] to fetch
-each value.
-
-[code language: zerolang """
-  names: os.envNames
-  for each n: names.listView loop {
-      v: os.env key: n.stringView
-      match (
-          v
-      ) case some then {
-          print n
-          print v
-      } case none then null    # unset since the snapshot; skip
-  }
-  """]
-
-
-[== cwd]
-
-
-Current working directory as an absolute path. Typically
-succeeds; errors only when the cwd inode has been unlinked or
-permission to resolve it has been revoked.
-
-
-[== absolute]
-
-
-The path as an absolute one, cleaned as [~ path.clean] does: a relative path
-is put after the working directory, an absolute one stays where it is, and an
-empty one is the working directory. Nothing is asked of the filesystem: the
-path need not exist, and a symlink in it is left as it stands
-([~ io.canonical] follows them). On Windows a path with a drive or a root but
-not both ([~ "C:x"], [~ """\x"""]) is read as the system reads it, against
-that drive's own directory or the current drive. Errors as [~ os.cwd] does.
+[table cols: "3 5"]:
+  Function                   |Meaning
+  [~ os.cwd]                 |the working directory
+  [~ "os.setCwd path"]       |changes the working directory, for all threads
+  [~ "os.absolute path: p"]  |the path as an absolute one. The file needn't exist, and symbolic links are not followed: for that, use [~ io.canonical].
+  [~ os.homeDir]             |the user's home directory: [~ $HOME], or [~ %USERPROFILE%] on Windows. An error if the variable isn't set.
+  [~ os.tempDir]             |the folder for temporary files: [~ $TMPDIR] or [~ /tmp], and the user's own on Windows
+  [~ os.exePath]             |the program's own executable file
+  [~ os.nullDevice]          |the file that drops all that is written to it: [~ /dev/null], or [~ NUL] on Windows
 
 [code language: zerolang """
   print (os.absolute path: "../data/in.txt").orPanic   # /home/ana/data/in.txt
   """]
 
 
-[== exePath]
+[== The Process and the Computer]
+
+[table cols: "2 5"]:
+  Function         |Meaning
+  [~ os.pid]       |the number of this process
+  [~ os.ppid]      |the number of the process that started it. 0 on Windows if it isn't known.
+  [~ os.userName]  |the name of the user
+  [~ os.hostname]  |the name of the computer
+  [~ os.cpuCount]  |the number of processors, from 1 to 1024. Use it to decide how many threads to start.
 
 
-Absolute path of the running executable. On Linux this reads
-[~ /proc/self/exe]; on macOS, [~ _NSGetExecutablePath]; on Windows,
-[~ GetModuleFileNameW], a native path. Lets a
-program locate its own install tree -- the compiler uses it to find
-its bundled stdlib and runtime when run from an arbitrary directory.
-Errors only if the platform link read fails.
+[== Running Another Program]
 
-
-[== setCwd]
-
-
-[~ chdir] to [~ Path]. Affects subsequent relative-path I/O
-calls -- in [b every] thread: the working directory belongs to the
-process, not to a thread. Fails with the usual [~ IoError] kinds
-([~ notfound], [~ notdir], [~ permissiondenied]).
-
-
-[== tempDir]
-
-
-The directory for temporary files: [~ $TMPDIR], else [~ /tmp]; on
-Windows [~ GetTempPathW]'s ([~ %TMP%], [~ %TEMP%], [~ %USERPROFILE%],
-else the Windows directory), a native path such as
-[~ """C:\Users\x\AppData\Local\Temp"""]. It never ends in a separator
-unless it is a root. Infallible.
-
-
-[== nullDevice]
-
-
-The device that discards what is written to it and reads as empty:
-[~ /dev/null], or [~ NUL] on Windows. A child's stream needs no path for that:
-[> to: redirect [~ os.Redirect.none]] drops it. Answered at compile time, from
-[~ z.build.os].
-
-
-[== cpuCount]
-
-
-Online processors, for sizing a worker pool. Never returns less than
-1, so a caller may divide by it; a host that cannot answer reads as
-[~ 1], which means [b run serially] rather than [b run zero jobs].
-Clamped above at 1024. Infallible.
-
-[== pid]
-
-
-Current process id. POSIX [~ pid_t] is [~ int] on Linux;
-narrowed to [~ i32]. Infallible.
-
-
-[== ppid]
-
-
-Parent process id. Infallible. Windows keeps no parent link to ask
-for, so there it is the parent id this process's entry in a Toolhelp
-snapshot records: [~ 0] when no snapshot can be taken, and when the
-parent is not a Windows process (one started from Linux under wine).
-
-
-[== userName]
-
-
-Login name of the effective user, resolved via the passwd
-database ([~ getpwuid_r(geteuid())]); on Windows, the account the
-process runs as ([~ GetUserNameW]). Errors when the uid has
-no passwd entry or the database is unreadable.
-
-
-[== homeDir]
-
-
-The effective user's home directory. Reads [~ $HOME] from the
-environment -- [~ %USERPROFILE%] on Windows, where [~ $HOME] is
-not the system's notion -- and errors with kind [~ other] when
-unset. Does not fall back to the passwd database -- set the
-variable explicitly for portable behaviour across stripped
-environments.
-
-
-[== hostname]
-
-
-Result of [~ gethostname(2)], truncated at [~ HOST_NAME_MAX]; on
-Windows, the DNS host name ([~ GetComputerNameExW]).
-Result-wrapped because the syscall can fail in rare cases.
-
-
-[== buildCommit]
-
-
-The build stamp this binary carries, or the empty string when its
-build supplied none — so a program can report which source it was
-built from. A build sets it either way:
-
-[ul]:
-  [* define [~ ZC_BUILD_COMMIT] for the C compiler, which
-    [~ zc build --cflags] passes through.]
-  [* define [~ ZC_BUILD_STAMP_LINKED] and link an object defining
-    [~ """const char z_build_commit[]"""] and [~ """z_build_date[]"""]: the native
-    then declares the two rather than defining them.]
-
-The second route exists because the native is compiled into the
-program's single translation unit: changing a define recompiles all
-of it, while a new stamp object only relinks (the define itself never
-changes). [~ zc] itself is stamped that way. There is no weak default
-to override, since Windows' object format does not override one
-reliably and MSVC has none.
-
-[code """
-  zc build myprog --cflags '-DZC_BUILD_COMMIT="a1b2c3d4"'
-  """]
-
-
-[== buildDate]
-
-
-Companion to [~ buildCommit]: the date its build stamped in, or the
-empty string. Set by [~ ZC_BUILD_DATE], or by the linked object under
-[~ ZC_BUILD_STAMP_LINKED].
-
-
-[== buildCompiler]
-
-
-Name and version of the C compiler that built this binary, such as
-[~ gcc 15.2.0]. Unlike the other two it asks nothing of the build —
-it reads that compiler's own predefined macros — so it is always
-present.
-
-
-[== exit]
-
-
-Terminate the process immediately with [~ code] as the status.
-Does not return; buffered output is flushed, but zerolang-level
-destructors for in-scope values [b do not] run.
-
-In a program that starts threads the process ends once: the first
-thread to end it, with [~ os.exit] or a panic, ends it, and a thread
-that does so meanwhile waits for that end. Its status is the first
-thread's.
-
-Reserve for fatal-error exits and CLI tools that want an
-explicit status. Prefer a normal return path for everyday
-success / failure so RAII cleanup fires.
-
-
-[== Command]
-
-
-A [~ Command] is a program to start, and how to start it. Make one with the
-program's name, add its arguments, and [~ run] it. [~ run] waits until the
-program has ended and answers [> to: exitstatus how it ended].
+An [~ os.Command] describes a program to start. [~ run] starts it, waits for its end, and returns [> to: how-a-program-ended how it ended]\:
 
 [code language: zerolang """
   main: function is {
@@ -418,51 +127,28 @@ program has ended and answers [> to: exitstatus how it ended].
   }
   """]
 
-A program that ran and failed is no err: its status says so. An err is a
-program that did not start, and its text says why. A program that is not there
-is [~ notfound].
+The result is an error only if the program could not be started. A program that starts and fails gives a status.
 
-A [~ Command] starts nothing until it is run. You can run the same one again,
-and change it in between.
+[table cols: "3 5"]:
+  Expression                                      |Meaning
+  [~ "os.Command program: p"]                     |describes a program. [~ cwd] is the folder that it starts in, and [~ stdin], [~ stdout] and [~ stderr] say [> to: where-the-streams-go where the streams go].
+  [~ "os.Command.fromArgv argv: list"]            |the same, from a list with the program and its arguments
+  [~ "c.arg text"], [~ "c.args list"]             |adds one argument, or several
+  [~ "c.setEnv key: value:"], [~ "c.unsetEnv k"]  |sets or removes a variable for the program only
+  [~ c.clearEnv]                                  |starts the program with an empty environment
+  [~ "c.setTimeLimit d"]                          |ends the program after this [> to: ./stdlib_time.html#duration duration]
+  [~ c.run]                                       |runs it, and returns its status
+  [~ c.output]                                    |runs it, and returns what it writes
+  [~ c.spawn]                                     |starts it, and doesn't wait
 
-To get what the program writes, ask for its [> to: output output].
+No shell is involved. Each argument arrives exactly as you give it, so nothing has to be quoted. You can run the same [~ Command] several times.
 
-[p [b How it is made]]
+A program without a folder in its name is searched in the directories of [~ PATH] of your program. On Windows, [~ .exe] and [~ .com] are added to a name without an extension. A
+[~ .bat] or [~ .cmd] file is refused: start [~ cmd] with the arguments [~ /c] and the file.
 
-[ul]:
-  [* [~ os.Command program: "git"] names the program. These labels can follow,
-    and each has a default: [~ cwd], the directory the child starts in, and
-    [~ stdin], [~ stdout] and [~ stderr], each a [> to: redirect Redirect]]
-  [* [~ os.Command.fromArgv argv: whole] takes a [~ List String] that holds the
-    program and its arguments. The same labels can follow]
-  [* [~ c.arg text] adds one argument, and [~ c.args all] each string of a
-    list. The child gets an argument exactly as it is. No shell reads it, so
-    nothing in it needs quoting]
-  [* [~ c.setEnv key: k value: v] gives the child an environment variable,
-    [~ c.unsetEnv k] leaves one out, and [~ c.clearEnv] leaves out all of this
-    program's. This program's own environment stays as it is, so this works
-    while other threads run]
-  [* [~ c.setTimeLimit d] ends the child when it has run for the
-    [> to: ./stdlib_time.html#duration [~ time.duration]] [~ d]. Its status is
-    then [~ timedout]. A program the child started itself goes on running]
+[=== Reading What It Writes]
 
-The program is found as a shell finds it. A name with no separator is looked
-for in the directories of this program's [~ PATH], also when the command gives
-the child a [~ PATH] of its own. The child gets its three standard streams, and
-no other file or socket this program has open.
-
-[b On Windows] a name without an extension is looked for with [~ .exe] and
-[~ .com]. A [~ .bat] or [~ .cmd] file is refused: cmd.exe runs those, by quoting
-rules of its own. Name [~ cmd] as the program, with the arguments [~ /c] and the
-file. The command line is quoted so that the child reads exactly the arguments
-it was given.
-
-[== Output]
-
-
-[~ c.output] runs a [> to: command Command] and collects what it writes. The answer
-is an [~ os.Output]: [~ status], how it ended, and [~ stdout] and [~ stderr], the
-[~ Bytes] it wrote to each.
+[~ c.output] returns an [~ os.Output] with the fields [~ status], [~ stdout] and [~ stderr]. The last two are [~ Bytes]\:
 
 [code language: zerolang """
   main: function is {
@@ -475,94 +161,22 @@ is an [~ os.Output]: [~ status], how it ended, and [~ stdout] and [~ stderr], th
   }
   """]
 
-[~ o.stdout.byteView.stringView] reads the bytes as text, and is an err where they
-are not UTF-8.
+[~ "c.output input: text"] gives the program this text on its standard input.
 
-Give the program its input as text, with [~ c.output input: text]. The program
-reads it as its stdin, and then the end. A program may stop reading before that,
-and the rest is dropped.
+If the time limit ends the program, the output up to then is there. If the program has started others that hold its streams open, [~ output] waits for them too, until
+the time limit.
 
-All of it goes on at the same time, so a program can write to both streams, and
-read its input meanwhile, however much that is. A stream the command sends
-elsewhere is not collected: with [~ "stderr: os.Redirect.inherit"] the errors still go
-to the terminal.
+[=== Where the Streams Go]
 
-When the command has a time limit and the program passes it, [~ status] is
-[~ timedout] and what it had written is there. A program that the child left
-running can hold the streams open after the child has ended. [~ output] waits for
-that one too, as a shell does, but not past the time limit.
+The labels [~ stdin], [~ stdout] and [~ stderr] of a [~ Command] have an [~ os.Redirect]\:
 
-[== Child]
-
-
-[~ c.spawn] starts a [> to: command Command] and goes on. The answer is an
-[~ os.Child], a program that runs beside this one.
-
-[code language: zerolang """
-  main: function is {
-      c: os.Command program: "make"
-      r: c.spawn
-      match (
-          r
-      ) case ok then {
-          ended: r.waitFor (time.seconds 5)
-          if ended.ok when ended.not then print "still running"
-          s: r.wait
-          if s.ok then print s.string
-      } case err then print r.text
-  }
-  """]
-
-[ul]:
-  [* [~ child.pid] is its process id]
-  [* [~ child.wait] waits until it has ended, and answers the
-    [> to: exitstatus exitstatus]. Asked again, it gives the same answer]
-  [* [~ child.waitFor d] waits no longer than [~ d], and answers whether the child
-    has ended. [~ wait] then says how at once]
-  [* [~ child.kill] ends it now, with no chance to tidy up: SIGKILL, or
-    [~ TerminateProcess] on Windows. It can reach no other program, whatever pid
-    that one has. Wait for the child afterwards]
-  [* [~ child.stdout] and [~ child.stderr] are each an [~ Option io.File], some where the
-    command made that stream [~ os.Redirect.piped]. Reading one waits for the child
-    to write, and 0 bytes is the end]
-  [* [~ child.write from: bytes] writes to its stdin, where that is piped, and waits
-    while the child does not read. [~ child.closeInput] ends that input. A child
-    that reads no more makes [~ write] an err, and never ends this program]
-
-Each of the waits is a Result: the system can refuse one, as it does where the
-program that started this one told it to keep nothing of ended children.
-
-A command's time limit counts from the start. [~ wait], [~ waitFor] and
-[~ os.waitAny] end a child that is past it. While the program does none of these,
-nothing does.
-
-A program that reads [~ child.stdout] to its end and only then [~ child.stderr] can
-wait for ever, on a child that waits for room in the second. [> to: output output]
-reads both at once.
-
-Wait for each child: the system keeps a little of an ended one until then. A Child
-that goes away leaves the program running.
-
-[== Redirect]
-
-
-A [~ Redirect] says where one of a child's standard streams comes from or goes
-to:
-
-[ul]:
-  [* [~ os.Redirect.automatic], the default: the call decides. [~ run] and [~ spawn] give the
-    child this program's stdout and stderr, and [~ output] collects them. The
-    child's stdin is this program's when both its stdout and its stderr are, and is
-    empty otherwise]
-  [* [~ os.Redirect.inherit]: this program's own stream]
-  [* [~ os.Redirect.none]: nothing. It reads as empty, and what is written to it
-    is dropped]
-  [* [~ os.Redirect.file path]: the file at [~ path], a [~ String]. Stdin reads
-    it. Stdout and stderr create it, or empty it when it is there. When both name
-    one path they share the file, and their lines stand in the order written. A
-    relative path is this program's own, whatever [~ cwd] the command sets]
-  [* [~ os.Redirect.piped]: a pipe to this program, for a [> to: child Child] that
-    [~ spawn] starts. [~ run] and [~ output] refuse it]
+[table cols: "2 5"]:
+  Redirect         |Meaning
+  [~ automatic]    |the default. [~ output] collects both outputs. With [~ run] and [~ spawn], the program writes to your program's outputs. It reads your standard input only if both its outputs are yours.
+  [~ inherit]      |the stream of your program
+  [~ none]         |nothing: it reads the end at once, and what it writes is dropped
+  [~ "file path"]  |a file. For an output, it is created or emptied. Both outputs can go to the same file.
+  [~ piped]        |a connection to your program, for [~ spawn] only
 
 [code language: zerolang """
   main: function is {
@@ -580,30 +194,43 @@ to:
   }
   """]
 
-[== exitstatus]
 
+[=== Running Beside Your Program]
 
-How a child ended. It is one of three:
+[~ c.spawn] returns an [~ os.Child] while the program still runs:
+
+[code language: zerolang """
+  main: function is {
+      c: os.Command program: "make"
+      r: c.spawn
+      match (
+          r
+      ) case ok then {
+          ended: r.waitFor (time.seconds 5)
+          if ended.ok when ended.not then print "still running"
+          s: r.wait
+          if s.ok then print s.string
+      } case err then print r.text
+  }
+  """]
+
+[table cols: "2 5"]:
+  Member                              |Meaning
+  [~ child.wait]                      |waits for the end, and returns the status
+  [~ "child.waitFor d"]               |waits no longer than [~ d], and returns whether the program has ended
+  [~ child.kill]                      |ends the program at once. Call [~ wait] afterwards.
+  [~ child.pid]                       |the number of the process
+  [~ child.stdout], [~ child.stderr]  |an [~ Option io.File] to read from, for a stream that is [~ piped]
+  [~ "child.write from: bytes"]       |writes to its standard input, if that is [~ piped]
+  [~ child.closeInput]                |ends its standard input
 
 [ul]:
-  [* [~ code], the exit code of a program that ended by itself]
-  [* [~ signal], the number of the signal that ended it. Windows has no signals.
-    There it is 9 for a child that [~ kill] ended, and a program that crashed has
-    an exit code, the system's number for the fault]
-  [* [~ timedout], for a child that was ended because its time limit passed]
+  [* Call [~ wait] for each child. The system keeps some data of an ended program until then. A [~ Child] that ends doesn't end the program.]
+  [* A time limit is only checked by [~ wait], [~ waitFor] and [~ waitAny].]
+  [* If both outputs are [~ piped], read them at the same time. If you read one to its end first, the program can stop because the other is full, and both wait forever. [~ c.output] does this correctly.]
 
-[~ s.success] is true for exit code 0 alone. [~ s.string] says it in words:
-[~ exit code 1], [~ signal 11], [~ timed out]. [~ s.shellCode] is the number a
-shell gives: the exit code, 128 and the signal's number, or 124 for a child that
-was out of time. Match on the status to tell a program that answered 137 from one
-that signal 9 ended, which a shell does not.
-
-[== waitAny]
-
-
-The first of [~ children] found to have ended, as an [~ os.procexit]: its [~ pid] and
-its [~ status], an [> to: exitstatus exitstatus]. The answer is none when all of
-them still run. The call does not wait, so ask again after a moment:
+[~ "os.waitAny children: list"] looks for a child in the list that has ended. It returns its [~ pid] and [~ status], or [~ none] if all still run. It doesn't wait, and names
+each child once:
 
 [code language: zerolang """
   # workers -- wait for every child, and say how each ended
@@ -621,7 +248,32 @@ them still run. The call does not wait, so ask again after a moment:
   }
   """]
 
-Each child is answered once, and one that [~ wait] or [~ waitFor] has seen end is left
-out. Only the children given are asked about, never another that the program
-started. A child the system refuses a wait for has ended with nothing known of it.
-It is answered with exit code 127.
+[=== How a Program Ended]
+
+An [~ os.exitstatus] is a variant:
+
+[table cols: "2 5"]:
+  Arm           |Meaning
+  [~ code]      |the program ended by itself, with this number
+  [~ signal]    |a signal ended it. Windows has no signals; there it is 9 after [~ kill].
+  [~ timedout]  |the time limit ended it
+
+[table cols: "2 5"]:
+  Method           |Result
+  [~ s.success]    |whether it is the code 0
+  [~ s.string]     |a text, such as [~ exit code 1], [~ signal 11] or [~ timed out]
+  [~ s.shellCode]  |the number that a shell shows: the code, 128 plus the signal, or 124 for the time limit
+
+
+[== Information About the Build]
+
+[~ os.buildCompiler] returns the name and version of the C compiler that built the program.
+
+[~ os.buildCommit] and [~ os.buildDate] return texts that you give when you build the program, for example to show them with [~ --version]. They are empty
+otherwise:
+
+[code """
+  zc build myprog --cflags '-DZC_BUILD_COMMIT="a1b2c3d4"'
+  """]
+
+The macro for the date is [~ ZC_BUILD_DATE].

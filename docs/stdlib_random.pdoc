@@ -32,16 +32,12 @@
 
 [== Overview]
 
-The declarations themselves live in [~ lib/system/random.z], which is the one
-place they are written, each with its doc comment. This page is the prose.
-
-The [~ random] unit draws numbers by chance. It has two kinds of source, which
-answer the same calls:
+The unit [~ random] gives random numbers. It has two sources of numbers with the same methods:
 
 [table cols: "2 5"]:
-  Type                 |What it is for
-  [~ Source]           |Games, samples, simulations and test data. It is fast, and a seed decides every number, so a run can be repeated. [b Not for secrets]: whoever sees a few of its numbers can work out the rest
-  [~ SecureSource]     |Passwords, tokens and anything else that nobody may guess. Every number comes from the operating system. It is slower and cannot be repeated
+  Type              |Use
+  [~ Source]        |games, samples, simulations and test data. It is fast. A seed decides all numbers, so a run can be repeated. [b Don't use it for secrets]: whoever sees a few of the numbers can compute the others.
+  [~ SecureSource]  |passwords, keys, and all that nobody may guess. Each number comes from the operating system. It is slower, and a run can't be repeated.
 
 [code language: zerolang body: """
   main: function is {
@@ -56,35 +52,19 @@ answer the same calls:
   6
   """]
 
-Both are classes: a function that is given a source draws from the caller's
-own, and the caller's next number is a new one.
-
-
-[== Index]
-
-[ul]:
-  [* [> to: source [b Source]] -- [~ "random.Source seed: n"], [~ random.Source.fromSystem]]
-  [* [> to: securesource [b SecureSource]] -- [~ random.SecureSource]]
-  [* [> to: numbers [b numbers]] -- [~ below], [~ between], [~ f64], [~ bool], [~ u64], on either source]
-  [* [> to: lists [b lists]] -- [~ shuffle], [~ shuffleVal], and drawing one element]
-  [* [> to: fill [b fill]] -- [~ function {into: (SpanVal u8).borrow}]]
+Both are classes. If you pass a source to a function, the function draws its numbers from your source, and doesn't repeat them.
 
 
 [== Source]
 
+[~ "random.Source seed: n"] makes a source from a [~ u64]. The seed has no default, so that a program doesn't draw the same numbers in each run by
+accident.
 
-[~ "random.Source seed: n"] makes a source from any [~ u64]. The seed is
-required, so a program never repeats itself by accident.
+The same seed gives the same numbers on every system and with every C compiler. So a test can report its seed, and the run can be repeated on another
+computer. Before version 1.0 of zerolang, the numbers of a seed can change with a new version. The release notes say so.
 
-[b A seed is a promise.] The same seed draws the same numbers on every system,
-with every C compiler and in every build mode. A test or a report can
-name its seed, and another machine sees the same run. Until zerolang 1.0 the
-numbers of a seed may change from one version to the next, and the release
-notes say when they do.
-
-[~ random.Source.fromSystem] takes its start from the operating system, so it
-draws different numbers on every run. It is as fast as a seeded source, and no more
-secret. To be able to repeat such a run, draw the seed first and report it:
+[~ random.Source.fromSystem] gets its start from the operating system, so each run has other numbers. It isn't suited for secrets either. To be able to
+repeat such a run, draw a seed and report it:
 
 [code language: zerolang """
   seed: random.Source.fromSystem.u64
@@ -92,15 +72,12 @@ secret. To be able to repeat such a run, draw the seed first and report it:
   source: random.Source :seed
   """]
 
-The numbers are those of the xoshiro256** generator, its state made from the seed by
-SplitMix64. Its period is 2^256 - 1.
+The numbers come from the generator xoshiro256**, and its state from SplitMix64.
 
 
 [== SecureSource]
 
-
-[~ random.SecureSource] takes every number from the operating system's source for
-keys. There is no seed, and nothing in the program decides what it draws.
+[~ random.SecureSource] has no seed. It asks the operating system for each number:
 
 [code language: zerolang body: """
   letters: "abcdefghijkmnpqrstuvwxyz23456789"
@@ -122,43 +99,32 @@ keys. There is no seed, and nothing in the program decides what it draws.
   16 characters
   """]
 
-When the operating system has no randomness to give, the draw panics at the
-place that asked. It never answers with weaker numbers. The same is true of
-[~ random.Source.fromSystem] and [~ random.fill].
+If the operating system can't give random numbers, the call panics. It never returns weaker ones. This holds for [~ random.Source.fromSystem] and
+[~ random.fill] too.
 
 
 [== Numbers]
 
+[table cols: "3 5"]:
+  Method                          |Result
+  [~ "s.below 6"]                 |an integer from 0 to 5
+  [~ "s.between low: 1 high: 6"]  |an integer from 1 to 6, both included
+  [~ s.f64]                       |a number from 0 to 1, without 1 itself
+  [~ s.bool]                      |[~ true] or [~ false]
+  [~ s.u64]                       |any [~ u64]
 
-[ul]:
-  [* [~ "s.below limit"] -- a number from 0 up to [~ limit], which it never is:
-  [~ "s.below 6"] is 0, 1, 2, 3, 4 or 5]
-  [* [~ "s.between low: a high: b"] -- a number from [~ a] to [~ b], either of them
-  included: [~ "s.between low: 1 high: 6"] is a die]
-  [* [~ s.f64] -- a number from 0 up to 1, which it never is]
-  [* [~ s.bool] -- true or false, as a coin falls]
-  [* [~ s.u64] -- any [~ u64]]
+All numbers of a range are equally likely.
 
-Every number in a range is exactly as likely as any other.
+The bounds of [~ below] and [~ between] can have any integer type, and the result has the same type. Convert a typedef to its integer type first.
 
-The result of [~ below] and [~ between] has the type of the bounds, which may be
-any integer type, [~ c8], [~ c32] and the 128-bit ones included. Plain literals
-give an [~ i64]. A typedef over an integer is no bound: convert it to its integer type
-first.
-
-[b A range with no number in it panics] at the place that asked: [~ below]
-with a limit of 0 or less, and [~ between] with [~ low] past [~ high].
+A range without a number panics: [~ below] with a limit of 0 or less, and [~ between] if [~ low] is greater than [~ high].
 
 
 [== Lists]
 
+[~ "s.shuffle items"] puts a [~ List] in a random order, and [~ "s.shuffleVal items"] a [~ ListVal].
 
-[~ "s.shuffle items"] puts a [~ List] in an order drawn by chance, and
-[~ "s.shuffleVal items"] a [~ ListVal]. Every order is equally likely up to the
-number of states a source has, and nothing is allocated. One seed gives lists of the same length the
-same order, whichever of the two they are.
-
-To draw one element, draw its index:
+To choose one element, draw its index. This panics if the list is empty:
 
 [code language: zerolang body: """
   main: function is {
@@ -178,14 +144,10 @@ To draw one element, draw its index:
   first: Edsger
   """]
 
-An empty list has no element to draw, so [~ below] panics.
-
 
 [== fill]
 
-
-[~ "random.fill span"] sets every byte of a window to one from the operating
-system, for a key or anything else that takes bytes:
+[~ "random.fill span"] fills a range of bytes with random bytes from the operating system, for example for a key:
 
 [code language: zerolang """
   key: ListVal u8

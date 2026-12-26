@@ -33,22 +33,7 @@
 
 [== Overview]
 
-The declarations themselves live in [~ lib/system/sqlite.z], which is the one
-place they are written. Every definition, field, arm and parameter there
-carries its own doc comment, and [~ zls] surfaces each on hover. This page is
-the prose and the worked examples -- read it for how the unit is meant to be
-used, and the source for the exact surface.
-
-The [~ sqlite] unit is SQLite -- the library, version 3.54.0, vendored in
-[~ vendor/sqlite] -- with an API of a
-[~ Database] you open, [~ Statement]s you prepare on it, the [~ Row]s they
-step through, and [~ Transaction]s. A program that reaches the unit has the
-library compiled into it and linked statically (see
-[> to: building Building]), so nothing need be installed to
-build or run it.
-
-Accessed via qualified names only -- [~ sqlite.openMemory],
-[~ sqlite.Database]; there is no unqualified re-export.
+The unit [~ sqlite] stores data in an SQLite database, which is a single file. SQLite 3.54.0 is part of the program, so nothing has to be installed.
 
 [code language: zerolang """
   main: function is {
@@ -100,74 +85,107 @@ Accessed via qualified names only -- [~ sqlite.openMemory],
   }
   """]
 
-which prints
-
 [code """
   inserted 1 row, rowid 1
   Ada is 36
   Grace, age unknown
   """]
 
-[b Errors are values.] Every call that can fail answers a [~ Result] or a
-[~ Step] whose error is a [> to: sqliteerror [~ SqliteError]]: SQLite's
-result code as an [~ errorcode] arm, its extended code, its text, and for
-a syntax or name error the byte offset in the SQL. Nothing panics.
+You open a [~ Database], prepare a [~ Statement] with SQL, bind values to its parameters, and read the result row by row.
+
+No function panics if SQLite reports a problem. Each returns a [~ Result] or a [~ Step] with an [> to: errors SqliteError].
 
 
-[== Ownership]
+[== Opening a Database]
 
-The rules that keep a C library's pointers valid are the language's own
-locks, checked at compile time. Each
-handle that borrows from another keeps it [b pinned] while it lives:
+[table cols: "3 5"]:
+  Function                   |Meaning
+  [~ "sqlite.open path: p"]  |opens a file, and creates it if it doesn't exist. With [~ "mode: sqlite.openmode.readWrite"] it must exist, and with [~ readOnly] it can't be changed.
+  [~ sqlite.openMemory]      |a new database in memory, which ends with the [~ Database]
+  [~ sqlite.version]         |the version of SQLite
 
-[table cols: "3 4 5"]:
-  Handle           |Pins                          |So
-  [~ Database]     |nothing; it is owned          |it closes when it goes out of scope
-  [~ Statement]    |its connection, shared        |any number may live at once; [~ close] waits for them
-  [~ Step] (a row) |its statement, exclusively    |the next [~ step] waits for the row to go
-  [~ Transaction]  |its Database, exclusively     |statements run on the Transaction, not the Database
-  [~ text] / [~ blob] views |their row               |a view never outlives the row it reads
+[table cols: "3 5"]:
+  Member of Database                   |Meaning
+  [~ "db.executeBatch sql: s"]         |runs one or more statements, separated by [~ ;]. It stops at the first error. Rows are dropped.
+  [~ "db.prepare sql: s"]              |returns a [> to: statements Statement]. The text must contain only one.
+  [~ db.transaction]                   |starts a [> to: transactions Transaction]
+  [~ db.lastInsertRowid]               |the rowid of the last row that was inserted
+  [~ db.changes], [~ db.totalChanges]  |the number of rows that the last statement has changed, and all since the database was opened
+  [~ db.isAutocommit]                  |whether no transaction is open
+  [~ "db.busyTimeout wait: d"]         |how long to wait if another connection has locked the file. The default is 5 seconds.
+  [~ db.close]                         |closes the database, and says whether that worked
 
-Each of these is refused when it is written, not found at run time:
+A [~ Database] closes when it ends. Call [~ close] to do it earlier.
 
-[code language: zerolang error: E0200 """
+Except for what is said on this page, SQLite has its default settings. For example, foreign keys are not checked until you run [~ pragma foreign_keys = on].
+
+
+[== Statements]
+
+The parameters of a statement are [~ ?1], [~ ?2], and so on. They can also have names, such as [~ :id]; [~ "q.parameterIndex name: n"] returns the number of a name. Parameters are counted from
+1, and columns from 0.
+
+[table cols: "3 5"]:
+  Member                                     |Meaning
+  [~ "q.bindInteger parameter: 1 value: v"]  |gives a parameter its value. The others are [~ bindReal], [~ bindText], [~ bindBlob], [~ bindNull] and [~ bindValue].
+  [~ q.execute]                              |runs a statement without rows, and returns the number of rows that it has changed
+  [~ q.step]                                 |returns the next row: a [~ Step]
+  [~ q.reset]                                |starts from the beginning, with the same values
+  [~ q.clearBindings]                        |removes all values
+  [~ q.parameterCount], [~ q.columnCount]    |the number of parameters and of columns
+  [~ "q.columnName column: 0"]               |the name of a column
+  [~ q.sql]                                  |the text of the statement
+
+[ul]:
+  [* A parameter keeps its value until you bind another one. One without a value is [~ NULL].]
+  [* If a value can't be bound, the next [~ step] or [~ execute] reports it.]
+  [* A column also has [~ columnDeclaredType], [~ columnTableName], [~ columnOriginName] and [~ columnDatabaseName]. They are [~ null] for a computed column.]
+
+[=== Lists]
+
+[~ bindIntegerList], [~ bindRealList], [~ bindTextList] and [~ bindBlobList] bind a whole list. The SQL reads it with [~ carray(?1)]\:
+
+[code language: zerolang """
   db: sqlite.openMemory
   if db.err then return
-  q: db.prepare sql: "select 1"
-  if q.err then return
-  # refused: close ends db, and q still holds it shared
-  c: db.close
-  print "\{q.columnCount}"
+  ids: ListVal i64
+  ids.append 1
+  ids.append 2
+  sel: db.prepare sql: "select count(*) from person where id in carray(?1)"
+  if sel.err then return
+  sel.bindIntegerList parameter: 1 values: ids
   """]
 
-[code language: zerolang error: E0200 """
-  db: sqlite.openMemory
-  if db.err then return
-  with tx: db.transaction do {
-      if tx.err then return
-      # refused: tx holds db exclusively, so db cannot run a statement itself
-      r: db.executeBatch sql: "select 1"
-  }
-  """]
 
-A [~ Statement] cannot be moved somewhere that outlives its [~ Database],
-nor a [~ Row] somewhere that outlives its [~ Statement]; a getter on a
-[~ Statement] ([~ q.integer]) does not exist -- values are read from the row
-a [~ step] answers.
+[== Rows]
 
-[b Closing.] A [~ Database] closes when it goes out of scope, as a [~ File]
-does; every [~ Statement] prepared on it has gone by then, since each pins
-it. [~ close] ends it sooner, and is how a program hears what closing
-reported. A [~ Statement] is finalized when it goes out of scope.
+[~ q.step] returns a [~ Step], a union with three arms: [~ row] with the next [~ Row], [~ done] at the end, or [~ err].
+
+[table cols: "2 5"]:
+  Method of Row                 |Result
+  [~ "r.integer column: 0"]     |an [~ i64]. A number with a fraction is refused.
+  [~ "r.real column: 0"]        |an [~ f64], also for an integer
+  [~ "r.text column: 0"]        |a [~ StringView]
+  [~ "r.blob column: 0"]        |a [~ ByteView]
+  [~ "r.value column: 0"]       |a [~ sqlite.Value] with a copy of whatever is there: [~ null], [~ integer], [~ real], [~ text] or [~ blob]
+  [~ "r.columnType column: 0"]  |the type of the value
+
+A method returns a [~ columnerror] if it can't give the value:
+
+[table cols: "1 5"]:
+  Error         |Cause
+  [~ null]      |the value is [~ NULL]
+  [~ mismatch]  |the value has another type
+  [~ range]     |there is no such column
+  [~ encoding]  |the text isn't UTF-8
+
+The views of [~ text] and [~ blob] are valid as long as the row. Use [~ .copy] to keep one.
 
 
 [== Transactions]
 
-[~ db.transaction] begins one and answers the [~ Transaction] that pins the
-[~ Database] until it ends. It ends three ways: [~ commit], [~ rollback], or
-going out of scope -- which [b rolls back]. So the natural form is a
-[~ with] block, and any [~ return] or error that leaves it before
-[~ commit] undoes the work:
+[~ db.transaction] starts a transaction. [~ commit] keeps its changes, and [~ rollback] undoes them. If the [~ Transaction] ends without either, the changes are undone. So a [~ with] block and a
+[~ return] at each error are enough:
 
 [code language: zerolang """
   # transfer -- move `amount` between two accounts, all or nothing
@@ -191,23 +209,19 @@ going out of scope -- which [b rolls back]. So the natural form is a
   }
   """]
 
-The parentheses around a [~ transaction] call with arguments are required:
-[~ with] reads its value up to [~ do], and a bare
-[~ db.transaction mode: ...] would leave [~ "mode:"] to the [~ with]. A call
-with no arguments needs none: [~ with tx: db.transaction do].
+[ul]:
+  [* Write parentheses around the call if it has arguments, so that they don't belong to [~ with].]
+  [* A [~ Statement] must end before [~ commit]: [~ q.drop].]
+  [* [~ commit] and [~ rollback] end the [~ Transaction], even if they fail. After a failed [~ commit], the changes are undone. To try again, run the whole transaction again.]
+  [* A transaction can't contain another.]
 
-A [~ Statement] prepared on the [~ Transaction] pins it, so [~ commit] waits
-for it -- [~ q.drop] above ends it first. [~ commit] and [~ rollback] end the
-[~ Transaction] whatever they answer, so neither can be called twice: a commit
-that fails ([~ busy], a deferred foreign-key violation) has rolled back. One that
-meets another connection's lock first waits, as long as [~ busyTimeout] says;
-to try again after that, run the whole transaction again. A second [~ BEGIN]
-inside one is SQLite's error, reported as such. The
-[> to: transactionmode mode] says when the write lock is taken.
+[table cols: "1 5"]:
+  Mode           |When the file is locked
+  [~ deferred]   |with the first statement. This is the default. A later change can fail with [~ busy].
+  [~ immediate]  |at once, for writing. Use this if the transaction changes something.
+  [~ exclusive]  |at once, and others can't read either
 
-[b Code that runs either way.] [~ Database] and [~ Transaction] both implement
-to the [> to: connection [~ Connection]] protocol, so a function written
-against [~ Connection.view] runs on either:
+[~ Database] and [~ Transaction] both implement the protocol [~ sqlite.Connection]. A function with a [~ Connection.view] works inside and outside a transaction:
 
 [code language: zerolang """
   count: function {c: sqlite.Connection.view} out i64 is {
@@ -218,20 +232,44 @@ against [~ Connection.view] runs on either:
   }
   """]
 
+
+[== What the Compiler Checks]
+
+The compiler makes sure that nothing is used after its end. For this, objects lock each other:
+
+[table cols: "2 3 4"]:
+  Object                      |Locks                        |Consequence
+  [~ Statement]               |its connection, for changes  |a [~ Database] can't be closed before its statements have ended. Many can exist at once.
+  [~ Step] with a row         |its statement                |the next [~ step] is possible when the last has ended
+  [~ Transaction]             |its [~ Database]             |while it exists, all statements run on the transaction
+  a view of a text or a blob  |its row                      |it can't outlive the row
+
+[code language: zerolang error: E0200 """
+  db: sqlite.openMemory
+  if db.err then return
+  q: db.prepare sql: "select 1"
+  if q.err then return
+  # refused: close ends db, and q still holds it shared
+  c: db.close
+  print "\{q.columnCount}"
+  """]
+
+[code language: zerolang error: E0200 """
+  db: sqlite.openMemory
+  if db.err then return
+  with tx: db.transaction do {
+      if tx.err then return
+      # refused: tx holds db exclusively, so db cannot run a statement itself
+      r: db.executeBatch sql: "select 1"
+  }
+  """]
+
+
 [== Threads]
 
-A connection is used by one thread at a time -- reads included, since SQLite
-keeps state on the connection for every statement -- so [~ Database],
-[~ Transaction], [~ Statement] and [~ Row] implement
-[~ thread.Unshareable]. A connection may be moved to a thread
-([~ db.take]), which owns it from then on, or borrowed by one
-([~ db.borrow]), which keeps its owner off it until the join. A task holding a
-view of one is refused, as is one holding a Statement (which views its
-connection): the owner would go on using it beside the thread. To give
-several threads one database, give each its own connection -- [~ open] the
-same file on each -- or share one connection through a [~ sync.Mutex],
-taking the lock for each turn. An [~ RwLock] will not do: its readers run at
-once.
+One thread at a time can use a connection. You can move a connection to a thread, or lend it with [~ .borrow]. A view of a connection and a [~ Statement] can't go to another thread.
+
+If several threads need the same database, open the file once in each. Or share one connection with a [~ sync.Mutex]\:
 
 [code language: zerolang """
   # Adder -- inserts through its handle to the shared connection
@@ -260,292 +298,24 @@ once.
   }
   """]
 
-A program that starts a thread builds SQLite multi-thread
-([~ SQLITE_THREADSAFE=2]): SQLite's own shared state is locked, and each
-connection is left to the one thread the types allow.
 
+[== Errors]
 
-[== Index]
+A [~ SqliteError] has these fields:
 
-[p [b Types]]
-
-[ul]:
-  [* [> to: database [b Database]] -- [~ class as { :Connection  executeBatch  prepare  changes  totalChanges  lastInsertRowid  isAutocommit  busyTimeout  transaction  close }]]
-  [* [> to: transaction [b Transaction]] -- [~ class as { :Connection  executeBatch  prepare  changes  totalChanges  lastInsertRowid  isAutocommit  commit  rollback }]]
-  [* [> to: connection [b Connection]] -- [~ protocol { executeBatch  prepare  changes  totalChanges  lastInsertRowid  isAutocommit }]]
-  [* [> to: statement [b Statement]] -- [~ class as { bind...  parameterIndex  parameterCount  column...  step  execute  reset  clearBindings  sql }]]
-  [* [> to: step [b Step]] -- [~ union { row: Row  done: null  err: SqliteError }]]
-  [* [> to: row [b Row]] -- [~ class as { integer  real  text  blob  value  columnType  columnCount  columnName }]]
-  [* [> to: value [b Value]] -- [~ union { null  integer: i64  real: f64  text: String  blob: Bytes }]]
-  [* [> to: sqliteerror [b SqliteError]] -- [~ class { code: errorcode  extendedCode: i32  text: String  offset: optionval u64 }]]
-  [* [> to: errorcode [b errorcode]] -- SQLite's primary result codes]
-  [* [> to: columntype [b columntype]] / [> to: columnerror [b columnerror]] -- a column's storage class; why a getter could not answer]
-  [* [> to: openmode [b openmode]] / [> to: transactionmode [b transactionmode]] -- how to open a file; how a transaction locks]
-
-[p [b Functions]]
-
-[ul]:
-  [* [> to: open [b sqlite.open]] -- [~ function {path: StringView mode: openmode.create} out (Result Database E: SqliteError)]]
-  [* [> to: openmemory [b sqlite.openMemory]] -- [~ function out (Result Database E: SqliteError)]]
-  [* [> to: version [b sqlite.version]] -- [~ function out String]]
-
-
-[== Database]
-
-
-An open connection, owned: it closes when it goes out of scope. [~ open]
-gives it SQLite's extended result codes and a 5 second busy timeout.
-
-[ul]:
-  [* [~ executeBatch sql:] -- runs one or more statements separated by
-    [~ ;], stopping at the first failure; result rows are discarded]
-  [* [~ prepare sql:] -- compiles exactly one statement into a
-    [~ Statement] pinning the [~ Database]. SQL with a second statement after
-    the first is refused (a trailing comment is not one); SQL holding no
-    statement at all -- empty, a comment, a lone [~ ;] -- prepares and steps
-    straight to [~ done]]
-  [* [~ changes] / [~ totalChanges] -- rows the last INSERT, UPDATE or
-    DELETE changed; rows changed since the connection opened, triggers'
-    included]
-  [* [~ lastInsertRowid] -- the rowid of the last row inserted, 0 before any]
-  [* [~ isAutocommit] -- true when no transaction is open]
-  [* [~ busyTimeout wait:] -- how long a statement meeting
-    another connection's lock waits before failing with [~ busy], a
-    [> to: ./stdlib_time.html#duration duration]. [~ open] sets 5 seconds; zero fails
-    at once]
-  [* [~ transaction mode:] -- begins a [> to: transaction [~ Transaction]]]
-  [* [~ close] -- closes now, answers what closing reported, and ends the
-    [~ Database]]
-
-
-[== Transaction]
-
-
-An open transaction, pinning its [~ Database] exclusively. It runs
-statements as the [~ Database] does (it is a [~ Connection]), and ends with
-[~ commit], [~ rollback], or going out of scope, which rolls back. See
-[> to: transactions Transactions].
-
-
-[== Connection]
-
-
-The protocol [~ Database] and [~ Transaction] implement:
-[~ executeBatch], [~ prepare], [~ changes], [~ totalChanges],
-[~ lastInsertRowid] and [~ isAutocommit]. Write a helper against
-[~ Connection.view] and it runs inside a transaction or outside one.
-
-
-[== Statement]
-
-
-A compiled statement, owned, pinning the connection it was prepared on.
-Parameters are 1-based -- [~ ?1], or a named [~ :id] / [~ @id] / [~ $id]
-whose index [~ parameterIndex] finds -- and columns 0-based.
-
-[ul]:
-  [* [b Binding.] [~ bindInteger], [~ bindReal], [~ bindText],
-    [~ bindBlob], [~ bindNull] and [~ bindValue] (a [~ Value]) set one
-    parameter; text and blobs are copied. A binding stays until rebound or
-    [~ clearBindings]; an unbound parameter is NULL. Binding a statement
-    that has run resets it first. A bind that fails -- no such parameter --
-    is reported by the next [~ step] or [~ execute], naming the parameter]
-  [* [b Lists.] [~ bindIntegerList], [~ bindRealList],
-    [~ bindTextList] and [~ bindBlobList] bind a whole list as the rows of
-    SQLite's [~ carray] table: [~ where id in carray(?1)] tests membership
-    with one statement, however long the list. An empty list matches
-    nothing. [~ bindTextList] passes each string as a C string, so one
-    holding a NUL byte ends there]
-  [* [b Running.] [~ step] answers the next [> to: step [~ Step]];
-    [~ execute] runs to completion and answers how many rows changed,
-    refusing a statement that yields a row; [~ reset] rewinds it, keeping
-    its bindings]
-  [* [b Describing.] [~ parameterCount], [~ columnCount],
-    [~ columnName] (the [~ AS] alias, else SQLite's name), and the column
-    metadata [~ columnDeclaredType], [~ columnTableName],
-    [~ columnOriginName], [~ columnDatabaseName] -- each [~ null] for an
-    expression column; [~ sql] is the statement's text]
-
-[code language: zerolang """
-  db: sqlite.openMemory
-  if db.err then return
-  ids: ListVal i64
-  ids.append 1
-  ids.append 2
-  sel: db.prepare sql: "select count(*) from person where id in carray(?1)"
-  if sel.err then return
-  sel.bindIntegerList parameter: 1 values: ids
-  """]
-
-
-[== Step]
-
-
-What [~ step] answers: [~ row] with the next [> to: row [~ Row]],
-[~ done] when the statement has run to completion, or [~ err] with the
-[> to: sqliteerror [~ SqliteError]]. The row pins the statement
-exclusively: the next [~ step] is taken once this [~ Step] has gone.
-
-
-[== Row]
-
-
-One result row, read by column. Its getters are [b strict], and
-convert only what cannot lose:
-
-[ul]:
-  [* [~ integer] -- INTEGER only; a REAL is [~ mismatch], not truncated]
-  [* [~ real] -- REAL, or an INTEGER converted]
-  [* [~ text] -- TEXT, checked to be UTF-8 ([~ encoding] when it is
-    not), as a [~ StringView] into the row]
-  [* [~ blob] -- BLOB, as a [~ ByteView] into the row]
-  [* [~ value] -- whatever the column holds, copied out as a
-    [> to: value [~ Value]]]
-  [* [~ columnType], [~ columnCount], [~ columnName]]
-
-NULL answers [~ columnerror.null], another storage class [~ mismatch], a
-column the row lacks [~ range]. The [~ text] and [~ blob] views live as long
-as the row; copy one ([~ .copy]) to keep it.
-
-
-[== Value]
-
-
-A column's value, owned: [~ null], [~ integer] ([~ i64]), [~ real]
-([~ f64]), [~ text] ([~ String]) or [~ blob] ([~ Bytes]) -- SQLite's five
-storage classes. [~ Row.value] copies one out; [~ Statement.bindValue] binds
-one.
-
-
-[== SqliteError]
-
-
-Why an SQLite call failed: [~ code], the primary result code as an
-[> to: errorcode [~ errorcode]] arm; [~ extendedCode], SQLite's extended
-code, which refines it (a UNIQUE violation within [~ constraint]);
-[~ text], the failure in words, which is SQLite's own description; and [~ offset], the byte offset into
-the SQL of a syntax or name error -- [~ select nosuchfunction(1)] fails at 7.
-
-
-[== errorcode]
-
-
-SQLite's primary result codes, each arm the code of the same name
-([~ busy] is [~ SQLITE_BUSY]): [~ error], [~ internal], [~ permission],
-[~ abort], [~ busy], [~ locked], [~ noMemory], [~ readOnly],
-[~ interrupt], [~ ioError], [~ corrupt], [~ notFound], [~ full],
-[~ cannotOpen], [~ lockProtocol] (SQLITE_PROTOCOL; [~ protocol] is a
-keyword), [~ schema], [~ tooBig], [~ constraint], [~ mismatch],
-[~ misuse], [~ noLargeFileSupport], [~ authorization], [~ format],
-[~ range], [~ notADatabase], [~ notice], [~ warning].
-
-
-[== columntype]
-
-
-A column's storage class: [~ null], [~ integer], [~ real], [~ text],
-[~ blob].
-
-
-[== columnerror]
-
-
-Why a [~ Row] getter could not answer: [~ null] (the column is NULL),
-[~ mismatch] (another storage class), [~ range] (no such column),
-[~ encoding] (TEXT that is not UTF-8).
-
-
-[== openmode]
-
-
-How [> to: open [~ open]] opens a file: [~ create] (read and write,
-creating it; the default), [~ readWrite] (an existing file), [~ readOnly].
-
-
-[== transactionmode]
-
-
-When a transaction takes its locks -- SQLite's [~ BEGIN DEFERRED],
-[~ IMMEDIATE], [~ EXCLUSIVE]. [~ deferred] (the default) locks as it first
-reads and then writes, so a write can still meet [~ busy];
-[~ immediate] takes the write lock at [~ BEGIN]; [~ exclusive] also keeps
-readers out outside WAL mode.
-
-
-[== open]
-
-
-Open the database file at [~ path], creating it in [~ create] mode. A file
-that cannot be opened as [~ mode] asks fails with [~ cannotOpen], the
-text naming it.
-
-
-[== openMemory]
-
-
-A new, empty database in memory, gone when it closes.
-
-
-[== version]
-
-
-The SQLite library's version, [~ 3.54.0].
+[table cols: "1 5"]:
+  Field             |Meaning
+  [~ code]          |the kind of the error: an [~ sqlite.errorcode], such as [~ busy], [~ constraint] or [~ cannotOpen]. The names are those of SQLite's result codes.
+  [~ extendedCode]  |SQLite's more exact number
+  [~ text]          |a message
+  [~ offset]        |for an error in the SQL, the position of the byte
 
 
 [== Building]
 
-[=== The object cache]
+The first build of a program with this unit compiles SQLite, which takes several seconds. The result is kept for later builds (see [> to: ./zc.html zc]).
 
-SQLite is one C file of about 9.5 MB. A program that reaches the unit
-records it on a [~ "zcsrc:"] header line of its emitted C, and [~ zc build] /
-[~ zc run] compile it once into the [b object cache] -- keyed by the
-source, the compiler that links, the target and the flags, a program's
-sanitizers included -- and link that object from then on. The first build pays the compile: about 15 s under
-gcc -O2, well under a second under tcc. A cross build ([~ --target
-aarch64-linux-gnu]) compiles its own object with the cross compiler. A user
-unit that happens to be named [~ sqlite] builds nothing: the rows that
-bring SQLite in apply only to the unit that declares its natives.
+SQLite is compiled with these extensions: FTS5, R*Tree, JSON, the mathematical functions, percentile, [~ dbstat] and [~ carray]. A text in double quotes is a name, never a string.
+Extensions can't be loaded while the program runs.
 
-The cache is [~ $ZC_OBJ_CACHE], else [~ zerolang/obj] under the user's
-cache directory; deleting it is always safe. [~ zc cobj <file.c>] builds
-the objects a hand-run compiler needs and prints their paths. See
-[> to: ./zc.html zc], C sources a unit builds.
-
-[=== Compile options]
-
-The library is compiled [~ -O2 -DNDEBUG -w] with the same options on every
-target, whatever the program is built with:
-
-[ul]:
-  [* [~ SQLITE_THREADSAFE=0] -- one thread; [~ SQLITE_THREADSAFE=2] in a
-    program that starts a thread (see [> to: threads Threads])]
-  [* [~ SQLITE_DQS=0] -- a double-quoted string is an identifier, never
-    a string literal]
-  [* [~ SQLITE_OMIT_LOAD_EXTENSION], [~ SQLITE_OMIT_DEPRECATED],
-    [~ SQLITE_OMIT_SHARED_CACHE], [~ SQLITE_OMIT_PROGRESS_CALLBACK]]
-  [* [~ SQLITE_DEFAULT_MEMSTATUS=0], [~ SQLITE_DEFAULT_WAL_SYNCHRONOUS=1],
-    [~ SQLITE_LIKE_DOESNT_MATCH_BLOBS], [~ SQLITE_MAX_EXPR_DEPTH=0],
-    [~ SQLITE_STRICT_SUBTYPE=1]]
-  [* enabled\: FTS5, R*Tree, the math functions, percentile, the
-    [~ dbstat] table, column metadata, [~ carray]; JSON and deserialize are
-    on by default]
-
-Every other behaviour is SQLite's default -- foreign keys, for one, are off
-until a program runs [~ pragma foreign_keys = on]. Each option's reason is
-in [~ vendor/sqlite/VERSION.md].
-
-[=== Upgrading]
-
-[~ vendor/sqlite/VERSION.md] holds the procedure: read the release's
-change log, run [~ tools/vendor-sqlite/vendor-sqlite.sh <version> <year>
-<sha3-256>] (which refuses a download whose hash does not match), update
-the version record, and run [~ make ci] -- its [~ sqlite-decls-guard]
-compiles the unit's C declarations against the new [~ sqlite3.h], and every
-sqlite program runs under gcc, clang, tcc and an aarch64 build. One commit.
-
-[=== Not yet]
-
-SQL functions, collations and hooks written in zerolang need calls from C
-into zerolang, which the language does not have yet. Savepoints, cached
-statements, column access by name, and the backup, blob and serialize APIs
-are not bound yet.
+These parts of SQLite are not available yet: functions and hooks written in zerolang, savepoints, and the interfaces for backup, for reading a blob in pieces, and for serializing.

@@ -79,41 +79,19 @@
 <ul>
 <li><a href="#overview">Overview</a>
 </li>
-<li><a href="#index">Index</a>
+<li><a href="#reading">Reading</a>
 </li>
-<li><a href="#value">Value</a>
+<li><a href="#reading-a-value-by-its-path">Reading a Value by Its Path</a>
 </li>
-<li><a href="#arr">Arr</a>
+<li><a href="#the-tree">The Tree</a>
+<ul>
+<li><a href="#arrays">Arrays</a>
 </li>
-<li><a href="#obj">Obj</a>
+<li><a href="#objects">Objects</a>
 </li>
-<li><a href="#jsonerror">JsonError</a>
+</ul>
 </li>
-<li><a href="#foundkind">foundkind</a>
-</li>
-<li><a href="#found">Found</a>
-</li>
-<li><a href="#parse">parse</a>
-</li>
-<li><a href="#serialize">serialize</a>
-</li>
-<li><a href="#at">at</a>
-</li>
-<li><a href="#describevalue">describeValue</a>
-</li>
-<li><a href="#textat">textAt</a>
-</li>
-<li><a href="#intat">intAt</a>
-</li>
-<li><a href="#boolat">boolAt</a>
-</li>
-<li><a href="#hasat">hasAt</a>
-</li>
-<li><a href="#arraylength">arrayLength</a>
-</li>
-<li><a href="#foundmissing">foundMissing</a>
-</li>
-<li><a href="#a-worked-example">A worked example</a>
+<li><a href="#writing">Writing</a>
 </li>
 </ul>
 </li>
@@ -121,264 +99,7 @@
 </nav>
 <main id="content">
 <h2 id="overview"><a href="#overview">1. Overview</a></h2>
-<p>The declarations themselves live in <code>lib/system/encoding/json.z</code>, which is the one
-place they are written. Every definition, field, arm, generic parameter and
-own-line parameter there carries its own doc comment, and <code>zls</code> surfaces
-each on hover; the corpus runner ratchets that coverage under <code>make ci</code>.
-This page is the prose and the worked examples -- read it for how the unit
-is meant to be used, and the source for the exact surface.</p>
-<p>The <code>encoding.json</code> unit is a JSON (RFC 8259) value tree, parser, and
-serializer. The tree is a reftype tagged sum (<code>Value</code>)
-mirroring the AST's union-of-carriers shape: scalars ride in the
-arm payload, arrays and objects in carrier classes (<code>Arr</code>,
-<code>Obj</code>). Objects remember key insertion order, so serialization
-is deterministic; lookup stays O(1). Integers and floats are
-separate arms, so <code>i64</code> values (protocol ids, offsets)
-round-trip exactly.</p>
-<p>A file that uses the unit gives it a short name in one line at its top,
-<code>json: encoding.json</code>, and then writes <code>json.parse ...</code> and
-<code>json.Value.intval ...</code>. The examples on this page start with that line.</p>
-<p><strong>The <code>(Box T)</code> arm rule, showcased.</strong> A union's arms hold
-reftypes; a valtype arm is spelled <code>(Box T)</code> and <strong>collapses</strong>
-to its element. <code>Value</code> is the standard library's showcase of
-the rule: the <code>boolean</code> / <code>intval</code> / <code>floatval</code> arms are
-declared <code>(Box bool)</code> / <code>(Box i64)</code> / <code>(Box f64)</code>, yet
-construction takes the bare value and a match arm narrows to the
-bare element -- no <code>Box</code> appears in user code:</p>
-<pre><code class="language-zerolang">json: encoding.json
-
-v: json.Value.intval 42    # construction takes the bare i64
-match (
-    v
-) case intval then {
-    print "\{v}"    # v narrows to the bare i64
-} else {
-    print "not an int"
-}</code></pre>
-<p><strong>Reading a tree.</strong> Element and member reads inside the tree are
-borrows, which user code cannot return -- so the path accessors
-(<code>at</code> and its typed wrappers) surface the terminal value as
-scalars in a <code>Found</code>: the kind arm plus the matching payload
-slot. Strings are copied out; structure (array / object) is
-reported by kind and length, and is navigated in place by
-matching on the tree at the use site.</p>
-<h2 id="index"><a href="#index">2. Index</a></h2>
-<p><strong>Types</strong></p>
-<ul>
-<li><a href="#value"><strong>Value</strong></a> -- <code>union { nul: null  boolean: (Box bool)  intval: (Box i64)  floatval: (Box f64)  text: String  array: Arr  object: Obj }</code></li>
-<li><a href="#arr"><strong>Arr</strong></a> -- <code>class { items: (List Value) }</code></li>
-<li><a href="#obj"><strong>Obj</strong></a> -- <code>class { entries: (Map String V: Value)  keys: (List String) } as { set  has }</code></li>
-<li><a href="#jsonerror"><strong>JsonError</strong></a> -- <code>class { at: u64  msg: String  text: String }</code></li>
-<li><a href="#foundkind"><strong>foundkind</strong></a> -- <code>variant { missing / nul / boolean / intval / floatval / text / array / object: null }</code></li>
-<li><a href="#found"><strong>Found</strong></a> -- <code>class { kind: foundkind  b: bool  i: i64  f: f64  s: String  n: u64 }</code></li>
-</ul>
-<p><strong>Parse and serialize</strong></p>
-<ul>
-<li><a href="#parse"><strong>json.parse</strong></a> -- <code>function {source: StringView} out (Result Value E: JsonError)</code></li>
-<li><a href="#serialize"><strong>json.serialize</strong></a> -- <code>function {v: Value.view} out String</code></li>
-</ul>
-<p><strong>Path accessors</strong></p>
-<ul>
-<li><a href="#at"><strong>json.at</strong></a> -- <code>function {v: Value.view path: StringView} out Found</code></li>
-<li><a href="#describevalue"><strong>json.describeValue</strong></a> -- <code>function {v: Value.view} out Found</code></li>
-<li><a href="#textat"><strong>json.textAt</strong></a> -- <code>function {v: Value.view path: StringView} out (Option String)</code></li>
-<li><a href="#intat"><strong>json.intAt</strong></a> -- <code>function {v: Value.view path: StringView} out (optionval i64)</code></li>
-<li><a href="#boolat"><strong>json.boolAt</strong></a> -- <code>function {v: Value.view path: StringView} out (optionval bool)</code></li>
-<li><a href="#hasat"><strong>json.hasAt</strong></a> -- <code>function {v: Value.view path: StringView} out bool</code></li>
-<li><a href="#arraylength"><strong>json.arrayLength</strong></a> -- <code>function {v: Value.view} out u64</code></li>
-<li><a href="#foundmissing"><strong>json.foundMissing</strong></a> -- <code>function out Found</code></li>
-</ul>
-<h2 id="value"><a href="#value">3. Value</a></h2>
-<p>A JSON value: a tagged sum of null / bool / int / float / string
-/ array / object. The scalar arms follow the <code>(Box T)</code> arm
-rule (a union holds reftypes; the Box argument collapses to its
-element), <code>text</code> holds an owned <code>String</code>, and the two
-structured arms hold the <a href="#arr"><code>Arr</code></a> and <a href="#obj"><code>Obj</code></a>
-carrier classes.</p>
-<p>Integers and floats are deliberately separate arms: a JSON number
-without <code>.</code> or an exponent parses to <code>intval</code> and serializes
-back digit-for-digit, so 64-bit ids survive a round trip that a
-single <code>f64</code> arm would corrupt.</p>
-<p><strong>Construction</strong> goes through the arm accessors; the collapsed
-arms take the bare scalar:</p>
-<pre><code class="language-zerolang">json: encoding.json
-
-a: json.Value.nul
-b: json.Value.boolean true
-n: json.Value.intval 42
-t: json.Value.text "hi".string</code></pre>
-<p><strong>Matching</strong> narrows the subject to the arm's element type --
-the bare scalar for the collapsed arms, the carrier class for
-<code>array</code> / <code>object</code>:</p>
-<pre><code class="language-zerolang">json: encoding.json
-
-v: json.Value.text "hi".string    # any Value
-match (
-    v
-) case intval then {
-    print "int \{v}"    # v is the bare i64
-} case text then {
-    print "text \{v}"    # v is the String payload
-} case array then {
-    print "\{v.items.length} elements"
-} case nul then {
-    print "null"
-} else {
-    print "something else"
-}</code></pre>
-<h2 id="arr"><a href="#arr">4. Arr</a></h2>
-<p>A JSON array -- an ordered list of <code>Value</code>s. The <code>items</code>
-field is public: append, index and iterate it directly with the
-<a href="./stdlib_collections.html#the-list-family"><code>List</code></a> surface.</p>
-<pre><code class="language-zerolang">json: encoding.json
-
-a: json.Arr items: List json.Value
-a.items.append (json.Value.intval 1)
-a.items.append (json.Value.intval 2)
-v: json.Value.array a</code></pre>
-<h2 id="obj"><a href="#obj">5. Obj</a></h2>
-<p>A JSON object -- string-keyed <code>Value</code>s kept in insertion
-order. <code>entries</code> gives O(1) lookup; <code>keys</code> remembers first
-insertion order, which is the order <a href="#serialize"><code>serialize</code></a>
-emits.</p>
-<ul>
-<li><code>set key: value:</code> -- insert or replace <code>key</code>. A first
-    insertion records the key in <code>keys</code>; a replacement keeps
-    the original position</li>
-<li><code>has key:</code> -- whether <code>key</code> is present, looked up by
-    view</li>
-</ul>
-<pre><code class="language-zerolang">json: encoding.json
-
-o: json.Obj entries: (Map String V: json.Value) keys: List String
-o.set key: "answer".string value: json.Value.intval 42
-o.set key: "label".string value: json.Value.text "hi".string
-root: json.Value.object o
-print (json.serialize v: root)   # {"answer":42,"label":"hi"}</code></pre>
-<h2 id="jsonerror"><a href="#jsonerror">6. JsonError</a></h2>
-<p>A parse failure: <code>at</code> is the byte offset into the input where
-the parser stopped; <code>msg</code> is a short description
-(<code>unexpected character</code>, <code>expected ',' or '}'</code>,
-<code>unterminated string</code>, <code>bad escape</code>, <code>unpaired surrogate</code>,
-<code>bad number</code>, <code>nesting too deep</code>, <code>trailing data</code>, ...);
-<code>text</code> is the two as a report says them,
-<code>byte 12: trailing data</code>. Only the first failure is recorded.</p>
-<h2 id="foundkind"><a href="#foundkind">7. foundkind</a></h2>
-<p>Which value kind a path lookup landed on, or <code>missing</code> when
-the path does not resolve. One arm per <code>Value</code> arm plus
-<code>missing</code>; all payloads are <code>null</code>, so a <code>foundkind</code> is a
-plain inline discriminator.</p>
-<h2 id="found"><a href="#found">8. Found</a></h2>
-<p>A scalar path-lookup result: the <code>kind</code> plus the matching
-payload slot. Only the slot named by <code>kind</code> is meaningful --
-<code>b</code> for <code>boolean</code>, <code>i</code> for <code>intval</code>, <code>f</code> for
-<code>floatval</code>, <code>s</code> for <code>text</code> (an owned copy of the string),
-and <code>n</code> for <code>array</code> / <code>object</code> (the element count / key
-count). The other slots hold zero values.</p>
-<p><code>Found</code> exists because reads inside the tree are borrows that
-cannot leave the call chain; copying the terminal scalar out
-gives the caller an unencumbered value. Structure is reported by
-kind and length only -- navigate an array or object in place by
-matching on the tree.</p>
-<h2 id="parse"><a href="#parse">9. parse</a></h2>
-<p>Whole-input parse of <code>source</code>; trailing non-whitespace after
-the root value is an error. Any JSON value may be the root -- an
-object, array, string, number, boolean, or <code>null</code>.</p>
-<ul>
-<li><strong>Nesting</strong> is capped at 128 levels of arrays / objects
-    (<code>nesting too deep</code>)</li>
-<li><strong>Strings</strong> handle the RFC 8259 escapes <code>\"</code>,
-    <code>\\</code>, <code>\/</code>, <code>\b</code>, <code>\f</code>, <code>\n</code>, <code>\r</code>,
-    <code>\t</code> and <code>\uXXXX</code>, including surrogate pairs; an
-    unpaired surrogate, a bad escape, or a raw control byte in a
-    string is an error</li>
-<li><strong>Numbers</strong> without <code>.</code> or an exponent become
-    <code>intval</code> and must fit <code>i64</code> (overflow is a parse error);
-    anything with <code>.</code> / <code>e</code> / <code>E</code> becomes <code>floatval</code> via
-    <code>f64</code> parsing</li>
-<li><strong>Duplicate keys</strong> follow <code>Obj.set</code>: the later value
-    replaces the earlier one, at the key's original position</li>
-</ul>
-<pre><code class="language-zerolang">json: encoding.json
-
-pr: json.parse source: "[1, 2, 3]"
-match (
-    pr
-) case ok then {
-    n: json.arrayLength v: pr
-    print "\{n} elements"
-} case err then {
-    print "not JSON: \{pr.text}"
-}</code></pre>
-<h2 id="serialize"><a href="#serialize">10. serialize</a></h2>
-<p>Serialize <code>v</code> to compact JSON text: no whitespace, object keys
-in insertion order, strings escaped per RFC 8259 (<code>"</code>,
-<code>\</code>, backspace, form feed, newline, carriage return and tab
-as named escapes; other control bytes as <code>\u00XX</code>; multi-byte
-UTF-8 passed through verbatim). Returns a fresh owned
-<code>String</code>.</p>
-<p>Because objects keep insertion order, <code>parse</code> --&gt;
-<code>serialize</code> round-trips a document key-for-key, and building
-the same tree twice serializes to identical text.</p>
-<h2 id="at"><a href="#at">11. at</a></h2>
-<p>Walk <code>path</code> from <code>v</code> and describe the terminal: a
-<code>/</code>-separated sequence of segments, where a segment names an
-object key and a numeric segment indexes an array
-(<code>params/textDocument/uri</code>, <code>tags/0</code>). Returns a
-<a href="#found"><code>Found</code></a> -- kind <code>missing</code> when any step fails
-to resolve (absent key, index out of range, or a scalar where
-structure was expected).</p>
-<pre><code class="language-zerolang">r: json.at v: root path: "result/items/0/label"
-k: r.kind
-match (
-    k
-) case text then {
-    print "label: \{r.s}"
-} case missing then {
-    print "no label"
-} else {
-    print "unexpected kind"
-}</code></pre>
-<p>The typed wrappers below cover the common cases; reach for
-<code>at</code> itself when you need the kind, or a length without
-matching on the tree.</p>
-<h2 id="describevalue"><a href="#describevalue">12. describeValue</a></h2>
-<p>One <code>Value</code> as a <a href="#found"><code>Found</code></a>, with no path step:
-the kind arm plus the matching payload slot (string copied out;
-array / object reported as kind plus length in <code>n</code>).</p>
-<h2 id="textat"><a href="#textat">13. textAt</a></h2>
-<p>The terminal string at <code>path</code>, as an owned copy. <code>none</code> when
-the path does not resolve or the terminal is not a string.</p>
-<pre><code class="language-zerolang">nm: json.textAt v: root path: "name"
-match (
-    nm
-) case some then {
-    print "name: \{nm}"
-} case none then {
-    print "name missing"
-}</code></pre>
-<h2 id="intat"><a href="#intat">14. intAt</a></h2>
-<p>The terminal integer at <code>path</code>. <code>none</code> when the path does
-not resolve or the terminal is not an <code>intval</code> (a float is not
-silently truncated).</p>
-<h2 id="boolat"><a href="#boolat">15. boolAt</a></h2>
-<p>The terminal boolean at <code>path</code>. <code>none</code> when the path does
-not resolve or the terminal is not a <code>boolean</code>.</p>
-<h2 id="hasat"><a href="#hasat">16. hasAt</a></h2>
-<p>Whether <code>path</code> resolves to any value at all -- of any kind,
-including <code>null</code>.</p>
-<h2 id="arraylength"><a href="#arraylength">17. arrayLength</a></h2>
-<p>Element count of <code>v</code>, or <code>0</code> when <code>v</code> is not an array.
-Takes the value itself, not a path -- combine with a <code>match</code>
-on an <code>array</code> arm, or use <a href="#at"><code>at</code></a> and read <code>n</code>.</p>
-<h2 id="foundmissing"><a href="#foundmissing">18. foundMissing</a></h2>
-<p>A <code>Found</code> marking "no such path": kind <code>missing</code>, every
-payload slot at its zero value. This is what <code>at</code> returns for
-an unresolved path; useful as a default when building your own
-lookups over a tree.</p>
-<h2 id="a-worked-example"><a href="#a-worked-example">19. A worked example</a></h2>
-<p>Parse a small document, walk it with the path accessors, and
-serialize it back:</p>
+<p>The unit <code>encoding.json</code> reads and writes JSON. <code>json.parse</code> turns a text into a tree of values, and <code>json.serialize</code> turns a tree into a text.</p>
 <pre><code class="language-zerolang">json: encoding.json
 
 src: "{\"name\": \"ada\", \"port\": 8080, \"tags\": [\"x\", \"y\"]}"
@@ -418,10 +139,221 @@ match (
 } case err then {
     print "not JSON: \{pr.text}"
 }</code></pre>
-<p>Inside the <code>case ok</code> arm the bound name <code>pr</code> narrows to the
-root <code>Value</code>; inside <code>case some</code> each bound option narrows
-to its payload. The string literal becomes the <code>StringView</code> that
-<code>parse</code> takes.</p>
+<p>The examples on this page start with <code>json: encoding.json</code>, which gives the unit a short name.</p>
+<h2 id="reading"><a href="#reading">2. Reading</a></h2>
+<p><code>json.parse source: text</code> returns the tree, or a <code>JsonError</code>. The text must contain one JSON value and nothing else.</p>
+<pre><code class="language-zerolang">json: encoding.json
+
+pr: json.parse source: "[1, 2, 3]"
+match (
+    pr
+) case ok then {
+    n: json.arrayLength v: pr
+    print "\{n} elements"
+} case err then {
+    print "not JSON: \{pr.text}"
+}</code></pre>
+<ul>
+<li>A number without a point and an exponent becomes an <code>i64</code>. A number that doesn't fit is an error. Other numbers become an <code>f64</code>.</li>
+<li>If an object has the same key twice, the later value counts.</li>
+<li>Arrays and objects can be nested up to 128 levels deep.</li>
+</ul>
+<p>A <code>JsonError</code> is the first error in the text. Its field <code>at</code> is the position of the byte, <code>msg</code> says what is wrong, and <code>text</code> gives both, for example
+<code>byte 12: trailing data</code>.</p>
+<h2 id="reading-a-value-by-its-path"><a href="#reading-a-value-by-its-path">3. Reading a Value by Its Path</a></h2>
+<p>A path names a value in the tree. Its parts are separated by <code>/</code>. A part is the key of an object, or an index into an array:
+<code>params/textDocument/uri</code>, <code>tags/0</code>.</p>
+<table>
+<colgroup>
+<col style="width: 37%">
+<col style="width: 62%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Function</th>
+<th style="text-align: left">Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>json.textAt v: root path: p</code></td>
+<td>the string, or <code>none</code></td>
+</tr>
+<tr>
+<td><code>json.intAt v: root path: p</code></td>
+<td>the integer, or <code>none</code></td>
+</tr>
+<tr>
+<td><code>json.boolAt v: root path: p</code></td>
+<td>the boolean, or <code>none</code></td>
+</tr>
+<tr>
+<td><code>json.hasAt v: root path: p</code></td>
+<td>whether there is a value, of any kind</td>
+</tr>
+<tr>
+<td><code>json.at v: root path: p</code></td>
+<td>a <code>Found</code>, which says what is there</td>
+</tr>
+</tbody>
+</table>
+<p>The first three return <code>none</code> too if the value has another kind. <code>intAt</code> doesn't convert a number with a fraction.</p>
+<p>A <code>Found</code> has the field <code>kind</code>, and one field for the value:</p>
+<table>
+<colgroup>
+<col style="width: 25%">
+<col style="width: 25%">
+<col style="width: 50%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Kind</th>
+<th style="text-align: left">Field</th>
+<th style="text-align: left">Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>missing</code></td>
+<td>–</td>
+<td>the path names nothing</td>
+</tr>
+<tr>
+<td><code>nul</code></td>
+<td>–</td>
+<td><code>null</code></td>
+</tr>
+<tr>
+<td><code>boolean</code></td>
+<td><code>b</code></td>
+<td>the boolean</td>
+</tr>
+<tr>
+<td><code>intval</code></td>
+<td><code>i</code></td>
+<td>the integer</td>
+</tr>
+<tr>
+<td><code>floatval</code></td>
+<td><code>f</code></td>
+<td>the number</td>
+</tr>
+<tr>
+<td><code>text</code></td>
+<td><code>s</code></td>
+<td>a copy of the string</td>
+</tr>
+<tr>
+<td><code>array</code>, <code>object</code></td>
+<td><code>n</code></td>
+<td>the number of elements or keys</td>
+</tr>
+</tbody>
+</table>
+<pre><code class="language-zerolang">json: encoding.json
+
+main: function is {
+    root: (json.parse source: "{\"tags\": [\"x\", \"y\"], \"port\": 8080}").orPanic
+    first: json.textAt v: root path: "tags/0"
+    if first.some then print first
+    port: json.intAt v: root path: "port"
+    if port.some then print "\{port}"
+    tags: json.at v: root path: "tags"
+    if tags.kind.array then print "\{tags.n} tags"
+}</code></pre>
+<pre class="expect"><code>x
+8080
+2 tags</code></pre>
+<p><code>json.describeValue v: value</code> returns a <code>Found</code> for a value itself. <code>json.foundMissing</code> returns one with the kind <code>missing</code>. <code>json.arrayLength v: value</code> returns the number of
+elements, or 0 if the value isn't an array.</p>
+<h2 id="the-tree"><a href="#the-tree">4. The Tree</a></h2>
+<p>A <code>json.Value</code> is a union with an arm for each kind of value:</p>
+<table>
+<colgroup>
+<col style="width: 40%">
+<col style="width: 60%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Arm</th>
+<th style="text-align: left">Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>nul</code></td>
+<td>none</td>
+</tr>
+<tr>
+<td><code>boolean</code></td>
+<td><code>bool</code></td>
+</tr>
+<tr>
+<td><code>intval</code></td>
+<td><code>i64</code></td>
+</tr>
+<tr>
+<td><code>floatval</code></td>
+<td><code>f64</code></td>
+</tr>
+<tr>
+<td><code>text</code></td>
+<td><code>String</code></td>
+</tr>
+<tr>
+<td><code>array</code></td>
+<td><code>json.Arr</code></td>
+</tr>
+<tr>
+<td><code>object</code></td>
+<td><code>json.Obj</code></td>
+</tr>
+</tbody>
+</table>
+<p>You make a value with the name of its arm:</p>
+<pre><code class="language-zerolang">json: encoding.json
+
+a: json.Value.nul
+b: json.Value.boolean true
+n: json.Value.intval 42
+t: json.Value.text "hi".string</code></pre>
+<p>A <code>match</code> finds out which arm a value has:</p>
+<pre><code class="language-zerolang">json: encoding.json
+
+v: json.Value.text "hi".string    # any Value
+match (
+    v
+) case intval then {
+    print "int \{v}"    # v is the bare i64
+} case text then {
+    print "text \{v}"    # v is the String payload
+} case array then {
+    print "\{v.items.length} elements"
+} case nul then {
+    print "null"
+} else {
+    print "something else"
+}</code></pre>
+<h3 id="arrays"><a href="#arrays">4.1. Arrays</a></h3>
+<p>The elements of a <code>json.Arr</code> are in its field <code>items</code>, which is a list:</p>
+<pre><code class="language-zerolang">json: encoding.json
+
+a: json.Arr items: List json.Value
+a.items.append (json.Value.intval 1)
+a.items.append (json.Value.intval 2)
+v: json.Value.array a</code></pre>
+<h3 id="objects"><a href="#objects">4.2. Objects</a></h3>
+<p>A <code>json.Obj</code> keeps its keys in the order in which they were added. <code>o.set key: value:</code> adds a value, or replaces the one with this key.
+<code>o.has key:</code> says whether the key exists. The values are in the map <code>entries</code>, and the keys in the list <code>keys</code>.</p>
+<pre><code class="language-zerolang">json: encoding.json
+
+o: json.Obj entries: (Map String V: json.Value) keys: List String
+o.set key: "answer".string value: json.Value.intval 42
+o.set key: "label".string value: json.Value.text "hi".string
+root: json.Value.object o
+print (json.serialize v: root)   # {"answer":42,"label":"hi"}</code></pre>
+<h2 id="writing"><a href="#writing">5. Writing</a></h2>
+<p><code>json.serialize v: root</code> returns the text without white space. Objects are written in the order of their keys, so the same tree always gives the same text.</p>
 </main>
 </body>
 </html>

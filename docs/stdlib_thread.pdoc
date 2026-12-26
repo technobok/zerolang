@@ -33,15 +33,7 @@
 
 [== Overview]
 
-The declarations live in [~ lib/system/thread.z], each with its own doc
-comment; this page is the prose and the worked examples.
-
-The [~ thread] unit runs work on its own operating-system thread. The work is a
-[b task]: a class that implements [~ (thread.Task R)] -- or [~ (thread.TaskVal
-r)] when its result is a value type -- whose [~ call] answers the result. The
-task is [b moved] to the thread when it starts, so nothing else can touch it
-while it runs; it is destroyed [b on that thread] as soon as [~ call]
-returns, and [~ join] answers what [~ call] answered:
+The unit [~ thread] runs work on a thread of its own, beside the rest of the program. The work is an object of a class with a method [~ call]: a [_* task].
 
 [code language: zerolang name: counter """
   # Counter -- counts on its own thread
@@ -66,59 +58,54 @@ returns, and [~ join] answers what [~ call] answered:
   }
   """]
 
-A task with no result is a [~ (thread.Task null)] whose [~ call] declares no
-[~ out]; its [~ join] answers nothing and waits.
+The task moves to the thread, so nothing else can use it while it runs. [~ join] waits for the end, and returns the result of [~ call].
 
-There are no shared mutable variables to protect by hand: what a thread uses is
-either moved to it or borrowed by it, and the lock model below keeps the owner
-away from what a running task borrows. The [~ sync] unit ([~ Mutex],
-the channel ends [~ Receiver] and [~ Sender], and the rest) is for data that
-really is shared.
+Data races are not possible: what a thread uses has moved to it, or is lent to it. For data that several threads change, use the unit
+[> to: ./stdlib_sync.html sync].
 
-[== Tasks and handles]
 
-[ul]:
-  [* [b Task R] -- [~ protocol { call: function {:this} out R }], R a
-    reference type ([~ null] for no result); [b TaskVal r] its twin for a
-    value-type result. The thread's body; it runs once. A task is any class
-    that declares one ([~ "task: thread.Task String"]).]
-  [* [b spawn] -- [~ function {task: T.take name: "" stackSize: 0} outx
-    (JoinHandle R)], for a [~ (Task R)]; [b spawnVal] the same for a
-    [~ (TaskVal r)], answering a [~ JoinHandleVal r]. R is inferred from the
-    task's implementation. Starts the task. [~ name] labels the thread for
-    debuggers and [~ top] (15 bytes are kept); a [~ stackSize] of [~ 0] is the
-    default, 8 MiB -- the main thread's size, on Windows too, so a program
-    that recurses deeply on main recurses as deeply on a thread.]
-  [* [b JoinHandle R] / [b JoinHandleVal r] -- the started thread, typed
-    by its result alone, so one list may hold the handles of different tasks.
-    [~ join] waits for it, answers the result and ends the handle;
-    [~ isFinished] says whether [~ join] would wait; [~ id] is the thread's id as
-    the operating system numbers it. [b A handle that ends without a join waits
-    for its thread]: a scope cannot end while a thread it started still uses
-    what the scope owns. [~ detach] ends the handle and lets the thread run on;
-    it is refused while the handle keeps something locked, which the thread may
-    still use.]
-  [* [b spawnDetached] -- start a [~ (Task R)] with no handle: the thread
-    runs to its end on its own and destroys its task and its result. The
-    program may end while it still runs.]
-  [* [b yieldNow] -- let another thread run.]
-  [* [b running] -- how many threads the program started that have not
-    finished. A thread leaves the count after its task is destroyed, so a
-    program that must not end before its detached tasks waits for [~ 0]\:
-    [~ for thread.running > 0 loop thread.yieldNow].]
+[== Tasks]
 
-Read bare, a value whose type has a [~ call] is [b called] -- a task is an
-iterator-shaped value in that respect -- so a task held in a variable is passed
-with [~ .take]: [~ thread.spawn task: t.take].
+A class is a task if it implements one of these protocols:
 
-[== Borrowing tasks]
+[table cols: "3 5"]:
+  Protocol                |The result of [~ call]
+  [~ (thread.TaskVal r)]  |a valtype, such as [~ i64]
+  [~ (thread.Task R)]     |a reftype, such as [~ String]
+  [~ (thread.Task null)]  |none
 
-A task may hold borrows -- a [~ .view] or [~ .borrow] field into data its
-owner keeps. The handle carries the task's locks ([~ spawn] is a native
-[~ outx] function, the one kind of call that may keep a moved value's locks),
-so while the handle lives the owner can neither write nor drop what the task
-views -- reading it is fine, as two readers cannot race -- and cannot touch
-what the task borrows at all, and two running tasks cannot write one source:
+A task is started with [~ spawn] or [~ spawnVal], and runs once. It ends on its thread when [~ call] returns.
+
+A variable that holds a task is given with [~ .take]: [~ "thread.spawn task: t.take"]. Without it, the name alone would call the task.
+
+
+[== Starting and Waiting]
+
+[table cols: "3 5"]:
+  Function                            |Meaning
+  [~ "thread.spawn task: t"]          |starts a [~ Task], and returns a [~ JoinHandle]
+  [~ "thread.spawnVal task: t"]       |starts a [~ TaskVal], and returns a [~ JoinHandleVal]
+  [~ "thread.spawnDetached task: t"]  |starts a [~ Task] that nobody waits for. Its result is dropped.
+  [~ thread.yieldNow]                 |lets another thread run
+  [~ thread.running]                  |the number of threads that the program has started and that have not finished
+
+[~ spawn] and [~ spawnVal] have two more parameters. [~ name] is shown by debuggers; 15 bytes of it are kept. [~ stackSize] is the size of the stack in bytes. The default is 8 MiB.
+
+[table cols: "2 5"]:
+  Member of the handle  |Meaning
+  [~ h.join]            |waits for the thread, returns the result, and ends the handle
+  [~ h.isFinished]      |whether [~ join] would return at once
+  [~ h.id]              |the number of the thread in the operating system
+  [~ h.detach]          |ends the handle without waiting. The thread runs on.
+
+[b A handle that ends without [~ join] waits for its thread.] So a block doesn't end before the threads that it has started and holds.
+
+The program doesn't wait for detached threads at its end. If it should, wait for them: [~ for thread.running > 0 loop thread.yieldNow].
+
+
+[== Lending Data to a Thread]
+
+A task can have fields with [~ .view] or [~ .borrow]. Then it works on data of its owner:
 
 [code language: zerolang name: summer """
   # Summer -- sums a list its owner lends it
@@ -147,26 +134,15 @@ what the task borrows at all, and two running tasks cannot write one source:
   }
   """]
 
-Inside the inner block [~ xs.append 3] is refused (the handle holds a lock on
-[~ xs]); after it, the lock is gone.
+As long as the handle exists, the data is locked: the owner can still read what the task views, and can't use what it borrows. The inner block in the example ends the handle,
+and with it the lock.
 
-[~ spawnDetached] is [~ out], not [~ outx]: nothing would keep what a detached
-task borrows alive, so a task holding a borrow is refused there.
+A handle that holds a lock can't be detached, and [~ spawnDetached] refuses such a task. Nothing would keep the data alive for it.
 
-[== What may cross to a thread]
 
-A task moves to its thread whole, with everything it holds. A type that
-implements [~ thread.ThreadBound] -- a marker protocol, with no methods --
-never makes that move: a value of it is refused as a task, and as anything a
-task holds at any depth, whether it is owned, viewed or borrowed, or sits in a
-list inside another class -- at [~ spawn], [~ spawnVal] and [~ spawnDetached]
-alike -- and so is a task whose result holds one, which [~ join] would hand
-back across threads. The lock guards ([~ sync.MutexGuard],
-[~ sync.ReadGuard], [~ sync.WriteGuard] and their value-type twins) are the
-stdlib's: a guard unlocks on
-the thread that locked, and unlocked on another the lock is undefined. Lock on
-the new thread instead -- the task holds a handle to the Mutex ([~ m.share])
-and takes the guard itself:
+[== What Can't Move to a Thread]
+
+Some values must stay on the thread that made them, such as the guard of a [~ Mutex]. The compiler refuses a task that contains one, and a task whose result contains one:
 
 [code language: zerolang error: E0200 """
   # Waiter -- waits on a guard its owner locked
@@ -188,20 +164,15 @@ and takes the guard itself:
   }
   """]
 
-Refused: "Cannot hand 'Waiter' to another thread with [~ thread.spawn]: it
-holds 'MutexGuard', and a [~ thread.ThreadBound] value never leaves the thread
-that made it".
+Give the task a handle to the [~ Mutex] in its place ([~ m.share]), and lock it on the new thread.
 
-A task is the only way a value reaches another thread. A channel end, a Mutex
-handle and whatever they carry go over inside one, so a Sender of guards is
-refused where the task holding it is spawned, by the same check: the check
-reads a type's type arguments as part of what it holds.
+These rules hold for all that a task contains, however deep:
 
-A protocol value never crosses either. It does not show what it holds, so a
-guard behind one could not be told where the thread starts: a task holding a
-value typed by a protocol, at any depth and by any marker, is refused, and so
-is a task whose result holds one. Give the task a type parameter the protocol
-bounds instead, which keeps the type in sight:
+[table cols: "3 5"]:
+  A value of                                     |Rule
+  a type that implements [~ thread.ThreadBound]  |is refused. The guards of the unit [~ sync] are such types.
+  a type that implements [~ thread.Unshareable]  |can move or be borrowed, but a view of it is refused. The connections of the unit [~ sqlite] are such types. Share one with a [~ sync.Mutex].
+  a protocol type                                |is refused, because the type doesn't show what it contains. Use a generic parameter with the protocol as its bound.
 
 [code language: zerolang """
   # Shape -- something to poke
@@ -240,13 +211,13 @@ bounds instead, which keeps the type in sight:
   }
   """]
 
-What makes a call a crossing is its parameter, not its name: a value moved
-into a parameter typed or bounded by a protocol that implements
-[~ thread.Crossing] is handed to another thread, and is checked there.
-[~ Task] and [~ TaskVal] implement, so [~ spawn], [~ spawnVal] and
-[~ spawnDetached], the only ways to start a thread, are crossings. A protocol
-of your own declares it the same way -- the job protocol of a pool whose own
-code starts threads, say -- and its callers are then checked at the call:
+[=== Your Own Types]
+
+[~ ThreadBound], [~ Unshareable] and [~ SharedReads] have no methods. A type of yours implements one to get its rule. [~ SharedReads] is for a type that lets several threads read
+its value at the same time, as [~ sync.RwLock] does. Such a type can't cross with an [~ Unshareable] value in it.
+
+If you write a unit that hands work to threads, let the protocol for that work implement [~ thread.Crossing]. The rules above are then checked wherever a value
+moves into a parameter with this protocol:
 
 [code language: zerolang """
   # Job -- work a pool runs on one of its threads
@@ -282,33 +253,10 @@ code starts threads, say -- and its callers are then checked at the call:
   }
   """]
 
-Only a protocol declares [~ thread.Crossing]; a class that does is refused.
 
-A type that implements [~ thread.Unshareable] is used by one thread at a
-time: it may move to a thread or be borrowed by one, but a view of it never
-crosses, since its owner would go on using it beside the thread. The sqlite
-connection types implement; share one through a [~ sync.Mutex]. A type that
-implements [~ thread.SharedReads] -- [~ sync.RwLock] -- lets several
-threads read its value at once, so one holding an Unshareable value is
-refused where it crosses.
+[== Panics and Exit]
 
-[== Panics and exit]
+A panic on any thread ends the whole program with the status 1. It can't be caught. [~ os.exit] ends the program from any thread too. When [~ main] returns, the program ends
+even if detached threads still run. Output that has been written is not lost.
 
-A panic on any thread ends the whole program, with status [~ 1]: the panic is
-reported once, however many threads panic, and the process ends without running
-exit handlers under the other threads' feet. There is no catching it and no
-poisoned state to recover. [~ os.exit] on any thread ends the program the same
-way, with its own status: the first thread to end the process ends it, output
-flushed, and a thread that panics or exits meanwhile waits for that end. When
-[~ main] returns, the program ends the same way, with status [~ 0]: its output
-is flushed before the process ends, even while a detached thread is still
-finishing.
-
-[== Building]
-
-A program that starts a thread links [~ pthread] (the [~ "zlink:"] line of its C
-says so), and its C differs from a program that does not only where threads
-need it: the panic and [~ os.exit] above, [~ os.setEnv] and [~ os.unsetEnv]
-(refused while threads run), and SQLite, built thread-safe. Programs that start
-no thread compile exactly as they did. The C layer is the thread shim, the prelude's [~ @zthread] row ([~ zc natives show prelude.@zthread]): pthreads
-on Linux and other POSIX systems, Win32 threads on Windows.
+While other threads run, [~ os.setEnv] and [~ os.unsetEnv] are refused.

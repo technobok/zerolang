@@ -79,15 +79,13 @@
 <ul>
 <li><a href="#overview">Overview</a>
 </li>
-<li><a href="#index">Index</a>
+<li><a href="#functions">Functions</a>
 </li>
-<li><a href="#roots-and-absolute-paths">Roots and absolute paths</a>
+<li><a href="#cleaning-and-joining">Cleaning and Joining</a>
 </li>
-<li><a href="#clean-join-dirname-and-basename">Clean, join, dirname and baseName</a>
+<li><a href="#parts-of-a-path">Parts of a Path</a>
 </li>
-<li><a href="#stem-and-extension">Stem and extension</a>
-</li>
-<li><a href="#the-way-from-one-path-to-another">The way from one path to another</a>
+<li><a href="#absolute-and-relative-paths">Absolute and Relative Paths</a>
 </li>
 </ul>
 </li>
@@ -95,87 +93,141 @@
 </nav>
 <main id="content">
 <h2 id="overview"><a href="#overview">1. Overview</a></h2>
-<p>The declarations themselves live in <code>lib/system/path.z</code>, which is the one
-place they are written, each with its doc comment. This page is the prose.</p>
-<p><code>path</code> handles file system paths as the operating system the program is
-built for spells them. On Windows <code>\</code>
-is the separator and <code>/</code> is read as one too, and a path may begin with a
-drive (<code>C:\</code>), a share (<code>\\server\share\</code>) or the verbatim
-prefix (<code>\\?\</code>); elsewhere <code>/</code> is the only separator and the only
-root. <code>join</code> and <code>clean</code> write the native separator, so a path a
-program composes is one the system and its users read as their own. Every
-function is pure text: none asks the file system. The system the build is
-for is a compile-time answer (<code>z.build.os</code>), so a cross build for
-Windows composes Windows paths.</p>
-<h2 id="index"><a href="#index">2. Index</a></h2>
-<ul>
-<li><code>separator</code> -- <code>function out String</code>: <code>\</code> on Windows, <code>/</code> elsewhere</li>
-<li><code>listSeparator</code> -- <code>function out String</code>: what separates a list of paths, as <code>PATH</code> spells it: <code>;</code> on Windows, <code>:</code> elsewhere</li>
-<li><code>isSeparator</code> -- <code>function {b: u8} out bool</code></li>
-<li><code>rootLength</code> / <code>root</code> -- the root's bytes, and the root with native separators</li>
-<li><code>isAbsolute</code> -- <code>function {p: StringView} out bool</code></li>
-<li><code>clean</code> -- <code>function {p: StringView} out String</code></li>
-<li><code>join</code> -- <code>function {a: StringView b: StringView} out String</code></li>
-<li><code>dirname</code> / <code>baseName</code> -- <code>function {p: StringView} out String</code></li>
-<li><code>stem</code> / <code>extension</code> -- <code>function {p: StringView} out String</code></li>
-<li><code>withExtension</code> -- <code>function {p: StringView ext: StringView} out String</code></li>
-<li><code>relativeTo</code> -- <code>function {p: StringView base: StringView} out Option String</code></li>
-<li><code>toSlash</code> -- <code>function {p: StringView} out String</code>: <code>p</code> with <code>/</code> for each separator -- on Windows each <code>\</code> becomes <code>/</code>, elsewhere <code>p</code> as written. For text spelled with <code>/</code> whatever the system: a URI, a key, a golden.</li>
-</ul>
-<h2 id="roots-and-absolute-paths"><a href="#roots-and-absolute-paths">3. Roots and absolute paths</a></h2>
-<p>A root is what a path is anchored to. On POSIX it is <code>/</code>. On Windows it
-is a drive with its separator (<code>C:\</code>), a share
-(<code>\\server\share\</code>), a verbatim or device path
-(<code>\\?\C:\</code>, <code>\\?\UNC\server\share\</code>), a drive alone
-(<code>C:</code>, that drive's current directory) or a separator alone (<code>\</code>,
-the current drive's root). <code>isAbsolute</code> is true when a path names the
-same place from any working directory: on Windows that rules out
-<code>C:x</code> and <code>\x</code>, which depend on the current drive and its
-directory.</p>
-<h2 id="clean-join-dirname-and-basename"><a href="#clean-join-dirname-and-basename">4. Clean, join, dirname and baseName</a></h2>
-<p><code>clean</code> answers the shortest path naming the same place by text alone:
-one native separator between components, <code>.</code> components dropped, each
-<code>..</code> taking the component before it (never climbing past a root), no
-trailing separator, and <code>.</code> for an empty result.</p>
-<p><code>join</code> puts one native separator between its two parts and cleans the
-result; an absolute second part stands alone, and an empty part
-contributes nothing. A first part that ends in a separator gets no second
-one, and on Windows neither does a drive alone: <code>C:</code> joined with
-<code>x</code> is <code>C:x</code>, in that drive's own directory.</p>
-<p><code>dirname</code> is the path without its last component, cleaned: the root for
-a path directly in it, <code>.</code> for a relative path of one component.
-<code>baseName</code> is the last component, trailing separators ignored, and
-<code>""</code> when there is none (an empty path, or a root alone).</p>
+<p>The unit <code>path</code> takes file system paths apart and puts them together. It follows the rules of the system that the program is built for:</p>
+<table>
+<colgroup>
+<col style="width: 25%">
+<col style="width: 37%">
+<col style="width: 37%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Rule</th>
+<th style="text-align: left">Windows</th>
+<th style="text-align: left">Other systems</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Separator</td>
+<td><code>\</code>; <code>/</code> is accepted too</td>
+<td><code>/</code></td>
+</tr>
+<tr>
+<td>A path can start with</td>
+<td>a drive <code>C:\</code>, a share <code>\\server\share\</code>, or <code>\\?\</code></td>
+<td><code>/</code></td>
+</tr>
+</tbody>
+</table>
+<p>The functions work on the text only. They don't look at the file system. For that, use <code>os.absolute</code>, which puts a path after the working
+directory, and <code>io.canonical</code>, which follows symbolic links.</p>
 <pre><code class="language-zerolang">p: path.join a: "build" b: "out/zc"
 print p                  # build/out/zc, or build\out\zc on Windows
 print (path.dirname p: p.stringView)   # build/out
 print (path.baseName p: p.stringView)  # zc</code></pre>
-<h2 id="stem-and-extension"><a href="#stem-and-extension">5. Stem and extension</a></h2>
-<p><code>extension</code> is the end of the last component from its last dot on, the dot
-included, and <code>""</code> when there is none. <code>stem</code> is the rest, so the two
-together are always <code>baseName</code>. Dots at the start of a name begin no
-extension: <code>.bashrc</code> is all stem.</p>
-<p><code>withExtension</code> answers the path with the extension replaced, or added when
-there was none; <code>""</code> takes it off. The extension is given with its dot:
-text without one is a mistake in the program, and panics at the call. A path
-whose last component is no name (a root, <code>.</code> or <code>..</code>) is answered as
-written.</p>
+<h2 id="functions"><a href="#functions">2. Functions</a></h2>
+<p>Paths are given as a <code>StringView</code>. The results are new <code>String</code> values.</p>
+<table>
+<colgroup>
+<col style="width: 33%">
+<col style="width: 66%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Function</th>
+<th style="text-align: left">Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>path.join a: b:</code></td>
+<td>the two paths as one</td>
+</tr>
+<tr>
+<td><code>path.clean p</code></td>
+<td>the shortest text for the same path</td>
+</tr>
+<tr>
+<td><code>path.dirname p</code></td>
+<td>the path without its last part</td>
+</tr>
+<tr>
+<td><code>path.baseName p</code></td>
+<td>the last part</td>
+</tr>
+<tr>
+<td><code>path.stem p</code></td>
+<td>the last part without its extension</td>
+</tr>
+<tr>
+<td><code>path.extension p</code></td>
+<td>the extension with its dot</td>
+</tr>
+<tr>
+<td><code>path.withExtension p ext: e</code></td>
+<td>the path with another extension</td>
+</tr>
+<tr>
+<td><code>path.relativeTo p base: b</code></td>
+<td>the way from <code>b</code> to <code>p</code>, or <code>none</code></td>
+</tr>
+<tr>
+<td><code>path.isAbsolute p</code></td>
+<td>whether the path names the same place from every working directory</td>
+</tr>
+<tr>
+<td><code>path.root p</code>, <code>path.rootLength p</code></td>
+<td>the root of the path; its number of bytes</td>
+</tr>
+<tr>
+<td><code>path.toSlash p</code></td>
+<td>the path with <code>/</code> as the separator on every system</td>
+</tr>
+<tr>
+<td><code>path.isSeparator b</code></td>
+<td>whether the byte <code>b</code> is a separator</td>
+</tr>
+<tr>
+<td><code>path.separator</code></td>
+<td>the separator of the system</td>
+</tr>
+<tr>
+<td><code>path.listSeparator</code></td>
+<td>what stands between paths in a list such as <code>PATH</code>: <code>;</code> on Windows, <code>:</code> elsewhere</td>
+</tr>
+</tbody>
+</table>
+<h2 id="cleaning-and-joining"><a href="#cleaning-and-joining">3. Cleaning and Joining</a></h2>
+<p><code>clean</code> writes one separator between two parts, and none at the end. It drops each part <code>.</code>, and each <code>..</code> together with the part before it. It never goes
+above the root. An empty result is written as <code>.</code>.</p>
+<p><code>join</code> puts a separator between two paths, and cleans the result. If the second path is absolute, the result is the second path. An empty path adds
+nothing. On Windows, <code>C:</code> and <code>x</code> are joined to <code>C:x</code>, which is a path in the current directory of that drive.</p>
+<h2 id="parts-of-a-path"><a href="#parts-of-a-path">4. Parts of a Path</a></h2>
+<p><code>dirname</code> cleans its result. It is the root for a path directly in the root, and <code>.</code> for a path with one part only.</p>
+<p><code>baseName</code> ignores separators at the end. It is empty for an empty path and for a root.</p>
+<p><code>extension</code> starts at the last dot of the last part, and is empty if there is none. A dot at the start of a name doesn't count: <code>.bashrc</code> has no
+extension. <code>stem</code> and <code>extension</code> together are always <code>baseName</code>.</p>
+<p><code>withExtension</code> replaces the extension, or adds one. An empty text removes it. Write the new extension with its dot: a text without one is a
+mistake in the program, and panics. A path without a name at the end, such as <code>..</code>, is returned unchanged.</p>
 <pre><code class="language-zerolang">p: "notes/todo.tar.gz"
 print (path.stem :p)                       # todo.tar
 print (path.extension :p)                  # .gz
 print (path.withExtension :p ext: ".xz")   # notes/todo.tar.xz
 if (path.extension :p) == ".gz" then print "compressed"</code></pre>
-<h2 id="the-way-from-one-path-to-another"><a href="#the-way-from-one-path-to-another">6. The way from one path to another</a></h2>
-<p><code>relativeTo</code> answers the path that leads from the directory <code>base</code> to
-<code>p</code>, and <code>.</code> when they are the same. Joined to <code>base</code> it names <code>p</code>
-again. It reads the text alone, so it answers <code>none</code> where the text cannot
-say: when one path is absolute and the other is not, when they have different
-roots (two Windows drives), or when <code>base</code> climbs above where <code>p</code> starts.
-On Windows names match whatever the case of their ASCII letters.</p>
+<h2 id="absolute-and-relative-paths"><a href="#absolute-and-relative-paths">5. Absolute and Relative Paths</a></h2>
+<p>An absolute path names the same place from every working directory. On Windows, <code>C:x</code> and <code>\x</code> are not absolute, because they depend on
+the current drive or its current directory.</p>
+<p><code>relativeTo</code> returns the path that leads from the directory <code>base</code> to <code>p</code>. It is <code>.</code> if both are the same. The result is <code>none</code> if the texts alone
+don't say it:</p>
+<ul>
+<li>one path is absolute, and the other is not;</li>
+<li>the paths have different roots, such as two drives;</li>
+<li><code>base</code> goes further up than the start of <code>p</code>.</li>
+</ul>
+<p>On Windows, letters in upper and lower case are equal in names, if they are ASCII letters.</p>
 <pre><code class="language-zerolang">r: path.relativeTo p: "/srv/lib/x.z" base: "/srv/src"
 if r.some then print r   # ../lib/x.z</code></pre>
-<p>A path the filesystem has a say in is another unit's: <code>os.absolute</code> puts a
-path after the working directory, and <code>io.canonical</code> follows its symlinks.</p>
 </main>
 </body>
 </html>

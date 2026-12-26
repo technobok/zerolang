@@ -78,16 +78,18 @@
 <li><a href="#sync">sync</a>
 <ul>
 <li><a href="#overview">Overview</a>
+<ul>
+<li><a href="#sharing">Sharing</a>
 </li>
-<li><a href="#atomics">Atomics</a>
+</ul>
 </li>
 <li><a href="#locks">Locks</a>
 </li>
-<li><a href="#waiting">Waiting</a>
+<li><a href="#atomics">Atomics</a>
 </li>
 <li><a href="#channels">Channels</a>
 </li>
-<li><a href="#building">Building</a>
+<li><a href="#waiting-for-each-other">Waiting for Each Other</a>
 </li>
 </ul>
 </li>
@@ -95,89 +97,53 @@
 </nav>
 <main id="content">
 <h2 id="overview"><a href="#overview">1. Overview</a></h2>
-<p>The declarations live in <code>lib/system/sync.z</code>, each with its own doc
-comment; this page is the prose and the worked examples.</p>
-<p>The <code>sync</code> unit is for data that threads really do share. A thread's own
-work is moved to it or borrowed by it (see <code>thread</code>); what several threads
-use at once is a <code>sync</code> value, and each thread holds its own <strong>handle</strong> to
-it. An atomic, a <code>Mutex</code>, an <code>RwLock</code>, a <code>Condvar</code> and a <code>Barrier</code>
-are handles: <code>x.share</code> makes another handle to the same shared state, each
-task owns the one moved into it, and the state lives until the last handle
-ends. A thread changes the state through a <strong>borrow</strong> of its own handle --
-locking, storing, notifying, waiting -- so a <code>.view</code> of a handle only reads
-(<code>load</code> an atomic, ask a channel's <code>capacity</code>). A guard keeps the handle it
-locked through: a second lock through one handle while the guard lives is
-refused, where it would wait for itself forever. A channel is two owned ends
-instead, each moved to the thread that uses it.</p>
-<h2 id="atomics"><a href="#atomics">2. Atomics</a></h2>
-<ul>
-<li><strong>AtomicI32</strong>, <strong>AtomicI64</strong>, <strong>AtomicU32</strong>, <strong>AtomicU64</strong> --
-    names for <code>Atomic t</code> over each integer type every target updates in one
-    instruction: <code>load</code>, <code>store</code>, <code>exchange</code>, <code>compareExchange</code>,
-    <code>fetchAdd</code> and <code>fetchSub</code>. Arithmetic wraps.</li>
-<li><strong>AtomicBool</strong> -- <code>load</code>, <code>store</code>, <code>exchange</code>,
-    <code>compareExchange</code>.</li>
-<li><strong>memoryorder</strong> -- <code>relaxed</code>, <code>acquire</code>, <code>release</code>,
-    <code>acqRel</code>, <code>seqCst</code>. Every operation takes
-    <code>order:</code>, default <code>seqCst</code> -- the one to reach for; the weaker orders
-    are for code that has proved it needs them. A load cannot release and a
-    store cannot acquire: either panics.</li>
-</ul>
-<p><code>exchange</code> stores a new value and answers the old one; it is not called
-<code>swap</code> because <code>swap</code> is a zerolang statement. <code>compareExchange</code> stores <code>new</code> only if the atomic holds
-<code>current</code>, and answers what it held -- so it stored exactly when the answer
-is <code>current</code>:</p>
-<pre><code class="language-zerolang"># Adder -- adds to a counter it shares
-Adder: class {
-    # its handle to the counter every Adder shares
-    total: sync.AtomicI64
-} as {
-    task: (thread.Task null).implement
-    call: function {:this} is {
-        i: 0.i64
-        for i &lt; 1000 loop {
-            this.total.fetchAdd value: 1
-            i = i + 1
-        }
-    }
-}
-
-main: function is {
-    total: sync.AtomicI64.create value: 0
-    {
-        a: thread.spawn task: (Adder total: total.share)
-        b: thread.spawn task: (Adder total: total.share)
-    }
-    print "total \{total.load}"
-    seen: total.compareExchange current: 2000 new: 0
-    print "it held \{seen}, now \{total.load}"
-}</code></pre>
-<h2 id="locks"><a href="#locks">3. Locks</a></h2>
-<ul>
-<li><strong>Mutex T</strong> -- owns a value one thread at a time reaches.
-    <code>create value:</code> moves the value in; <code>lock</code> waits for the lock and
-    answers a <strong>MutexGuard</strong>, whose <code>value</code> is the Mutex's value to read
-    and write. Destroying the guard unlocks.</li>
-<li><strong>RwLock T</strong> -- owns a value many threads may read at once, or one
-    write: <code>read</code> answers a <strong>ReadGuard</strong> (its <code>value</code> is a view),
-    <code>write</code> a <strong>WriteGuard</strong> (its <code>value</code> writes). A writer waits for
-    every reader. Its readers run at once, so it implements
-    <code>thread.SharedReads</code>, and one over a <code>thread.Unshareable</code> value (a
-    sqlite connection) cannot reach another thread -- use a <code>Mutex</code>.</li>
-<li><strong>MutexVal t</strong> / <strong>RwLockVal t</strong> -- the same for a value type:
-    <code>create value:</code> copies the value in, and the guards are
-    <strong>MutexGuardVal</strong>, <strong>ReadGuardVal</strong> and <strong>WriteGuardVal</strong>.</li>
-</ul>
-<p>The value is reached only through a guard, so it is never touched unlocked,
-and the lock model keeps the rest straight: a guard keeps the handle it locked
-through (the handle can be neither dropped, moved nor locked again while one
-lives), <code>value</code> holds the guard for as long as what it answered lives, and a
-read guard's value cannot be written. A writing guard's <code>set value:</code>
-replaces the whole value and answers the one it held; a value type's
-<code>value</code> is written through its fields, so <code>set</code> is how a counter is
-changed. A guard unlocks on the thread that locked, so every guard implements
-<code>thread.ThreadBound</code>: it never reaches another thread (see
+<p>The unit <code>sync</code> is for data that several threads use at the same time. If one thread at a time needs the data, move it or lend it instead (see
 <a href="./stdlib_thread.html">thread</a>).</p>
+<table>
+<colgroup>
+<col style="width: 37%">
+<col style="width: 62%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Type</th>
+<th style="text-align: left">Use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Mutex</code>, <code>MutexVal</code></td>
+<td>a value that one thread at a time can use</td>
+</tr>
+<tr>
+<td><code>RwLock</code>, <code>RwLockVal</code></td>
+<td>a value that many threads can read, or one can change</td>
+</tr>
+<tr>
+<td><code>AtomicI64</code> and others</td>
+<td>a number or a <code>bool</code> that changes in one step</td>
+</tr>
+<tr>
+<td><code>Receiver</code>, <code>Sender</code></td>
+<td>a channel: one thread sends values to another</td>
+</tr>
+<tr>
+<td><code>Condvar</code></td>
+<td>waiting until another thread has changed something</td>
+</tr>
+<tr>
+<td><code>Barrier</code></td>
+<td>waiting until a number of threads have arrived</td>
+</tr>
+</tbody>
+</table>
+<p>The names with <code>Val</code> are for valtypes, and those without for reftypes.</p>
+<h3 id="sharing"><a href="#sharing">1.1. Sharing</a></h3>
+<p>An object of these types, except a channel, is a <em><strong>handle</strong></em> to something shared. <code>x.share</code> makes another handle to the same thing. Each task gets its own. What is shared
+ends together with the last handle.</p>
+<h2 id="locks"><a href="#locks">2. Locks</a></h2>
+<p><code>(sync.MutexVal i64).create value: 0</code> makes a value with a lock. <code>lock</code> waits until the lock is free, and returns a <em><strong>guard</strong></em>. The value can only be reached through the
+guard, and the end of the guard unlocks it:</p>
 <pre><code class="language-zerolang"># Adder -- counts to 100 under the lock
 Adder: class {
     # its handle to the count every Adder shares
@@ -203,6 +169,7 @@ main: function is {
     g: m.lock
     print "counted \{g.value}"
 }</code></pre>
+<p>The same with a reftype:</p>
 <pre><code class="language-zerolang"># Filler -- appends to a list it shares
 Filler: class {
     # its handle to the list every Filler shares
@@ -228,20 +195,180 @@ main: function is {
     g: m.lock
     print "\{g.value.length} appended"
 }</code></pre>
-<h2 id="waiting"><a href="#waiting">4. Waiting</a></h2>
+<table>
+<colgroup>
+<col style="width: 28%">
+<col style="width: 71%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Member</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>m.lock</code></td>
+<td>the guard of a <code>Mutex</code></td>
+</tr>
+<tr>
+<td><code>rw.read</code></td>
+<td>a guard of an <code>RwLock</code> for reading. Others can read at the same time.</td>
+</tr>
+<tr>
+<td><code>rw.write</code></td>
+<td>the guard of an <code>RwLock</code> for changing. It waits for all readers.</td>
+</tr>
+<tr>
+<td><code>g.value</code></td>
+<td>the value</td>
+</tr>
+<tr>
+<td><code>g.set value: v</code></td>
+<td>replaces the value, and returns the old one</td>
+</tr>
+</tbody>
+</table>
+<p>While a guard exists, the handle can't be locked again, moved or ended. The compiler refuses it, because a second <code>lock</code> would wait forever. A guard can't move to
+another thread.</p>
+<p>An <code>RwLock</code> can't cross to another thread if its value must not be read by several threads at once, such as a <code>sqlite.Database</code>. Use a <code>Mutex</code>.</p>
+<h2 id="atomics"><a href="#atomics">3. Atomics</a></h2>
+<p><code>AtomicI32</code>, <code>AtomicI64</code>, <code>AtomicU32</code>, <code>AtomicU64</code> and <code>AtomicBool</code> change in one step, without a lock:</p>
+<pre><code class="language-zerolang"># Adder -- adds to a counter it shares
+Adder: class {
+    # its handle to the counter every Adder shares
+    total: sync.AtomicI64
+} as {
+    task: (thread.Task null).implement
+    call: function {:this} is {
+        i: 0.i64
+        for i &lt; 1000 loop {
+            this.total.fetchAdd value: 1
+            i = i + 1
+        }
+    }
+}
+
+main: function is {
+    total: sync.AtomicI64.create value: 0
+    {
+        a: thread.spawn task: (Adder total: total.share)
+        b: thread.spawn task: (Adder total: total.share)
+    }
+    print "total \{total.load}"
+    seen: total.compareExchange current: 2000 new: 0
+    print "it held \{seen}, now \{total.load}"
+}</code></pre>
+<table>
+<colgroup>
+<col style="width: 44%">
+<col style="width: 55%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Method</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>a.load</code></td>
+<td>returns the value</td>
+</tr>
+<tr>
+<td><code>a.store value: v</code></td>
+<td>sets the value</td>
+</tr>
+<tr>
+<td><code>a.exchange value: v</code></td>
+<td>sets the value, and returns the old one</td>
+</tr>
+<tr>
+<td><code>a.compareExchange current: c new: n</code></td>
+<td>sets the value to <code>n</code> only if it is <code>c</code>. Returns the value that it found.</td>
+</tr>
+<tr>
+<td><code>a.fetchAdd value: v</code>, <code>a.fetchSub value: v</code></td>
+<td>adds or subtracts, and returns the old value. Not for <code>AtomicBool</code>. An overflow wraps around.</td>
+</tr>
+</tbody>
+</table>
+<p>Each method has a parameter <code>order</code> of the type <code>sync.memoryorder</code>. The default, <code>seqCst</code>, is always correct. The others (<code>relaxed</code>, <code>acquire</code>, <code>release</code>,
+<code>acqRel</code>) can be faster, and need a proof that they are enough. <code>load</code> panics for <code>release</code>, and <code>store</code> for <code>acquire</code>.</p>
+<h2 id="channels"><a href="#channels">4. Channels</a></h2>
+<p>A channel has one <code>Receiver</code> and any number of <code>Sender</code>s. Each value goes from one thread to another, in the order of sending:</p>
+<pre><code class="language-zerolang"># Producer -- sends numbered messages, then ends, and its Sender with it
+Producer: class {
+    # where it sends
+    tx: sync.Sender String
+} as {
+    task: (thread.Task null).implement
+    call: function {:this} is {
+        i: 0.i64
+        for i &lt; 3 loop {
+            this.tx.send value: "message \{i}"
+            i = i + 1
+        }
+    }
+}
+
+main: function is {
+    rx: (sync.Receiver String).create capacity: 1
+    p: thread.spawn task: (Producer tx: rx.sender)
+    for each got: rx loop print got
+    print "the producer is done: \{rx.receive.none}"
+}</code></pre>
+<table>
+<colgroup>
+<col style="width: 44%">
+<col style="width: 55%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Member</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>(sync.Receiver T).create capacity: n</code></td>
+<td>makes a channel that holds up to <code>n</code> values. 0, the default, means no limit.</td>
+</tr>
+<tr>
+<td><code>rx.sender</code>, <code>tx.copy</code></td>
+<td>makes a <code>Sender</code></td>
+</tr>
+<tr>
+<td><code>tx.send value: v</code></td>
+<td>sends a value, and waits while the channel is full. Returns <code>false</code> if the <code>Receiver</code> has ended.</td>
+</tr>
+<tr>
+<td><code>rx.receive</code></td>
+<td>waits for a value, and returns it. Returns <code>none</code> if the channel is empty and has no <code>Sender</code> left.</td>
+</tr>
+<tr>
+<td><code>rx.tryReceive</code></td>
+<td>returns <code>none</code> at once if no value is waiting</td>
+</tr>
+<tr>
+<td><code>for each x: rx</code></td>
+<td>receives until there is no <code>Sender</code> left</td>
+</tr>
+<tr>
+<td><code>sync.close sender: tx</code></td>
+<td>ends a <code>Sender</code> early</td>
+</tr>
+</tbody>
+</table>
+<p>A <code>Sender</code> in a task ends together with the task. So a loop over the <code>Receiver</code> ends when all the tasks have finished. It never ends if the thread with the loop has a
+<code>Sender</code> of its own: close it before the loop.</p>
 <ul>
-<li><strong>Condvar</strong> -- where a thread waits for a condition another makes
-    true. Holding a Mutex's guard, the waiter calls <code>g.wait cond: cv</code>:
-    it unlocks while it waits and locks again before it returns.
-    <code>g.waitTimeout cond: cv timeout: d</code> gives up after the time and answers
-    whether it did. The thread that changes the value under the lock calls
-    <code>notifyOne</code> or <code>notifyAll</code>. A wait may return with nothing notified,
-    so the waiter checks its condition in a loop.</li>
-<li><strong>Barrier</strong> -- <code>create count: n</code>; each <code>wait</code> returns once
-    <code>n</code> threads have called it, and answers whether this thread is the
-    round's leader (exactly one is). The barrier is then ready for the next
-    round.</li>
+<li>A value that is sent can't contain a borrow.</li>
+<li>For answers, use a second channel. A request can contain the <code>Sender</code> for its answer.</li>
+<li>If two threads each send to a full channel of the other, both wait forever. Let one of them receive first, or use no limit.</li>
 </ul>
+<h2 id="waiting-for-each-other"><a href="#waiting-for-each-other">5. Waiting for Each Other</a></h2>
+<p>A <code>Condvar</code> is used together with a <code>Mutex</code>. One thread waits until the value has changed, and the other tells it:</p>
 <pre><code class="language-zerolang"># Slot -- a value and whether it is set
 Slot: class {
     # whether `value` is set
@@ -278,68 +405,35 @@ main: function is {
     for g.value.ready.not loop g.wait cond: cv
     print "set to \{g.value.value}"
 }</code></pre>
-<h2 id="channels"><a href="#channels">5. Channels</a></h2>
-<p>A channel is two <strong>owned ends</strong>, each moved to the thread that uses it.</p>
-<ul>
-<li><strong>Receiver T</strong> -- the one reading end, which owns the channel.
-    <code>(sync.Receiver T).create capacity: n</code> holds at most <code>n</code> values
-    (<code>0</code>, the default, has no limit). <code>receive</code> waits for a value and
-    answers it as an <code>Option T</code>; <code>tryReceive</code> answers <code>none</code> at once
-    when nothing is waiting; <code>for each x: rx</code> walks the values as they
-    come. A Receiver has no copy: a second reader is a second channel.</li>
-<li><strong>Sender T</strong> -- a sending end. <code>rx.sender</code> makes one and
-    <code>tx.copy</code> another. <code>send value:</code> moves a value in, waiting while the
-    channel is full, and answers whether the Receiver still lives: when it
-    does not, the value is destroyed where it was sent.</li>
-<li><strong>ReceiverVal t</strong> / <strong>SenderVal t</strong> -- the same for a value type:
-    values are copied in, and <code>receive</code> answers an <code>optionval t</code>.</li>
-<li><strong>close</strong> -- <code>sync.close sender: tx</code> ends a Sender before its
-    scope does.</li>
-</ul>
-<p><strong>How a channel ends</strong>: when the last Sender is gone, <code>receive</code> drains what
-is left and then answers <code>none</code>, and <code>for each</code> stops. A Sender held by a
-task ends when the task does -- as its <code>call</code> returns -- so a parent that
-walks a Receiver stops once its producers have returned. A Sender the walking
-thread itself holds would keep the channel open forever: close it first
-(<code>sync.close</code>), or never make one there. When the Receiver ends first, what
-it never took is destroyed with it, and every later <code>send</code> answers
-<code>false</code>.</p>
-<p>Each value goes to exactly one receiver, in the order sent. A value travels to
-another thread, so it may hold no borrow -- <code>send</code> refuses one, as every
-method refuses a lock-holding value (see Ownership, "Locks move with the
-value"). A channel of <code>thread.ThreadBound</code> values never reaches another
-thread at all: a task holding either end of it is refused where it is spawned.
-Two-way traffic is two
-channels: a request may carry a Sender for its own reply, an ordinary owned
-field. A channel with a capacity is bounded both ways: two threads each
-sending to the other's full channel before either receives wait for each
-other forever, so let one side receive before it sends, or leave a capacity
-of <code>0</code>.</p>
-<pre><code class="language-zerolang"># Producer -- sends numbered messages, then ends, and its Sender with it
-Producer: class {
-    # where it sends
-    tx: sync.Sender String
-} as {
-    task: (thread.Task null).implement
-    call: function {:this} is {
-        i: 0.i64
-        for i &lt; 3 loop {
-            this.tx.send value: "message \{i}"
-            i = i + 1
-        }
-    }
-}
-
-main: function is {
-    rx: (sync.Receiver String).create capacity: 1
-    p: thread.spawn task: (Producer tx: rx.sender)
-    for each got: rx loop print got
-    print "the producer is done: \{rx.receive.none}"
-}</code></pre>
-<h2 id="building"><a href="#building">6. Building</a></h2>
-<p>A program that uses <code>sync</code> links <code>pthread</code>, like one that starts a thread;
-every class is written from a C template over the shim
-the prelude's <code>@zthread</code> row (pthreads, or Win32 on Windows).</p>
+<table>
+<colgroup>
+<col style="width: 44%">
+<col style="width: 55%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Method</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>g.wait cond: cv</code></td>
+<td>unlocks, waits, and locks again</td>
+</tr>
+<tr>
+<td><code>g.waitTimeout cond: cv timeout: d</code></td>
+<td>waits no longer than <code>d</code>. Returns whether the time has run out.</td>
+</tr>
+<tr>
+<td><code>cv.notifyOne</code>, <code>cv.notifyAll</code></td>
+<td>wakes one waiting thread, or all</td>
+</tr>
+</tbody>
+</table>
+<p><code>wait</code> can return although nobody has called <code>notifyOne</code>. So always wait in a loop that tests the value, as in the example.</p>
+<p><code>sync.Barrier.create count: n</code> makes a barrier. <code>b.wait</code> returns when <code>n</code> threads have called it. It returns <code>true</code> in one of them, and <code>false</code> in the others. Then the
+barrier can be used again.</p>
 </main>
 </body>
 </html>

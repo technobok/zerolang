@@ -79,85 +79,33 @@
 <ul>
 <li><a href="#overview">Overview</a>
 </li>
+<li><a href="#printing">Printing</a>
+</li>
+<li><a href="#whole-files">Whole Files</a>
+</li>
+<li><a href="#errors">Errors</a>
+</li>
+<li><a href="#an-open-file">An Open File</a>
+</li>
+<li><a href="#streams">Streams</a>
+</li>
+<li><a href="#buffers">Buffers</a>
+<ul>
+<li><a href="#reading-lines">Reading Lines</a>
+</li>
+</ul>
+</li>
+<li><a href="#folders">Folders</a>
+<ul>
+<li><a href="#visiting-a-tree">Visiting a Tree</a>
+</li>
+<li><a href="#temporary-folders">Temporary Folders</a>
+</li>
+</ul>
+</li>
+<li><a href="#files-as-a-whole">Files as a Whole</a>
+</li>
 <li><a href="#windows">Windows</a>
-</li>
-<li><a href="#index">Index</a>
-</li>
-<li><a href="#ioerror">IoError</a>
-</li>
-<li><a href="#ioerrorkind">ioerrorkind</a>
-</li>
-<li><a href="#filekind">filekind</a>
-</li>
-<li><a href="#filestat">filestat</a>
-</li>
-<li><a href="#seekorigin">seekorigin</a>
-</li>
-<li><a href="#openmode">openmode</a>
-</li>
-<li><a href="#reader">Reader</a>
-</li>
-<li><a href="#writer">Writer</a>
-</li>
-<li><a href="#seeker">Seeker</a>
-</li>
-<li><a href="#file">File</a>
-</li>
-<li><a href="#open">open</a>
-</li>
-<li><a href="#standard-streams">Standard streams</a>
-</li>
-<li><a href="#print">print</a>
-</li>
-<li><a href="#eprintln">eprintln</a>
-</li>
-<li><a href="#readtext">readText</a>
-</li>
-<li><a href="#writetext">writeText</a>
-</li>
-<li><a href="#appendtext">appendText</a>
-</li>
-<li><a href="#readbytes">readBytes</a>
-</li>
-<li><a href="#writebytes">writeBytes</a>
-</li>
-<li><a href="#copyfile">copyFile</a>
-</li>
-<li><a href="#exists">exists</a>
-</li>
-<li><a href="#stat">stat</a>
-</li>
-<li><a href="#lstat">lstat</a>
-</li>
-<li><a href="#readlink">readlink</a>
-</li>
-<li><a href="#canonical">canonical</a>
-</li>
-<li><a href="#listdir">listDir</a>
-</li>
-<li><a href="#walk">walk</a>
-</li>
-<li><a href="#mkdir">mkdir</a>
-</li>
-<li><a href="#mkdirp">mkdirp</a>
-</li>
-<li><a href="#remove">remove</a>
-</li>
-<li><a href="#removetree">removeTree</a>
-</li>
-<li><a href="#maketempdir">makeTempDir</a>
-</li>
-<li><a href="#rename">rename</a>
-</li>
-<li><a href="#symlink">symlink</a>
-</li>
-<li><a href="#bufwriter">BufWriter</a>
-</li>
-<li><a href="#bufreader">BufReader</a>
-</li>
-<li><a href="#textwriter">TextWriter</a>
-</li>
-<li><a href="#textreader">TextReader</a>
 </li>
 </ul>
 </li>
@@ -165,174 +113,7 @@
 </nav>
 <main id="content">
 <h2 id="overview"><a href="#overview">1. Overview</a></h2>
-<p>The declarations themselves live in <code>lib/system/io.z</code>, which is the one
-place they are written. Every definition, field, arm, generic parameter and
-own-line parameter there carries its own doc comment, and <code>zls</code> surfaces
-each on hover; the corpus runner ratchets that coverage under <code>make ci</code>.
-This page is the prose and the worked examples -- read it for how the unit
-is meant to be used, and the source for the exact surface.</p>
-<p>The <code>io</code> unit provides input / output: stream protocols, file
-handles, filesystem operations, buffered readers / writers, and
-the standard streams. Most entry points return <code>Result t: T e:
-IoError</code> so failures are explicit and type-checked. The unit is
-accessed via qualified names -- <code>io.open ...</code>, <code>io.stdout</code>;
-the core types (<code>Reader</code>, <code>Writer</code>, <code>File</code>, <code>openmode</code>,
-<code>IoError</code>, ...) are re-exported unqualified by <code>core</code>.</p>
-<p><strong>Design principles.</strong></p>
-<ul>
-<li><strong>Result-first.</strong> Every fallible operation returns
-    <code>Result t: T e: IoError</code>. Callers pattern-match or propagate
-    with <code>return</code>. A byte count or a position is a value held
-    in the result's own slot -- <code>(ResultVR u64 E: IoError)</code>, no
-    allocation for a success -- and a <code>filestat</code>, wider than the
-    slot, rides in a <code>Box</code> argument
-    (<code>(Result (Box filestat) E: IoError)</code>); either way the
-    <code>case ok</code> arm binds the bare value</li>
-<li><strong>Byte-oriented core, Text layered on top.</strong>
-    <code>Reader</code> / <code>Writer</code> / <code>File</code> speak <code>Bytes</code> /
-    <code>ByteView</code>. UTF-8 decoding and line splitting live in the
-    text wrappers (<code>TextReader</code>, <code>TextWriter</code>)</li>
-<li><strong>A File closes as it ends.</strong> <code>close</code> ends it sooner, and
-    answers a delayed write error</li>
-<li><strong>Path-scoped locks on adapters.</strong> Buffered wrappers
-    (<code>BufWriter</code>, <code>BufReader</code>) and text wrappers hold a
-    <code>.borrow</code> borrow on their sink / source. The underlying
-    writer / reader is compiler-enforced locked for the wrapper's
-    lifetime</li>
-<li><strong>Stdin / stdout / stderr as protocol handles.</strong>
-    <code>io.stdin</code> returns a <code>Reader</code>, <code>io.stdout</code> /
-    <code>io.stderr</code> return <code>Writer</code>. Each is a borrowed view over
-    a static fd; scope exit does not close the underlying fd</li>
-</ul>
-<h2 id="windows"><a href="#windows">2. Windows</a></h2>
-<p>The unit behaves the same on Windows, with native paths and the system's own
-calls (UTF-16 Win32, never the C runtime's ANSI ones). Where Windows differs:</p>
-<ul>
-<li><strong>Paths.</strong> A path may use <code>/</code> or <code>\</code> and may be a drive
-    (<code>C:\x</code>), a share (<code>\\server\share\x</code>) or verbatim
-    (<code>\\?\C:\x</code>). A path too long for <code>MAX_PATH</code>, relative or
-    absolute, is made absolute and given the <code>\\?\</code> prefix
-    (<code>\\?\UNC\</code> for a share) inside the runtime, so long paths work.
-    Paths the runtime hands back are native: <code>readlink</code> returns the
-    target as stored</li>
-<li><strong>Console.</strong> A standard stream that is a console is written as
-    UTF-16 (<code>WriteConsoleW</code>), so non-ASCII text shows correctly whatever
-    the console's code page; a stream that is a pipe or a file gets the
-    UTF-8 bytes as written</li>
-<li><strong>Handles.</strong> A <code>File</code> holds a C runtime file descriptor over a
-    Win32 handle. Every file opens binary and is never inherited by a
-    child; a file stays open for others to read, write, rename or delete
-    while it is open, as on POSIX. Seeks are 64-bit</li>
-<li><strong>Errors.</strong> The OS error code is a Win32 one, and <code>other</code> and
-    <code>invalidpath</code> carry its <code>FormatMessage</code> text, as in
-    <code>The directory is not empty. (os error 145)</code>. Sharing and lock
-    violations are <code>permissiondenied</code></li>
-<li><strong>filestat.</strong> <code>mode</code> is synthesised in POSIX's spelling: the type
-    bits; <code>0o444</code> for a read-only file, else <code>0o666</code>; plus <code>0o111</code> for
-    a directory and for <code>.exe</code>, <code>.com</code>, <code>.bat</code> and <code>.cmd</code>.
-    <code>device</code> is the volume's serial number, <code>inode</code> the file index,
-    <code>changed</code> the change time. A symbolic link and a junction are both
-    <code>symlink</code> under <code>lstat</code>; a directory's <code>nlink</code> is 1</li>
-<li><strong>mkdir</strong> ignores the mode: a new directory takes its parent's
-    access control</li>
-<li><strong>rename</strong> replaces an existing file, but never a directory</li>
-<li><strong>copyFile</strong> copies the file's attributes and times too, and any
-    alternate data streams (<code>CopyFileW</code>)</li>
-<li><strong>removeTree</strong> removes read-only files too, as POSIX does</li>
-<li><strong>makeTempDir</strong>'s directory is private because the user's own
-    temporary folder is: it takes its parent's access control</li>
-<li><strong>symlink</strong> makes a directory link when the target -- relative to
-    the link's folder when relative -- is a directory when it is made, and
-    stores the target with native separators. Windows lets a process make
-    one only with Developer Mode on or the privilege to; without, it fails
-    with <code>permissiondenied</code></li>
-</ul>
-<h2 id="index"><a href="#index">3. Index</a></h2>
-<p><strong>Error and status types</strong></p>
-<ul>
-<li><a href="#ioerror"><strong>IoError</strong></a> -- <code>class { kind: ioerrorkind  path: String  text: String }</code></li>
-<li><a href="#ioerrorkind"><strong>ioerrorkind</strong></a> -- <code>variant { notfound: null ... other: null }</code></li>
-<li><a href="#filekind"><strong>filekind</strong></a> -- <code>variant { file: null  dir: null  symlink: null  other: null }</code></li>
-<li><a href="#filestat"><strong>filestat</strong></a> -- <code>record { kind: filekind  size: u64  ... mode: u32 ... }</code></li>
-<li><a href="#seekorigin"><strong>seekorigin</strong></a> -- <code>variant { start: null  current: null  end: null }</code></li>
-<li><a href="#openmode"><strong>openmode</strong></a> -- <code>variant { read: null  write: null  append: null }</code></li>
-</ul>
-<p><strong>Stream protocols</strong></p>
-<ul>
-<li><a href="#reader"><strong>Reader</strong></a> -- <code>protocol { read: function {:this into: Bytes max: u64} out (ResultVR u64 E: IoError) }</code></li>
-<li><a href="#writer"><strong>Writer</strong></a> -- <code>protocol { write: ...  flush: ... }</code></li>
-<li><a href="#seeker"><strong>Seeker</strong></a> -- <code>protocol { seek: function {:this to: i64 from: seekorigin} out (ResultVR u64 E: IoError) }</code></li>
-</ul>
-<p><strong>File handle</strong></p>
-<ul>
-<li><a href="#file"><strong>File</strong></a> -- <code>class { fd: i32  open: bool  ... } as { :Reader :Writer :Seeker }</code></li>
-<li><a href="#open"><strong>io.open</strong></a> -- <code>function as { T: StringLike.generic } in {path: T mode: openmode} out (Result T: File E: IoError)</code></li>
-</ul>
-<p><strong>Standard streams</strong></p>
-<ul>
-<li><a href="#standard-streams"><strong>io.stdin</strong></a> -- <code>function out Reader</code></li>
-<li><a href="#standard-streams"><strong>io.stdout</strong></a> -- <code>function out Writer</code></li>
-<li><a href="#standard-streams"><strong>io.stderr</strong></a> -- <code>function out Writer</code></li>
-</ul>
-<p><strong>Text output</strong></p>
-<ul>
-<li><a href="#print"><strong>print</strong></a> -- <code>function as { T: StringLike.generic } in { msg: T.view }</code></li>
-<li><a href="#eprintln"><strong>io.eprintln</strong></a> -- <code>function as { T: StringLike.generic } in {msg: T.view}</code></li>
-</ul>
-<p><strong>One-shot File helpers</strong></p>
-<ul>
-<li><a href="#readtext"><strong>io.readText</strong></a> -- <code>function as { T: StringLike.generic } in {path: T} out (Result T: String E: IoError)</code></li>
-<li><a href="#writetext"><strong>io.writeText</strong></a> -- <code>function as { T: StringLike.generic U: StringLike.generic } in {path: T content: U} out (Result T: null E: IoError)</code></li>
-<li><a href="#readbytes"><strong>io.readBytes</strong></a> -- <code>function as { T: StringLike.generic } in {path: T} out (Result T: Bytes E: IoError)</code></li>
-<li><a href="#writebytes"><strong>io.writeBytes</strong></a> -- <code>function as { T: StringLike.generic } in {path: T content: ByteView} out (Result T: null E: IoError)</code></li>
-<li><a href="#appendtext"><strong>io.appendText</strong></a> -- <code>function as { T: StringLike.generic U: StringLike.generic } in {path: T content: U} out (Result T: null E: IoError)</code></li>
-</ul>
-<p><strong>Filesystem queries</strong></p>
-<ul>
-<li><a href="#exists"><strong>io.exists</strong></a> -- <code>function {Path: StringView} out bool</code></li>
-<li><a href="#stat"><strong>io.stat</strong></a> -- <code>function as { T: StringLike.generic } in {path: T} out (Result (Box filestat) E: IoError)</code></li>
-<li><a href="#lstat"><strong>io.lstat</strong></a> -- <code>function as { T: StringLike.generic } in {path: T} out (Result (Box filestat) E: IoError)</code></li>
-<li><a href="#readlink"><strong>io.readlink</strong></a> -- <code>function as { T: StringLike.generic } in {path: T} out (Result T: String E: IoError)</code></li>
-<li><a href="#canonical"><strong>io.canonical</strong></a> -- <code>function as { T: StringLike.generic } in {path: T} out (Result T: String E: IoError)</code></li>
-<li><a href="#walk"><strong>io.walk</strong></a> -- <code>function as { T: StringLike.generic } in {path: T sorted: false} out Walk</code>, with <code>Walk</code> and <code>WalkEntry</code></li>
-<li><a href="#listdir"><strong>io.listDir</strong></a> -- <code>function as { T: StringLike.generic } in {path: T} out (Result T: (List T: String) E: IoError)</code></li>
-</ul>
-<p><strong>Filesystem mutation</strong></p>
-<ul>
-<li><a href="#mkdir"><strong>io.mkdir</strong></a> -- <code>function {Path: StringView} out (Result T: null E: IoError)</code></li>
-<li><a href="#mkdirp"><strong>io.mkdirp</strong></a> -- <code>function {Path: StringView} out (Result T: null E: IoError)</code></li>
-<li><a href="#remove"><strong>io.remove</strong></a> -- <code>function {Path: StringView} out (Result T: null E: IoError)</code></li>
-<li><a href="#removetree"><strong>io.removeTree</strong></a> -- <code>function as { T: StringLike.generic } in {path: T} out (Result T: null E: IoError)</code></li>
-<li><a href="#maketempdir"><strong>io.makeTempDir</strong></a> -- <code>function {prefix: ""} out (Result T: TempDir E: IoError)</code>, with <code>TempDir</code></li>
-<li><a href="#copyfile"><strong>io.copyFile</strong></a> -- <code>function as { T: StringLike.generic U: StringLike.generic } in {from: T to: U} out (Result T: null E: IoError)</code></li>
-<li><a href="#rename"><strong>io.rename</strong></a> -- <code>function as { T: StringLike.generic U: StringLike.generic } in {from: T to: U} out (Result T: null E: IoError)</code></li>
-<li><a href="#symlink"><strong>io.symlink</strong></a> -- <code>function as { T: StringLike.generic U: StringLike.generic } in {target: T link: U} out (Result T: null E: IoError)</code></li>
-</ul>
-<p><strong>Buffered adapters</strong></p>
-<ul>
-<li><a href="#bufwriter"><strong>BufWriter</strong></a> -- <code>class { sink: Writer.borrow  buf: Bytes  cap: u64 } as { :Writer }</code></li>
-<li><a href="#bufreader"><strong>BufReader</strong></a> -- <code>class { source: Reader.borrow  buf: Bytes  head: u64  cap: u64 } as { :Reader }</code></li>
-</ul>
-<p><strong>Text adapters</strong></p>
-<ul>
-<li><a href="#textwriter"><strong>TextWriter</strong></a> -- <code>class { sink: BufWriter.borrow }</code></li>
-<li><a href="#textreader"><strong>TextReader</strong></a> -- <code>class { source: BufReader.borrow  buf: Bytes }</code></li>
-</ul>
-<h2 id="ioerror"><a href="#ioerror">4. IoError</a></h2>
-<p>Why an I/O call failed. Every fallible call of <code>io</code>, <code>os</code> and
-<code>net</code> answers one in its result's <code>err</code> arm.</p>
-<p><strong>Fields.</strong></p>
-<ul>
-<li><code>kind</code> -- which failure it was, an <a href="#ioerrorkind"><code>ioerrorkind</code></a>: test it to handle the failure</li>
-<li><code>path</code> -- the path the failed call was given, as it was
-    given; <code></code> when the call has none, as a read of an open
-    file or a socket has none</li>
-<li><code>text</code> -- the failure as a report says it: the path, then
-    the reason, as in <code>notes.txt: not found</code>, or the reason
-    alone when there is no path</li>
-</ul>
-<p>Write <code>e.text</code> to report a failure, and match <code>e.kind</code> when
-the program can do something about it:</p>
+<p>The unit <code>io</code> reads and writes files, streams and folders. A function that can fail returns a <code>Result</code> with an <a href="#errors">IoError</a>, so a program has to decide what to do:</p>
 <pre><code class="language-zerolang">main: function is {
     r: io.readText path: "no/such/notes.txt"
     match (
@@ -346,145 +127,188 @@ the program can do something about it:</p>
 }</code></pre>
 <pre class="expect"><code>starting with no notes
 no/such/notes.txt: not found</code></pre>
-<p>An IoError is <code>StringViewable</code>, so <code>print r</code> writes its text
-too, and <code>(io.readText path: p).orPanic</code> ends the program with
-it when the read fails (see <a href="./stdlib_system.html#result"><code>orPanic</code></a>).</p>
-<p><code>io.rename</code> is given two paths. Its error's <code>path</code> is
-<code>from</code>, and the text names both:
-<code>a.txt -&gt; b.txt: permission denied</code>. <code>io.symlink</code>'s names
-the link. <code>os.Command</code>'s names what could not be used: the
-program, the working directory, or a file the child's streams
-go to.</p>
-<p>Make an IoError for a failure your own code finds with
-<code>IoError kind: ioerrorkind.notfound path: p</code>. Its text is
-made the same way; <code>reason</code> replaces the words of the kind.</p>
-<h2 id="ioerrorkind"><a href="#ioerrorkind">5. ioerrorkind</a></h2>
-<ul>
-<li><code>notfound</code> -- the path does not exist (ENOENT)</li>
-<li><code>permissiondenied</code> -- EACCES / EPERM</li>
-<li><code>interrupted</code> -- EINTR; caller may retry</li>
-<li><code>invalidpath</code> -- the path is malformed, or names something
-    the call cannot use; the text says why</li>
-<li><code>eof</code> -- end of file reached before the requested
-    bytes were available</li>
-<li><code>badencoding</code> -- bytes are not valid UTF-8 when a text
-    reader was asked to decode</li>
-<li><code>exists</code> -- EEXIST; target already present</li>
-<li><code>isdir</code> / <code>notdir</code> -- type mismatch on the path</li>
-<li><code>nospace</code> -- ENOSPC</li>
-<li><code>other</code> -- every errno not matched above; the text has
-    the operating system's message and the error number, as in
-    <code>File name too long (os error 36)</code></li>
-</ul>
-<h2 id="filekind"><a href="#filekind">6. filekind</a></h2>
-<p>Coarse classification reported by <code>io.stat</code> / <code>io.lstat</code> in
-<code>filestat.kind</code>. Under <code>io.stat</code> symlinks are always
-followed so <code>symlink</code> only surfaces from <code>io.lstat</code>.</p>
-<h2 id="filestat"><a href="#filestat">7. filestat</a></h2>
-<p>Metadata returned by <code>io.stat</code> and <code>io.lstat</code>. A record
-valtype: copied on assignment.</p>
-<p><strong>Fields.</strong></p>
-<ul>
-<li><code>kind</code> -- <code>filekind</code> classification</li>
-<li><code>size</code> -- byte length for files; implementation-defined
-    for directories and special files</li>
-<li><code>modified</code> / <code>accessed</code> / <code>changed</code> -- when the
-    contents last changed, when they were last read, and when the
-    entry itself last changed (its contents, permissions, name or
-    links), each a <a href="./stdlib_time.html#timestamp">timestamp</a> as
-    exact as the filesystem keeps it</li>
-<li><code>mode</code> -- raw POSIX mode bits. The low 9 bits are the
-    permission triad (owner / group / other read / write /
-    execute, e.g. <code>0o644</code>); higher bits encode the file type.
-    Test with bitwise operations</li>
-<li><code>device</code> / <code>inode</code> -- together uniquely identify the
-    filesystem object</li>
-<li><code>nlink</code> -- hard-link count. For directories on POSIX this
-    counts <code>.</code> and each child's <code>..</code> so an empty directory has
-    <code>nlink == 2</code> and a directory with N subdirectories has
-    <code>nlink == (2 + N)</code>; Windows reports 1</li>
-</ul>
-<h2 id="seekorigin"><a href="#seekorigin">8. seekorigin</a></h2>
-<p>Origin for <code>Seeker.seek to:</code> offsets. <code>start</code> is the byte-0
-reference; <code>current</code> uses the current head; <code>end</code> is the
-end of the stream (combine with a negative offset to seek
-backwards).</p>
-<h2 id="openmode"><a href="#openmode">9. openmode</a></h2>
-<p>Passed to <code>io.open</code> to choose how the fd is acquired:</p>
-<ul>
-<li><code>read</code> -- <code>O_RDONLY</code>; the file must exist</li>
-<li><code>write</code> -- <code>O_WRONLY | O_CREAT | O_TRUNC</code> with mode
-    0644. Creates or truncates</li>
-<li><code>append</code> -- <code>O_WRONLY | O_CREAT | O_APPEND</code> with mode
-    0644. Creates if missing, otherwise preserves contents and
-    appends</li>
-</ul>
-<h2 id="reader"><a href="#reader">10. Reader</a></h2>
-<p>Byte-oriented readable stream. Implementors fill <code>into</code> with
-up to <code>max</code> bytes and return the count actually read; <code>0</code>
-indicates EOF. <code>File</code> implements directly; <code>BufReader</code> wraps
-any <code>Reader</code> and issues fewer, larger source reads.</p>
-<p><strong>Ownership.</strong> <code>into: Bytes</code> is borrowed in place -- the
-implementation appends into the caller's buffer and the caller
-sees the new bytes after return.</p>
-<h2 id="writer"><a href="#writer">11. Writer</a></h2>
-<p>Byte-oriented writable stream. <code>write from: bv</code> emits the
-view's bytes; the return value is the count actually written
-(may be short). <code>flush</code> forces buffered output to its final
-destination -- a no-op on raw POSIX fds, meaningful for buffered
-adapters.</p>
-<p>Implementors: <code>File</code>, <code>BufWriter</code>. Callers should invoke
-<code>flush</code> before dropping a buffered wrapper -- the wrappers do
-not auto-flush on scope exit.</p>
-<h2 id="seeker"><a href="#seeker">12. Seeker</a></h2>
-<p>Reposition the read / write head. Returns the new absolute
-position measured from the start.</p>
-<p>Implementors: <code>File</code>.</p>
-<h2 id="file"><a href="#file">13. File</a></h2>
-<p>An open OS file handle. Wraps a file descriptor (on Windows, the C runtime's
-over a Win32 handle).
-Single-owner: the fd is closed as the File ends, wherever that is.</p>
-<p><strong>Protocol implementation.</strong> <code>File</code> declares all three stream
-protocols. Project to a specific role via <code>.Reader</code>,
-<code>.Writer</code>, <code>.Seeker</code>; the projection is a
-borrowed protocol handle dispatching through a static vtable.
-Collection-typed parameters (<code>Bytes</code>, <code>ByteView</code>) travel
-through the vtable by pointer so in-place mutation stays visible
-across the protocol boundary.</p>
-<p><strong>Waiting for data.</strong> <code>f.pollReadable timeout: d</code> says whether a read
-would find data, or the end, within the duration <code>d</code>; one of zero
-or below asks without waiting. A disk file is always ready. A pipe or a terminal,
-such as standard input, is waited on. An interrupted wait reports
-not-ready.</p>
-<p><strong>Lifetime.</strong> The typical idiom is to hold the <code>File</code>
-directly and let it close as it ends:</p>
-<pre><code class="language-zerolang">fr: io.open path: "in.txt" mode: openmode.read null
-match (
-    fr
-) case ok then {
-    print "opened"    # read, write and seek through fr here
-} case err then {
-    io.eprintln "cannot open in.txt"
-}
-# fr ends here, which closes the fd</code></pre>
-<p>A write error can appear as late as the close: the system may have buffered
-data that it cannot write. <code>close</code> answers it. It ends the <code>File</code> too, so
-<code>f.close</code> is the last use of <code>f</code>:</p>
-<pre><code class="language-zerolang">fr: io.open path: "out.txt" mode: openmode.write
-match (
-    fr
-) case ok then {
-    msg: Bytes
-    msg.append from: 104.u8    # 'h'
-    msg.append from: 105.u8    # 'i'
-    fr.write from: msg.byteView
-    match fr.close case ok then null case err then io.eprintln "close failed"
-} case err then {
-    io.eprintln "cannot open out.txt"
-}</code></pre>
-<h2 id="open"><a href="#open">14. open</a></h2>
-<p>Acquire a <code>File</code> handle at <code>Path</code> in the requested mode.
-The returned file owns its fd.</p>
+<p>Some names are available without <code>io.</code>: <code>print</code>, <code>File</code>, <code>Reader</code>, <code>Writer</code>, <code>openmode</code>, <code>IoError</code> and <code>ioerrorkind</code>, among others.</p>
+<h2 id="printing"><a href="#printing">2. Printing</a></h2>
+<table>
+<colgroup>
+<col style="width: 28%">
+<col style="width: 71%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Function</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>print text</code></td>
+<td>writes the text and a line end to standard output</td>
+</tr>
+<tr>
+<td><code>io.eprintln text</code></td>
+<td>writes the text and a line end to standard error. If this fails, nothing is reported.</td>
+</tr>
+</tbody>
+</table>
+<p><code>text</code> can be a <code>String</code>, a <code>StringView</code>, or a value of a class that implements <code>StringViewable</code>. For a <code>str</code> or a <code>text</code>, write <code>s.stringView</code>. To print other values, put them in a string: <code>print "\{n}"</code>.</p>
+<pre><code class="language-zerolang">print "hello"
+s: "world".string
+print s    # implicit .stringView projection
+print s.stringView</code></pre>
+<p>Each call writes at once, so the output of several programs appears in the right order. For very much output, a <a href="#buffers">BufWriter</a> is faster.</p>
+<h2 id="whole-files"><a href="#whole-files">3. Whole Files</a></h2>
+<table>
+<colgroup>
+<col style="width: 44%">
+<col style="width: 55%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Function</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>io.readText path: p</code></td>
+<td>the file as a <code>String</code>. It is not checked that the bytes are UTF-8.</td>
+</tr>
+<tr>
+<td><code>io.readBytes path: p</code></td>
+<td>the file as <code>Bytes</code></td>
+</tr>
+<tr>
+<td><code>io.writeText path: p content: text</code></td>
+<td>writes the file. An old file is replaced.</td>
+</tr>
+<tr>
+<td><code>io.writeBytes path: p content: bytes</code></td>
+<td>the same with bytes</td>
+</tr>
+<tr>
+<td><code>io.appendText path: p content: text</code></td>
+<td>adds the text at the end of the file, or creates it</td>
+</tr>
+</tbody>
+</table>
+<p>The folder of the file must exist. <code>io.mkdirp</code> creates it.</p>
+<p>To read a text that must be UTF-8, call <code>readBytes</code> and then <code>stringView</code> on its <code>byteView</code>, or use a <a href="#buffers">TextReader</a>.</p>
+<pre><code class="language-zerolang">image: (io.readBytes path: "logo.png").orPanic
+print "\{image.length} bytes"</code></pre>
+<h2 id="errors"><a href="#errors">4. Errors</a></h2>
+<p>An <code>IoError</code> has these fields:</p>
+<table>
+<colgroup>
+<col style="width: 16%">
+<col style="width: 83%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Field</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>kind</code></td>
+<td>the kind of the error: an <code>ioerrorkind</code></td>
+</tr>
+<tr>
+<td><code>path</code></td>
+<td>the path that was given, or an empty text if there was none</td>
+</tr>
+<tr>
+<td><code>text</code></td>
+<td>a message with the path and the reason, such as <code>notes.txt: not found</code></td>
+</tr>
+</tbody>
+</table>
+<table>
+<colgroup>
+<col style="width: 28%">
+<col style="width: 71%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Kind</th>
+<th style="text-align: left">Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>notfound</code></td>
+<td>there is nothing at the path</td>
+</tr>
+<tr>
+<td><code>permissiondenied</code></td>
+<td>the system doesn't allow it. On Windows, also if another program has locked the file.</td>
+</tr>
+<tr>
+<td><code>exists</code></td>
+<td>there is something at the path already</td>
+</tr>
+<tr>
+<td><code>isdir</code>, <code>notdir</code></td>
+<td>the path is a folder, or isn't one</td>
+</tr>
+<tr>
+<td><code>invalidpath</code></td>
+<td>the path can't be used. The text says why.</td>
+</tr>
+<tr>
+<td><code>nospace</code></td>
+<td>the disk is full</td>
+</tr>
+<tr>
+<td><code>badencoding</code></td>
+<td>the bytes are not UTF-8</td>
+</tr>
+<tr>
+<td><code>eof</code></td>
+<td>there is nothing more to read</td>
+</tr>
+<tr>
+<td><code>interrupted</code></td>
+<td>a signal has interrupted the call. It can be tried again.</td>
+</tr>
+<tr>
+<td><code>other</code></td>
+<td>anything else. The text has the system's message and number.</td>
+</tr>
+</tbody>
+</table>
+<p><code>(io.readText path: p).orPanic</code> ends the program with the text of the error. To make an error of your own, write
+<code>IoError kind: ioerrorkind.notfound path: p</code>. With <code>reason</code> you give other words for the text.</p>
+<p>If a function has two paths, the text of its error has both. The field <code>path</code> is the <code>from</code> of <code>rename</code>, and the <code>link</code> of <code>symlink</code>.</p>
+<h2 id="an-open-file"><a href="#an-open-file">5. An Open File</a></h2>
+<p><code>io.open path: p mode: m</code> returns a <code>File</code>:</p>
+<table>
+<colgroup>
+<col style="width: 16%">
+<col style="width: 83%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Mode</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>read</code></td>
+<td>reads. The file must exist.</td>
+</tr>
+<tr>
+<td><code>write</code></td>
+<td>writes to a new file. An old one is emptied.</td>
+</tr>
+<tr>
+<td><code>append</code></td>
+<td>writes at the end of the file, or creates it</td>
+</tr>
+</tbody>
+</table>
 <pre><code class="language-zerolang">fr: io.open path: "config.toml" mode: openmode.read null
 match (
     fr
@@ -499,221 +323,128 @@ match (
         io.eprintln fr.text
     }
 }</code></pre>
-<h2 id="standard-streams"><a href="#standard-streams">15. Standard streams</a></h2>
-<p>Borrowed protocol handles over the three standard streams (file
-descriptors 0 / 1 / 2). Each call returns a fresh handle but the underlying fd
-is shared; there is no RAII close -- scope exit does nothing to
-the fd.</p>
+<table>
+<colgroup>
+<col style="width: 37%">
+<col style="width: 62%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Method</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>f.read into: buf max: n</code></td>
+<td>appends up to <code>n</code> bytes to <code>buf</code>, and returns their number. 0 is the end of the file.</td>
+</tr>
+<tr>
+<td><code>f.write from: bytes</code></td>
+<td>writes the bytes, and returns their number</td>
+</tr>
+<tr>
+<td><code>f.seek to: n from: origin</code></td>
+<td>moves to another position, and returns it. <code>origin</code> is the <code>start</code>, the <code>current</code> position or the <code>end</code>: an <code>seekorigin</code>.</td>
+</tr>
+<tr>
+<td><code>f.pollReadable timeout: d</code></td>
+<td>waits no longer than <code>d</code>, and returns whether there is something to read. Use it for standard input or a pipe.</td>
+</tr>
+<tr>
+<td><code>f.close</code></td>
+<td>closes the file, and returns whether that worked</td>
+</tr>
+</tbody>
+</table>
+<p>A file closes when it ends. But an error in writing can appear as late as this, and then nobody hears of it. So call <code>close</code> after you have written to a file:</p>
+<pre><code class="language-zerolang">fr: io.open path: "out.txt" mode: openmode.write
+match (
+    fr
+) case ok then {
+    msg: Bytes
+    msg.append from: 104.u8    # 'h'
+    msg.append from: 105.u8    # 'i'
+    fr.write from: msg.byteView
+    match fr.close case ok then null case err then io.eprintln "close failed"
+} case err then {
+    io.eprintln "cannot open out.txt"
+}</code></pre>
+<h2 id="streams"><a href="#streams">6. Streams</a></h2>
+<p>A <em><strong>stream</strong></em> is a source or a target for bytes. There is a protocol for each:</p>
+<table>
+<colgroup>
+<col style="width: 14%">
+<col style="width: 42%">
+<col style="width: 42%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Protocol</th>
+<th style="text-align: left">Methods</th>
+<th style="text-align: left">Implemented by</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Reader</code></td>
+<td><code>read</code></td>
+<td><code>File</code>, <code>BufReader</code>, <code>net.Conn</code></td>
+</tr>
+<tr>
+<td><code>Writer</code></td>
+<td><code>write</code>, <code>flush</code></td>
+<td><code>File</code>, <code>BufWriter</code>, <code>net.Conn</code></td>
+</tr>
+<tr>
+<td><code>Seeker</code></td>
+<td><code>seek</code></td>
+<td><code>File</code></td>
+</tr>
+</tbody>
+</table>
+<p>A function with a parameter of such a type works with all of them. <code>write</code> can write fewer bytes than it was given, and returns the number. <code>flush</code> sends on what is still in a buffer.</p>
+<p><code>io.stdin</code> returns a <code>Reader</code>, and <code>io.stdout</code> and <code>io.stderr</code> return a <code>Writer</code>. They stay open when the value ends.</p>
 <pre><code class="language-zerolang">w: io.stdout
 msg: Bytes
 msg.append from: 104.u8    # 'h'
 msg.append from: 105.u8    # 'i'
 msg.append from: 10.u8    # newline
 w.write from: msg.byteView</code></pre>
-<p>Most text output goes through <code>print</code>, which wraps
-<code>io.stdout</code> internally. Use the raw stream when you need
-<code>Writer</code> semantics or want to wrap in a <code>BufWriter</code>.</p>
-<h2 id="print"><a href="#print">16. print</a></h2>
-<p>Write <code>msg</code> to stdout, followed by a newline.</p>
-<p>Each call hands its bytes and the newline to the operating system at
-once, in one write: nothing waits in a buffer. So <code>print</code>, a write to
-<code>io.stdout</code> and the output of a program it spawns appear in the order
-the program runs them, whether stdout is a terminal, a file or a pipe.
-For a lot of output, write through a <code>BufWriter</code> over <code>io.stdout</code>
-instead: it calls the operating system once per buffer rather than once
-per line.</p>
-<p><code>T: StringLike.generic</code> accepts either <code>StringView</code> (fast
-path) or any type implementing <code>StringViewable</code> (dispatches through the
-<code>.stringView</code> method). <code>String</code> implements it, as does <code>str to: N</code> and
-any user aggregate that declares <code>stringViewable: StringViewable.implement</code>.</p>
-<pre><code class="language-zerolang">print "hello"
-s: "world".string
-print s    # implicit .stringView projection
-print s.stringView</code></pre>
-<p>Re-exported unqualified by <code>core</code>, so <code>print x</code> suffices
-without <code>io.</code>.</p>
-<h2 id="eprintln"><a href="#eprintln">17. eprintln</a></h2>
-<p>Write <code>msg</code> to stderr followed by a newline, handed to the operating
-system at once as <code>print</code>'s output is. Void return --
-intentionally never fails; if the underlying write errors, the
-message is silently dropped. Use the <code>File</code> / <code>Writer</code>
-API for error-reporting writes that need to surface failures.</p>
-<h2 id="readtext"><a href="#readtext">18. readText</a></h2>
-<p>Read the entire file at <code>path</code> into a new <code>String</code>. The bytes are kept as
-they are: <code>readText</code> does not check that they are UTF-8. To check, read
-them with <a href="#readbytes">readBytes</a> and ask <code>ByteView.stringView</code>, or read
-the file line by line with a <a href="#textreader">TextReader</a>, which answers
-<code>badencoding</code>.</p>
-<h2 id="writetext"><a href="#writetext">19. writeText</a></h2>
-<p>Create (or truncate) the file at <code>Path</code> and write <code>content</code>.
-Intermediate directories are NOT created -- the parent directory
-must already exist. Use <code>io.mkdirp</code> first if needed.</p>
-<h2 id="appendtext"><a href="#appendtext">20. appendText</a></h2>
-<p>Open (or create) the file at <code>Path</code> and append <code>content</code> to
-the end. Atomicity is not guaranteed across multiple processes;
-use OS-level locks for that.</p>
-<h2 id="readbytes"><a href="#readbytes">21. readBytes</a></h2>
-<p>Read the whole file at <code>path</code> as <code>Bytes</code>, whatever its bytes mean:
-nothing is decoded and no line end is changed, on any system.</p>
-<pre><code class="language-zerolang">image: (io.readBytes path: "logo.png").orPanic
-print "\{image.length} bytes"</code></pre>
-<h2 id="writebytes"><a href="#writebytes">22. writeBytes</a></h2>
-<p>Create (or truncate) the file at <code>path</code> and write <code>content</code>, a
-<code>ByteView</code>, as <code>writeText</code> does with text. The parent directory must
-already exist.</p>
-<h2 id="copyfile"><a href="#copyfile">23. copyFile</a></h2>
-<p>Copy the file at <code>from</code> to <code>to</code>, its contents and its permissions. A
-file already at <code>to</code> is replaced, and a symlink at <code>from</code> is followed. A
-directory at either end fails with kind <code>isdir</code>. Copying a file onto
-itself, by whatever path leads there, fails with <code>invalidpath</code> and leaves
-the file as it was. The error names the path that failed. A copy that fails
-part way leaves what it had written. Whether <code>to</code> takes the times of
-<code>from</code> too is the system's own rule: on Windows it does.</p>
-<h2 id="exists"><a href="#exists">24. exists</a></h2>
-<p>Returns true if anything (file, directory, symlink, ...) exists
-at <code>Path</code>. A permission-denied on the parent directory also
-surfaces as false. If you need to distinguish missing from
-permission-denied, use <code>stat</code>.</p>
-<h2 id="stat"><a href="#stat">25. stat</a></h2>
-<p>Return metadata for <code>Path</code>. Follows symlinks -- use
-<code>io.lstat</code> to inspect the link itself. Errors surface in the
-standard ioerror shape.</p>
-<h2 id="lstat"><a href="#lstat">26. lstat</a></h2>
-<p>Like <code>stat</code> but does not follow symlinks. On a symbolic link,
-<code>kind</code> is <code>symlink</code> and <code>size</code>, <code>modified</code>,
-<code>mode</code> describe the link itself rather than its target.</p>
-<h2 id="readlink"><a href="#readlink">27. readlink</a></h2>
-<p>Return the target path a symbolic link points at. Does not
-follow the link. Errors: <code>notfound</code> when <code>Path</code> does not
-exist, <code>invalidpath</code> when it exists but is not a symlink, the
-usual permission / I/O arms otherwise.</p>
-<h2 id="canonical"><a href="#canonical">28. canonical</a></h2>
-<p>The one absolute path of what exists at <code>path</code>: every symlink in it
-followed, no <code>.</code> or <code>..</code>. Two paths that lead to one directory by
-different links have the same one. Fails with <code>notfound</code> when nothing is
-there. <code>os.absolute</code> makes a path absolute without asking the filesystem.</p>
-<h2 id="listdir"><a href="#listdir">29. listDir</a></h2>
-<p>Enumerate the entries of directory <code>Path</code>. Returns bare entry
-names (not full paths), excluding <code>.</code> and <code>..</code>, in the order the
-filesystem keeps them. The returned list and its strings are owned by
-the caller.</p>
-<p><strong>The order differs from one machine to the next</strong>, even for the same
-files. Sort the list wherever the order can be seen -- in output, in a
-file a program writes, in which entry is handled first:</p>
-<pre><code class="language-zerolang">names: (io.listDir path: "data").orPanic
-names.sort
-for each name: names loop print name</code></pre>
-<p>Errors: <code>notfound</code> when the path doesn't exist, <code>notdir</code>
-when it exists but isn't a directory, <code>permissiondenied</code> when
-the process can't read it. A listing that fails part way is an error
-too, never a shorter list.</p>
-<h2 id="walk"><a href="#walk">30. walk</a></h2>
-<p>Every entry of the directory <code>path</code> and of the directories in it, one at a
-time, each directory ahead of what it holds. Each step is a <code>Result</code>: a
-<code>WalkEntry</code> with the entry's <code>path</code>, which starts with the path walked,
-and its <code>kind</code>; or the error that kept a directory from being read. The
-walk goes on after an error, so a loop that should stop at one says
-<code>break</code>.</p>
-<pre><code class="language-zerolang">for each e: (io.walk path: "src") loop {
-    match (
-        e
-    ) case ok then {
-        if e.kind.file when (path.extension p: e.path.stringView) == ".z" then print e.path
-    } case err then io.eprintln e.text   # src/private: permission denied
-}</code></pre>
-<p>Entries come in the order the filesystem keeps them, which differs from one
-machine to the next. <code>sorted: true</code> gives the names of each directory in
-the order of their bytes instead, at the cost of sorting them; a directory
-still comes right before what it holds.</p>
-<p>A symlink is an entry of kind <code>symlink</code> and is never followed, so a walk
-always ends; <code>path</code> itself may be one. The directory walked is no entry of
-its own walk, but an error when it cannot be read. The kind comes with the
-name on most filesystems, with no further question to the system;
-<code>io.lstat</code> tells the rest.</p>
-<p>A loop that names the walk can leave out what the directory just given
-holds:</p>
-<pre><code class="language-zerolang">with w: (io.walk path: "." sorted: true) do for e: w loop {
-    if e.err then continue
-    if (path.baseName p: e.path.stringView) == ".git" then {
-        w.skip
-        continue
-    }
-    print e.path
-}</code></pre>
-<h2 id="mkdir"><a href="#mkdir">31. mkdir</a></h2>
-<p>Create a directory at <code>Path</code> with default permissions
-(<code>0755</code> on POSIX). Fails with kind <code>exists</code> if the target already
-exists, and with <code>notfound</code> if the parent directory
-is missing. Use <code>io.mkdirp</code> to create intermediate parents.</p>
-<h2 id="mkdirp"><a href="#mkdirp">32. mkdirp</a></h2>
-<p>Create <code>Path</code> and every missing parent directory along the
-way (like <code>mkdir -p</code>). Permissions <code>0755</code> on each new
-directory. Succeeds silently if <code>Path</code> already exists as a
-directory; fails with kind <code>exists</code> if it exists as a
-file, and with <code>notdir</code> if a parent does.</p>
-<h2 id="remove"><a href="#remove">33. remove</a></h2>
-<p>Delete a file or an empty directory. Non-empty directories
-fail with kind <code>other</code> (ENOTEMPTY).</p>
-<h2 id="removetree"><a href="#removetree">34. removeTree</a></h2>
-<p>Delete what is at <code>path</code>: a file, or a directory with everything in it.
-A symlink is removed as a link and never followed, and neither is one that
-another program puts in a directory's place while the tree is being removed.</p>
-<p>It removes all it can. An entry that cannot go is left, with the directories
-above it, and the error is the first such entry's, by its own path. Fails with
-<code>notfound</code> when nothing is at <code>path</code>, which a caller clearing a place that
-may be empty can ignore.</p>
-<h2 id="maketempdir"><a href="#maketempdir">35. makeTempDir</a></h2>
-<p><code>io.makeTempDir</code> makes a new, empty directory in <code>os.tempDir</code> that only
-this user may enter, and answers the <code>TempDir</code> that owns it. Its name
-starts with <code>prefix</code>, which holds no separator. <code>path</code> is the directory,
-always absolute.</p>
-<p>The directory and everything in it is removed when the <code>TempDir</code> ends: at
-the end of its block, however the block is left.</p>
-<pre><code class="language-zerolang">convert: function {text: StringView} out bool is {
-    work: (io.makeTempDir prefix: "convert-").orPanic
-    given: path.join a: work.path.stringView b: "in.txt"
-    w: io.writeText path: given content: text
-    if w.err then return false   # the directory goes here too
-    return true
-}</code></pre>
-<ul>
-<li><code>remove: function {this.drop} out (Result null E: IoError)</code> -- remove it
-    now, as <code>removeTree</code> does, and say whether that worked: at its end a
-    <code>TempDir</code> has nobody to tell</li>
-<li><code>keep: function {this.drop} out String</code> -- leave the directory where it
-    is, and answer its path</li>
-</ul>
-<p>Either ends the <code>TempDir</code>, so the program must own it: <code>orPanic</code> only lends
-what its <code>Result</code> holds. Give the <code>Result</code> a name instead:</p>
-<pre><code class="language-zerolang">work: io.makeTempDir prefix: "report-"
-if work.err then panic msg: work.text
-place: work.keep
-print "the report is in \{place}"</code></pre>
-<p>A copy of <code>path</code> outlives the <code>TempDir</code>; the directory does not, unless it
-is kept. A program that ends by a panic or <code>os.exit</code> ends no values, so its
-directory stays.</p>
-<h2 id="rename"><a href="#rename">36. rename</a></h2>
-<p>Move the entity at <code>from</code> to <code>to</code>. If <code>to</code> already
-exists, it is replaced (file overwrites file; on POSIX a
-directory overwrites an empty directory; otherwise
-<code>IoError</code>). Atomic on the same filesystem.</p>
-<h2 id="symlink"><a href="#symlink">37. symlink</a></h2>
-<p>Create a symbolic link at <code>link</code> pointing at <code>target</code>. The
-target is stored verbatim -- not resolved, not validated, not
-made absolute. Fails with <code>exists</code> if <code>link</code> already refers
-to anything.</p>
-<h2 id="bufwriter"><a href="#bufwriter">38. BufWriter</a></h2>
-<p>Buffered adapter over any <code>Writer</code>. Accumulates up to <code>cap</code>
-bytes in <code>buf</code>, flushing to the underlying sink when the
-buffer would overflow or on an explicit <code>flush</code>.</p>
-<p><strong>Flush is not automatic.</strong> Callers must invoke <code>flush</code>
-before the wrapper's scope ends, or buffered data is lost.</p>
-<p><strong>Lock on sink.</strong> Constructed with <code>Writer.borrow</code> by a
-<code>create</code> declared <code>outx this</code>, the wrapper holds an
-EXCLUSIVE lock on the original writer for its lifetime. The
-source writer cannot be used by its own name -- written to,
-read, moved or dropped -- while the bufwriter is alive:
-path-scoped locking rejects such access at the source.</p>
+<h2 id="buffers"><a href="#buffers">7. Buffers</a></h2>
+<p>A buffer collects small reads or writes, so that the system is called less often.</p>
+<table>
+<colgroup>
+<col style="width: 37%">
+<col style="width: 62%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Type</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>io.BufWriter.create to: w capacity: n</code></td>
+<td>a <code>Writer</code> that collects what it is given</td>
+</tr>
+<tr>
+<td><code>io.BufReader.create from: r capacity: n</code></td>
+<td>a <code>Reader</code> that reads ahead</td>
+</tr>
+<tr>
+<td><code>io.TextWriter.create to: bw</code></td>
+<td>writes texts to a <code>BufWriter</code>, with <code>write</code> and <code>writeLine</code></td>
+</tr>
+<tr>
+<td><code>io.TextReader.create from: br</code></td>
+<td>reads lines from a <code>BufReader</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>capacity</code> is the size of the buffer in bytes. Each of them borrows the stream below it. So you can't use that stream directly until the buffer has ended.</p>
+<p><strong>Call <code>flush</code> before a <code>BufWriter</code> or a <code>TextWriter</code> ends.</strong> Otherwise the last bytes are lost.</p>
 <pre><code class="language-zerolang">w: io.stdout
 bw: io.BufWriter.create to: w capacity: 16
 msg: Bytes
@@ -722,60 +453,221 @@ msg.append from: 105.u8    # 'i'
 msg.append from: 10.u8    # newline
 bw.write from: msg.byteView
 match bw.flush case ok then null case err then io.eprintln "flush failed"</code></pre>
-<h2 id="bufreader"><a href="#bufreader">39. BufReader</a></h2>
-<p>Buffered adapter over any <code>Reader</code>. Issues exactly one source
-<code>read</code> per <code>capacity</code> bytes of data, regardless of how many
-small <code>read</code> calls the caller makes. Requests larger than
-<code>capacity</code> bypass the internal buffer and forward straight to
-the source so we never double-copy a full chunk.</p>
-<p><strong>Internal state.</strong> <code>buf</code> holds pending bytes; <code>head</code> is
-the cursor -- bytes in <code>[head, buf.length)</code> are still to be
-handed out. When <code>head == buf.length</code> the buffer is drained
-and the next <code>read</code> call refills it from the source.</p>
-<p><strong>Lock on source.</strong> Same story as <code>BufWriter</code>: the source
-<code>Reader</code> is locked for the wrapper's lifetime.</p>
-<h2 id="textwriter"><a href="#textwriter">40. TextWriter</a></h2>
-<p>String-oriented adapter over a <code>BufWriter</code>. Writes go through
-the buffered sink so callers benefit from batched syscalls.</p>
-<p><strong>Methods.</strong></p>
+<h3 id="reading-lines"><a href="#reading-lines">7.1. Reading Lines</a></h3>
+<p>A loop reads a file line by line, without the line ends:</p>
+<pre><code class="language-zerolang">main: function is {
+    f: io.open path: "notes.txt" mode: openmode.read
+    if f.err then return
+    br: io.BufReader.create from: f capacity: 4096
+    for each line: (io.TextReader.create from: br) loop print line
+}</code></pre>
+<p>The loop ends at the end of the file, and also at an error. To tell them apart, call <code>readLine</code> yourself. It returns the line, or an <code>IoError</code> with the kind <code>eof</code> at the end and <code>badencoding</code> if
+a line is not UTF-8.</p>
+<h2 id="folders"><a href="#folders">8. Folders</a></h2>
+<table>
+<colgroup>
+<col style="width: 37%">
+<col style="width: 62%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Function</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>io.listDir path: p</code></td>
+<td>the names in a folder, without the path</td>
+</tr>
+<tr>
+<td><code>io.walk path: p</code></td>
+<td>visits everything in a folder, and in the folders in it</td>
+</tr>
+<tr>
+<td><code>io.mkdir path</code></td>
+<td>creates a folder. Its parent must exist.</td>
+</tr>
+<tr>
+<td><code>io.mkdirp path</code></td>
+<td>creates a folder and its parents. It is no error if the folder exists.</td>
+</tr>
+<tr>
+<td><code>io.makeTempDir</code></td>
+<td>creates a <a href="#temporary-folders">temporary folder</a></td>
+</tr>
+</tbody>
+</table>
+<p><strong>The order of names differs from one computer to another.</strong> Sort them if the order matters:</p>
+<pre><code class="language-zerolang">names: (io.listDir path: "data").orPanic
+names.sort
+for each name: names loop print name</code></pre>
+<h3 id="visiting-a-tree"><a href="#visiting-a-tree">8.1. Visiting a Tree</a></h3>
+<p>Each step of <code>walk</code> is a <code>Result</code>. It has a <code>WalkEntry</code> with the fields <code>path</code> and <code>kind</code>, or the error for a folder that can't be read. The loop goes on after an error.</p>
+<pre><code class="language-zerolang">for each e: (io.walk path: "src") loop {
+    match (
+        e
+    ) case ok then {
+        if e.kind.file when (path.extension p: e.path.stringView) == ".z" then print e.path
+    } case err then io.eprintln e.text   # src/private: permission denied
+}</code></pre>
+<p>A folder comes before what it contains. With <code>sorted: true</code>, the names in each folder are sorted. A symbolic link is reported, and not followed.</p>
+<p>To leave out the content of a folder, give the walk a name, and call <code>skip</code>:</p>
+<pre><code class="language-zerolang">with w: (io.walk path: "." sorted: true) do for e: w loop {
+    if e.err then continue
+    if (path.baseName p: e.path.stringView) == ".git" then {
+        w.skip
+        continue
+    }
+    print e.path
+}</code></pre>
+<h3 id="temporary-folders"><a href="#temporary-folders">8.2. Temporary Folders</a></h3>
+<p><code>io.makeTempDir</code> creates an empty folder that only the user can open, and returns a <code>TempDir</code>. When it ends, the folder is removed with all that is in it:</p>
+<pre><code class="language-zerolang">convert: function {text: StringView} out bool is {
+    work: (io.makeTempDir prefix: "convert-").orPanic
+    given: path.join a: work.path.stringView b: "in.txt"
+    w: io.writeText path: given content: text
+    if w.err then return false   # the directory goes here too
+    return true
+}</code></pre>
+<table>
+<colgroup>
+<col style="width: 16%">
+<col style="width: 83%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Member</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>path</code></td>
+<td>the absolute path of the folder</td>
+</tr>
+<tr>
+<td><code>remove</code></td>
+<td>removes the folder now, and returns whether that worked</td>
+</tr>
+<tr>
+<td><code>keep</code></td>
+<td>keeps the folder, and returns its path</td>
+</tr>
+</tbody>
+</table>
+<p><code>remove</code> and <code>keep</code> end the <code>TempDir</code>, so your variable must own it. <code>orPanic</code> only lends it:</p>
+<pre><code class="language-zerolang">work: io.makeTempDir prefix: "report-"
+if work.err then panic msg: work.text
+place: work.keep
+print "the report is in \{place}"</code></pre>
+<p>After a panic or <code>os.exit</code>, the folder stays.</p>
+<h2 id="files-as-a-whole"><a href="#files-as-a-whole">9. Files as a Whole</a></h2>
+<table>
+<colgroup>
+<col style="width: 44%">
+<col style="width: 55%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Function</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>io.exists path</code></td>
+<td>whether there is anything. It is also <code>false</code> if you may not look.</td>
+</tr>
+<tr>
+<td><code>io.stat path: p</code></td>
+<td>information about a file, as a <code>filestat</code></td>
+</tr>
+<tr>
+<td><code>io.lstat path: p</code></td>
+<td>the same, but a symbolic link is not followed</td>
+</tr>
+<tr>
+<td><code>io.copyFile from: a to: b</code></td>
+<td>copies the content and the permissions. An old file is replaced.</td>
+</tr>
+<tr>
+<td><code>io.rename from: a to: b</code></td>
+<td>renames or moves. An old file is replaced.</td>
+</tr>
+<tr>
+<td><code>io.remove path</code></td>
+<td>removes a file or an empty folder</td>
+</tr>
+<tr>
+<td><code>io.removeTree path: p</code></td>
+<td>removes a file, or a folder with all its content. A symbolic link is removed, and not followed.</td>
+</tr>
+<tr>
+<td><code>io.symlink target: t link: l</code></td>
+<td>creates a symbolic link at <code>l</code> to <code>t</code></td>
+</tr>
+<tr>
+<td><code>io.readlink path: p</code></td>
+<td>the path that a symbolic link contains</td>
+</tr>
+<tr>
+<td><code>io.canonical path: p</code></td>
+<td>the absolute path without symbolic links. The file must exist.</td>
+</tr>
+</tbody>
+</table>
+<p><code>removeTree</code> removes as much as it can. Its error is the first one that occurred.</p>
+<p>A <code>filestat</code> is a record:</p>
+<table>
+<colgroup>
+<col style="width: 28%">
+<col style="width: 71%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Field</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>kind</code></td>
+<td><code>file</code>, <code>dir</code>, <code>symlink</code> or <code>other</code>: an <code>io.filekind</code>. Only <code>lstat</code> and <code>walk</code> report a <code>symlink</code>.</td>
+</tr>
+<tr>
+<td><code>size</code></td>
+<td>the number of bytes</td>
+</tr>
+<tr>
+<td><code>modified</code>, <code>accessed</code>, <code>changed</code></td>
+<td>when the content was last changed; when it was last read; when the content, the name or the permissions were last changed. Each is a <a href="./stdlib_time.html#timestamp">timestamp</a>.</td>
+</tr>
+<tr>
+<td><code>mode</code></td>
+<td>the permissions as on POSIX, such as <code>0o644</code>, and the type of the file</td>
+</tr>
+<tr>
+<td><code>device</code>, <code>inode</code></td>
+<td>two numbers that together identify the file</td>
+</tr>
+<tr>
+<td><code>nlink</code></td>
+<td>the number of hard links</td>
+</tr>
+</tbody>
+</table>
+<h2 id="windows"><a href="#windows">10. Windows</a></h2>
+<p>The unit works in the same way on Windows. These differences remain:</p>
 <ul>
-<li><code>write from: StringView</code> -- emit the view's bytes
-    (assumed UTF-8; no re-validation)</li>
-<li><code>writeLine from: StringView</code> -- emit the view's bytes
-    followed by <code>\n</code></li>
-<li><code>flush</code> -- forward a flush to the underlying bufwriter</li>
+<li>A path can contain <code>/</code> or <code>\</code>. Paths of any length work. Paths in results have <code>\</code>.</li>
+<li>Text on the console is shown correctly, whatever its settings are.</li>
+<li><code>mode</code> is computed: <code>0o444</code> for a file that can't be changed, otherwise <code>0o666</code>, with <code>0o111</code> added for folders and programs.</li>
+<li><code>mkdir</code> and <code>makeTempDir</code> give the new folder the permissions of its parent.</li>
+<li><code>rename</code> doesn't replace a folder.</li>
+<li><code>copyFile</code> copies the times of the file too.</li>
+<li><code>symlink</code> needs the Developer Mode of Windows or a special right. Without it, the error is <code>permissiondenied</code>.</li>
 </ul>
-<p><strong>Lock chain.</strong> The textwriter locks the bufwriter; the
-bufwriter locks the underlying writer. As with bufwriter,
-<code>flush</code> is not automatic on scope exit.</p>
-<h2 id="textreader"><a href="#textreader">41. TextReader</a></h2>
-<p>String-oriented adapter over a <code>BufReader</code>. Reads flow
-through the buffered source; line boundaries are found by
-scanning the accumulated <code>buf</code> for LF (<code>\n</code>). UTF-8
-validation runs on each complete line before it is surfaced as
-a <code>String</code>; invalid sequences are an <code>IoError</code> of kind
-<code>badencoding</code>.</p>
-<p><strong><code>.read_line</code> semantics.</strong></p>
-<ul>
-<li><code>ok(s)</code> -- one line read; the trailing LF is stripped.
-    An empty <code>s</code> corresponds to a bare LF in the source</li>
-<li><code>ok(tail)</code> -- end of stream reached with a trailing
-    unterminated line; the tail is returned once</li>
-<li><code>err(eof)</code> -- nothing left to read</li>
-<li><code>err(badencoding)</code> -- the completed line was not valid
-    UTF-8</li>
-<li><code>err(other)</code> -- underlying reader surfaced an I/O
-    failure</li>
-</ul>
-<p><strong>Iteration.</strong> <code>.call</code> makes textreader iterable directly -- read
-bare, a reader is its call, so <code>for line: tr loop { ... }</code> yields each line
-(LF stripped), as <code>for each line: (TextReader from: br) loop</code> does for one
-constructed in the header,
-until the stream drains. Every non-<code>ok</code> result -- including
-<code>badencoding</code> and any I/O failure -- collapses to
-<code>Option.none</code> and terminates the loop silently. Callers who
-need to distinguish the error cause must call <code>readLine</code>
-directly rather than iterate.</p>
 </main>
 </body>
 </html>

@@ -79,33 +79,19 @@
 <ul>
 <li><a href="#overview">Overview</a>
 </li>
-<li><a href="#index">Index</a>
+<li><a href="#the-command-line">The Command Line</a>
 </li>
-<li><a href="#flagdef">FlagDef</a>
+<li><a href="#describing-the-command-line">Describing the Command Line</a>
 </li>
-<li><a href="#optiondef">OptionDef</a>
+<li><a href="#reading-the-values">Reading the Values</a>
 </li>
-<li><a href="#positionaldef">PositionalDef</a>
+<li><a href="#programs-with-commands">Programs With Commands</a>
 </li>
-<li><a href="#spec">Spec</a>
+<li><a href="#programs-that-start-others">Programs That Start Others</a>
 </li>
-<li><a href="#parsed">Parsed</a>
+<li><a href="#errors">Errors</a>
 </li>
-<li><a href="#optionvalue">OptionValue</a>
-</li>
-<li><a href="#clierror">CliError</a>
-</li>
-<li><a href="#clierrorkind">clierrorkind</a>
-</li>
-<li><a href="#addflag">addFlag</a>
-</li>
-<li><a href="#addoption">addOption</a>
-</li>
-<li><a href="#addpositional">addPositional</a>
-</li>
-<li><a href="#parse">parse</a>
-</li>
-<li><a href="#helptext">helpText</a>
+<li><a href="#help-text">Help Text</a>
 </li>
 </ul>
 </li>
@@ -113,162 +99,177 @@
 </nav>
 <main id="content">
 <h2 id="overview"><a href="#overview">1. Overview</a></h2>
-<p>The declarations themselves live in <code>lib/system/cli.z</code>, which is the one
-place they are written. Every definition, field, arm, generic parameter and
-own-line parameter there carries its own doc comment, and <code>zls</code> surfaces
-each on hover; the corpus runner ratchets that coverage under <code>make ci</code>.
-This page is the prose and the worked examples -- read it for how the unit
-is meant to be used, and the source for the exact surface.</p>
-<p>The <code>cli</code> unit is a small argv parser. Users declare a
-<code>Spec</code> (flags, options, positional arguments, each with help
-text), hand it to <code>cli.parse</code> with the argv list, and get back
-a <code>Parsed</code> handle with accessor methods. Help text is
-auto-generated from the spec.</p>
-<p>Accessed via qualified names only -- <code>cli.Spec.create</code>,
-<code>cli.parse ...</code>; no unqualified re-export.</p>
-<p><strong>Grammar supported (GNU-getopt conventions).</strong></p>
-<pre><code class="language-text">--name              long flag
---name value        long option (value is the next argv token)
---name=value        long option (embedded value)
--x                  short flag
--o value            short option
--xvf                bundled short flags
--vo value           bundle ending in a short option (value is the next token)
--ofile              short option with embedded value
---                  end-of-options; rest go to extraArgs
--                   positional (stdin convention)</code></pre>
-<p><strong>Design principles.</strong></p>
-<ul>
-<li><strong>Register-then-parse.</strong> Setup is a sequence of
-    declarative calls against a mutable spec; the whole parse is
-    one function call. No stateful builder objects to juggle</li>
-<li><strong>One argv shape.</strong> <code>cli.parse</code> takes the whole vector
-    as <code>os.args</code> returns it and reads it from position
-    <code>first</code>, which is 1 when not given: position 0 is the
-    program name. A program that reads its command at position 1
-    itself gives <code>first: 2</code></li>
-<li><strong>Fail fast, fail whole.</strong> Parse either returns a fully
-    validated <code>Parsed</code> or an early <code>err</code> with a descriptive
-    payload. No partial results; no mutable error list</li>
-<li><strong>Help is a property of the Spec.</strong> <code>cli.helpText</code>
-    takes the same spec that parsed the args, so the rendered
-    usage never drifts from the registered behaviour</li>
-<li><strong>One wording for an error.</strong> A <code>CliError</code> carries its
-    sentence, <code>text</code>, so every program that uses the unit
-    refuses a command line in the same words</li>
-</ul>
-<p><strong>Not shipped yet.</strong></p>
-<ul>
-<li>Long-option prefix abbreviation (<code>--ver</code> for
-    <code>--verbose</code>): v1 is exact-match only</li>
-</ul>
-<h2 id="index"><a href="#index">2. Index</a></h2>
-<p><strong>Registration types</strong></p>
-<ul>
-<li><a href="#flagdef"><strong>FlagDef</strong></a> -- <code>class { name: String  shortName: String  help: String }</code></li>
-<li><a href="#optiondef"><strong>OptionDef</strong></a> -- <code>class { name: String  shortName: String  help: String  required: bool  repeats: bool }</code></li>
-<li><a href="#positionaldef"><strong>PositionalDef</strong></a> -- <code>class { name: String  help: String  required: bool }</code></li>
-</ul>
-<p><strong>Spec + Parsed handle</strong></p>
-<ul>
-<li><a href="#spec"><strong>Spec</strong></a> -- <code>class { programName: String  summary: String  flags: ... options: ... positionals: ...  stopAtOperand: false }</code></li>
-<li><a href="#parsed"><strong>Parsed</strong></a> -- <code>class { flagSet ...  optionValues ...  repeatValues ...  positionalValues ...  extraArgs ...  extraOperands: u64 }</code></li>
-<li><a href="#optionvalue"><strong>OptionValue</strong></a> -- <code>class { name: String  value: String }</code></li>
-</ul>
-<p><strong>Errors</strong></p>
-<ul>
-<li><a href="#clierror"><strong>CliError</strong></a> -- <code>class { kind: clierrorkind  token: String  text: String }</code></li>
-<li><a href="#clierrorkind"><strong>clierrorkind</strong></a> -- <code>variant { unknownFlag: null ... unexpectedArg: null }</code></li>
-</ul>
-<p><strong>Registration</strong></p>
-<ul>
-<li><a href="#addflag"><strong>cli.addFlag</strong></a> -- <code>function {spec: Spec.borrow name: String.take shortName: String.take help: String.take}</code></li>
-<li><a href="#addoption"><strong>cli.addOption</strong></a> -- <code>function {spec: Spec.borrow name: String.take shortName: String.take help: String.take required: bool repeats: false}</code></li>
-<li><a href="#addpositional"><strong>cli.addPositional</strong></a> -- <code>function {spec: Spec.borrow name: String.take help: String.take required: bool}</code></li>
-</ul>
-<p><strong>Parse + render</strong></p>
-<ul>
-<li><a href="#parse"><strong>cli.parse</strong></a> -- <code>function {spec: Spec.view args: (List String).take first: 1.u64} out (Result Parsed E: CliError)</code></li>
-<li><a href="#helptext"><strong>cli.helpText</strong></a> -- <code>function {spec: Spec.view} out String</code></li>
-</ul>
-<h2 id="flagdef"><a href="#flagdef">3. FlagDef</a></h2>
-<p>One registered long flag plus optional short alias. Class
-because <code>String</code> fields are reftypes and valtypes cannot hold
-reftypes.</p>
-<p>Users rarely construct <code>FlagDef</code> directly -- the
-<code>cli.addFlag</code> helper does it for you.</p>
-<h2 id="optiondef"><a href="#optiondef">4. OptionDef</a></h2>
-<p>One registered option (long + optional short alias), with a
-required-presence flag and a <code>repeats</code> flag. Constructed via
-<code>cli.addOption</code>.</p>
-<h2 id="positionaldef"><a href="#positionaldef">5. PositionalDef</a></h2>
-<p>One registered positional slot, named for lookup. Constructed
-via <code>cli.addPositional</code>.</p>
-<h2 id="spec"><a href="#spec">6. Spec</a></h2>
-<p>Parser registration state. Built incrementally via
-<code>cli.Spec.create</code> then the <code>cli.addFlag</code> / <code>cli.addOption</code> /
-<code>cli.addPositional</code> helpers. All string
-fields are owned; list fields hold the registered defs in
-insertion order (which is also help-text output order).</p>
-<pre><code class="language-zerolang">sp: cli.Spec.create programName: "zgrep".string summary: "search files for a pattern".string</code></pre>
-<p>The three list fields are initialised empty.</p>
-<p><strong><code>stopAtOperand</code></strong> is for a program that starts another one and
-hands it arguments. Set it to <code>true</code>, and the first operand past the
-declared positionals ends the reading: that token and every token after
-it go to <code>extraArgs</code> as written, whatever they look like. A flag
-written before that operand is still read. <code>--</code> ends the reading as
-it always does.</p>
+<p>The unit <code>cli</code> reads the command line of a program. You describe the flags, options and arguments that the program accepts in a <code>Spec</code>. Then
+<code>cli.parse</code> checks the command line against it, and returns the values or an error. <code>cli.helpText</code> writes the help text from the same description.</p>
 <pre><code class="language-zerolang">main: function is {
-    sp: cli.Spec.create programName: "tool".string summary: "".string
-    sp.stopAtOperand = true
-    cli.addFlag spec: sp name: "--verbose".string shortName: "-v".string help: "".string
-    cli.addPositional spec: sp name: "unit".string help: "".string required: true
-    args: List String
-    for each t: ("tool hello -v one --two -v".split sep: " ") loop args.append t.string
-    pr: cli.parse spec: sp :args
+    sp: cli.Spec.create programName: "zgrep".string summary: "search files for a pattern".string
+    cli.addFlag spec: sp name: "--verbose".string shortName: "-v".string help: "say more".string
+    cli.addPositional spec: sp name: "pattern".string help: "what to find".string required: true
+
+    parsed: cli.parse spec: sp args: os.args
     match (
-        pr
+        parsed
     ) case ok then {
-        print "verbose \{pr.hasFlag name: "--verbose"}"
-        for each x: pr.extraArgs loop print "extra \{x}"
+        if (parsed.hasFlag name: "--verbose") then print "verbose"
+        pattern: parsed.positional name: "pattern"
+        if pattern.some then print "looking for \{pattern}"
     } case err then {
-        print pr.text
+        io.eprintln "\{sp.programName}: \{parsed.text}"
+        os.exit 2
     }
 }</code></pre>
-<pre class="expect"><code>verbose true
-extra one
-extra --two
-extra -v</code></pre>
-<h2 id="parsed"><a href="#parsed">7. Parsed</a></h2>
-<p>Successful parse result. Opaque; inspect via the accessor
-methods.</p>
-<p><strong>Accessors.</strong></p>
-<ul>
-<li><code>hasFlag name</code> -- was this flag present? Look up by the
-    registered long name (e.g. <code>--verbose</code>), not the short
-    alias</li>
-<li><code>option name</code> -- value of this option, or
-    <code>Option.none</code> if absent</li>
-<li><code>positional name</code> -- value of this positional, or
-    <code>Option.none</code> if absent</li>
-<li><code>optionAll name</code> -- every value kept for this option, in
-    the order written: all of them for an option declared
-    <code>repeats: true</code>, the last for any other. An empty list if
-    absent</li>
-<li><code>given name</code> -- was this name written at all, as a flag,
-    as an option or as a positional? It tells a value the command
-    line gave from a default the program fills in</li>
-</ul>
-<p><strong><code>extraArgs</code></strong> holds every token beyond the declared
-positionals, then every token after a bare <code>--</code> (the
-end-of-options terminator), in order. There is no accessor -- read the
-field directly.</p>
-<p><strong><code>extraOperands</code></strong> is how many of <code>extraArgs</code> are operands
-beyond the declared positionals. The tokens from that index on were not
-read: they followed <code>--</code>, or the first of them ended the reading under
-<code>stopAtOperand</code>. A program that hands the tokens after <code>--</code> to
-another program, and takes no operand of its own before it, reads the
-two parts apart:</p>
+<h2 id="the-command-line"><a href="#the-command-line">2. The Command Line</a></h2>
+<table>
+<colgroup>
+<col style="width: 28%">
+<col style="width: 71%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Form</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--name</code></td>
+<td>a flag</td>
+</tr>
+<tr>
+<td><code>--name value</code>, <code>--name=value</code></td>
+<td>an option with a value</td>
+</tr>
+<tr>
+<td><code>-x</code></td>
+<td>the short name of a flag</td>
+</tr>
+<tr>
+<td><code>-o value</code>, <code>-ofile</code></td>
+<td>the short name of an option, with its value</td>
+</tr>
+<tr>
+<td><code>-xvf</code></td>
+<td>several short names together. The last can be an option, whose value follows: <code>-vo value</code>.</td>
+</tr>
+<tr>
+<td><code>--</code></td>
+<td>the end of the options. All that follows is kept as it is.</td>
+</tr>
+<tr>
+<td><code>-</code></td>
+<td>an argument, which usually means standard input</td>
+</tr>
+</tbody>
+</table>
+<p>Names must be written in full: <code>--ver</code> doesn't stand for <code>--verbose</code>.</p>
+<h2 id="describing-the-command-line"><a href="#describing-the-command-line">3. Describing the Command Line</a></h2>
+<p><code>cli.Spec.create programName: summary:</code> makes an empty description. These functions add to it. The order in which you add is the order in the help text.</p>
+<pre><code class="language-zerolang">sp: cli.Spec.create programName: "zgrep".string summary: "search files for a pattern".string</code></pre>
+<pre><code class="language-zerolang">(
+    cli.addFlag
+    spec: sp
+    name: "--verbose".string
+    shortName: "-v".string
+    help: "verbose output".string
+)</code></pre>
+<pre><code class="language-zerolang">(
+    cli.addOption
+    spec: sp
+    name: "--output".string
+    shortName: "-o".string
+    help: "out file".string
+    required: false
+)
+(
+    cli.addOption
+    spec: sp
+    name: "--include".string
+    shortName: "-I".string
+    help: "a directory to search; may be given again".string
+    required: false
+    repeats: true
+)</code></pre>
+<pre><code class="language-zerolang">cli.addPositional spec: sp name: "pattern".string help: "regex".string required: true
+cli.addPositional spec: sp name: "file".string help: "input".string required: true</code></pre>
+<table>
+<colgroup>
+<col style="width: 28%">
+<col style="width: 71%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Parameter</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>name</code></td>
+<td>for a flag or an option, the long name with <code>--</code>. You use this name to read the value.</td>
+</tr>
+<tr>
+<td><code>shortName</code></td>
+<td>the short name with <code>-</code>, or an empty text</td>
+</tr>
+<tr>
+<td><code>help</code></td>
+<td>the text for the help</td>
+</tr>
+<tr>
+<td><code>required</code></td>
+<td>whether it is an error to leave it out</td>
+</tr>
+<tr>
+<td><code>repeats</code></td>
+<td>for an option: whether all its values are kept if it is given more than once. By default, only the last is.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="reading-the-values"><a href="#reading-the-values">4. Reading the Values</a></h2>
+<p><code>cli.parse spec: args:</code> returns a <code>Parsed</code> or a <code>CliError</code>. <code>args</code> is the list from <code>os.args</code>. The function skips the first element, which is the name of the program.</p>
+<table>
+<colgroup>
+<col style="width: 37%">
+<col style="width: 62%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Member of Parsed</th>
+<th style="text-align: left">Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>p.hasFlag name: n</code></td>
+<td>whether the flag was given</td>
+</tr>
+<tr>
+<td><code>p.option name: n</code></td>
+<td>the value of the option, or <code>none</code></td>
+</tr>
+<tr>
+<td><code>p.optionAll name: n</code></td>
+<td>all values of the option, as a list</td>
+</tr>
+<tr>
+<td><code>p.positional name: n</code></td>
+<td>the argument, or <code>none</code></td>
+</tr>
+<tr>
+<td><code>p.given name: n</code></td>
+<td>whether it was given at all. This tells a value of the user from a default of yours.</td>
+</tr>
+<tr>
+<td><code>p.extraArgs</code></td>
+<td>the arguments beyond those in the description, and then all that follows <code>--</code></td>
+</tr>
+<tr>
+<td><code>p.extraOperands</code></td>
+<td>how many elements of <code>extraArgs</code> stand before the <code>--</code></td>
+</tr>
+</tbody>
+</table>
+<p>This program treats the arguments before and after <code>--</code> differently:</p>
 <pre><code class="language-zerolang">main: function is {
     sp: cli.Spec.create programName: "tool".string summary: "".string
     cli.addPositional spec: sp name: "unit".string help: "".string required: true
@@ -290,150 +291,9 @@ two parts apart:</p>
 <pre class="expect"><code>operand stray
 passed on one
 passed on --two</code></pre>
-<p><strong>Ownership.</strong> <code>option</code> / <code>positional</code> each return a
-fresh <code>Option String</code> -- scope-exit frees the boxed string.
-<code>optionAll</code> returns a fresh <code>List String</code>.</p>
-<h2 id="optionvalue"><a href="#optionvalue">8. OptionValue</a></h2>
-<p>One value written for an option that repeats: the option's long
-name and the value. <code>Parsed.repeatValues</code> holds them in the order
-written; read them through <code>optionAll</code>.</p>
-<h2 id="clierror"><a href="#clierror">9. CliError</a></h2>
-<p>Why a command line was refused.</p>
-<p><strong>Fields.</strong></p>
-<ul>
-<li><code>kind</code> -- what kind of mistake it is, a
-    <a href="#clierrorkind"><code>clierrorkind</code></a></li>
-<li><code>token</code> -- the word the mistake is about: the token as it
-    was written, or the name of the member that is missing</li>
-<li><code>text</code> -- the mistake in words, on one line, with no newline
-    at its end</li>
-</ul>
-<table>
-<colgroup>
-<col style="width: 28%">
-<col style="width: 71%">
-</colgroup>
-<thead>
-<tr>
-<th style="text-align: left">Kind</th>
-<th style="text-align: left">Text</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>unknownFlag</code></td>
-<td><code>unknown option '--quiet'</code></td>
-</tr>
-<tr>
-<td><code>missingValue</code></td>
-<td><code>--output needs a value</code></td>
-</tr>
-<tr>
-<td><code>missingRequired</code></td>
-<td><code>missing --level</code> for an option, <code>missing &lt;file&gt;</code> for a positional</td>
-</tr>
-<tr>
-<td><code>unexpectedArg</code></td>
-<td><code>--verbose takes no value</code></td>
-</tr>
-</tbody>
-</table>
-<p>The text does not name the program. Put the name in front of it,
-as of any other error the program reports:</p>
-<pre><code class="language-zerolang">main: function is {
-    sp: cli.Spec.create programName: "tool".string summary: "".string
-    cli.addPositional spec: sp name: "file".string help: "".string required: true
-    args: List String
-    args.append "tool".string
-    pr: cli.parse spec: sp :args
-    match (
-        pr
-    ) case ok then {
-        print "ok"
-    } case err then {
-        print "\{sp.programName}: \{pr.text}; `tool help` lists the options"
-    }
-}</code></pre>
-<pre class="expect"><code>tool: missing &lt;file&gt;; `tool help` lists the options</code></pre>
-<p>For a mistake your own code finds, make one with
-<code>CliError spec: sp kind: cli.clierrorkind.missingRequired token: name</code>:
-its text is made the same way.</p>
-<h2 id="clierrorkind"><a href="#clierrorkind">10. clierrorkind</a></h2>
-<ul>
-<li><code>unknownFlag</code> -- an argv token starts with <code>-</code> or
-    <code>--</code> but no registered flag / option matches, or a bundle
-    such as <code>-vq</code> holds a letter that none does. The token is
-    as given</li>
-<li><code>missingValue</code> -- an option's expected value was
-    absent (e.g. <code>--output</code>, or a bundle ending in one such as
-    <code>-vo</code>, with no following token). The token is as given
-    (<code>--output</code>, <code>-o</code> or <code>-vo</code>)</li>
-<li><code>missingRequired</code> -- an option or positional marked
-    <code>required: true</code> had no value. The token is its name</li>
-<li><code>unexpectedArg</code> -- a flag given an embedded value
-    (<code>--verbose=1</code>); flags take none. The token is as given</li>
-</ul>
-<h2 id="addflag"><a href="#addflag">11. addFlag</a></h2>
-<p>Register a flag on <code>Spec</code>. The spec is borrowed so mutations
-propagate to the caller's spec. Name conventions: pass the full
-long form (<code>--verbose</code>) and optional short alias
-(<code>-v</code>); help text is free-form.</p>
-<pre><code class="language-zerolang">(
-    cli.addFlag
-    spec: sp
-    name: "--verbose".string
-    shortName: "-v".string
-    help: "verbose output".string
-)</code></pre>
-<h2 id="addoption"><a href="#addoption">12. addOption</a></h2>
-<p>Register a value-carrying option on <code>Spec</code>. <code>required: true</code>
-causes a <code>missingRequired</code> error from <code>parse</code> when the
-option is absent. <code>repeats: true</code> keeps every value the command
-line gives, for <code>optionAll</code>; it is <code>false</code> when not given, and
-<code>option</code> answers the last value either way.</p>
-<pre><code class="language-zerolang">(
-    cli.addOption
-    spec: sp
-    name: "--output".string
-    shortName: "-o".string
-    help: "out file".string
-    required: false
-)
-(
-    cli.addOption
-    spec: sp
-    name: "--include".string
-    shortName: "-I".string
-    help: "a directory to search; may be given again".string
-    required: false
-    repeats: true
-)</code></pre>
-<h2 id="addpositional"><a href="#addpositional">13. addPositional</a></h2>
-<p>Register a positional slot on <code>Spec</code>. Positionals are
-consumed in registration order as argv tokens arrive.</p>
-<pre><code class="language-zerolang">cli.addPositional spec: sp name: "pattern".string help: "regex".string required: true
-cli.addPositional spec: sp name: "file".string help: "input".string required: true</code></pre>
-<h2 id="parse"><a href="#parse">14. parse</a></h2>
-<p>Parse <code>args</code> against the registered <code>Spec</code>. <code>args</code> is the
-whole argument vector as <code>os.args</code> returns it; position 0, the
-program name, is skipped. Typical call site:</p>
-<pre><code class="language-zerolang">pr: cli.parse spec: sp args: os.args
-match (
-    pr
-) case ok then {
-    v: pr.hasFlag name: "--verbose"
-    o: pr.option name: "--output"
-    pat: pr.positional name: "pattern"
-    print "verbose=\{v}"
-} case err then {
-    io.eprintln (cli.helpText spec: sp)
-}</code></pre>
-<p>Accessors look up by the registered long name, not the short
-alias -- use the long name throughout for both registration and
-lookup.</p>
-<p><strong>A program with commands</strong> reads its command at position 1
-itself, picks that command's spec, and gives <code>first: 2</code> so that
-<code>parse</code> reads what follows the command.</p>
+<h2 id="programs-with-commands"><a href="#programs-with-commands">5. Programs With Commands</a></h2>
+<p>If a program has commands, such as <code>tool build</code>, read the command from <code>os.args</code> yourself. Then choose the description for that command, and start after it
+with <code>first: 2</code>:</p>
 <pre><code class="language-zerolang">main: function is {
     sp: cli.Spec.create programName: "tool".string summary: "".string
     (
@@ -460,13 +320,98 @@ itself, picks that command's spec, and gives <code>first: 2</code> so that
 <pre class="expect"><code>src a
 src b
 extra main</code></pre>
-<p><strong>Ownership.</strong> <code>parse</code> consumes <code>args</code> (the argument list
-may be freed during parsing). Callers who need to retain the
-argv vector should pass a copy. <code>Spec</code> is only read -- the
-same spec can parse multiple argv vectors.</p>
-<h2 id="helptext"><a href="#helptext">15. helpText</a></h2>
-<p>Render the usage + help block from the spec. Returns a
-freshly-allocated <code>String</code>.</p>
+<h2 id="programs-that-start-others"><a href="#programs-that-start-others">6. Programs That Start Others</a></h2>
+<p>Some programs pass a part of their command line on. Set <code>stopAtOperand</code> to <code>true</code> for this. Then the first argument beyond the described ones ends the options, and
+it and all that follows are in <code>extraArgs</code>, unchanged:</p>
+<pre><code class="language-zerolang">main: function is {
+    sp: cli.Spec.create programName: "tool".string summary: "".string
+    sp.stopAtOperand = true
+    cli.addFlag spec: sp name: "--verbose".string shortName: "-v".string help: "".string
+    cli.addPositional spec: sp name: "unit".string help: "".string required: true
+    args: List String
+    for each t: ("tool hello -v one --two -v".split sep: " ") loop args.append t.string
+    pr: cli.parse spec: sp :args
+    match (
+        pr
+    ) case ok then {
+        print "verbose \{pr.hasFlag name: "--verbose"}"
+        for each x: pr.extraArgs loop print "extra \{x}"
+    } case err then {
+        print pr.text
+    }
+}</code></pre>
+<pre class="expect"><code>verbose true
+extra one
+extra --two
+extra -v</code></pre>
+<h2 id="errors"><a href="#errors">7. Errors</a></h2>
+<p>A <code>CliError</code> has these fields:</p>
+<table>
+<colgroup>
+<col style="width: 16%">
+<col style="width: 83%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Field</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>kind</code></td>
+<td>the kind of the mistake: see below</td>
+</tr>
+<tr>
+<td><code>token</code></td>
+<td>the word in question</td>
+</tr>
+<tr>
+<td><code>text</code></td>
+<td>a message for the user, on one line. It doesn't contain the name of the program.</td>
+</tr>
+</tbody>
+</table>
+<table>
+<colgroup>
+<col style="width: 22%">
+<col style="width: 33%">
+<col style="width: 44%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Kind</th>
+<th style="text-align: left">Cause</th>
+<th style="text-align: left">Example of the text</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>unknownFlag</code></td>
+<td>the description has no such flag or option</td>
+<td><code>unknown option '--quiet'</code></td>
+</tr>
+<tr>
+<td><code>missingValue</code></td>
+<td>an option stands at the end, without its value</td>
+<td><code>--output needs a value</code></td>
+</tr>
+<tr>
+<td><code>missingRequired</code></td>
+<td>a required option or argument is missing</td>
+<td><code>missing --level</code>, <code>missing &lt;file&gt;</code></td>
+</tr>
+<tr>
+<td><code>unexpectedArg</code></td>
+<td>a flag has a value</td>
+<td><code>--verbose takes no value</code></td>
+</tr>
+</tbody>
+</table>
+<p>To report a mistake that your own code finds in the same words, make an error with
+<code>cli.CliError spec: sp kind: cli.clierrorkind.missingRequired token: name</code>.</p>
+<h2 id="help-text"><a href="#help-text">8. Help Text</a></h2>
+<p><code>cli.helpText spec: sp</code> returns the help as a <code>String</code>:</p>
 <pre><code class="language-text">usage: zgrep [options] &lt;pattern&gt; &lt;file&gt;
 
 zgrep-style pattern matcher.
@@ -480,7 +425,6 @@ Options:
 Positionals:
   pattern    regex
   file    input</code></pre>
-<p>Layout is deterministic: registration order is preserved.</p>
 </main>
 </body>
 </html>

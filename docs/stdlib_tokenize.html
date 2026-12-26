@@ -79,15 +79,13 @@
 <ul>
 <li><a href="#overview">Overview</a>
 </li>
-<li><a href="#index">Index</a>
-</li>
-<li><a href="#tokenizer">Tokenizer</a>
+<li><a href="#scan">scan</a>
 </li>
 <li><a href="#token">token</a>
 </li>
 <li><a href="#toktype">toktype</a>
 </li>
-<li><a href="#scan">scan</a>
+<li><a href="#tokenizer">Tokenizer</a>
 </li>
 </ul>
 </li>
@@ -95,44 +93,64 @@
 </nav>
 <main id="content">
 <h2 id="overview"><a href="#overview">1. Overview</a></h2>
-<p>The declarations themselves live in <code>lib/system/tokenize.z</code>, which is the one
-place they are written. Every definition, field, arm, generic parameter and
-own-line parameter there carries its own doc comment, and <code>zls</code> surfaces
-each on hover; the corpus runner ratchets that coverage under <code>make ci</code>.
-This page is the prose and the worked examples -- read it for how the unit
-is meant to be used, and the source for the exact surface.</p>
-<p>The <code>tokenize</code> unit exposes the compiler's own lexer as a public
-API. It turns
-zerolang source text into a stream of <code>token</code> values classified
-by a <code>toktype</code> tag. The stream is <strong>lossless</strong>: it includes the
-whitespace, comment, and end-of-line trivia tokens the parser
-discards, so a formatter or source-rewriter can reconstruct exact
-layout.</p>
-<p><strong>Stability: preview.</strong> This surface ships alongside the <code>zl</code>
-linter/formatter and may change. It is a thin re-export of the
-compiler front-end (<code>lib/system/zlexer.z</code>); the raw
-<code>zlexer.Tokenizer</code> carries additional internal state.</p>
-<p>Accessed via qualified names only -- <code>tokenize.scan ...</code>,
-<code>tokenize.Tokenizer.create ...</code>.</p>
-<h2 id="index"><a href="#index">2. Index</a></h2>
-<p><strong>Types</strong></p>
-<ul>
-<li><a href="#tokenizer"><strong>Tokenizer</strong></a> -- <code>class as { create: function {source: String.take fsno: zvfs.fsno} out this  ...  nextToken: function {t: this pool: StringPool} out token }</code></li>
-<li><a href="#token"><strong>token</strong></a> -- <code>record { toktype: toktype  text: zast.nameid  fsno: zvfs.fsno  lineno: u32  colno: u32  width: u32  offset: u64 }</code></li>
-<li><a href="#toktype"><strong>toktype</strong></a> -- <code>variant { ...51 arms: wsTok, eolTok, commentTok, eofTok, refIdTok, keywords (functionTok, ifTok, forTok, ...), literals, punctuation... }</code></li>
-</ul>
-<p><strong>Functions</strong></p>
-<ul>
-<li><a href="#scan"><strong>tokenize.scan</strong></a> -- <code>function {source: String.take pool: StringPool} out (ListVal token)</code></li>
-</ul>
-<h2 id="tokenizer"><a href="#tokenizer">3. Tokenizer</a></h2>
-<p>The raw scanner. <code>create</code> takes ownership of the <code>source</code>
-string and a file number <code>fsno</code> (used only to stamp emitted
-tokens for diagnostics -- pass the zero value <code>zvfs.fsno</code> for a
-standalone buffer).
-Each call to <code>nextToken</code> returns the next <code>token</code>, including
-<code>wsTok</code> / <code>commentTok</code> / <code>eolTok</code> trivia, terminated by an
-<code>eofTok</code> token that repeats if called again.</p>
+<p>The unit <code>tokenize</code> divides zerolang source into tokens: names, numbers, texts and punctuation. It uses the compiler's own code. White space and
+comments are tokens too, so a tool can rebuild the source from the tokens exactly.</p>
+<p><strong>This unit is a preview.</strong> It can change from one version to the next.</p>
+<pre><code class="language-zerolang">src: "x: 1".string
+pool: tokenize.StringPool.create
+toks: tokenize.scan source: src.copy :pool
+print "tokens: \{toks.length}"</code></pre>
+<h2 id="scan"><a href="#scan">2. scan</a></h2>
+<p><code>tokenize.scan source: s pool: p</code> returns all tokens of a source as a list. The last is an <code>eofTok</code>. The function owns the source that it is given.</p>
+<p>The pool holds the texts of the tokens. You create it, and read the texts from it afterwards.</p>
+<h2 id="token"><a href="#token">3. token</a></h2>
+<table>
+<colgroup>
+<col style="width: 16%">
+<col style="width: 83%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Field</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>toktype</code></td>
+<td>the kind of the token</td>
+</tr>
+<tr>
+<td><code>text</code></td>
+<td>the number of its text in the pool. <code>zast.poolTextAt</code> returns the text.</td>
+</tr>
+<tr>
+<td><code>lineno</code>, <code>colno</code></td>
+<td>its line and column, which start at 1</td>
+</tr>
+<tr>
+<td><code>width</code></td>
+<td>its number of bytes</td>
+</tr>
+<tr>
+<td><code>offset</code></td>
+<td>the position of its first byte in the source</td>
+</tr>
+<tr>
+<td><code>fsno</code></td>
+<td>the number of the file that it was made for</td>
+</tr>
+</tbody>
+</table>
+<p>The content of a string literal is a <code>strMidTok</code>. Its text isn't in the pool, and <code>text</code> is 0. Read it from the source: <code>width</code> bytes from
+<code>offset</code> on.</p>
+<h2 id="toktype"><a href="#toktype">4. toktype</a></h2>
+<p><code>toktype</code> is a variant with an arm for each kind of token. <code>wsTok</code>, <code>eolTok</code> and <code>commentTok</code> are the white space, line ends and comments
+between other tokens. <code>eofTok</code> is the end. The other arms are keywords, names, literals and punctuation.</p>
+<h2 id="tokenizer"><a href="#tokenizer">5. Tokenizer</a></h2>
+<p>A <code>Tokenizer</code> gives one token at a time. Use it to stop before the end of the source.</p>
+<p><code>create</code> has the source and a file number, which is stored in each token. Use <code>zvfs.fsno</code> if there is no file. <code>nextToken</code> returns the
+next token, and <code>eofTok</code> again and again at the end:</p>
 <pre><code class="language-zerolang">src: "x: 1    # one".string
 pool: tokenize.StringPool.create
 tk: tokenize.Tokenizer.create source: src.copy fsno: zvfs.fsno
@@ -145,28 +163,7 @@ for true loop {
     } else null
     # inspect t here
 }</code></pre>
-<p>Most callers want <code>scan</code> (below) rather than driving the
-tokenizer by hand.</p>
-<h2 id="token"><a href="#token">4. token</a></h2>
-<p>One lexical token. <code>toktype</code> is its <code>toktype</code> classification;
-<code>text</code> is its spelling INTERNED in the pool the scan was given, and
-<code>zast.poolTextAt</code> reads it back -- for a <code>wsTok</code> that is the run of
-spaces, for a <code>commentTok</code> the comment text. A token carries an id
-rather than its own copy because nearly every spelling in a source file
-has been seen before, and the pool copies only on first sight.
-<code>lineno</code> / <code>colno</code> are 1-based, <code>width</code> is the token's byte
-count, which is what a diagnostic underlines, and <code>offset</code> is the
-byte its span starts at in the source.</p>
-<p>A <code>strMidTok</code> -- a run of a string literal's content -- is the one
-token whose text is not interned: string content is not a name, so its
-<code>text</code> is 0 and its spelling is the source bytes from <code>offset</code>,
-<code>width</code> of them.</p>
-<h2 id="toktype"><a href="#toktype">5. toktype</a></h2>
-<p><code>toktype</code> is a <code>variant</code> with one arm per token kind. Trivia arms
-<code>wsTok</code>, <code>commentTok</code>, and <code>eolTok</code> carry the between-token
-layout; <code>eofTok</code> terminates the stream. The remaining arms classify
-keywords, identifiers, literals, and punctuation. Match on it to
-dispatch:</p>
+<p>A <code>match</code> on <code>toktype</code> selects what to do:</p>
 <pre><code class="language-zerolang">t: tk.nextToken :pool
 done: false
 match (
@@ -178,16 +175,6 @@ match (
 } case eofTok then {
     done = true
 } else null</code></pre>
-<h2 id="scan"><a href="#scan">6. scan</a></h2>
-<p>Tokenize <code>source</code> into its full raw token stream -- whitespace,
-comments, and EOL trivia included -- terminated by the <code>eofTok</code>
-token. The one-call convenience over <code>Tokenizer</code>.</p>
-<p>The pool outlives the scan, so the caller owns it and reads spellings
-back from it afterwards.</p>
-<pre><code class="language-zerolang">src: "x: 1".string
-pool: tokenize.StringPool.create
-toks: tokenize.scan source: src.copy :pool
-print "tokens: \{toks.length}"</code></pre>
 </main>
 </body>
 </html>

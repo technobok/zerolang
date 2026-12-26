@@ -83,74 +83,95 @@
 </li>
 <li><a href="#compiletoexe">compileToExe</a>
 </li>
+<li><a href="#compiletoobject">compileToObject</a>
+</li>
 </ul>
 </li>
 </ul>
 </nav>
 <main id="content">
 <h2 id="overview"><a href="#overview">1. Overview</a></h2>
-<p>The declarations themselves live in <code>lib/system/tcc.z</code>, which is the one
-place they are written. Every definition, field, arm, generic parameter and
-own-line parameter there carries its own doc comment, and <code>zls</code> surfaces
-each on hover; the corpus runner ratchets that coverage under <code>make ci</code>.
-This page is the prose and the worked examples -- read it for how the unit
-is meant to be used, and the source for the exact surface.</p>
-<p><code>lib/system/tcc.z</code> compiles C <strong>in this process</strong>, through <code>libtcc</code>.
-It is what <code>zc --cc-mode inproc</code> uses instead of running a C compiler as
-a child process, and it is available to any program that wants the same.</p>
-<p>It buys the fast <strong>compile</strong> and nothing else. The result is an executable
-on disk, never a run in memory, so a program built this way still executes
-as its own process: its exit code, its signals and its leaks are observed
-exactly as they would be otherwise, and a program that crashes cannot take
-its compiler down with it.</p>
-<p><strong>Loaded, not linked</strong></p>
-<p><code>libtcc</code> is opened with <code>dlopen</code> (<code>LoadLibraryW</code> on Windows) at the
-point of use. tinycc is
-LGPL-2.1 and this tree is dual MIT/Apache, so dynamic loading is what keeps
-a binary built here out of the combined-work question; the
-test runner's statictcc kind fails <code>make test</code> if a libtcc symbol reaches
-a driver,
-rather than leaving the rule to discipline.</p>
-<p>The loader is what needs <code>dl</code> on POSIX, a fact about the C backend that
-the unit's <code>nativec.zd</code> records as a link
-(<code>(c.link library: "dl" os: list { c.os.linux c.os.darwin c.os.other })</code>).
-A program that never mentions <code>tcc</code>
-therefore links no <code>dl</code> -- the link line is written from the units a
-program actually reaches, not from a list of everything the standard
-library might want.</p>
-<p><strong>Members</strong></p>
-<ul>
-<li><a href="#available"><strong>tcc.available</strong></a> -- <code>{tccDir: StringView} out bool</code></li>
-<li><a href="#compiletoexe"><strong>tcc.compileToExe</strong></a> -- <code>... out i32</code></li>
-</ul>
+<p>The unit <code>tcc</code> compiles C with the small C compiler tcc, without starting another program. <code>zc --cc-mode inproc</code> uses it. It is much faster than a call
+of gcc or clang, and the program that it makes is slower.</p>
+<p>The result is an executable file. It runs as a program of its own, so an error in it can't harm the program that compiled it.</p>
+<p>The unit loads the library <code>libtcc</code> when a function first needs it. A program that uses the unit is not linked with <code>libtcc</code>, and can test whether the
+library is there.</p>
 <h2 id="available"><a href="#available">2. available</a></h2>
-<p>Can libtcc be loaded from <code>tccDir</code> and driven from here? Loads and
-immediately unloads.</p>
-<p>For diagnostics, and for a program deciding what to offer. <code>zc</code> does
-<strong>not</strong> ask this before building: <code>--cc-mode inproc</code> never falls back,
-so it has nothing to decide, and asking would make a compile depend on a
-probe.</p>
+<p><code>tcc.available tccDir: dir</code> returns whether <code>libtcc</code> can be loaded.</p>
 <h2 id="compiletoexe"><a href="#compiletoexe">3. compileToExe</a></h2>
-<p>Compile <code>csrc</code> and link it to the executable <code>exe</code>.</p>
-<p><code>tccDir</code> holds tcc's runtime payload -- <code>libtcc1.a</code>, tcc's own headers,
-and libtcc itself (<code>libtcc.so</code>, or <code>libtcc.dll</code> on Windows). tcc cannot
-find it alone: the path is fixed when tcc is <strong>configured</strong>, so a tcc that
-has moved cannot resolve even <code>stddef.h</code> until it is told. One directory answers every question, which
-is why there is one parameter and not three.</p>
-<p><code>cflags</code> is parsed by tcc in the spelling it accepts on the command line.
-<code>libs</code> are the <code>-l</code> names to link, the same ones the emitted C declares
-on its own second line; <code>m</code> is added for you.</p>
-<p><strong>Return</strong></p>
-<ul>
-<li><code>0</code> -- the executable was written.</li>
-<li><code>1</code> -- tcc rejected the program, or the link failed. Diagnostics
-    have already gone to stderr, in the same words the <code>tcc</code> driver would
-    have printed.</li>
-<li><code>127</code> -- libtcc could not be loaded. This is the code
-    a shell gives for a program that did not start, so a
-    caller reports a missing compiler and an unloadable one through one
-    path instead of growing a second.</li>
-</ul>
+<p><code>tcc.compileToExe</code> compiles a C source, and links it to an executable.</p>
+<table>
+<colgroup>
+<col style="width: 16%">
+<col style="width: 83%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Parameter</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>csrc</code></td>
+<td>the C source file</td>
+</tr>
+<tr>
+<td><code>exe</code></td>
+<td>the executable to write</td>
+</tr>
+<tr>
+<td><code>tccDir</code></td>
+<td>the folder with the files of tcc: the library (<code>libtcc.so</code>, or <code>libtcc.dll</code> on Windows), <code>libtcc1.a</code> and its headers</td>
+</tr>
+<tr>
+<td><code>release</code></td>
+<td>whether to optimize</td>
+</tr>
+<tr>
+<td><code>cflags</code></td>
+<td>options, as the command <code>tcc</code> accepts them</td>
+</tr>
+<tr>
+<td><code>libs</code></td>
+<td>the libraries to link with. <code>m</code> is always added.</td>
+</tr>
+<tr>
+<td><code>objs</code></td>
+<td>object files to link with</td>
+</tr>
+</tbody>
+</table>
+<p>The result is a number:</p>
+<table>
+<colgroup>
+<col style="width: 16%">
+<col style="width: 83%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Result</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>0</code></td>
+<td>the executable has been written</td>
+</tr>
+<tr>
+<td><code>1</code></td>
+<td>the source has errors, or the link failed. tcc has written the messages to standard error.</td>
+</tr>
+<tr>
+<td><code>127</code></td>
+<td><code>libtcc</code> could not be loaded</td>
+</tr>
+</tbody>
+</table>
+<h2 id="compiletoobject"><a href="#compiletoobject">4. compileToObject</a></h2>
+<p><code>tcc.compileToObject</code> compiles a C source to an object file. Its parameters are <code>csrc</code>, <code>obj</code>, which is the file to write, <code>tccDir</code> and <code>cflags</code>.
+The result is a number as above.</p>
 </main>
 </body>
 </html>

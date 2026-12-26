@@ -33,336 +33,53 @@
 
 [== Overview]
 
-The declarations themselves live in [~ lib/system/collections.z], which is the one
-place they are written. Every definition, field, arm, generic parameter and
-own-line parameter there carries its own doc comment, and [~ zls] surfaces
-each on hover; the corpus runner ratchets that coverage under [~ make ci].
-This page is the prose and the worked examples -- read it for how the unit
-is meant to be used, and the source for the exact surface.
+The unit [~ collections] holds lists, maps, sets, arrays and texts of a fixed size. All names are available without [~ collections.].
 
-The [~ collections] unit provides the generic containers:
-[~ array] (fixed-length valtype), [~ str] (bounded stack string
-valtype), the [~ List] / [~ Set] / [~ Map] container families
-with their views and iterators, the [~ Bytes] / [~ ByteView]
-byte-buffer typedefs, and the free [~ stringJoin] helper. All
-names are re-exported unqualified by [~ core].
+[table cols: "2 5"]:
+  Type                                           |Use
+  [> to: lists List, ListVal]                    |elements in an order, as many as you need
+  [> to: maps Map, MapRV, MapVR, MapVV]          |values that are found by a key
+  [> to: sets Set, SetVal]                       |elements that occur once
+  [> to: numbered-things IdMapR, IdMapV, IdSet]  |maps and sets for small numbers as keys
+  [> to: arrays array]                           |a fixed number of elements, as a valtype
+  [> to: str str]                                |a text with a fixed maximum length, as a valtype
+  [> to: static-lists staticlist]                |a list that is written in the source
 
-[b Every container names its element family.] A container
-template states whether it holds [b reftypes] (classes, unions,
-[~ String]) or [b valtypes] (records, variants, numerics,
-[~ str], [~ array]), because the two families move differently:
-a reftype element is taken, viewed and borrowed; a valtype
-element is copied. The families are:
+[=== Which Name to Use]
 
-[ul]:
-  [* [b Reference-element containers] -- [~ ListRef],
-    [~ ListView], [~ SetRef], and [~ MapRR] (reftype key,
-    reftype value). The everyday names [~ List], [~ Set] and
-    [~ Map] are [~ core] aliases of [~ ListRef], [~ SetRef] and
-    [~ MapRR]: both spellings resolve to the same template]
-  [* [b Valtype-element containers] -- [~ ListVal],
-    [~ ListViewVal], [~ SetVal], and the [~ Map] forms whose key
-    or value is a valtype: [~ MapRV] (reftype key, valtype
-    value), [~ MapVR] (valtype key, reftype value) and [~ MapVV]
-    (both valtypes)]
+A reftype and a valtype are stored differently, so there is a type for each:
 
-The bound spells the rule: an element position is
-[~ AnyRef.generic] or [~ anyval.generic]; a hashed position (a
-[~ Set] element or a [~ Map] key) is [~ RefHashable.generic] or
-[~ valhashable.generic], which additionally requires [~ hash]
-and [~ ==]. A float has no [~ hash] -- a NaN is unequal to itself
-and the two zeros are equal, so no hash agrees with its [~ ==] --
-and cannot be a key or an element. Using the wrong family is a
-compile-time bound error naming the constraint.
+[table cols: "2 3 3"]:
+  Collection  |Reftypes, such as [~ String] or a class  |Valtypes, such as [~ i64] or a record
+  List        |[~ (List String)]                        |[~ (ListVal i64)]
+  Set         |[~ (Set String)]                         |[~ (SetVal i64)]
 
-[b Readonly and mutable twins.] Accessors come in pairs, and the
-pair exists because the readonly half is what most code wants:
+A map has four types, because its key and its value can each be either. The letters after [~ Map] say which: first the key, then the value.
+
+[table cols: "2 3 3"]:
+  Key        |Value is a reftype            |Value is a valtype
+  a reftype  |[~ "(Map String V: String)"]  |[~ "(MapRV String v: i64)"]
+  a valtype  |[~ "(MapVR u64 V: String)"]   |[~ "(MapVV u64 v: i64)"]
+
+[~ List], [~ Set] and [~ Map] are short names of [~ ListRef], [~ SetRef] and [~ MapRR]. The compiler refuses the wrong one, and names the rule.
+
+A key of a map and an element of a set need the methods [~ hash] and [~ ==]. Floats have no [~ hash], so they can't be keys.
+
+[=== Reading and Changing]
 
 [ul]:
-  [* [~ iterate] is the [__ readonly] walk. Its receiver is
-  [~ .view], so several walks may run at once, the container
-  stays readable throughout, and the elements it yields are
-  readonly. [~ iterateReverse] (the list family) is the same walk
-  from the far end, and it is readonly for the same reason.
-  [~ iterateMut] (lists) is the mutable twin: it takes
-  the container [~ .borrow] and its elements may be written
-  through, which is why nothing else may touch the container
-  while it runs. A view has no mutable twin at all -- it is
-  readonly, so it declares [~ iterate] and [~ iterateReverse]
-  but no [~ iterateMut].
-  [~ iterateItems] (maps) also takes [~ .borrow]
-  and pins exclusively, but its entries stay readonly by design
-  -- a key is hashed, so writing through an entry in place would
-  leave it in the wrong bucket.]
-  [* [~ get] and [~ getMut] split the same way -- [~ getMut]
-  is the one to reach for when the element is going to be
-  written. On a valtype-element container [~ get] hands back a
-  copy while [~ getMut] hands back a reference to the stored
-  element, so writes through [~ getMut] are visible and writes
-  to a [~ get] copy are not.]
+  [* [~ get] and [~ iterate] only read. While you hold what they return, others can read the collection too.]
+  [* [~ getMut] and [~ iterateMut] let you change an element where it is stored. As long as you hold what they return, nothing else can use the collection.]
+  [* [~ get] on a collection of valtypes returns a copy. A change to the copy doesn't change the collection.]
 
-The default is the readonly name in both pairs, so reading code
-says [~ iterate] and [~ get] and only the mutating minority
-carries the longer name.
+A collection can't change while a part of it is in use, because its storage can move. The compiler refuses it (see [> to: ./ownership.html Ownership]).
 
-[b Counters are methods.] Every container's [~ length] and, where
-it has one, [~ capacity] -- and a [~ str]'s [~ size] -- is a native
-method declared [~ out u64], read like any other method without
-arguments: [~ xs.length], [~ this.items.capacity], [~ (mk).length].
-The runtime keeps each as a field of the container's struct, so the
-read costs a field access. Being methods, they are not storage: a
-reassignment or a swap that targets one is [~ E0100], and a native
-method has no reference form, so [~ xs.length.take] is [~ E0300].
+Each collection has [~ length], and most have [~ capacity], which is the number of elements that fit before the storage grows.
 
-[b Views pin their source.] Every view factory, iterator
-[~ call] and element accessor here is an [~ outx] declaration,
-so its result keeps the container locked for its lifetime at
-the strength the receiver marker names: [~ listView], [~ slice],
-[~ get] and [~ iterate] all declare [~ this.view] and install a
-SHARED pin, so readers coexist and only a writer is refused. You
-cannot store a view into a class field or return it across a
-function boundary unless the source is a non-owned parameter;
-see [> to: ./ownership.html ownership].
-
-
-[== Index]
-
-[p [b Value types]]
-
-[ul]:
-  [* [> to: array [b array]] -- [~ record is native as { t: anyval.generic  to: u64.generic }]]
-  [* [> to: str [b str]] -- [~ record is native as { :StringViewable  to: u64.generic ... }]]
-  [* [> to: lists [b staticlist]] -- [~ record is native as { t: staticmember.generic i: (staticindex.generic default: intliteral) }], the value a static list names]
-
-[p [b List family]]
-
-[ul]:
-  [* [> to: the-list-family [b ListRef] (alias [~ List])] -- [~ class is native as { T: AnyRef.generic }]]
-  [* [> to: the-list-family [b ListVal]] -- [~ class is native as { t: anyval.generic }]]
-  [* [> to: the-list-views [b ListView]] -- [~ class is native as { T: AnyRef.generic }]]
-  [* [> to: the-list-views [b ListViewVal]] -- [~ class is native as { t: anyval.generic }]]
-
-[p [b Windows]]
-
-[ul]:
-  [* [> to: windows [b SpanVal]] -- [~ class is native as { t: anyval.generic }], a writable window over a list's or an array's storage]
-  [* [> to: windows [b SpanPair]] -- [~ class { lo hi }], the two disjoint windows a split answers]
-
-[p [b Map family]]
-
-[ul]:
-  [* [> to: the-map-family [b MapRR] (alias [~ Map])] -- [~ class is native as { K: RefHashable.generic  V: AnyRef.generic }]]
-  [* [> to: the-map-family [b MapRV]] -- [~ class is native as { K: RefHashable.generic  v: anyval.generic }]]
-  [* [> to: the-map-family [b MapVR]] -- [~ class is native as { k: valhashable.generic  V: AnyRef.generic }]]
-  [* [> to: the-map-family [b MapVV]] -- [~ class is native as { k: valhashable.generic  v: anyval.generic }]]
-
-[p [b Set family]]
-
-[ul]:
-  [* [> to: the-set-family [b SetRef] (alias [~ Set])] -- [~ class is native as { K: RefHashable.generic }]]
-  [* [> to: the-set-family [b SetVal]] -- [~ class is native as { k: valhashable.generic }]]
-
-[p [b Id-keyed containers]]
-
-[ul]:
-  [* [> to: idmap-and-idset [b IdMapR]] -- [~ class is native as { k: idkey.generic  V: AnyRef.generic }]]
-  [* [> to: idmap-and-idset [b IdMapV]] -- [~ class is native as { k: idkey.generic  v: anyval.generic }]]
-  [* [> to: idmap-and-idset [b IdSet]] -- [~ class is native as { k: idkey.generic }]]
-
-[p [b Byte buffers]]
-
-[ul]:
-  [* [b Bytes] -- [~ typedef ListVal u8] with a [~ byteView] projection]
-  [* [b ByteView] -- [~ typedef ListViewVal u8] (see
-    [> to: ./stdlib_system.html#bytes-and-byteview bytes / byteView])]
-
-[p [b Iterators and entries]]
-
-[ul]:
-  [* [> to: iterators-and-entries [b ListIter] / [b ListIterVal]] -- the List family's readonly cursors]
-  [* [> to: iterators-and-entries [b ListIterMut] / [b ListIterMutVal]] -- the List family's [~ iterateMut] cursors]
-  [* [> to: iterators-and-entries [b SetIter] / [b SetIterVal]] -- the Set family's cursors]
-  [* [> to: iterators-and-entries [b MapKeyIter] / [b MapKeyIterRV] / [b MapKeyIterVR] /
-    [b MapKeyIterVV]] -- one key cursor per Map form]
-  [* [> to: iterators-and-entries [b MapItemIter] / [b MapItemIterRV] / [b MapItemIterVR] /
-    [b MapItemIterVV]] -- one entry cursor per Map form]
-  [* [> to: iterators-and-entries [b MapEntry] / [b MapEntryRV] / [b MapEntryVR] /
-    [b MapEntryVV]] -- the [~ key] / [~ value] pair each entry cursor yields]
-  [* [> to: idmap-and-idset [b IdMapItemIterR] / [b IdMapItemIterV]], [b IdMapEntryR] / [b IdMapEntryV]
-    and [b IdSetIter] -- the cursors and entries of the id-keyed containers]
-
-[p [b Free functions]]
-
-[ul]:
-  [* [> to: stringjoin [b stringJoin]] -- [~ function as { T: StringLike.generic } in {parts: (ListRef String) sep: T} out String]]
-
-
-[== array]
-
-
-Fixed-length, mutable, homogeneous valtype block. Generic over
-element type ([~ t]) and length ([~ to]). Different
-combinations produce different monomorphised types ([~ array_i64_4]
-/ [~ array_i64_8]) so the length is part of the type and cannot
-change.
-
-[b Constraints.]
-
-[ul]:
-  [* [~ t] -- any valtype ([~ anyval.generic]). Reftype
-    elements are rejected by the bound: a valtype aggregate
-    cannot hold reftypes]
-  [* [~ to] -- a compile-time [~ u64] value: a literal, a named
-    constant or an expression of constants ([~ "to: N * 2"],
-    [~ "to: primes.length"])]
-
-[b Construction.]
-
-[code language: zerolang """
-  # Zero-initialised array of 8 i64s
-  a: array t: i64 to: 8
-
-  # Initialise from a list (one entry per element)
-  block_of_ten: list { 0 1 2 3 4 5 6 7 8 9 }
-  b: block_of_ten.array  # array t: i64 to: 10
-  """]
-
-[b Indexing.]
-
-[ul]:
-  [* [b Compile-time] -- dotted numeric syntax:
-    [~ a.0], [~ a.1], [~ a.7]. Out-of-bounds indices are
-    compile-time errors]
-  [* [b Runtime] -- [~ a.get i: index] returns the element;
-    [~ a.set i: index item: new] replaces the element and
-    returns the old value. Out-of-bounds triggers a runtime error]
-
-[b [~ .length]] is a method answering the [~ "to:"] argument,
-typed as [~ u64] like every container's counter. It is a call, so it
-does not fold: [~ "to: a.length"] is refused ([~ E0600]). The type
-reaches the argument at compile time: [~ (array t: i64 to: 4).to], or
-[~ A4.to] through an alias [~ "A4: (array t: i64 to: 4)"]. A value does
-not reach it: [~ a.to] is refused ([~ E0100]).
-
-Since arrays are valtypes they are copied on assignment and when
-passed to an unmarked parameter.
-
-[b Views and windows.] An array lends its elements as a list does:
-[~ listView] and [~ slice from: to:] answer a read-only
-[~ ListViewVal] over them, and [~ span] and [~ spanSlice from: to:] a
-writable [> to: windows [~ SpanVal]]. An array is a value, so a window
-lends the PLACE it lives -- a local, a field of one, [~ this.limbs] in a
-method -- and that place is locked while the window lives; a field beside
-it is not. A copy taken before the window was lent keeps its own
-elements.
-
-[== str]
-
-
-Fixed-capacity, owned, valtype string buffer. Stack-allocated
-with compile-time capacity [~ "to:"]. Uses the smallest fixed-width
-integer that fits [~ "to:"] for the length field, so [~ str to: 64]
-costs 65 bytes of storage (64 data + 1 length byte).
-
-[b When to use [~ str] over [~ string].] When the maximum
-length is known and small, and the value must live inline --
-as a record field, an array element, or a variant payload,
-none of which can hold a reftype like [~ String]. Conversion
-runs both ways: [~ "\"text\".str to: 16"] builds a [~ str] from a
-literal; [~ .string] copies out to a heap [~ String];
-[~ .stringView] and [~ .substring] project borrowed views.
-
-[b Length.] A text that is longer than [~ "to:"] is cut to fit.
-
-Since [~ str] is a valtype it is copied on assignment; the
-copy is a plain byte copy of the inline buffer.
 
 [== Lists]
 
-The name of a [~ list] is a value of type [~ staticlist t], and the list's [~ out]
-names it: [~ (staticlist u8)] for a list of bytes, [~ (staticlist StringView)] for one of
-strings ([~ "verbs: list { \"build\" \"run\" } out staticlist StringView"]).
-[~ t] is the list's element type -- any number type, a typedef over one, or
-[~ StringView] (the bound [~ staticmember]). [~ i], the type the list is
-indexed by, is an id key -- an unsigned integer type or a typedef over one
-([~ staticindex]) -- written [~ (staticlist u8 i: byteid)]. The keyword
-[~ list] only opens a list; [~ staticlist] is the core name of
-[~ collections.staticlist].
-
-Either may be left out, or written as the literal type: then it is
-UNTYPED. A list with untyped elements reads them as literals through
-its name, and with an untyped index reads its [~ slot] positions as
-literals; a list with no [~ out] is untyped in both. As a run-time
-value the literal arguments materialise, as a literal does: an untyped
-element is an [~ i64] (an untyped float an [~ f64]) and an untyped
-index a [~ u64], so the value of [~ list { 2 3 5 }] is a
-[~ staticlist i64], and the emitted program holds no literal type.
-
-A list value is a static readonly view: the list's length and a
-pointer at its elements, which the program carries as a constant
-array. Nothing is freed and no lock or pin is taken -- static memory
-can be neither written nor freed -- and binding one copies it.
-
-[ul]:
-  [* [~ get i: i] -- the element at [~ i]. Out of bounds
-    panics. Through the list's name a constant [~ i] folds to the
-    element, and one out of bounds is a compile error]
-  [* [~ length] -- how many elements the list holds]
-  [* [~ iterate] -- the walk over the elements, first to last: a
-    [~ StaticIter], whose [~ call] yields a [~ StaticView] of each element.
-    One walk serves every element type, numbers and strings alike, and it
-    takes no lock]
-  [* [~ array] (a list of numbers) -- a copy into a sized array, through
-    the list's name only: the count is the list's]
-  [* [~ tag] (a list of integers) -- the list as a tagged type's
-    discriminator source, written in its [~ as] block]
-  [* [~ slot] -- [~ blk.slot.label], the position of a labelled
-    element, typed [~ i]: through the list's name only]
-
-There is no projection to a [~ List]: build one where it is wanted.
-
-[code language: zerolang """
-  verbs: list { "build" "run" "emit" } out staticlist StringView
-
-  names: List String
-  for each v: verbs loop names.append v.string
-  """]
-
-[== The List family]
-
-
-Growable, heap-allocated, homogeneous sequence. [~ ListRef]
-holds reference elements; [~ List] is its [~ core] alias, so
-[~ (List String)] and [~ (ListRef String)] name the same
-monomorphisation. In memory a list is a struct with [~ length],
-a [~ data] pointer and [~ capacity]. Growth formula:
-[~ newcap = oldcap + (oldcap >> 1) + 4] (roughly 1.5x plus a
-small base).
-
-[b The valtype twin.] [~ ListVal] declares the same members
-over a valtype element. The signatures differ exactly where the
-family shows -- a valtype has no ownership to transfer and no
-interior to alias, so element parameters pass by value and
-[~ get] copies:
-
-
-Note [~ ListVal.getMut] still returns [~ t.borrow]: borrowing a
-[__ compound] valtype element permits mutating its children in
-place, where a write through a [~ get] copy would be invisible.
-Whole-element replacement is [~ set]. A binding of the result
-([~ "p: ps.getMut i: 0"]) is a second name for the element: it keeps
-the list locked while it lives, and it is written through its fields,
-not replaced whole. Read as a value -- an operand, an interpolation,
-[~ c = ps.getMut i: 0] into a name of its own -- the element is
-copied, and the list is left free.
-
-[~ ListVal.getView] is the readonly reference: [~ t.view], read in
-place. A large element read a part at a time is not copied out, and
-the list stays locked for reading while the view lives, as it does
-under a [~ ListRef.get] view. [~ get] stays the copy, which keeps
-nothing locked.
-
-[b Construction.]
+[=== Making a List]
 
 [code language: zerolang name: lists """
   xs: List String                           # empty list of reftype elements
@@ -374,123 +91,46 @@ nothing locked.
   us: (MapVV k: i64 v: i64).create          # an empty map
   """]
 
-Every container family declares [~ "create: function {capacity: 0.u64}"], and a
-construction is that call in each spelling: [~ "capacity:"] inside the type
-application, [~ "capacity:"] after the parenthesised type, the one unlabelled
-argument after it, which binds [~ create]'s first parameter, or the explicit
-[~ .create] with or without either. The argument is
-checked as [~ create]'s: a value that does not fit [~ u64] is [~ E0300] (an
-integer literal coerces; a signed variable does not convert without loss), a
-name nothing declares is [~ E0023], and a label [~ create] does not declare is
-[~ E0300].
+The last lines show that all these forms call [~ create]. They work for every collection.
 
-[b The index type.] Every list form takes a second parameter, [~ i],
-the type its positions are: [~ (idkey.generic default: u64)]. A list that
-names none is indexed by [~ u64] as before. One that names an unsigned
-id typedef is indexed by that id space alone: [~ get], [~ getMut],
-[~ set], [~ insert at:], [~ removeAt] and [~ slice from: to:] take an
-[~ i], [~ append], [~ indexOf] and [~ binarySearch] answer one, and the
-views a list hands out ([~ listView], [~ slice]) carry the same [~ i].
-A typedef parameter takes no bare base value and no literal, so a row of
-[~ (ListVal row i: rowid)] is read with a [~ rowid] -- one made with
-[~ rowid from: n] -- and not with any other number. [~ length] and
-[~ capacity] stay [~ u64] counts. The parameter defaults, so a trailing
-[~ "i: u64"] is left out of an instance's name: [~ (ListVal u8 i: u64)]
-and [~ (ListVal u8)] are one type, spelled the second way.
+[=== Members]
 
-[code language: zerolang """
-  rowid: typedef u32
-  row: record { id: u64 }
+[table cols: "3 5"]:
+  Member                                         |Meaning
+  [~ "xs.append x"]                              |adds an element at the end, and returns its index
+  [~ "xs.insert from: x at: i"]                  |adds an element before the one at [~ i]
+  [~ "xs.get i"]                                 |the element at [~ i]: a view of a reftype, a copy of a valtype
+  [~ "xs.getMut i"]                              |the element at [~ i], to change it
+  [~ "xs.getView i"]                             |[~ ListVal] only: a view, for a large element that shouldn't be copied
+  [~ "xs.set :i val: x"]                         |replaces an element, and returns the old one
+  [~ "xs.removeAt i"], [~ xs.pop]                |removes the element at [~ i], or the last one, and returns it. Those after it move down.
+  [~ "xs.truncate to: n"], [~ xs.clear]          |keeps the first [~ n] elements, or none
+  [~ xs.reverse]                                 |reverses the order
+  [~ "xs.contains x"]                            |whether an element is equal to [~ x]
+  [~ "xs.indexOf x"]                             |the index of the first equal element, or [~ none]
+  [~ xs.sort]                                    |sorts by the elements' own [~ compare]
+  [~ "xs.sortBy f"]                              |sorts by a function: see below
+  [~ "xs.binarySearch x"]                        |finds an element in a sorted list: see below
+  [~ xs.listView], [~ "xs.slice from: a to: b"]  |a [> to: views-of-a-list view] of all elements, or of those from [~ a] up to, but not including, [~ b]
 
-  Table: class {
-      rows: (ListVal row i: rowid)
-  }
+An index outside of the list panics, and so does [~ pop] on an empty list. [~ getMut] changes the fields of an element. To replace a whole element, such as a number, use [~ set].
 
-  first: function {t: Table.view} out row is {
-      return (t.rows.get i: (rowid from: 0.u32))
-  }
-  """]
+[~ ListVal] has some more members. The elements of a [~ List] can't be copied, so it doesn't have them:
 
-[b Element access.]
+[table cols: "3 5"]:
+  Member                                         |Meaning
+  [~ xs.copy]                                    |a second list with the same elements
+  [~ xs == ys]                                   |whether both have the same elements in the same order
+  [~ "xs.extendView from: v"]                    |adds all elements of a view at the end
+  [~ "xs.resize to: n"]                          |changes the length. New elements are zero.
+  [~ xs.span], [~ "xs.spanSlice from: a to: b"]  |a [> to: windows window] to write through
 
-[ul]:
-  [* [~ get] -- readonly: a [~ T.view] for a reftype element,
-    a copy for a valtype element. No write path]
-  [* [~ getView] ([~ ListVal]) -- readonly: a [~ t.view] of the stored
-    valtype element, read in place rather than copied out. It keeps the
-    list locked for reading while it lives. No write path]
-  [* [~ getMut] -- exclusive: [~ T.borrow] / [~ t.borrow] in both families;
-    writes reach the stored element]
-  [* [~ set] -- whole-element replacement; returns the old
-    element]
-  [* [~ append] / [~ insert] -- take a reftype element
-    ([~ "from: T.take"]), copy a valtype one ([~ "from: t"]).
-    [~ append] answers the new element's index, an [~ i]: the way a
-    table of rows mints a row's id. A list has no more elements than
-    [~ i] has values: these two, [~ extend], [~ extendView] and
-    [~ resize] panic where an element would have no index]
-  [* [~ removeAt i] -- takes the element out and answers it, the
-    caller's to keep; the elements after it move down one place. An
-    index past the last element panics]
-  [* [~ truncate to:] -- keeps the first [~ to] elements and ends the
-    others, last to first; [~ clear] ends them all. Both keep the
-    capacity. A [~ to] past the length panics]
-  [* [~ reverse] -- puts the elements in the opposite order, in place]
-  [* [~ slice from: to:] -- a readonly window over the half-open
-    range, the list twin of [~ String.substring]. See the list views
-    below]
-  [* [~ extendView from:] -- append a window's elements to the end
-    of a [~ ListVal]. VALTYPE ONLY: the append is a bitwise copy, so
-    a reference element would end up owned twice, and [~ ListRef]
-    declares no twin. The window may be one over the receiver itself,
-    which doubles the list -- every element is read before the append
-    writes]
-  [* [~ copy] -- an owned duplicate holding the same elements and
-    sharing no storage with the source: writing one leaves the other
-    unchanged and each frees its own buffer. VALTYPE ONLY, for the
-    reason [~ extendView] is: the elements copy as bytes, so nothing
-    is left shared, where a reference element would be owned twice.
-    [~ ListRef] declares no twin -- what a duplicate of a container of
-    references means is its author's to say]
+[~ contains], [~ indexOf] and [~ ==] exist only if the elements have [~ ==]. [~ sort] and [~ binarySearch] exist only if they have [~ compare]. Integers, [~ bool], [~ str] and
+[~ String] have it. Floats don't, because NaN has no place in an order. For a type of your own, write it.
 
-[b Comparison.]
+[=== Sorting]
 
-[ul]:
-  [* [~ contains item:] -- a linear walk comparing each element with
-    the needle by the element type's own [~ ==]: a [~ String]'s
-    content, a record's generated or written [~ ==], a class's
-    declared one. An element type with no [~ ==] -- a class that
-    declares none, a value type whose [~ ==] is struck off -- has no
-    [~ contains]; calling it is the ordinary "no member" error. So has a
-    [~ ListRef] whose element's [~ ==] could write an element: its receiver
-    and its parameter are both [~ .view]]
-  [* [~ indexOf item:] -- the index of the first element equal to the
-    needle, an [~ (optionval i)], by the same walk and on the same terms]
-  [* [~ binarySearch item:] -- finds an item in a list that is in
-    ascending order by the element type's own [~ compare], as [~ sort]
-    leaves it, by halving. It answers a [~ (collections.searched i)]
-    with two arms -- [~ found], the index of an equal element -- any one of several -- or
-    [~ missing], the index where inserting the item keeps the order. In a
-    list that already has an element for each value of [~ i] nothing can be
-    inserted, and the last index is answered. A list in another order, as
-    [~ sortBy] leaves one, gives no useful answer. An element type has
-    [~ binarySearch] on the terms it has [~ sort]]
-  [* [~ ==] / [~ !=] -- [~ ListVal] only: the same length, and each
-    element equal to its counterpart by the element's [~ ==], on the
-    same terms. A list of integers, chars or bools compares as one
-    [~ memcmp]; a list of floats holding a NaN is unequal to itself]
-  [* [~ sort] -- orders the list in place, stably, by the element
-    type's own [~ compare]: the runtime's for an integer, a char, [~ bool],
-    [~ str], [~ String] and [~ StringView], the author's for a record or a
-    class. An element type with no [~ compare] -- a float, a record or a
-    class that writes none -- has no [~ sort]. A class's [~ compare] has
-    both its operands [~ .view], as its [~ ==] has]
-  [* [~ sortBy order] -- orders the list in place, stably, by a function
-    that has two elements and answers how the first stands to the second:
-    [~ less] puts it ahead. It sorts any list, in any order the program
-    needs. The function's parameters are [~ .view] for a [~ ListRef], and
-    are passed by value for a [~ ListVal]. Its name is passed as
-    [~ byAge.copy], as every function value is]
+[~ sortBy] has a function with two elements. The function returns an [~ ordering]: [~ less] if the first element comes first.
 
 [code language: zerolang """
   Person: class { name: String age: i64 }
@@ -520,7 +160,12 @@ and [~ (ListVal u8)] are one type, spelled the second way.
   }
   """]
 
-A list kept in order, each name in it once:
+Both ways to sort keep the order of elements that are equal.
+
+[=== Searching a Sorted List]
+
+[~ binarySearch] needs a list in the order of [~ sort]. It returns [~ found] with the index of an equal element, or [~ missing] with the index at which to insert the element. So a list can
+be kept in order:
 
 [code language: zerolang """
   add: function {name: String.take names: List String} is {
@@ -543,7 +188,7 @@ A list kept in order, each name in it once:
   }
   """]
 
-[b Iteration.]
+[=== Visiting the Elements]
 
 [code language: zerolang after: lists """
   for each x: xs loop print "\{x}"
@@ -555,51 +200,31 @@ A list kept in order, each name in it once:
   for each n: ns.iterateMut loop n
   """]
 
-[~ iterate] runs on a [~ .view] receiver -- other readers,
-including other [~ iterate] walks, stay legal while it runs.
-[~ iterateMut] pins the list exclusively.
+To visit a list from the end, always use [~ iterateReverse]. A loop that counts down from [~ xs.length - 1] goes wrong for an empty list, because the length has no sign.
 
-[b Walk backwards with [~ iterateReverse], not with an index.]
-[~ (xs.length - 1).downto to: 0] reads correctly and is a trap: on an
-EMPTY list [~ xs.length - 1] underflows [~ u64] and the loop walks
-1.8e19 elements. [~ downto] is for numeric descents, where both
-endpoints are values the author wrote. The cursor counts what it has
-yielded rather than where it is, so a reverse walk over an empty
-window ends before it subtracts anything.
+[=== An Index Type of Your Own]
 
-[== The list views]
+If a program has several tables, an index of one can be used for another by mistake. Give each list an index type to prevent this:
+
+[code language: zerolang """
+  rowid: typedef u32
+  row: record { id: u64 }
+
+  Table: class {
+      rows: (ListVal row i: rowid)
+  }
+
+  first: function {t: Table.view} out row is {
+      return (t.rows.get i: (rowid from: 0.u32))
+  }
+  """]
+
+The list then accepts and returns only this type as an index. Without [~ "i:"], it is [~ u64].
 
 
-A window over a list's elements, produced by [~ listView] on the
-matching list form ([~ ListRef.listView] returns a [~ ListView];
-[~ ListVal.listView] returns a [~ ListViewVal]). The view shares
-the list's storage -- its layout is the first two fields of the
-list struct, so producing one is a cast, not a copy.
+[== Views of a List]
 
-[b Sub-ranges.] [~ slice from: i to: i] is the same window
-narrowed to the half-open range [~ """[from, to)"""]. It is the list twin
-of [~ String.substring], down to the contract: it panics when
-[~ from > to] or [~ to > length], and it allocates nothing -- the
-result is a length and a pointer advance over the same storage.
-[~ listView] is the offset-zero case of it.
-
-Both view templates declare [~ slice] too, so a window narrows
-further, and the offsets compose against the WINDOW rather than the
-source list. A slice of a slice pins the window it was cut from, as
-[~ StringView.substring] pins its view: the storage is still the
-list's, so a sub-slice cut from a temporary window keeps the list
-pinned for as long as the sub-slice lives.
-
-A view is read-only: [~ get] is its only element accessor.
-Writing an element in place stays on the owner ([~ getMut],
-[~ set], [~ iterateMut]), and a view cannot change the sequence
-either -- no append, insert, pop or set.
-
-[b Pinning.] [~ listView] and [~ slice] take the source
-[~ this.view], so the source list is pinned SHARED for the window's
-lifetime. Other readers, further windows included, stay legal; a
-writer is refused, because [~ append] may reallocate and leave the
-window pointing at freed storage:
+[~ listView] and [~ slice] return a window that reads the elements of the list without a copy. The type is [~ ListView], or [~ ListViewVal] for valtypes. [~ ByteView] is a view of bytes.
 
 [code language: zerolang name: nums """
   nums: ListVal t: i64
@@ -610,61 +235,26 @@ window pointing at freed storage:
   }
   """]
 
-[b Walking a window.] Both view templates declare [~ iterate],
-so a window is walked exactly as its source is:
+A view has [~ get], [~ length], [~ iterate], [~ iterateReverse] and [~ slice]. The list can't be changed as long as the view exists.
 
 [code language: zerolang after: nums """
   mid: nums.slice from: 1 to: 3
   for each e: mid loop print "\{e}"
   """]
 
-The cursor holds the WINDOW -- the element pointer and the count
-as they stood when [~ iterate] was called -- rather than the
-container, which is what lets a list and a view of it share one
-cursor type and drops a pointer indirection per step. It also
-means the walk does not re-read the container each step; that is
-unobservable in a valid program, because the lock model already
-excludes a writer for the iterator's lifetime.
-
-[~ ByteView] is [~ (ListViewVal t: u8)] behind a typedef -- the
-standard byte-window type that [~ io] writers accept. [~ stringView]
-reads its bytes as text when they are UTF-8; see
-[> to: ./stdlib_system.html#bytes-and-byteview bytes and byteView].
 
 [== Windows]
 
+A [~ SpanVal] is a window to write through. [~ span] and [~ spanSlice] of a [~ ListVal] or an [~ array] return it. While it exists, nothing else can use the list or the array.
 
-A [~ SpanVal] is a WRITABLE window: a length and a pointer into storage
-a [~ ListVal] or an [~ array] lends, with no storage of its own.
-[~ ListVal.span] and [~ array.span] lend all of it,
-[~ spanSlice from: to:] the half-open range [~ """[from, to)"""].
-
-[ul]:
-  [* [~ get i:] reads an element and [~ set i: item:] writes one,
-    handing back the element it replaced; both panic past the window's
-    [~ length]]
-  [* [~ slice from: to:] narrows the window, and the narrower one
-    borrows this one as this one borrows its owner]
-  [* [~ split at:] answers a [~ SpanPair]: [~ lo] over [~ """[0, at)"""] and
-    [~ hi] over [~ """[at, length)"""]]
-  [* [~ fill item:] sets every element; [~ clear] sets every element to
-    its type's zero]
-  [* [~ copyFrom from:] copies a [~ ListViewVal]'s elements over the
-    start of the window, as [~ memmove] does -- the two may overlap -- and
-    panics when the source is longer]
-  [* [~ listView] is a read-only view of the window's elements]
-
-[b Borrowing.] A window borrows its owner EXCLUSIVELY: while it lives
-the list or array can be neither read nor written, a second window over
-it is refused, and a list cannot grow -- growing may move the storage the
-window points into. A window passed [~ .view] is read-only like any
-view; [~ .borrow] lends it for writing.
-
-[b Splitting.] The halves of a split are the two fields of one
-[~ SpanPair], and two fields are two paths: both may be borrowed,
-read and written at once, which is what an algorithm working on two parts
-of one buffer needs. The window that was split is borrowed while the
-pair lives.
+[table cols: "3 5"]:
+  Member                                 |Meaning
+  [~ "w.get i"], [~ "w.set :i item: x"]  |reads or replaces an element
+  [~ "w.fill x"], [~ w.clear]            |sets all elements to [~ x], or to zero
+  [~ "w.copyFrom v"]                     |copies the elements of a view to the start of the window. Both can overlap. Panics if the view is longer.
+  [~ "w.slice from: a to: b"]            |a smaller window
+  [~ "w.split at: i"]                    |two windows, [~ lo] and [~ hi], which can be used at the same time
+  [~ w.listView]                         |a view of the window
 
 [code language: zerolang """
   # add `x` into `z`, element by element
@@ -687,47 +277,8 @@ pair lives.
   addInto z: p.lo x: p.hi       # both halves of one buffer, one call
   """]
 
-[b Resizing.] [~ ListVal.resize to:] makes the list [~ to] elements long:
-the new elements are zero and the ones past [~ to] are dropped. It may
-move the storage, so no window can be live across it.
 
-[== The Map family]
-
-A hash map names the family of its key AND of its value, giving
-four forms. The key position is hashed, so its bound also
-requires [~ hash] and [~ ==]\:
-
-[ul]:
-  [* [b MapRR] (alias [~ Map]) -- reftype key, reftype value]
-  [* [b MapRV] -- reftype key, valtype value]
-  [* [b MapVR] -- valtype key, reftype value]
-  [* [b MapVV] -- valtype key, valtype value]
-
-
-The three siblings declare the same members; the signatures
-differ exactly where the family shows:
-
-[ul]:
-  [* A [b valtype key] is passed by value: [~ get] /
-    [~ has] / [~ remove] take [~ "key: k"] and [~ set] takes
-    [~ "key: k"] (no [~ .take] / [~ .view] markers)]
-  [* A [b valtype value] comes back as a copy: [~ get] and
-    [~ remove] return [~ (optionval v)] -- no reference into
-    the map, and therefore no pin on it. A [b reftype value]
-    comes back as [~ (OptionView V)] from [~ get] (a
-    borrowed view into the entry storage, pinning the map) and
-    as an owned [~ (Option V)] from [~ remove]]
-  [* [~ getMut] (every form) takes the map [~ .borrow] and
-    returns [~ (OptionMut V)] / [~ (OptionMutVal v)]: a writable
-    reference to the stored value, pinning the map exclusively.
-    Only the value is reached -- the key, whose hash places the
-    entry, is not]
-  [* A [~ StringView] probes a [~ String]-keyed form through
-    [~ sv.asString] -- the borrowed-String projection -- so
-    [~ get] / [~ has] look a key up by view without
-    materialising a [~ String]]
-
-[b Construction.]
+[== Maps]
 
 [code language: zerolang name: maps """
   ages: Map String V: String  # MapRR via the alias
@@ -736,36 +287,27 @@ differ exactly where the family shows:
   counts: MapVV u64 v: u64
   """]
 
-[b Layout and iteration order.] A map is a compact dict: a
-dense entry array plus a separate index table. Iteration is in
-INSERTION order -- stable across runs regardless of the hash
-seed, and preserved by resize (tombstones are skipped, then
-reclaimed).
-
-[b Iteration.]
+[table cols: "3 5"]:
+  Member                       |Meaning
+  [~ "m.set key: k value: v"]  |adds a value, or replaces the one with this key
+  [~ "m.get k"]                |the value, or [~ none]
+  [~ "m.getMut k"]             |the value to change its fields, or [~ none]
+  [~ "m.has k"]                |whether there is a value
+  [~ "m.remove k"]             |removes the value, and returns it, or [~ none]
+  [~ m.iterate]                |visits the keys
+  [~ m.iterateItems]           |visits the entries, which have a [~ key] and a [~ value]
 
 [code language: zerolang after: maps """
   for each k: counts loop print "key \{k}"
   for each e: counts.iterateItems loop print "\{e.key}=\{e.value}"
   """]
 
-[~ iterate] walks keys on a [~ .view] receiver (shared; the map
-stays readable). [~ iterateItems] yields borrowed entries whose
-[~ .key] / [~ .value] project into the entry storage, and takes
-the map [~ .borrow] -- readonly, and with no mutable twin by
-design: a key is hashed, so writing through one in place would
-put the entry in the wrong bucket.
+The entries are visited in the order in which their keys were added. This is the same in each run of the program. The entries can't be changed during a visit.
 
-[== The Set family]
+To look up a [~ StringView] in a map whose keys are [~ String]s, write [~ "m.get v.asString"]. This makes no copy.
 
 
-A hash set of unique elements. An item IS the key here, so the
-element bound is the hashability interface of its family:
-[~ SetRef] (alias [~ Set]) holds reftypes, [~ SetVal] holds
-valtypes, and [~ add] / [~ has] / [~ remove] pass the element
-the way its family moves (taken / viewed for reftypes, by value
-for valtypes). [~ add] and [~ remove] return whether the set
-changed.
+[== Sets]
 
 [code language: zerolang """
   seen: SetVal k: i64
@@ -773,27 +315,28 @@ changed.
   if (seen.has item: 42) then print "present"
   """]
 
-Like maps, sets are compact dicts: dense entries, separate index
-table, INSERTION-order iteration, and a [~ .view] (shared,
-readonly) [~ iterate] with no mutable twin by design.
+[table cols: "3 5"]:
+  Member            |Meaning
+  [~ "s.add x"]     |adds an element, and returns whether it is new
+  [~ "s.has x"]     |whether the element is there
+  [~ "s.remove x"]  |removes an element, and returns whether it was there
+  [~ s.iterate]     |visits the elements in the order in which they were added
 
-[== IdMap and IdSet]
 
-A program often numbers its things from zero and then keeps facts about them
-by number. [~ IdMapR], [~ IdMapV] and [~ IdSet] hold such facts. Each does
-less than a map or a set, and in return is smaller and faster.
+[== Numbered Things]
+
+If a program numbers its things from zero, these types are smaller and faster than a map or a set:
+
+[table cols: "2 5"]:
+  Type                             |Use
+  [~ "(IdMapR k: u32 V: String)"]  |a map with reftypes as values
+  [~ "(IdMapV k: u32 v: i64)"]     |a map with valtypes as values
+  [~ "(IdSet k: u32)"]             |a set
 
 [ul]:
-  [* The key is an unsigned number: [~ u8] to [~ u64], [~ c8], [~ c32], or a
-    typedef over one of them. The bound is [~ idkey].]
-  [* Nothing is ever removed. There is no [~ remove]; the container ends whole.]
-  [* An empty one allocates nothing.]
-
-[~ IdMapR] holds reftype values and [~ IdMapV] valtype values, and they
-declare the members of a map: [~ get], [~ getMut], [~ set], [~ has],
-[~ length], [~ capacity] and [~ iterateItems]. [~ IdSet] has [~ add], which
-answers whether the id was new, [~ has], [~ length], [~ capacity] and
-[~ iterate]. Every walk is in insertion order.
+  [* The key is an unsigned integer, a [~ c8] or [~ c32], or a typedef of one of these.]
+  [* Nothing can be removed.]
+  [* The other members are those of a map or a set.]
 
 [code language: zerolang name: ids body: """
   names: IdMapR k: u32 V: String
@@ -818,10 +361,7 @@ new
 seen before
 """]
 
-A map can also be read by position. [~ keyAt] and [~ valueAt] answer the entry
-at a position from [~ 0] up to [~ length], in insertion order. Past the end
-[~ keyAt] answers [~ 0] and [~ valueAt] answers [~ none]. No iterator is held
-between two reads, so the loop's body may change the map:
+The entries also have positions, from 0 up to [~ length]. [~ "m.keyAt n"] and [~ "m.valueAt n"] read by position. A loop over positions can change the map:
 
 [code language: zerolang after: ids """
   i: 0.u64
@@ -831,61 +371,76 @@ between two reads, so the loop's body may change the map:
   }
   """]
 
-[~ IdMapV] and [~ IdSet] have a [~ copy]. [~ IdMapR] has none, because a
-reftype is never copied unless its type says how.
+[~ IdMapV] and [~ IdSet] have [~ copy].
 
-[== Iterators and entries]
 
-Each container family has its own iterator template, because the
-emitter names the cursor struct after [~ iterate]'s declared
-return -- and within the List family a list and a window into it
-share one, since both name the same return: [~ ListIter] /
-[~ ListIterVal], [~ SetIter] /
-[~ SetIterVal], and per Map form [~ MapKeyIter] /
-[~ MapItemIter] / [~ MapEntry] (plain names serve [~ MapRR];
-the RV / VR / VV forms serve their maps). The readonly iterators
-yield through [~ OptionView] ([~ OptionViewVal] over valtype
-elements) -- [~ some] pointing at each live element, [~ none]
-when exhausted. A view of a valtype is still a reference, so the
-two share one layout and differ only in their bound.
-[~ iterateMut] returns its own cursor, [~ ListIterMut] /
-[~ ListIterMutVal], which yields through [~ OptionMut] /
-[~ OptionMutVal]: what a walk hands out is in its type, so a
-readonly walk stepped by hand is as readonly as one a [~ for]
-drives.
+[== Arrays]
 
-These types rarely appear in user source: [~ for each x: xs loop ...]
-creates and drives them implicitly. A
-[~ MapEntry] (any form) presents [~ .key] and [~ .value] as
-borrowed projections into the map's entry storage.
+An [~ array] has a fixed number of elements. The number is part of the type. An array is a valtype: it can be a field of a record, and is copied when it is given away.
+
+[code language: zerolang """
+  # Zero-initialised array of 8 i64s
+  a: array t: i64 to: 8
+
+  # Initialise from a list (one entry per element)
+  block_of_ten: list { 0 1 2 3 4 5 6 7 8 9 }
+  b: block_of_ten.array  # array t: i64 to: 10
+  """]
+
+[table cols: "3 5"]:
+  Member                                   |Meaning
+  [~ a.0], [~ a.1]                         |an element. The compiler checks the index.
+  [~ "a.get i"], [~ "a.set :i item: x"]    |reads or replaces an element. An index outside of the array panics.
+  [~ a.length]                             |the number of elements
+  [~ a.listView], [~ "a.slice from: to:"]  |a [> to: views-of-a-list view]
+  [~ a.span], [~ "a.spanSlice from: to:"]  |a [> to: windows window] to write through
+
+The number of elements must be known while the program is compiled. It can be computed from constants: [~ "to: n * 2"]. To use the number of an array type for another type, write
+[~ "(array t: i64 to: 4).to"]; [~ a.length] is a call, and can't stand there.
+
+
+[== str]
+
+A [~ "(str to: 16)"] is a text of up to 16 bytes that is a valtype. Use it for a short text in a record, an array or a variant, which can't hold a [~ String].
+
+[table cols: "3 5"]:
+  Expression                |Meaning
+  [~ "\"abc\".str to: 16"]  |makes one
+  [~ s.string]              |a copy as a [~ String]
+  [~ s.stringView]          |a view of the text
+  [~ s.length], [~ s.size]  |the length of the text, and the most that fits
+
+[b A text that is too long is cut] without an error. If it matters, test the length first.
+
+
+[== Static Lists]
+
+A list in the source is a value of the type [~ staticlist]\:
+
+[code language: zerolang """
+  verbs: list { "build" "run" "emit" } out staticlist StringView
+
+  names: List String
+  for each v: verbs loop names.append v.string
+  """]
+
+After [~ out] you can give the type of the elements, and with [~ "i:"] the type of the index: [~ "out staticlist u8 i: byteid"]. Without a type, the elements are read like literals, and are [~ i64] or [~ f64] when the program runs.
+
+[table cols: "3 5"]:
+  Member             |Meaning
+  [~ "xs.get i"]     |the element at [~ i]
+  [~ xs.length]      |the number of elements
+  [~ xs.iterate]     |visits the elements
+  [~ xs.array]       |an [~ array] with the same elements, for a list of numbers
+  [~ xs.slot.label]  |the position of the element with this label
+  [~ xs.tag]         |the list as the tags of a union or a variant (see [> to: ./spec.html the specification])
+
+A static list is part of the program and never changes, so using it locks nothing. To get a [~ List], append the elements to one, as above.
+
 
 [== stringJoin]
 
-
-Concatenate every string in [~ parts] with [~ sep] between each.
-Returns a fresh owned [~ String]. One allocation, bulk memcpy
-in sequence. [~ sep] is any [~ StringLike] -- a literal,
-[~ StringView], [~ String] or [~ str] all work.
-
-[b Ownership.]
-
-[ul]:
-  [* [~ parts] is borrowed (the default convention for reftype
-    parameters); the caller retains ownership and the list
-    outlives the call]
-  [* Return value is a newly-allocated owned [~ String]]
-
-[b Why not a method on [~ List]?] Generic types don't yet
-support monomorphisation-specific methods -- [~ List.join]
-couldn't be restricted to [~ (List String)] while still
-monomorphising cleanly. Keeping the helper as a free function
-sidesteps that.
-
-[b Why [~ (List String)] rather than a list of views?]
-[~ StringView] cannot live in a reftype field (an outstanding
-pin would escape through the list's storage), so views cannot
-populate a join input list directly. Callers holding views
-materialise owned strings first.
+[~ stringJoin] makes one text from a [~ (List String)], with a separator between the elements:
 
 [code language: zerolang """
   parts: List String
@@ -895,3 +450,17 @@ materialise owned strings first.
   s: stringJoin :parts sep: ", "
   # s == "alpha, beta, gamma"
   """]
+
+
+[== Iterators]
+
+A loop [~ for each] makes an iterator and visits all elements. You need the types of iterators only if you name one:
+
+[table cols: "2 4"]:
+  Made by                     |Types
+  [~ iterate] of a list       |[~ ListIter], [~ ListIterVal]
+  [~ iterateMut] of a list    |[~ ListIterMut], [~ ListIterMutVal]
+  [~ iterate] of a set        |[~ SetIter], [~ SetIterVal], [~ IdSetIter]
+  [~ iterate] of a map        |[~ MapKeyIter], and [~ MapKeyIterRV], [~ MapKeyIterVR], [~ MapKeyIterVV]
+  [~ iterateItems] of a map   |[~ MapItemIter], and [~ MapItemIterRV], [~ MapItemIterVR], [~ MapItemIterVV], [~ IdMapItemIterR], [~ IdMapItemIterV]
+  a step of [~ iterateItems]  |[~ MapEntry], and [~ MapEntryRV], [~ MapEntryVR], [~ MapEntryVV], [~ IdMapEntryR], [~ IdMapEntryV]

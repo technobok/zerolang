@@ -32,68 +32,15 @@
 
 [== Overview]
 
-The declarations themselves live in [~ lib/system/path.z], which is the one
-place they are written, each with its doc comment. This page is the prose.
+The unit [~ path] takes file system paths apart and puts them together. It follows the rules of the system that the program is built for:
 
-[~ path] handles file system paths as the operating system the program is
-built for spells them. On Windows [~ """\"""]
-is the separator and [~ /] is read as one too, and a path may begin with a
-drive ([~ """C:\"""]), a share ([~ """\\server\share\"""]) or the verbatim
-prefix ([~ """\\?\"""]); elsewhere [~ /] is the only separator and the only
-root. [~ join] and [~ clean] write the native separator, so a path a
-program composes is one the system and its users read as their own. Every
-function is pure text: none asks the file system. The system the build is
-for is a compile-time answer ([~ z.build.os]), so a cross build for
-Windows composes Windows paths.
+[table cols: "2 3 3"]:
+  Rule                   |Windows                                                                      |Other systems
+  Separator              |[~ """\"""]; [~ /] is accepted too                                           |[~ /]
+  A path can start with  |a drive [~ """C:\"""], a share [~ """\\server\share\"""], or [~ """\\?\"""]  |[~ /]
 
-
-[== Index]
-
-[ul]:
-  [* [~ separator] -- [~ function out String]: [~ """\"""] on Windows, [~ /] elsewhere]
-  [* [~ listSeparator] -- [~ function out String]: what separates a list of paths, as [~ PATH] spells it: [~ ;] on Windows, [~ :] elsewhere]
-  [* [~ isSeparator] -- [~ function {b: u8} out bool]]
-  [* [~ rootLength] / [~ root] -- the root's bytes, and the root with native separators]
-  [* [~ isAbsolute] -- [~ function {p: StringView} out bool]]
-  [* [~ clean] -- [~ function {p: StringView} out String]]
-  [* [~ join] -- [~ function {a: StringView b: StringView} out String]]
-  [* [~ dirname] / [~ baseName] -- [~ function {p: StringView} out String]]
-  [* [~ stem] / [~ extension] -- [~ function {p: StringView} out String]]
-  [* [~ withExtension] -- [~ function {p: StringView ext: StringView} out String]]
-  [* [~ relativeTo] -- [~ function {p: StringView base: StringView} out Option String]]
-  [* [~ toSlash] -- [~ function {p: StringView} out String]: [~ p] with [~ /] for each separator -- on Windows each [~ """\"""] becomes [~ /], elsewhere [~ p] as written. For text spelled with [~ /] whatever the system: a URI, a key, a golden.]
-
-
-[== Roots and absolute paths]
-
-A root is what a path is anchored to. On POSIX it is [~ /]. On Windows it
-is a drive with its separator ([~ """C:\"""]), a share
-([~ """\\server\share\"""]), a verbatim or device path
-([~ """\\?\C:\"""], [~ """\\?\UNC\server\share\"""]), a drive alone
-([~ "C:"], that drive's current directory) or a separator alone ([~ """\"""],
-the current drive's root). [~ isAbsolute] is true when a path names the
-same place from any working directory: on Windows that rules out
-[~ "C:x"] and [~ """\x"""], which depend on the current drive and its
-directory.
-
-
-[== Clean, join, dirname and baseName]
-
-[~ clean] answers the shortest path naming the same place by text alone:
-one native separator between components, [~ .] components dropped, each
-[~ ..] taking the component before it (never climbing past a root), no
-trailing separator, and [~ .] for an empty result.
-
-[~ join] puts one native separator between its two parts and cleans the
-result; an absolute second part stands alone, and an empty part
-contributes nothing. A first part that ends in a separator gets no second
-one, and on Windows neither does a drive alone: [~ "C:"] joined with
-[~ x] is [~ "C:x"], in that drive's own directory.
-
-[~ dirname] is the path without its last component, cleaned: the root for
-a path directly in it, [~ .] for a relative path of one component.
-[~ baseName] is the last component, trailing separators ignored, and
-[~ "\"\""] when there is none (an empty path, or a root alone).
+The functions work on the text only. They don't look at the file system. For that, use [~ os.absolute], which puts a path after the working
+directory, and [~ io.canonical], which follows symbolic links.
 
 [code language: zerolang """
   p: path.join a: "build" b: "out/zc"
@@ -103,18 +50,48 @@ a path directly in it, [~ .] for a relative path of one component.
   """]
 
 
-[== Stem and extension]
+[== Functions]
 
-[~ extension] is the end of the last component from its last dot on, the dot
-included, and [~ "\"\""] when there is none. [~ stem] is the rest, so the two
-together are always [~ baseName]. Dots at the start of a name begin no
-extension: [~ .bashrc] is all stem.
+Paths are given as a [~ StringView]. The results are new [~ String] values.
 
-[~ withExtension] answers the path with the extension replaced, or added when
-there was none; [~ "\"\""] takes it off. The extension is given with its dot:
-text without one is a mistake in the program, and panics at the call. A path
-whose last component is no name (a root, [~ .] or [~ ..]) is answered as
-written.
+[table cols: "3 6"]:
+  Function                                    |Result
+  [~ "path.join a: b:"]                       |the two paths as one
+  [~ "path.clean p"]                          |the shortest text for the same path
+  [~ "path.dirname p"]                        |the path without its last part
+  [~ "path.baseName p"]                       |the last part
+  [~ "path.stem p"]                           |the last part without its extension
+  [~ "path.extension p"]                      |the extension with its dot
+  [~ "path.withExtension p ext: e"]           |the path with another extension
+  [~ "path.relativeTo p base: b"]             |the way from [~ b] to [~ p], or [~ none]
+  [~ "path.isAbsolute p"]                     |whether the path names the same place from every working directory
+  [~ "path.root p"], [~ "path.rootLength p"]  |the root of the path; its number of bytes
+  [~ "path.toSlash p"]                        |the path with [~ /] as the separator on every system
+  [~ "path.isSeparator b"]                    |whether the byte [~ b] is a separator
+  [~ path.separator]                          |the separator of the system
+  [~ path.listSeparator]                      |what stands between paths in a list such as [~ PATH]: [~ ;] on Windows, [~ :] elsewhere
+
+
+[== Cleaning and Joining]
+
+[~ clean] writes one separator between two parts, and none at the end. It drops each part [~ .], and each [~ ..] together with the part before it. It never goes
+above the root. An empty result is written as [~ .].
+
+[~ join] puts a separator between two paths, and cleans the result. If the second path is absolute, the result is the second path. An empty path adds
+nothing. On Windows, [~ "C:"] and [~ x] are joined to [~ "C:x"], which is a path in the current directory of that drive.
+
+
+[== Parts of a Path]
+
+[~ dirname] cleans its result. It is the root for a path directly in the root, and [~ .] for a path with one part only.
+
+[~ baseName] ignores separators at the end. It is empty for an empty path and for a root.
+
+[~ extension] starts at the last dot of the last part, and is empty if there is none. A dot at the start of a name doesn't count: [~ .bashrc] has no
+extension. [~ stem] and [~ extension] together are always [~ baseName].
+
+[~ withExtension] replaces the extension, or adds one. An empty text removes it. Write the new extension with its dot: a text without one is a
+mistake in the program, and panics. A path without a name at the end, such as [~ ..], is returned unchanged.
 
 [code language: zerolang """
   p: "notes/todo.tar.gz"
@@ -125,19 +102,22 @@ written.
   """]
 
 
-[== The way from one path to another]
+[== Absolute and Relative Paths]
 
-[~ relativeTo] answers the path that leads from the directory [~ base] to
-[~ p], and [~ .] when they are the same. Joined to [~ base] it names [~ p]
-again. It reads the text alone, so it answers [~ none] where the text cannot
-say: when one path is absolute and the other is not, when they have different
-roots (two Windows drives), or when [~ base] climbs above where [~ p] starts.
-On Windows names match whatever the case of their ASCII letters.
+An absolute path names the same place from every working directory. On Windows, [~ "C:x"] and [~ """\x"""] are not absolute, because they depend on
+the current drive or its current directory.
+
+[~ relativeTo] returns the path that leads from the directory [~ base] to [~ p]. It is [~ .] if both are the same. The result is [~ none] if the texts alone
+don't say it:
+
+[ul]:
+  [* one path is absolute, and the other is not;]
+  [* the paths have different roots, such as two drives;]
+  [* [~ base] goes further up than the start of [~ p].]
+
+On Windows, letters in upper and lower case are equal in names, if they are ASCII letters.
 
 [code language: zerolang """
   r: path.relativeTo p: "/srv/lib/x.z" base: "/srv/src"
   if r.some then print r   # ../lib/x.z
   """]
-
-A path the filesystem has a say in is another unit's: [~ os.absolute] puts a
-path after the working directory, and [~ io.canonical] follows its symlinks.

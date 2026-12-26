@@ -33,133 +33,10 @@
 
 [== Overview]
 
-The declarations themselves live in [~ lib/system/net.z], which is the one
-place they are written. Every definition, field, arm, generic parameter and
-own-line parameter there carries its own doc comment, and [~ zls] surfaces
-each on hover; the corpus runner ratchets that coverage under [~ make ci].
-This page is the prose and the worked examples -- read it for how the unit
-is meant to be used, and the source for the exact surface.
+The unit [~ net] connects two programs on the same computer over TCP. A tool that runs in the background uses it to talk to its clients. Connections to
+other computers are not possible with it.
 
-The [~ net] unit provides TCP sockets on localhost plus readiness
-polling: the transport for tool daemons such as [~ zls --listen].
-The v1 surface is deliberately small: a loopback listener,
-[~ accept] / [~ connect] producing bidirectional connections that
-satisfy the [~ io] [~ Reader] / [~ Writer] protocols, and
-poll-based readiness with a millisecond timeout.
-
-Accessed via qualified names only -- [~ net.listen ...],
-[~ net.connect ...]; there is no unqualified re-export.
-
-[b Operational notes.] Connections and listeners close their
-socket as they end, as a [~ File] does; [~ .close] ends one
-sooner, and says whether closing worked. Every fallible member returns
-[~ (Result ... E: IoError)] -- the errno domain is shared with
-[~ io], since socket I/O interleaves with file I/O.
-
-[b Byte counts.] A byte count is a value, held in the result's
-own slot: the byte-count members [~ read] / [~ write] return
-[~ (ResultVR u64 E: IoError)], the native side stores the bare
-count with no allocation, and a match arm narrows straight to
-the [~ u64]\:
-
-[code language: zerolang """
-  readSome: function {c: net.Conn} is {
-      buf: Bytes
-      nr: c.read into: buf max: 4096
-      match (
-          nr
-      ) case ok then {
-          print "read \{nr} bytes"    # nr narrows to the bare u64
-      } case err then {
-          io.eprintln "read failed"
-      }
-  }
-  """]
-
-
-[== Index]
-
-[p [b Types]]
-
-[ul]:
-  [* [b socket] -- [~ typedef i64], the system's socket: a descriptor on POSIX, a 64-bit SOCKET on Windows]
-  [* [> to: listener [b Listener]] -- [~ class { sock: socket  port: u16  open: bool } as { accept  close  pollReadable }]]
-  [* [> to: conn [b Conn]] -- [~ class { sock: socket  open: bool } as { :Reader  :Writer  read  write  flush  close  pollReadable }]]
-
-[p [b Functions]]
-
-[ul]:
-  [* [> to: listen [b net.listen]] -- [~ function {port: u16} out (Result Listener E: IoError)]]
-  [* [> to: connect [b net.connect]] -- [~ function {port: u16} out (Result Conn E: IoError)]]
-  [* [> to: pollreadable [b pollReadable]] -- [~ function {t: this.view timeout: time.duration} out (ResultVR bool E: IoError)], on a Listener, a Conn, and io's File]
-
-
-[== Listener]
-
-
-A bound, listening TCP socket on 127.0.0.1, produced by
-[> to: listen [~ net.listen]]. Its [~ port] field is the port it
-listens on. [~ accept] blocks until a client
-connects and returns the [~ Conn] for that client. [~ close]
-releases the socket and ends the listener.
-
-[> to: pollreadable [~ pollReadable]] says whether a client is
-waiting, so a loop can wait for one without blocking in [~ accept].
-
-
-[== Conn]
-
-
-One bidirectional TCP connection, produced by [~ Listener.accept]
-(server side) or [> to: connect [~ net.connect]] (client side).
-[~ Conn] implements [~ Reader] and [~ Writer], so it plugs into any API
-written against the [~ io] stream protocols.
-
-[ul]:
-  [* [~ read into: buf max: n] -- appends up to [~ max] bytes
-    onto [~ buf] and returns the count actually read. A count of
-    [b 0] means the peer closed its end]
-  [* [~ write from: bv] -- writes the view's bytes, looping
-    until every byte is out; the returned count equals the input
-    length on success]
-  [* [~ flush] -- completes the [~ Writer] implementation. Socket
-    writes go through directly, so nothing is buffered here and
-    the call always succeeds]
-  [* [~ close] -- shuts the connection down and ends the [~ Conn]]
-  [* [~ pollReadable timeout: d] -- whether data, or the
-    peer's close, is waiting]
-
-[code language: zerolang """
-  sayHi: function {c: net.Conn} is {
-      msg: Bytes
-      msg.append from: 104.u8    # 'h'
-      msg.append from: 105.u8    # 'i'
-      bv: msg.byteView
-      wr: c.write from: bv
-      match (
-          wr
-      ) case ok then {
-          print "wrote \{wr} bytes"
-      } case err then {
-          io.eprintln "write failed"
-      }
-  }
-  """]
-
-
-[== listen]
-
-
-Bind + listen on [~ "127.0.0.1:<port>"], backlog 16. Port [~ 0] asks
-the system for a free port, and the listener's [~ port] says which one
-it chose, read back from the local address.
-Tests that run side by side take a port this way, so they never
-collide. A port another socket holds is refused: Windows is told so with
-[~ SO_EXCLUSIVEADDRUSE], and POSIX's [~ SO_REUSEADDR] only lets a
-port still in TIME_WAIT be taken again. The returned [~ Listener]
-accepts client connections; errors (port in use, permission denied)
-surface as [~ IoError]. On Windows the sockets are Winsock's, started
-on first use and never inherited by a child.
+A server listens on a port and accepts connections:
 
 [code language: zerolang """
   lr: net.listen port: 0
@@ -180,31 +57,77 @@ on first use and never inherited by a child.
   }
   """]
 
+A client connects with [~ "net.connect port: p"]. Both sides then have a [~ Conn], which they read from and write to.
 
-[== connect]
-
-
-Open a client connection to [~ "127.0.0.1:<port>"]. The returned
-[~ Conn] is ready for [~ read] / [~ write]; a refused or
-unreachable port surfaces as [~ IoError].
+All functions that can fail return a result with an [~ io.IoError]. A connection and a listener close when they end, as a [~ File] does. Call [~ close] to
+close one earlier, and to learn whether that worked.
 
 
-[== pollReadable]
+[== Listening]
+
+[~ "net.listen port: p"] returns a [~ Listener]. It accepts connections from this computer only (127.0.0.1). An error means that the port can't be used, for
+example because another program has it.
+
+With the port 0, the system chooses a free one. The field [~ port] of the listener says which. Tests that run at the same time should use this.
+
+[table cols: "3 5"]:
+  Member                           |Meaning
+  [~ l.accept]                     |waits for a client, and returns the [~ Conn] to it
+  [~ "l.pollReadable timeout: d"]  |whether a client is waiting: see [> to: waiting-with-a-limit Waiting With a Limit]
+  [~ l.port]                       |the port
+  [~ l.close]                      |stops listening, and ends the listener
 
 
-[~ pollReadable] is a method of each handle: a [~ Listener] (a
-client waiting to be accepted), a [~ Conn] (data, or the peer's
-close, to drain) and [~ io.File] (a pipe or terminal -- standard
-input, say -- with data waiting; a disk file is always ready). It
-answers within [~ timeout], a [> to: ./stdlib_time.html#duration
-duration]; one of zero or below asks without waiting. A
-daemon multiplexing a TCP transport with stdio polls the one its
-input comes through. An interrupted wait reports not-readable rather
-than an error. On Windows a socket waits in [~ WSAPoll], a pipe is
-asked with [~ PeekNamedPipe] and a console is waited on.
+[== Connections]
 
-The result is the second [~ (Box T)] collapse in this unit: the
-match arm binds the bare [~ bool].
+A [~ Conn] implements [~ Reader] and [~ Writer], so it can be used wherever a stream is expected.
+
+[table cols: "3 5"]:
+  Member                           |Meaning
+  [~ "c.read into: buf max: n"]    |appends up to [~ n] bytes to [~ buf], and returns their number. 0 means that the other side has closed the connection.
+  [~ "c.write from: bytes"]        |writes all the bytes, and returns their number
+  [~ c.flush]                      |does nothing, because [~ write] sends at once
+  [~ "c.pollReadable timeout: d"]  |whether there is something to read
+  [~ c.close]                      |closes the connection, and ends the [~ Conn]
+
+[code language: zerolang """
+  readSome: function {c: net.Conn} is {
+      buf: Bytes
+      nr: c.read into: buf max: 4096
+      match (
+          nr
+      ) case ok then {
+          print "read \{nr} bytes"    # nr narrows to the bare u64
+      } case err then {
+          io.eprintln "read failed"
+      }
+  }
+  """]
+
+[code language: zerolang """
+  sayHi: function {c: net.Conn} is {
+      msg: Bytes
+      msg.append from: 104.u8    # 'h'
+      msg.append from: 105.u8    # 'i'
+      bv: msg.byteView
+      wr: c.write from: bv
+      match (
+          wr
+      ) case ok then {
+          print "wrote \{wr} bytes"
+      } case err then {
+          io.eprintln "write failed"
+      }
+  }
+  """]
+
+
+[== Waiting With a Limit]
+
+[~ accept] and [~ read] wait until something happens. [~ "pollReadable timeout: d"] waits no longer than the [> to: ./stdlib_time.html#duration duration]
+[~ d], and returns whether the next [~ accept] or [~ read] would find something. A closed connection counts too. With a duration of 0, it returns at once.
+
+An [~ io.File] has the method too, so that a program can wait for its standard input. A file on a disk is always ready.
 
 [code language: zerolang """
   waiting: function {c: net.Conn} is {
@@ -218,3 +141,5 @@ match arm binds the bare [~ bool].
       }
   }
   """]
+
+If a signal interrupts the wait, the result is [~ false], and not an error.

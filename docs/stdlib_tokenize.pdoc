@@ -33,55 +33,53 @@
 
 [== Overview]
 
-The declarations themselves live in [~ lib/system/tokenize.z], which is the one
-place they are written. Every definition, field, arm, generic parameter and
-own-line parameter there carries its own doc comment, and [~ zls] surfaces
-each on hover; the corpus runner ratchets that coverage under [~ make ci].
-This page is the prose and the worked examples -- read it for how the unit
-is meant to be used, and the source for the exact surface.
+The unit [~ tokenize] divides zerolang source into tokens: names, numbers, texts and punctuation. It uses the compiler's own code. White space and
+comments are tokens too, so a tool can rebuild the source from the tokens exactly.
 
-The [~ tokenize] unit exposes the compiler's own lexer as a public
-API. It turns
-zerolang source text into a stream of [~ token] values classified
-by a [~ toktype] tag. The stream is [b lossless]: it includes the
-whitespace, comment, and end-of-line trivia tokens the parser
-discards, so a formatter or source-rewriter can reconstruct exact
-layout.
+[b This unit is a preview.] It can change from one version to the next.
 
-[b "Stability: preview."] This surface ships alongside the [~ zl]
-linter/formatter and may change. It is a thin re-export of the
-compiler front-end ([~ lib/system/zlexer.z]); the raw
-[~ zlexer.Tokenizer] carries additional internal state.
-
-Accessed via qualified names only -- [~ tokenize.scan ...],
-[~ tokenize.Tokenizer.create ...].
+[code language: zerolang """
+  src: "x: 1".string
+  pool: tokenize.StringPool.create
+  toks: tokenize.scan source: src.copy :pool
+  print "tokens: \{toks.length}"
+  """]
 
 
-[== Index]
+[== scan]
 
-[p [b Types]]
+[~ "tokenize.scan source: s pool: p"] returns all tokens of a source as a list. The last is an [~ eofTok]. The function owns the source that it is given.
 
-[ul]:
-  [* [> to: tokenizer [b Tokenizer]] -- [~ class as { create: function {source: String.take fsno: zvfs.fsno} out this  ...  nextToken: function {t: this pool: StringPool} out token }]]
-  [* [> to: token [b token]] -- [~ record { toktype: toktype  text: zast.nameid  fsno: zvfs.fsno  lineno: u32  colno: u32  width: u32  offset: u64 }]]
-  [* [> to: toktype [b toktype]] -- [~ variant { ...51 arms: wsTok, eolTok, commentTok, eofTok, refIdTok, keywords (functionTok, ifTok, forTok, ...), literals, punctuation... }]]
+The pool holds the texts of the tokens. You create it, and read the texts from it afterwards.
 
-[p [b Functions]]
 
-[ul]:
-  [* [> to: scan [b tokenize.scan]] -- [~ function {source: String.take pool: StringPool} out (ListVal token)]]
+[== token]
+
+[table cols: "1 5"]:
+  Field                  |Meaning
+  [~ toktype]            |the kind of the token
+  [~ text]               |the number of its text in the pool. [~ zast.poolTextAt] returns the text.
+  [~ lineno], [~ colno]  |its line and column, which start at 1
+  [~ width]              |its number of bytes
+  [~ offset]             |the position of its first byte in the source
+  [~ fsno]               |the number of the file that it was made for
+
+The content of a string literal is a [~ strMidTok]. Its text isn't in the pool, and [~ text] is 0. Read it from the source: [~ width] bytes from
+[~ offset] on.
+
+
+[== toktype]
+
+[~ toktype] is a variant with an arm for each kind of token. [~ wsTok], [~ eolTok] and [~ commentTok] are the white space, line ends and comments
+between other tokens. [~ eofTok] is the end. The other arms are keywords, names, literals and punctuation.
 
 
 [== Tokenizer]
 
+A [~ Tokenizer] gives one token at a time. Use it to stop before the end of the source.
 
-The raw scanner. [~ create] takes ownership of the [~ source]
-string and a file number [~ fsno] (used only to stamp emitted
-tokens for diagnostics -- pass the zero value [~ zvfs.fsno] for a
-standalone buffer).
-Each call to [~ nextToken] returns the next [~ token], including
-[~ wsTok] / [~ commentTok] / [~ eolTok] trivia, terminated by an
-[~ eofTok] token that repeats if called again.
+[~ create] has the source and a file number, which is stored in each token. Use [~ zvfs.fsno] if there is no file. [~ nextToken] returns the
+next token, and [~ eofTok] again and again at the end:
 
 [code language: zerolang name: reader """
   src: "x: 1    # one".string
@@ -98,36 +96,7 @@ Each call to [~ nextToken] returns the next [~ token], including
   }
   """]
 
-Most callers want [~ scan] (below) rather than driving the
-tokenizer by hand.
-
-
-[== token]
-
-
-One lexical token. [~ toktype] is its [~ toktype] classification;
-[~ text] is its spelling INTERNED in the pool the scan was given, and
-[~ zast.poolTextAt] reads it back -- for a [~ wsTok] that is the run of
-spaces, for a [~ commentTok] the comment text. A token carries an id
-rather than its own copy because nearly every spelling in a source file
-has been seen before, and the pool copies only on first sight.
-[~ lineno] / [~ colno] are 1-based, [~ width] is the token's byte
-count, which is what a diagnostic underlines, and [~ offset] is the
-byte its span starts at in the source.
-
-A [~ strMidTok] -- a run of a string literal's content -- is the one
-token whose text is not interned: string content is not a name, so its
-[~ text] is 0 and its spelling is the source bytes from [~ offset],
-[~ width] of them.
-
-
-[== toktype]
-
-[~ toktype] is a [~ variant] with one arm per token kind. Trivia arms
-[~ wsTok], [~ commentTok], and [~ eolTok] carry the between-token
-layout; [~ eofTok] terminates the stream. The remaining arms classify
-keywords, identifiers, literals, and punctuation. Match on it to
-dispatch:
+A [~ match] on [~ toktype] selects what to do:
 
 [code language: zerolang after: reader """
   t: tk.nextToken :pool
@@ -141,22 +110,4 @@ dispatch:
   } case eofTok then {
       done = true
   } else null
-  """]
-
-
-[== scan]
-
-
-Tokenize [~ source] into its full raw token stream -- whitespace,
-comments, and EOL trivia included -- terminated by the [~ eofTok]
-token. The one-call convenience over [~ Tokenizer].
-
-The pool outlives the scan, so the caller owns it and reads spellings
-back from it afterwards.
-
-[code language: zerolang """
-  src: "x: 1".string
-  pool: tokenize.StringPool.create
-  toks: tokenize.scan source: src.copy :pool
-  print "tokens: \{toks.length}"
   """]

@@ -79,17 +79,11 @@
 <ul>
 <li><a href="#overview">Overview</a>
 </li>
-<li><a href="#index">Index</a>
+<li><a href="#listening">Listening</a>
 </li>
-<li><a href="#listener">Listener</a>
+<li><a href="#connections">Connections</a>
 </li>
-<li><a href="#conn">Conn</a>
-</li>
-<li><a href="#listen">listen</a>
-</li>
-<li><a href="#connect">connect</a>
-</li>
-<li><a href="#pollreadable">pollReadable</a>
+<li><a href="#waiting-with-a-limit">Waiting With a Limit</a>
 </li>
 </ul>
 </li>
@@ -97,106 +91,9 @@
 </nav>
 <main id="content">
 <h2 id="overview"><a href="#overview">1. Overview</a></h2>
-<p>The declarations themselves live in <code>lib/system/net.z</code>, which is the one
-place they are written. Every definition, field, arm, generic parameter and
-own-line parameter there carries its own doc comment, and <code>zls</code> surfaces
-each on hover; the corpus runner ratchets that coverage under <code>make ci</code>.
-This page is the prose and the worked examples -- read it for how the unit
-is meant to be used, and the source for the exact surface.</p>
-<p>The <code>net</code> unit provides TCP sockets on localhost plus readiness
-polling: the transport for tool daemons such as <code>zls --listen</code>.
-The v1 surface is deliberately small: a loopback listener,
-<code>accept</code> / <code>connect</code> producing bidirectional connections that
-satisfy the <code>io</code> <code>Reader</code> / <code>Writer</code> protocols, and
-poll-based readiness with a millisecond timeout.</p>
-<p>Accessed via qualified names only -- <code>net.listen ...</code>,
-<code>net.connect ...</code>; there is no unqualified re-export.</p>
-<p><strong>Operational notes.</strong> Connections and listeners close their
-socket as they end, as a <code>File</code> does; <code>.close</code> ends one
-sooner, and says whether closing worked. Every fallible member returns
-<code>(Result ... E: IoError)</code> -- the errno domain is shared with
-<code>io</code>, since socket I/O interleaves with file I/O.</p>
-<p><strong>Byte counts.</strong> A byte count is a value, held in the result's
-own slot: the byte-count members <code>read</code> / <code>write</code> return
-<code>(ResultVR u64 E: IoError)</code>, the native side stores the bare
-count with no allocation, and a match arm narrows straight to
-the <code>u64</code>:</p>
-<pre><code class="language-zerolang">readSome: function {c: net.Conn} is {
-    buf: Bytes
-    nr: c.read into: buf max: 4096
-    match (
-        nr
-    ) case ok then {
-        print "read \{nr} bytes"    # nr narrows to the bare u64
-    } case err then {
-        io.eprintln "read failed"
-    }
-}</code></pre>
-<h2 id="index"><a href="#index">2. Index</a></h2>
-<p><strong>Types</strong></p>
-<ul>
-<li><strong>socket</strong> -- <code>typedef i64</code>, the system's socket: a descriptor on POSIX, a 64-bit SOCKET on Windows</li>
-<li><a href="#listener"><strong>Listener</strong></a> -- <code>class { sock: socket  port: u16  open: bool } as { accept  close  pollReadable }</code></li>
-<li><a href="#conn"><strong>Conn</strong></a> -- <code>class { sock: socket  open: bool } as { :Reader  :Writer  read  write  flush  close  pollReadable }</code></li>
-</ul>
-<p><strong>Functions</strong></p>
-<ul>
-<li><a href="#listen"><strong>net.listen</strong></a> -- <code>function {port: u16} out (Result Listener E: IoError)</code></li>
-<li><a href="#connect"><strong>net.connect</strong></a> -- <code>function {port: u16} out (Result Conn E: IoError)</code></li>
-<li><a href="#pollreadable"><strong>pollReadable</strong></a> -- <code>function {t: this.view timeout: time.duration} out (ResultVR bool E: IoError)</code>, on a Listener, a Conn, and io's File</li>
-</ul>
-<h2 id="listener"><a href="#listener">3. Listener</a></h2>
-<p>A bound, listening TCP socket on 127.0.0.1, produced by
-<a href="#listen"><code>net.listen</code></a>. Its <code>port</code> field is the port it
-listens on. <code>accept</code> blocks until a client
-connects and returns the <code>Conn</code> for that client. <code>close</code>
-releases the socket and ends the listener.</p>
-<p><a href="#pollreadable"><code>pollReadable</code></a> says whether a client is
-waiting, so a loop can wait for one without blocking in <code>accept</code>.</p>
-<h2 id="conn"><a href="#conn">4. Conn</a></h2>
-<p>One bidirectional TCP connection, produced by <code>Listener.accept</code>
-(server side) or <a href="#connect"><code>net.connect</code></a> (client side).
-<code>Conn</code> implements <code>Reader</code> and <code>Writer</code>, so it plugs into any API
-written against the <code>io</code> stream protocols.</p>
-<ul>
-<li><code>read into: buf max: n</code> -- appends up to <code>max</code> bytes
-    onto <code>buf</code> and returns the count actually read. A count of
-    <strong>0</strong> means the peer closed its end</li>
-<li><code>write from: bv</code> -- writes the view's bytes, looping
-    until every byte is out; the returned count equals the input
-    length on success</li>
-<li><code>flush</code> -- completes the <code>Writer</code> implementation. Socket
-    writes go through directly, so nothing is buffered here and
-    the call always succeeds</li>
-<li><code>close</code> -- shuts the connection down and ends the <code>Conn</code></li>
-<li><code>pollReadable timeout: d</code> -- whether data, or the
-    peer's close, is waiting</li>
-</ul>
-<pre><code class="language-zerolang">sayHi: function {c: net.Conn} is {
-    msg: Bytes
-    msg.append from: 104.u8    # 'h'
-    msg.append from: 105.u8    # 'i'
-    bv: msg.byteView
-    wr: c.write from: bv
-    match (
-        wr
-    ) case ok then {
-        print "wrote \{wr} bytes"
-    } case err then {
-        io.eprintln "write failed"
-    }
-}</code></pre>
-<h2 id="listen"><a href="#listen">5. listen</a></h2>
-<p>Bind + listen on <code>127.0.0.1:&lt;port&gt;</code>, backlog 16. Port <code>0</code> asks
-the system for a free port, and the listener's <code>port</code> says which one
-it chose, read back from the local address.
-Tests that run side by side take a port this way, so they never
-collide. A port another socket holds is refused: Windows is told so with
-<code>SO_EXCLUSIVEADDRUSE</code>, and POSIX's <code>SO_REUSEADDR</code> only lets a
-port still in TIME_WAIT be taken again. The returned <code>Listener</code>
-accepts client connections; errors (port in use, permission denied)
-surface as <code>IoError</code>. On Windows the sockets are Winsock's, started
-on first use and never inherited by a child.</p>
+<p>The unit <code>net</code> connects two programs on the same computer over TCP. A tool that runs in the background uses it to talk to its clients. Connections to
+other computers are not possible with it.</p>
+<p>A server listens on a port and accepts connections:</p>
 <pre><code class="language-zerolang">lr: net.listen port: 0
 match (
     lr
@@ -213,22 +110,108 @@ match (
 } case err then {
     io.eprintln "listen failed"
 }</code></pre>
-<h2 id="connect"><a href="#connect">6. connect</a></h2>
-<p>Open a client connection to <code>127.0.0.1:&lt;port&gt;</code>. The returned
-<code>Conn</code> is ready for <code>read</code> / <code>write</code>; a refused or
-unreachable port surfaces as <code>IoError</code>.</p>
-<h2 id="pollreadable"><a href="#pollreadable">7. pollReadable</a></h2>
-<p><code>pollReadable</code> is a method of each handle: a <code>Listener</code> (a
-client waiting to be accepted), a <code>Conn</code> (data, or the peer's
-close, to drain) and <code>io.File</code> (a pipe or terminal -- standard
-input, say -- with data waiting; a disk file is always ready). It
-answers within <code>timeout</code>, a <a href="./stdlib_time.html#duration">duration</a>; one of zero or below asks without waiting. A
-daemon multiplexing a TCP transport with stdio polls the one its
-input comes through. An interrupted wait reports not-readable rather
-than an error. On Windows a socket waits in <code>WSAPoll</code>, a pipe is
-asked with <code>PeekNamedPipe</code> and a console is waited on.</p>
-<p>The result is the second <code>(Box T)</code> collapse in this unit: the
-match arm binds the bare <code>bool</code>.</p>
+<p>A client connects with <code>net.connect port: p</code>. Both sides then have a <code>Conn</code>, which they read from and write to.</p>
+<p>All functions that can fail return a result with an <code>io.IoError</code>. A connection and a listener close when they end, as a <code>File</code> does. Call <code>close</code> to
+close one earlier, and to learn whether that worked.</p>
+<h2 id="listening"><a href="#listening">2. Listening</a></h2>
+<p><code>net.listen port: p</code> returns a <code>Listener</code>. It accepts connections from this computer only (127.0.0.1). An error means that the port can't be used, for
+example because another program has it.</p>
+<p>With the port 0, the system chooses a free one. The field <code>port</code> of the listener says which. Tests that run at the same time should use this.</p>
+<table>
+<colgroup>
+<col style="width: 37%">
+<col style="width: 62%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Member</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>l.accept</code></td>
+<td>waits for a client, and returns the <code>Conn</code> to it</td>
+</tr>
+<tr>
+<td><code>l.pollReadable timeout: d</code></td>
+<td>whether a client is waiting: see <a href="#waiting-with-a-limit">Waiting With a Limit</a></td>
+</tr>
+<tr>
+<td><code>l.port</code></td>
+<td>the port</td>
+</tr>
+<tr>
+<td><code>l.close</code></td>
+<td>stops listening, and ends the listener</td>
+</tr>
+</tbody>
+</table>
+<h2 id="connections"><a href="#connections">3. Connections</a></h2>
+<p>A <code>Conn</code> implements <code>Reader</code> and <code>Writer</code>, so it can be used wherever a stream is expected.</p>
+<table>
+<colgroup>
+<col style="width: 37%">
+<col style="width: 62%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Member</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>c.read into: buf max: n</code></td>
+<td>appends up to <code>n</code> bytes to <code>buf</code>, and returns their number. 0 means that the other side has closed the connection.</td>
+</tr>
+<tr>
+<td><code>c.write from: bytes</code></td>
+<td>writes all the bytes, and returns their number</td>
+</tr>
+<tr>
+<td><code>c.flush</code></td>
+<td>does nothing, because <code>write</code> sends at once</td>
+</tr>
+<tr>
+<td><code>c.pollReadable timeout: d</code></td>
+<td>whether there is something to read</td>
+</tr>
+<tr>
+<td><code>c.close</code></td>
+<td>closes the connection, and ends the <code>Conn</code></td>
+</tr>
+</tbody>
+</table>
+<pre><code class="language-zerolang">readSome: function {c: net.Conn} is {
+    buf: Bytes
+    nr: c.read into: buf max: 4096
+    match (
+        nr
+    ) case ok then {
+        print "read \{nr} bytes"    # nr narrows to the bare u64
+    } case err then {
+        io.eprintln "read failed"
+    }
+}</code></pre>
+<pre><code class="language-zerolang">sayHi: function {c: net.Conn} is {
+    msg: Bytes
+    msg.append from: 104.u8    # 'h'
+    msg.append from: 105.u8    # 'i'
+    bv: msg.byteView
+    wr: c.write from: bv
+    match (
+        wr
+    ) case ok then {
+        print "wrote \{wr} bytes"
+    } case err then {
+        io.eprintln "write failed"
+    }
+}</code></pre>
+<h2 id="waiting-with-a-limit"><a href="#waiting-with-a-limit">4. Waiting With a Limit</a></h2>
+<p><code>accept</code> and <code>read</code> wait until something happens. <code>pollReadable timeout: d</code> waits no longer than the <a href="./stdlib_time.html#duration">duration</a>
+<code>d</code>, and returns whether the next <code>accept</code> or <code>read</code> would find something. A closed connection counts too. With a duration of 0, it returns at once.</p>
+<p>An <code>io.File</code> has the method too, so that a program can wait for its standard input. A file on a disk is always ready.</p>
 <pre><code class="language-zerolang">waiting: function {c: net.Conn} is {
     pr: c.pollReadable timeout: time.milliseconds 100
     match (
@@ -239,6 +222,7 @@ match arm binds the bare <code>bool</code>.</p>
         io.eprintln "poll failed"
     }
 }</code></pre>
+<p>If a signal interrupts the wait, the result is <code>false</code>, and not an error.</p>
 </main>
 </body>
 </html>

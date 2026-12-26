@@ -33,210 +33,112 @@
 
 [== Overview]
 
-The declarations themselves live in [~ lib/system/cli.z], which is the one
-place they are written. Every definition, field, arm, generic parameter and
-own-line parameter there carries its own doc comment, and [~ zls] surfaces
-each on hover; the corpus runner ratchets that coverage under [~ make ci].
-This page is the prose and the worked examples -- read it for how the unit
-is meant to be used, and the source for the exact surface.
+The unit [~ cli] reads the command line of a program. You describe the flags, options and arguments that the program accepts in a [~ Spec]. Then
+[~ cli.parse] checks the command line against it, and returns the values or an error. [~ cli.helpText] writes the help text from the same description.
 
-The [~ cli] unit is a small argv parser. Users declare a
-[~ Spec] (flags, options, positional arguments, each with help
-text), hand it to [~ cli.parse] with the argv list, and get back
-a [~ Parsed] handle with accessor methods. Help text is
-auto-generated from the spec.
+[code language: zerolang """
+  main: function is {
+      sp: cli.Spec.create programName: "zgrep".string summary: "search files for a pattern".string
+      cli.addFlag spec: sp name: "--verbose".string shortName: "-v".string help: "say more".string
+      cli.addPositional spec: sp name: "pattern".string help: "what to find".string required: true
 
-Accessed via qualified names only -- [~ cli.Spec.create],
-[~ cli.parse ...]; no unqualified re-export.
-
-[b Grammar supported (GNU-getopt conventions).]
-
-[code language: text """
-  --name              long flag
-  --name value        long option (value is the next argv token)
-  --name=value        long option (embedded value)
-  -x                  short flag
-  -o value            short option
-  -xvf                bundled short flags
-  -vo value           bundle ending in a short option (value is the next token)
-  -ofile              short option with embedded value
-  --                  end-of-options; rest go to extraArgs
-  -                   positional (stdin convention)
+      parsed: cli.parse spec: sp args: os.args
+      match (
+          parsed
+      ) case ok then {
+          if (parsed.hasFlag name: "--verbose") then print "verbose"
+          pattern: parsed.positional name: "pattern"
+          if pattern.some then print "looking for \{pattern}"
+      } case err then {
+          io.eprintln "\{sp.programName}: \{parsed.text}"
+          os.exit 2
+      }
+  }
   """]
 
-[b Design principles.]
 
-[ul]:
-  [* [b Register-then-parse.] Setup is a sequence of
-    declarative calls against a mutable spec; the whole parse is
-    one function call. No stateful builder objects to juggle]
-  [* [b One argv shape.] [~ cli.parse] takes the whole vector
-    as [~ os.args] returns it and reads it from position
-    [~ first], which is 1 when not given: position 0 is the
-    program name. A program that reads its command at position 1
-    itself gives [~ "first: 2"]]
-  [* [b Fail fast, fail whole.] Parse either returns a fully
-    validated [~ Parsed] or an early [~ err] with a descriptive
-    payload. No partial results; no mutable error list]
-  [* [b Help is a property of the Spec.] [~ cli.helpText]
-    takes the same spec that parsed the args, so the rendered
-    usage never drifts from the registered behaviour]
-  [* [b One wording for an error.] A [~ CliError] carries its
-    sentence, [~ text], so every program that uses the unit
-    refuses a command line in the same words]
+[== The Command Line]
 
-[b Not shipped yet.]
+[table cols: "2 5"]:
+  Form                                |Meaning
+  [~ --name]                          |a flag
+  [~ --name value], [~ --name=value]  |an option with a value
+  [~ -x]                              |the short name of a flag
+  [~ -o value], [~ -ofile]            |the short name of an option, with its value
+  [~ -xvf]                            |several short names together. The last can be an option, whose value follows: [~ -vo value].
+  [~ --]                              |the end of the options. All that follows is kept as it is.
+  [~ -]                               |an argument, which usually means standard input
 
-[ul]:
-  [* Long-option prefix abbreviation ([~ --ver] for
-    [~ --verbose]): v1 is exact-match only]
+Names must be written in full: [~ --ver] doesn't stand for [~ --verbose].
 
 
-[== Index]
+[== Describing the Command Line]
 
-[p [b Registration types]]
-
-[ul]:
-  [* [> to: flagdef [b FlagDef]] -- [~ class { name: String  shortName: String  help: String }]]
-  [* [> to: optiondef [b OptionDef]] -- [~ class { name: String  shortName: String  help: String  required: bool  repeats: bool }]]
-  [* [> to: positionaldef [b PositionalDef]] -- [~ class { name: String  help: String  required: bool }]]
-
-[p [b Spec + Parsed handle]]
-
-[ul]:
-  [* [> to: spec [b Spec]] -- [~ class { programName: String  summary: String  flags: ... options: ... positionals: ...  stopAtOperand: false }]]
-  [* [> to: parsed [b Parsed]] -- [~ class { flagSet ...  optionValues ...  repeatValues ...  positionalValues ...  extraArgs ...  extraOperands: u64 }]]
-  [* [> to: optionvalue [b OptionValue]] -- [~ class { name: String  value: String }]]
-
-[p [b Errors]]
-
-[ul]:
-  [* [> to: clierror [b CliError]] -- [~ class { kind: clierrorkind  token: String  text: String }]]
-  [* [> to: clierrorkind [b clierrorkind]] -- [~ variant { unknownFlag: null ... unexpectedArg: null }]]
-
-[p [b Registration]]
-
-[ul]:
-  [* [> to: addflag [b cli.addFlag]] -- [~ function {spec: Spec.borrow name: String.take shortName: String.take help: String.take}]]
-  [* [> to: addoption [b cli.addOption]] -- [~ function {spec: Spec.borrow name: String.take shortName: String.take help: String.take required: bool repeats: false}]]
-  [* [> to: addpositional [b cli.addPositional]] -- [~ function {spec: Spec.borrow name: String.take help: String.take required: bool}]]
-
-[p [b Parse + render]]
-
-[ul]:
-  [* [> to: parse [b cli.parse]] -- [~ function {spec: Spec.view args: (List String).take first: 1.u64} out (Result Parsed E: CliError)]]
-  [* [> to: helptext [b cli.helpText]] -- [~ function {spec: Spec.view} out String]]
-
-
-[== FlagDef]
-
-
-One registered long flag plus optional short alias. Class
-because [~ String] fields are reftypes and valtypes cannot hold
-reftypes.
-
-Users rarely construct [~ FlagDef] directly -- the
-[~ cli.addFlag] helper does it for you.
-
-
-[== OptionDef]
-
-
-One registered option (long + optional short alias), with a
-required-presence flag and a [~ repeats] flag. Constructed via
-[~ cli.addOption].
-
-
-[== PositionalDef]
-
-
-One registered positional slot, named for lookup. Constructed
-via [~ cli.addPositional].
-
-
-[== Spec]
-
-
-Parser registration state. Built incrementally via
-[~ cli.Spec.create] then the [~ cli.addFlag] / [~ cli.addOption] /
-[~ cli.addPositional] helpers. All string
-fields are owned; list fields hold the registered defs in
-insertion order (which is also help-text output order).
+[~ "cli.Spec.create programName: summary:"] makes an empty description. These functions add to it. The order in which you add is the order in the help text.
 
 [code language: zerolang name: spec """
   sp: cli.Spec.create programName: "zgrep".string summary: "search files for a pattern".string
   """]
 
-The three list fields are initialised empty.
-
-[b [~ stopAtOperand]] is for a program that starts another one and
-hands it arguments. Set it to [~ true], and the first operand past the
-declared positionals ends the reading: that token and every token after
-it go to [~ extraArgs] as written, whatever they look like. A flag
-written before that operand is still read. [~ --] ends the reading as
-it always does.
-
-[code language: zerolang body: """
-  main: function is {
-      sp: cli.Spec.create programName: "tool".string summary: "".string
-      sp.stopAtOperand = true
-      cli.addFlag spec: sp name: "--verbose".string shortName: "-v".string help: "".string
-      cli.addPositional spec: sp name: "unit".string help: "".string required: true
-      args: List String
-      for each t: ("tool hello -v one --two -v".split sep: " ") loop args.append t.string
-      pr: cli.parse spec: sp :args
-      match (
-          pr
-      ) case ok then {
-          print "verbose \{pr.hasFlag name: "--verbose"}"
-          for each x: pr.extraArgs loop print "extra \{x}"
-      } case err then {
-          print pr.text
-      }
-  }
-  """ expect: """
-  verbose true
-  extra one
-  extra --two
-  extra -v
+[code language: zerolang after: spec """
+  (
+      cli.addFlag
+      spec: sp
+      name: "--verbose".string
+      shortName: "-v".string
+      help: "verbose output".string
+  )
   """]
 
+[code language: zerolang after: spec """
+  (
+      cli.addOption
+      spec: sp
+      name: "--output".string
+      shortName: "-o".string
+      help: "out file".string
+      required: false
+  )
+  (
+      cli.addOption
+      spec: sp
+      name: "--include".string
+      shortName: "-I".string
+      help: "a directory to search; may be given again".string
+      required: false
+      repeats: true
+  )
+  """]
 
-[== Parsed]
+[code language: zerolang after: spec """
+  cli.addPositional spec: sp name: "pattern".string help: "regex".string required: true
+  cli.addPositional spec: sp name: "file".string help: "input".string required: true
+  """]
+
+[table cols: "2 5"]:
+  Parameter      |Meaning
+  [~ name]       |for a flag or an option, the long name with [~ --]. You use this name to read the value.
+  [~ shortName]  |the short name with [~ -], or an empty text
+  [~ help]       |the text for the help
+  [~ required]   |whether it is an error to leave it out
+  [~ repeats]    |for an option: whether all its values are kept if it is given more than once. By default, only the last is.
 
 
-Successful parse result. Opaque; inspect via the accessor
-methods.
+[== Reading the Values]
 
-[b Accessors.]
+[~ "cli.parse spec: args:"] returns a [~ Parsed] or a [~ CliError]. [~ args] is the list from [~ os.args]. The function skips the first element, which is the name of the program.
 
-[ul]:
-  [* [~ hasFlag name] -- was this flag present? Look up by the
-    registered long name (e.g. [~ --verbose]), not the short
-    alias]
-  [* [~ option name] -- value of this option, or
-    [~ Option.none] if absent]
-  [* [~ positional name] -- value of this positional, or
-    [~ Option.none] if absent]
-  [* [~ optionAll name] -- every value kept for this option, in
-    the order written: all of them for an option declared
-    [~ "repeats: true"], the last for any other. An empty list if
-    absent]
-  [* [~ given name] -- was this name written at all, as a flag,
-    as an option or as a positional? It tells a value the command
-    line gave from a default the program fills in]
+[table cols: "3 5"]:
+  Member of Parsed            |Result
+  [~ "p.hasFlag name: n"]     |whether the flag was given
+  [~ "p.option name: n"]      |the value of the option, or [~ none]
+  [~ "p.optionAll name: n"]   |all values of the option, as a list
+  [~ "p.positional name: n"]  |the argument, or [~ none]
+  [~ "p.given name: n"]       |whether it was given at all. This tells a value of the user from a default of yours.
+  [~ p.extraArgs]             |the arguments beyond those in the description, and then all that follows [~ --]
+  [~ p.extraOperands]         |how many elements of [~ extraArgs] stand before the [~ --]
 
-[b [~ extraArgs]] holds every token beyond the declared
-positionals, then every token after a bare [~ --] (the
-end-of-options terminator), in order. There is no accessor -- read the
-field directly.
-
-[b [~ extraOperands]] is how many of [~ extraArgs] are operands
-beyond the declared positionals. The tokens from that index on were not
-read: they followed [~ --], or the first of them ended the reading under
-[~ stopAtOperand]. A program that hands the tokens after [~ --] to
-another program, and takes no operand of its own before it, reads the
-two parts apart:
+This program treats the arguments before and after [~ --] differently:
 
 [code language: zerolang body: """
   main: function is {
@@ -263,175 +165,11 @@ two parts apart:
   passed on --two
   """]
 
-[b Ownership.] [~ option] / [~ positional] each return a
-fresh [~ Option String] -- scope-exit frees the boxed string.
-[~ optionAll] returns a fresh [~ List String].
 
+[== Programs With Commands]
 
-[== OptionValue]
-
-
-One value written for an option that repeats: the option's long
-name and the value. [~ Parsed.repeatValues] holds them in the order
-written; read them through [~ optionAll].
-
-
-[== CliError]
-
-
-Why a command line was refused.
-
-[b Fields.]
-
-[ul]:
-  [* [~ kind] -- what kind of mistake it is, a
-    [> to: clierrorkind [~ clierrorkind]]]
-  [* [~ token] -- the word the mistake is about: the token as it
-    was written, or the name of the member that is missing]
-  [* [~ text] -- the mistake in words, on one line, with no newline
-    at its end]
-
-[table cols: "2 5"]:
-  Kind                 |Text
-  [~ unknownFlag]      |[~ "unknown option '--quiet'"]
-  [~ missingValue]     |[~ "--output needs a value"]
-  [~ missingRequired]  |[~ "missing --level"] for an option, [~ "missing <file>"] for a positional
-  [~ unexpectedArg]    |[~ "--verbose takes no value"]
-
-The text does not name the program. Put the name in front of it,
-as of any other error the program reports:
-
-[code language: zerolang body: """
-  main: function is {
-      sp: cli.Spec.create programName: "tool".string summary: "".string
-      cli.addPositional spec: sp name: "file".string help: "".string required: true
-      args: List String
-      args.append "tool".string
-      pr: cli.parse spec: sp :args
-      match (
-          pr
-      ) case ok then {
-          print "ok"
-      } case err then {
-          print "\{sp.programName}: \{pr.text}; `tool help` lists the options"
-      }
-  }
-  """ expect: """
-  tool: missing <file>; `tool help` lists the options
-  """]
-
-For a mistake your own code finds, make one with
-[~ "CliError spec: sp kind: cli.clierrorkind.missingRequired token: name"]\:
-its text is made the same way.
-
-
-[== clierrorkind]
-
-
-[ul]:
-  [* [~ unknownFlag] -- an argv token starts with [~ -] or
-    [~ --] but no registered flag / option matches, or a bundle
-    such as [~ -vq] holds a letter that none does. The token is
-    as given]
-  [* [~ missingValue] -- an option's expected value was
-    absent (e.g. [~ --output], or a bundle ending in one such as
-    [~ -vo], with no following token). The token is as given
-    ([~ --output], [~ -o] or [~ -vo])]
-  [* [~ missingRequired] -- an option or positional marked
-    [~ "required: true"] had no value. The token is its name]
-  [* [~ unexpectedArg] -- a flag given an embedded value
-    ([~ --verbose=1]); flags take none. The token is as given]
-
-
-[== addFlag]
-
-
-Register a flag on [~ Spec]. The spec is borrowed so mutations
-propagate to the caller's spec. Name conventions: pass the full
-long form ([~ --verbose]) and optional short alias
-([~ -v]); help text is free-form.
-
-[code language: zerolang after: spec """
-  (
-      cli.addFlag
-      spec: sp
-      name: "--verbose".string
-      shortName: "-v".string
-      help: "verbose output".string
-  )
-  """]
-
-
-[== addOption]
-
-
-Register a value-carrying option on [~ Spec]. [~ "required: true"]
-causes a [~ missingRequired] error from [~ parse] when the
-option is absent. [~ "repeats: true"] keeps every value the command
-line gives, for [~ optionAll]; it is [~ false] when not given, and
-[~ option] answers the last value either way.
-
-[code language: zerolang after: spec """
-  (
-      cli.addOption
-      spec: sp
-      name: "--output".string
-      shortName: "-o".string
-      help: "out file".string
-      required: false
-  )
-  (
-      cli.addOption
-      spec: sp
-      name: "--include".string
-      shortName: "-I".string
-      help: "a directory to search; may be given again".string
-      required: false
-      repeats: true
-  )
-  """]
-
-
-[== addPositional]
-
-
-Register a positional slot on [~ Spec]. Positionals are
-consumed in registration order as argv tokens arrive.
-
-[code language: zerolang after: spec """
-  cli.addPositional spec: sp name: "pattern".string help: "regex".string required: true
-  cli.addPositional spec: sp name: "file".string help: "input".string required: true
-  """]
-
-
-[== parse]
-
-
-Parse [~ args] against the registered [~ Spec]. [~ args] is the
-whole argument vector as [~ os.args] returns it; position 0, the
-program name, is skipped. Typical call site:
-
-[code language: zerolang after: spec """
-  pr: cli.parse spec: sp args: os.args
-  match (
-      pr
-  ) case ok then {
-      v: pr.hasFlag name: "--verbose"
-      o: pr.option name: "--output"
-      pat: pr.positional name: "pattern"
-      print "verbose=\{v}"
-  } case err then {
-      io.eprintln (cli.helpText spec: sp)
-  }
-  """]
-
-Accessors look up by the registered long name, not the short
-alias -- use the long name throughout for both registration and
-lookup.
-
-[b A program with commands] reads its command at position 1
-itself, picks that command's spec, and gives [~ "first: 2"] so that
-[~ parse] reads what follows the command.
+If a program has commands, such as [~ tool build], read the command from [~ os.args] yourself. Then choose the description for that command, and start after it
+with [~ "first: 2"]\:
 
 [code language: zerolang body: """
   main: function is {
@@ -463,17 +201,62 @@ itself, picks that command's spec, and gives [~ "first: 2"] so that
   extra main
   """]
 
-[b Ownership.] [~ parse] consumes [~ args] (the argument list
-may be freed during parsing). Callers who need to retain the
-argv vector should pass a copy. [~ Spec] is only read -- the
-same spec can parse multiple argv vectors.
+
+[== Programs That Start Others]
+
+Some programs pass a part of their command line on. Set [~ stopAtOperand] to [~ true] for this. Then the first argument beyond the described ones ends the options, and
+it and all that follows are in [~ extraArgs], unchanged:
+
+[code language: zerolang body: """
+  main: function is {
+      sp: cli.Spec.create programName: "tool".string summary: "".string
+      sp.stopAtOperand = true
+      cli.addFlag spec: sp name: "--verbose".string shortName: "-v".string help: "".string
+      cli.addPositional spec: sp name: "unit".string help: "".string required: true
+      args: List String
+      for each t: ("tool hello -v one --two -v".split sep: " ") loop args.append t.string
+      pr: cli.parse spec: sp :args
+      match (
+          pr
+      ) case ok then {
+          print "verbose \{pr.hasFlag name: "--verbose"}"
+          for each x: pr.extraArgs loop print "extra \{x}"
+      } case err then {
+          print pr.text
+      }
+  }
+  """ expect: """
+  verbose true
+  extra one
+  extra --two
+  extra -v
+  """]
 
 
-[== helpText]
+[== Errors]
+
+A [~ CliError] has these fields:
+
+[table cols: "1 5"]:
+  Field      |Meaning
+  [~ kind]   |the kind of the mistake: see below
+  [~ token]  |the word in question
+  [~ text]   |a message for the user, on one line. It doesn't contain the name of the program.
+
+[table cols: "2 3 4"]:
+  Kind                 |Cause                                           |Example of the text
+  [~ unknownFlag]      |the description has no such flag or option      |[~ "unknown option '--quiet'"]
+  [~ missingValue]     |an option stands at the end, without its value  |[~ "--output needs a value"]
+  [~ missingRequired]  |a required option or argument is missing        |[~ "missing --level"], [~ "missing <file>"]
+  [~ unexpectedArg]    |a flag has a value                              |[~ "--verbose takes no value"]
+
+To report a mistake that your own code finds in the same words, make an error with
+[~ "cli.CliError spec: sp kind: cli.clierrorkind.missingRequired token: name"].
 
 
-Render the usage + help block from the spec. Returns a
-freshly-allocated [~ String].
+[== Help Text]
+
+[~ "cli.helpText spec: sp"] returns the help as a [~ String]\:
 
 [code language: text """
   usage: zgrep [options] <pattern> <file>
@@ -490,6 +273,3 @@ freshly-allocated [~ String].
     pattern    regex
     file    input
   """]
-
-Layout is deterministic: registration order is preserved.
-

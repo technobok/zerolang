@@ -79,57 +79,25 @@
 <ul>
 <li><a href="#overview">Overview</a>
 </li>
-<li><a href="#ownership">Ownership</a>
+<li><a href="#opening-a-database">Opening a Database</a>
+</li>
+<li><a href="#statements">Statements</a>
+<ul>
+<li><a href="#lists">Lists</a>
+</li>
+</ul>
+</li>
+<li><a href="#rows">Rows</a>
 </li>
 <li><a href="#transactions">Transactions</a>
 </li>
+<li><a href="#what-the-compiler-checks">What the Compiler Checks</a>
+</li>
 <li><a href="#threads">Threads</a>
 </li>
-<li><a href="#index">Index</a>
-</li>
-<li><a href="#database">Database</a>
-</li>
-<li><a href="#transaction">Transaction</a>
-</li>
-<li><a href="#connection">Connection</a>
-</li>
-<li><a href="#statement">Statement</a>
-</li>
-<li><a href="#step">Step</a>
-</li>
-<li><a href="#row">Row</a>
-</li>
-<li><a href="#value">Value</a>
-</li>
-<li><a href="#sqliteerror">SqliteError</a>
-</li>
-<li><a href="#errorcode">errorcode</a>
-</li>
-<li><a href="#columntype">columntype</a>
-</li>
-<li><a href="#columnerror">columnerror</a>
-</li>
-<li><a href="#openmode">openmode</a>
-</li>
-<li><a href="#transactionmode">transactionmode</a>
-</li>
-<li><a href="#open">open</a>
-</li>
-<li><a href="#openmemory">openMemory</a>
-</li>
-<li><a href="#version">version</a>
+<li><a href="#errors">Errors</a>
 </li>
 <li><a href="#building">Building</a>
-<ul>
-<li><a href="#the-object-cache">The object cache</a>
-</li>
-<li><a href="#compile-options">Compile options</a>
-</li>
-<li><a href="#upgrading">Upgrading</a>
-</li>
-<li><a href="#not-yet">Not yet</a>
-</li>
-</ul>
 </li>
 </ul>
 </li>
@@ -137,20 +105,7 @@
 </nav>
 <main id="content">
 <h2 id="overview"><a href="#overview">1. Overview</a></h2>
-<p>The declarations themselves live in <code>lib/system/sqlite.z</code>, which is the one
-place they are written. Every definition, field, arm and parameter there
-carries its own doc comment, and <code>zls</code> surfaces each on hover. This page is
-the prose and the worked examples -- read it for how the unit is meant to be
-used, and the source for the exact surface.</p>
-<p>The <code>sqlite</code> unit is SQLite -- the library, version 3.54.0, vendored in
-<code>vendor/sqlite</code> -- with an API of a
-<code>Database</code> you open, <code>Statement</code>s you prepare on it, the <code>Row</code>s they
-step through, and <code>Transaction</code>s. A program that reaches the unit has the
-library compiled into it and linked statically (see
-<a href="#building">Building</a>), so nothing need be installed to
-build or run it.</p>
-<p>Accessed via qualified names only -- <code>sqlite.openMemory</code>,
-<code>sqlite.Database</code>; there is no unqualified re-export.</p>
+<p>The unit <code>sqlite</code> stores data in an SQLite database, which is a single file. SQLite 3.54.0 is part of the program, so nothing has to be installed.</p>
 <pre><code class="language-zerolang">main: function is {
     db: sqlite.openMemory
     if db.err then return
@@ -198,88 +153,225 @@ build or run it.</p>
         }
     }
 }</code></pre>
-<p>which prints</p>
 <pre><code>inserted 1 row, rowid 1
 Ada is 36
 Grace, age unknown</code></pre>
-<p><strong>Errors are values.</strong> Every call that can fail answers a <code>Result</code> or a
-<code>Step</code> whose error is a <a href="#sqliteerror"><code>SqliteError</code></a>: SQLite's
-result code as an <code>errorcode</code> arm, its extended code, its text, and for
-a syntax or name error the byte offset in the SQL. Nothing panics.</p>
-<h2 id="ownership"><a href="#ownership">2. Ownership</a></h2>
-<p>The rules that keep a C library's pointers valid are the language's own
-locks, checked at compile time. Each
-handle that borrows from another keeps it <strong>pinned</strong> while it lives:</p>
+<p>You open a <code>Database</code>, prepare a <code>Statement</code> with SQL, bind values to its parameters, and read the result row by row.</p>
+<p>No function panics if SQLite reports a problem. Each returns a <code>Result</code> or a <code>Step</code> with an <a href="#errors">SqliteError</a>.</p>
+<h2 id="opening-a-database"><a href="#opening-a-database">2. Opening a Database</a></h2>
 <table>
 <colgroup>
-<col style="width: 25%">
-<col style="width: 33%">
-<col style="width: 41%">
+<col style="width: 37%">
+<col style="width: 62%">
 </colgroup>
 <thead>
 <tr>
-<th style="text-align: left">Handle</th>
-<th style="text-align: left">Pins</th>
-<th style="text-align: left">So</th>
+<th style="text-align: left">Function</th>
+<th style="text-align: left">Meaning</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><code>Database</code></td>
-<td>nothing; it is owned</td>
-<td>it closes when it goes out of scope</td>
+<td><code>sqlite.open path: p</code></td>
+<td>opens a file, and creates it if it doesn't exist. With <code>mode: sqlite.openmode.readWrite</code> it must exist, and with <code>readOnly</code> it can't be changed.</td>
 </tr>
 <tr>
-<td><code>Statement</code></td>
-<td>its connection, shared</td>
-<td>any number may live at once; <code>close</code> waits for them</td>
+<td><code>sqlite.openMemory</code></td>
+<td>a new database in memory, which ends with the <code>Database</code></td>
 </tr>
 <tr>
-<td><code>Step</code> (a row)</td>
-<td>its statement, exclusively</td>
-<td>the next <code>step</code> waits for the row to go</td>
-</tr>
-<tr>
-<td><code>Transaction</code></td>
-<td>its Database, exclusively</td>
-<td>statements run on the Transaction, not the Database</td>
-</tr>
-<tr>
-<td><code>text</code> / <code>blob</code> views</td>
-<td>their row</td>
-<td>a view never outlives the row it reads</td>
+<td><code>sqlite.version</code></td>
+<td>the version of SQLite</td>
 </tr>
 </tbody>
 </table>
-<p>Each of these is refused when it is written, not found at run time:</p>
+<table>
+<colgroup>
+<col style="width: 37%">
+<col style="width: 62%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Member of Database</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>db.executeBatch sql: s</code></td>
+<td>runs one or more statements, separated by <code>;</code>. It stops at the first error. Rows are dropped.</td>
+</tr>
+<tr>
+<td><code>db.prepare sql: s</code></td>
+<td>returns a <a href="#statements">Statement</a>. The text must contain only one.</td>
+</tr>
+<tr>
+<td><code>db.transaction</code></td>
+<td>starts a <a href="#transactions">Transaction</a></td>
+</tr>
+<tr>
+<td><code>db.lastInsertRowid</code></td>
+<td>the rowid of the last row that was inserted</td>
+</tr>
+<tr>
+<td><code>db.changes</code>, <code>db.totalChanges</code></td>
+<td>the number of rows that the last statement has changed, and all since the database was opened</td>
+</tr>
+<tr>
+<td><code>db.isAutocommit</code></td>
+<td>whether no transaction is open</td>
+</tr>
+<tr>
+<td><code>db.busyTimeout wait: d</code></td>
+<td>how long to wait if another connection has locked the file. The default is 5 seconds.</td>
+</tr>
+<tr>
+<td><code>db.close</code></td>
+<td>closes the database, and says whether that worked</td>
+</tr>
+</tbody>
+</table>
+<p>A <code>Database</code> closes when it ends. Call <code>close</code> to do it earlier.</p>
+<p>Except for what is said on this page, SQLite has its default settings. For example, foreign keys are not checked until you run <code>pragma foreign_keys = on</code>.</p>
+<h2 id="statements"><a href="#statements">3. Statements</a></h2>
+<p>The parameters of a statement are <code>?1</code>, <code>?2</code>, and so on. They can also have names, such as <code>:id</code>; <code>q.parameterIndex name: n</code> returns the number of a name. Parameters are counted from
+1, and columns from 0.</p>
+<table>
+<colgroup>
+<col style="width: 37%">
+<col style="width: 62%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Member</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>q.bindInteger parameter: 1 value: v</code></td>
+<td>gives a parameter its value. The others are <code>bindReal</code>, <code>bindText</code>, <code>bindBlob</code>, <code>bindNull</code> and <code>bindValue</code>.</td>
+</tr>
+<tr>
+<td><code>q.execute</code></td>
+<td>runs a statement without rows, and returns the number of rows that it has changed</td>
+</tr>
+<tr>
+<td><code>q.step</code></td>
+<td>returns the next row: a <code>Step</code></td>
+</tr>
+<tr>
+<td><code>q.reset</code></td>
+<td>starts from the beginning, with the same values</td>
+</tr>
+<tr>
+<td><code>q.clearBindings</code></td>
+<td>removes all values</td>
+</tr>
+<tr>
+<td><code>q.parameterCount</code>, <code>q.columnCount</code></td>
+<td>the number of parameters and of columns</td>
+</tr>
+<tr>
+<td><code>q.columnName column: 0</code></td>
+<td>the name of a column</td>
+</tr>
+<tr>
+<td><code>q.sql</code></td>
+<td>the text of the statement</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>A parameter keeps its value until you bind another one. One without a value is <code>NULL</code>.</li>
+<li>If a value can't be bound, the next <code>step</code> or <code>execute</code> reports it.</li>
+<li>A column also has <code>columnDeclaredType</code>, <code>columnTableName</code>, <code>columnOriginName</code> and <code>columnDatabaseName</code>. They are <code>null</code> for a computed column.</li>
+</ul>
+<h3 id="lists"><a href="#lists">3.1. Lists</a></h3>
+<p><code>bindIntegerList</code>, <code>bindRealList</code>, <code>bindTextList</code> and <code>bindBlobList</code> bind a whole list. The SQL reads it with <code>carray(?1)</code>:</p>
 <pre><code class="language-zerolang">db: sqlite.openMemory
 if db.err then return
-q: db.prepare sql: "select 1"
-if q.err then return
-# refused: close ends db, and q still holds it shared
-c: db.close
-print "\{q.columnCount}"</code></pre>
-<pre><code class="language-zerolang">db: sqlite.openMemory
-if db.err then return
-with tx: db.transaction do {
-    if tx.err then return
-    # refused: tx holds db exclusively, so db cannot run a statement itself
-    r: db.executeBatch sql: "select 1"
-}</code></pre>
-<p>A <code>Statement</code> cannot be moved somewhere that outlives its <code>Database</code>,
-nor a <code>Row</code> somewhere that outlives its <code>Statement</code>; a getter on a
-<code>Statement</code> (<code>q.integer</code>) does not exist -- values are read from the row
-a <code>step</code> answers.</p>
-<p><strong>Closing.</strong> A <code>Database</code> closes when it goes out of scope, as a <code>File</code>
-does; every <code>Statement</code> prepared on it has gone by then, since each pins
-it. <code>close</code> ends it sooner, and is how a program hears what closing
-reported. A <code>Statement</code> is finalized when it goes out of scope.</p>
-<h2 id="transactions"><a href="#transactions">3. Transactions</a></h2>
-<p><code>db.transaction</code> begins one and answers the <code>Transaction</code> that pins the
-<code>Database</code> until it ends. It ends three ways: <code>commit</code>, <code>rollback</code>, or
-going out of scope -- which <strong>rolls back</strong>. So the natural form is a
-<code>with</code> block, and any <code>return</code> or error that leaves it before
-<code>commit</code> undoes the work:</p>
+ids: ListVal i64
+ids.append 1
+ids.append 2
+sel: db.prepare sql: "select count(*) from person where id in carray(?1)"
+if sel.err then return
+sel.bindIntegerList parameter: 1 values: ids</code></pre>
+<h2 id="rows"><a href="#rows">4. Rows</a></h2>
+<p><code>q.step</code> returns a <code>Step</code>, a union with three arms: <code>row</code> with the next <code>Row</code>, <code>done</code> at the end, or <code>err</code>.</p>
+<table>
+<colgroup>
+<col style="width: 28%">
+<col style="width: 71%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Method of Row</th>
+<th style="text-align: left">Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>r.integer column: 0</code></td>
+<td>an <code>i64</code>. A number with a fraction is refused.</td>
+</tr>
+<tr>
+<td><code>r.real column: 0</code></td>
+<td>an <code>f64</code>, also for an integer</td>
+</tr>
+<tr>
+<td><code>r.text column: 0</code></td>
+<td>a <code>StringView</code></td>
+</tr>
+<tr>
+<td><code>r.blob column: 0</code></td>
+<td>a <code>ByteView</code></td>
+</tr>
+<tr>
+<td><code>r.value column: 0</code></td>
+<td>a <code>sqlite.Value</code> with a copy of whatever is there: <code>null</code>, <code>integer</code>, <code>real</code>, <code>text</code> or <code>blob</code></td>
+</tr>
+<tr>
+<td><code>r.columnType column: 0</code></td>
+<td>the type of the value</td>
+</tr>
+</tbody>
+</table>
+<p>A method returns a <code>columnerror</code> if it can't give the value:</p>
+<table>
+<colgroup>
+<col style="width: 16%">
+<col style="width: 83%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Error</th>
+<th style="text-align: left">Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>null</code></td>
+<td>the value is <code>NULL</code></td>
+</tr>
+<tr>
+<td><code>mismatch</code></td>
+<td>the value has another type</td>
+</tr>
+<tr>
+<td><code>range</code></td>
+<td>there is no such column</td>
+</tr>
+<tr>
+<td><code>encoding</code></td>
+<td>the text isn't UTF-8</td>
+</tr>
+</tbody>
+</table>
+<p>The views of <code>text</code> and <code>blob</code> are valid as long as the row. Use <code>.copy</code> to keep one.</p>
+<h2 id="transactions"><a href="#transactions">5. Transactions</a></h2>
+<p><code>db.transaction</code> starts a transaction. <code>commit</code> keeps its changes, and <code>rollback</code> undoes them. If the <code>Transaction</code> ends without either, the changes are undone. So a <code>with</code> block and a
+<code>return</code> at each error are enough:</p>
 <pre><code class="language-zerolang"># transfer -- move `amount` between two accounts, all or nothing
 transfer: function {db: sqlite.Database from: i64 to: i64 amount: i64} out bool is {
     with tx: (db.transaction mode: sqlite.transactionmode.immediate) do {
@@ -299,40 +391,100 @@ transfer: function {db: sqlite.Database from: i64 to: i64 amount: i64} out bool 
         return c.ok
     }
 }</code></pre>
-<p>The parentheses around a <code>transaction</code> call with arguments are required:
-<code>with</code> reads its value up to <code>do</code>, and a bare
-<code>db.transaction mode: ...</code> would leave <code>mode:</code> to the <code>with</code>. A call
-with no arguments needs none: <code>with tx: db.transaction do</code>.</p>
-<p>A <code>Statement</code> prepared on the <code>Transaction</code> pins it, so <code>commit</code> waits
-for it -- <code>q.drop</code> above ends it first. <code>commit</code> and <code>rollback</code> end the
-<code>Transaction</code> whatever they answer, so neither can be called twice: a commit
-that fails (<code>busy</code>, a deferred foreign-key violation) has rolled back. One that
-meets another connection's lock first waits, as long as <code>busyTimeout</code> says;
-to try again after that, run the whole transaction again. A second <code>BEGIN</code>
-inside one is SQLite's error, reported as such. The
-<a href="#transactionmode">mode</a> says when the write lock is taken.</p>
-<p><strong>Code that runs either way.</strong> <code>Database</code> and <code>Transaction</code> both implement
-to the <a href="#connection"><code>Connection</code></a> protocol, so a function written
-against <code>Connection.view</code> runs on either:</p>
+<ul>
+<li>Write parentheses around the call if it has arguments, so that they don't belong to <code>with</code>.</li>
+<li>A <code>Statement</code> must end before <code>commit</code>: <code>q.drop</code>.</li>
+<li><code>commit</code> and <code>rollback</code> end the <code>Transaction</code>, even if they fail. After a failed <code>commit</code>, the changes are undone. To try again, run the whole transaction again.</li>
+<li>A transaction can't contain another.</li>
+</ul>
+<table>
+<colgroup>
+<col style="width: 16%">
+<col style="width: 83%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Mode</th>
+<th style="text-align: left">When the file is locked</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>deferred</code></td>
+<td>with the first statement. This is the default. A later change can fail with <code>busy</code>.</td>
+</tr>
+<tr>
+<td><code>immediate</code></td>
+<td>at once, for writing. Use this if the transaction changes something.</td>
+</tr>
+<tr>
+<td><code>exclusive</code></td>
+<td>at once, and others can't read either</td>
+</tr>
+</tbody>
+</table>
+<p><code>Database</code> and <code>Transaction</code> both implement the protocol <code>sqlite.Connection</code>. A function with a <code>Connection.view</code> works inside and outside a transaction:</p>
 <pre><code class="language-zerolang">count: function {c: sqlite.Connection.view} out i64 is {
     q: c.prepare sql: "select count(*) from account"
     if q.err then return -1
     s: q.step
     match s case row then return ((s.integer column: 0).or d: -1) else return -1
 }</code></pre>
-<h2 id="threads"><a href="#threads">4. Threads</a></h2>
-<p>A connection is used by one thread at a time -- reads included, since SQLite
-keeps state on the connection for every statement -- so <code>Database</code>,
-<code>Transaction</code>, <code>Statement</code> and <code>Row</code> implement
-<code>thread.Unshareable</code>. A connection may be moved to a thread
-(<code>db.take</code>), which owns it from then on, or borrowed by one
-(<code>db.borrow</code>), which keeps its owner off it until the join. A task holding a
-view of one is refused, as is one holding a Statement (which views its
-connection): the owner would go on using it beside the thread. To give
-several threads one database, give each its own connection -- <code>open</code> the
-same file on each -- or share one connection through a <code>sync.Mutex</code>,
-taking the lock for each turn. An <code>RwLock</code> will not do: its readers run at
-once.</p>
+<h2 id="what-the-compiler-checks"><a href="#what-the-compiler-checks">6. What the Compiler Checks</a></h2>
+<p>The compiler makes sure that nothing is used after its end. For this, objects lock each other:</p>
+<table>
+<colgroup>
+<col style="width: 22%">
+<col style="width: 33%">
+<col style="width: 44%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Object</th>
+<th style="text-align: left">Locks</th>
+<th style="text-align: left">Consequence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Statement</code></td>
+<td>its connection, for changes</td>
+<td>a <code>Database</code> can't be closed before its statements have ended. Many can exist at once.</td>
+</tr>
+<tr>
+<td><code>Step</code> with a row</td>
+<td>its statement</td>
+<td>the next <code>step</code> is possible when the last has ended</td>
+</tr>
+<tr>
+<td><code>Transaction</code></td>
+<td>its <code>Database</code></td>
+<td>while it exists, all statements run on the transaction</td>
+</tr>
+<tr>
+<td>a view of a text or a blob</td>
+<td>its row</td>
+<td>it can't outlive the row</td>
+</tr>
+</tbody>
+</table>
+<pre><code class="language-zerolang">db: sqlite.openMemory
+if db.err then return
+q: db.prepare sql: "select 1"
+if q.err then return
+# refused: close ends db, and q still holds it shared
+c: db.close
+print "\{q.columnCount}"</code></pre>
+<pre><code class="language-zerolang">db: sqlite.openMemory
+if db.err then return
+with tx: db.transaction do {
+    if tx.err then return
+    # refused: tx holds db exclusively, so db cannot run a statement itself
+    r: db.executeBatch sql: "select 1"
+}</code></pre>
+<h2 id="threads"><a href="#threads">7. Threads</a></h2>
+<p>One thread at a time can use a connection. You can move a connection to a thread, or lend it with <code>.borrow</code>. A view of a connection and a <code>Statement</code> can't go to another thread.</p>
+<p>If several threads need the same database, open the file once in each. Or share one connection with a <code>sync.Mutex</code>:</p>
 <pre><code class="language-zerolang"># Adder -- inserts through its handle to the shared connection
 Adder: class {
     # a handle to the lock that owns the connection
@@ -357,211 +509,43 @@ main: function is {
     }
     print "both inserted"
 }</code></pre>
-<p>A program that starts a thread builds SQLite multi-thread
-(<code>SQLITE_THREADSAFE=2</code>): SQLite's own shared state is locked, and each
-connection is left to the one thread the types allow.</p>
-<h2 id="index"><a href="#index">5. Index</a></h2>
-<p><strong>Types</strong></p>
-<ul>
-<li><a href="#database"><strong>Database</strong></a> -- <code>class as { :Connection  executeBatch  prepare  changes  totalChanges  lastInsertRowid  isAutocommit  busyTimeout  transaction  close }</code></li>
-<li><a href="#transaction"><strong>Transaction</strong></a> -- <code>class as { :Connection  executeBatch  prepare  changes  totalChanges  lastInsertRowid  isAutocommit  commit  rollback }</code></li>
-<li><a href="#connection"><strong>Connection</strong></a> -- <code>protocol { executeBatch  prepare  changes  totalChanges  lastInsertRowid  isAutocommit }</code></li>
-<li><a href="#statement"><strong>Statement</strong></a> -- <code>class as { bind...  parameterIndex  parameterCount  column...  step  execute  reset  clearBindings  sql }</code></li>
-<li><a href="#step"><strong>Step</strong></a> -- <code>union { row: Row  done: null  err: SqliteError }</code></li>
-<li><a href="#row"><strong>Row</strong></a> -- <code>class as { integer  real  text  blob  value  columnType  columnCount  columnName }</code></li>
-<li><a href="#value"><strong>Value</strong></a> -- <code>union { null  integer: i64  real: f64  text: String  blob: Bytes }</code></li>
-<li><a href="#sqliteerror"><strong>SqliteError</strong></a> -- <code>class { code: errorcode  extendedCode: i32  text: String  offset: optionval u64 }</code></li>
-<li><a href="#errorcode"><strong>errorcode</strong></a> -- SQLite's primary result codes</li>
-<li><a href="#columntype"><strong>columntype</strong></a> / <a href="#columnerror"><strong>columnerror</strong></a> -- a column's storage class; why a getter could not answer</li>
-<li><a href="#openmode"><strong>openmode</strong></a> / <a href="#transactionmode"><strong>transactionmode</strong></a> -- how to open a file; how a transaction locks</li>
-</ul>
-<p><strong>Functions</strong></p>
-<ul>
-<li><a href="#open"><strong>sqlite.open</strong></a> -- <code>function {path: StringView mode: openmode.create} out (Result Database E: SqliteError)</code></li>
-<li><a href="#openmemory"><strong>sqlite.openMemory</strong></a> -- <code>function out (Result Database E: SqliteError)</code></li>
-<li><a href="#version"><strong>sqlite.version</strong></a> -- <code>function out String</code></li>
-</ul>
-<h2 id="database"><a href="#database">6. Database</a></h2>
-<p>An open connection, owned: it closes when it goes out of scope. <code>open</code>
-gives it SQLite's extended result codes and a 5 second busy timeout.</p>
-<ul>
-<li><code>executeBatch sql:</code> -- runs one or more statements separated by
-    <code>;</code>, stopping at the first failure; result rows are discarded</li>
-<li><code>prepare sql:</code> -- compiles exactly one statement into a
-    <code>Statement</code> pinning the <code>Database</code>. SQL with a second statement after
-    the first is refused (a trailing comment is not one); SQL holding no
-    statement at all -- empty, a comment, a lone <code>;</code> -- prepares and steps
-    straight to <code>done</code></li>
-<li><code>changes</code> / <code>totalChanges</code> -- rows the last INSERT, UPDATE or
-    DELETE changed; rows changed since the connection opened, triggers'
-    included</li>
-<li><code>lastInsertRowid</code> -- the rowid of the last row inserted, 0 before any</li>
-<li><code>isAutocommit</code> -- true when no transaction is open</li>
-<li><code>busyTimeout wait:</code> -- how long a statement meeting
-    another connection's lock waits before failing with <code>busy</code>, a
-    <a href="./stdlib_time.html#duration">duration</a>. <code>open</code> sets 5 seconds; zero fails
-    at once</li>
-<li><code>transaction mode:</code> -- begins a <a href="#transaction"><code>Transaction</code></a></li>
-<li><code>close</code> -- closes now, answers what closing reported, and ends the
-    <code>Database</code></li>
-</ul>
-<h2 id="transaction"><a href="#transaction">7. Transaction</a></h2>
-<p>An open transaction, pinning its <code>Database</code> exclusively. It runs
-statements as the <code>Database</code> does (it is a <code>Connection</code>), and ends with
-<code>commit</code>, <code>rollback</code>, or going out of scope, which rolls back. See
-<a href="#transactions">Transactions</a>.</p>
-<h2 id="connection"><a href="#connection">8. Connection</a></h2>
-<p>The protocol <code>Database</code> and <code>Transaction</code> implement:
-<code>executeBatch</code>, <code>prepare</code>, <code>changes</code>, <code>totalChanges</code>,
-<code>lastInsertRowid</code> and <code>isAutocommit</code>. Write a helper against
-<code>Connection.view</code> and it runs inside a transaction or outside one.</p>
-<h2 id="statement"><a href="#statement">9. Statement</a></h2>
-<p>A compiled statement, owned, pinning the connection it was prepared on.
-Parameters are 1-based -- <code>?1</code>, or a named <code>:id</code> / <code>@id</code> / <code>$id</code>
-whose index <code>parameterIndex</code> finds -- and columns 0-based.</p>
-<ul>
-<li><strong>Binding.</strong> <code>bindInteger</code>, <code>bindReal</code>, <code>bindText</code>,
-    <code>bindBlob</code>, <code>bindNull</code> and <code>bindValue</code> (a <code>Value</code>) set one
-    parameter; text and blobs are copied. A binding stays until rebound or
-    <code>clearBindings</code>; an unbound parameter is NULL. Binding a statement
-    that has run resets it first. A bind that fails -- no such parameter --
-    is reported by the next <code>step</code> or <code>execute</code>, naming the parameter</li>
-<li><strong>Lists.</strong> <code>bindIntegerList</code>, <code>bindRealList</code>,
-    <code>bindTextList</code> and <code>bindBlobList</code> bind a whole list as the rows of
-    SQLite's <code>carray</code> table: <code>where id in carray(?1)</code> tests membership
-    with one statement, however long the list. An empty list matches
-    nothing. <code>bindTextList</code> passes each string as a C string, so one
-    holding a NUL byte ends there</li>
-<li><strong>Running.</strong> <code>step</code> answers the next <a href="#step"><code>Step</code></a>;
-    <code>execute</code> runs to completion and answers how many rows changed,
-    refusing a statement that yields a row; <code>reset</code> rewinds it, keeping
-    its bindings</li>
-<li><strong>Describing.</strong> <code>parameterCount</code>, <code>columnCount</code>,
-    <code>columnName</code> (the <code>AS</code> alias, else SQLite's name), and the column
-    metadata <code>columnDeclaredType</code>, <code>columnTableName</code>,
-    <code>columnOriginName</code>, <code>columnDatabaseName</code> -- each <code>null</code> for an
-    expression column; <code>sql</code> is the statement's text</li>
-</ul>
-<pre><code class="language-zerolang">db: sqlite.openMemory
-if db.err then return
-ids: ListVal i64
-ids.append 1
-ids.append 2
-sel: db.prepare sql: "select count(*) from person where id in carray(?1)"
-if sel.err then return
-sel.bindIntegerList parameter: 1 values: ids</code></pre>
-<h2 id="step"><a href="#step">10. Step</a></h2>
-<p>What <code>step</code> answers: <code>row</code> with the next <a href="#row"><code>Row</code></a>,
-<code>done</code> when the statement has run to completion, or <code>err</code> with the
-<a href="#sqliteerror"><code>SqliteError</code></a>. The row pins the statement
-exclusively: the next <code>step</code> is taken once this <code>Step</code> has gone.</p>
-<h2 id="row"><a href="#row">11. Row</a></h2>
-<p>One result row, read by column. Its getters are <strong>strict</strong>, and
-convert only what cannot lose:</p>
-<ul>
-<li><code>integer</code> -- INTEGER only; a REAL is <code>mismatch</code>, not truncated</li>
-<li><code>real</code> -- REAL, or an INTEGER converted</li>
-<li><code>text</code> -- TEXT, checked to be UTF-8 (<code>encoding</code> when it is
-    not), as a <code>StringView</code> into the row</li>
-<li><code>blob</code> -- BLOB, as a <code>ByteView</code> into the row</li>
-<li><code>value</code> -- whatever the column holds, copied out as a
-    <a href="#value"><code>Value</code></a></li>
-<li><code>columnType</code>, <code>columnCount</code>, <code>columnName</code></li>
-</ul>
-<p>NULL answers <code>columnerror.null</code>, another storage class <code>mismatch</code>, a
-column the row lacks <code>range</code>. The <code>text</code> and <code>blob</code> views live as long
-as the row; copy one (<code>.copy</code>) to keep it.</p>
-<h2 id="value"><a href="#value">12. Value</a></h2>
-<p>A column's value, owned: <code>null</code>, <code>integer</code> (<code>i64</code>), <code>real</code>
-(<code>f64</code>), <code>text</code> (<code>String</code>) or <code>blob</code> (<code>Bytes</code>) -- SQLite's five
-storage classes. <code>Row.value</code> copies one out; <code>Statement.bindValue</code> binds
-one.</p>
-<h2 id="sqliteerror"><a href="#sqliteerror">13. SqliteError</a></h2>
-<p>Why an SQLite call failed: <code>code</code>, the primary result code as an
-<a href="#errorcode"><code>errorcode</code></a> arm; <code>extendedCode</code>, SQLite's extended
-code, which refines it (a UNIQUE violation within <code>constraint</code>);
-<code>text</code>, the failure in words, which is SQLite's own description; and <code>offset</code>, the byte offset into
-the SQL of a syntax or name error -- <code>select nosuchfunction(1)</code> fails at 7.</p>
-<h2 id="errorcode"><a href="#errorcode">14. errorcode</a></h2>
-<p>SQLite's primary result codes, each arm the code of the same name
-(<code>busy</code> is <code>SQLITE_BUSY</code>): <code>error</code>, <code>internal</code>, <code>permission</code>,
-<code>abort</code>, <code>busy</code>, <code>locked</code>, <code>noMemory</code>, <code>readOnly</code>,
-<code>interrupt</code>, <code>ioError</code>, <code>corrupt</code>, <code>notFound</code>, <code>full</code>,
-<code>cannotOpen</code>, <code>lockProtocol</code> (SQLITE_PROTOCOL; <code>protocol</code> is a
-keyword), <code>schema</code>, <code>tooBig</code>, <code>constraint</code>, <code>mismatch</code>,
-<code>misuse</code>, <code>noLargeFileSupport</code>, <code>authorization</code>, <code>format</code>,
-<code>range</code>, <code>notADatabase</code>, <code>notice</code>, <code>warning</code>.</p>
-<h2 id="columntype"><a href="#columntype">15. columntype</a></h2>
-<p>A column's storage class: <code>null</code>, <code>integer</code>, <code>real</code>, <code>text</code>,
-<code>blob</code>.</p>
-<h2 id="columnerror"><a href="#columnerror">16. columnerror</a></h2>
-<p>Why a <code>Row</code> getter could not answer: <code>null</code> (the column is NULL),
-<code>mismatch</code> (another storage class), <code>range</code> (no such column),
-<code>encoding</code> (TEXT that is not UTF-8).</p>
-<h2 id="openmode"><a href="#openmode">17. openmode</a></h2>
-<p>How <a href="#open"><code>open</code></a> opens a file: <code>create</code> (read and write,
-creating it; the default), <code>readWrite</code> (an existing file), <code>readOnly</code>.</p>
-<h2 id="transactionmode"><a href="#transactionmode">18. transactionmode</a></h2>
-<p>When a transaction takes its locks -- SQLite's <code>BEGIN DEFERRED</code>,
-<code>IMMEDIATE</code>, <code>EXCLUSIVE</code>. <code>deferred</code> (the default) locks as it first
-reads and then writes, so a write can still meet <code>busy</code>;
-<code>immediate</code> takes the write lock at <code>BEGIN</code>; <code>exclusive</code> also keeps
-readers out outside WAL mode.</p>
-<h2 id="open"><a href="#open">19. open</a></h2>
-<p>Open the database file at <code>path</code>, creating it in <code>create</code> mode. A file
-that cannot be opened as <code>mode</code> asks fails with <code>cannotOpen</code>, the
-text naming it.</p>
-<h2 id="openmemory"><a href="#openmemory">20. openMemory</a></h2>
-<p>A new, empty database in memory, gone when it closes.</p>
-<h2 id="version"><a href="#version">21. version</a></h2>
-<p>The SQLite library's version, <code>3.54.0</code>.</p>
-<h2 id="building"><a href="#building">22. Building</a></h2>
-<h3 id="the-object-cache"><a href="#the-object-cache">22.1. The object cache</a></h3>
-<p>SQLite is one C file of about 9.5 MB. A program that reaches the unit
-records it on a <code>zcsrc:</code> header line of its emitted C, and <code>zc build</code> /
-<code>zc run</code> compile it once into the <strong>object cache</strong> -- keyed by the
-source, the compiler that links, the target and the flags, a program's
-sanitizers included -- and link that object from then on. The first build pays the compile: about 15 s under
-gcc -O2, well under a second under tcc. A cross build (<code>--target
-aarch64-linux-gnu</code>) compiles its own object with the cross compiler. A user
-unit that happens to be named <code>sqlite</code> builds nothing: the rows that
-bring SQLite in apply only to the unit that declares its natives.</p>
-<p>The cache is <code>$ZC_OBJ_CACHE</code>, else <code>zerolang/obj</code> under the user's
-cache directory; deleting it is always safe. <code>zc cobj &lt;file.c&gt;</code> builds
-the objects a hand-run compiler needs and prints their paths. See
-<a href="./zc.html">zc</a>, C sources a unit builds.</p>
-<h3 id="compile-options"><a href="#compile-options">22.2. Compile options</a></h3>
-<p>The library is compiled <code>-O2 -DNDEBUG -w</code> with the same options on every
-target, whatever the program is built with:</p>
-<ul>
-<li><code>SQLITE_THREADSAFE=0</code> -- one thread; <code>SQLITE_THREADSAFE=2</code> in a
-    program that starts a thread (see <a href="#threads">Threads</a>)</li>
-<li><code>SQLITE_DQS=0</code> -- a double-quoted string is an identifier, never
-    a string literal</li>
-<li><code>SQLITE_OMIT_LOAD_EXTENSION</code>, <code>SQLITE_OMIT_DEPRECATED</code>,
-    <code>SQLITE_OMIT_SHARED_CACHE</code>, <code>SQLITE_OMIT_PROGRESS_CALLBACK</code></li>
-<li><code>SQLITE_DEFAULT_MEMSTATUS=0</code>, <code>SQLITE_DEFAULT_WAL_SYNCHRONOUS=1</code>,
-    <code>SQLITE_LIKE_DOESNT_MATCH_BLOBS</code>, <code>SQLITE_MAX_EXPR_DEPTH=0</code>,
-    <code>SQLITE_STRICT_SUBTYPE=1</code></li>
-<li>enabled: FTS5, R*Tree, the math functions, percentile, the
-    <code>dbstat</code> table, column metadata, <code>carray</code>; JSON and deserialize are
-    on by default</li>
-</ul>
-<p>Every other behaviour is SQLite's default -- foreign keys, for one, are off
-until a program runs <code>pragma foreign_keys = on</code>. Each option's reason is
-in <code>vendor/sqlite/VERSION.md</code>.</p>
-<h3 id="upgrading"><a href="#upgrading">22.3. Upgrading</a></h3>
-<p><code>vendor/sqlite/VERSION.md</code> holds the procedure: read the release's
-change log, run <code>tools/vendor-sqlite/vendor-sqlite.sh &lt;version&gt; &lt;year&gt;
-&lt;sha3-256&gt;</code> (which refuses a download whose hash does not match), update
-the version record, and run <code>make ci</code> -- its <code>sqlite-decls-guard</code>
-compiles the unit's C declarations against the new <code>sqlite3.h</code>, and every
-sqlite program runs under gcc, clang, tcc and an aarch64 build. One commit.</p>
-<h3 id="not-yet"><a href="#not-yet">22.4. Not yet</a></h3>
-<p>SQL functions, collations and hooks written in zerolang need calls from C
-into zerolang, which the language does not have yet. Savepoints, cached
-statements, column access by name, and the backup, blob and serialize APIs
-are not bound yet.</p>
+<h2 id="errors"><a href="#errors">8. Errors</a></h2>
+<p>A <code>SqliteError</code> has these fields:</p>
+<table>
+<colgroup>
+<col style="width: 16%">
+<col style="width: 83%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Field</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>code</code></td>
+<td>the kind of the error: an <code>sqlite.errorcode</code>, such as <code>busy</code>, <code>constraint</code> or <code>cannotOpen</code>. The names are those of SQLite's result codes.</td>
+</tr>
+<tr>
+<td><code>extendedCode</code></td>
+<td>SQLite's more exact number</td>
+</tr>
+<tr>
+<td><code>text</code></td>
+<td>a message</td>
+</tr>
+<tr>
+<td><code>offset</code></td>
+<td>for an error in the SQL, the position of the byte</td>
+</tr>
+</tbody>
+</table>
+<h2 id="building"><a href="#building">9. Building</a></h2>
+<p>The first build of a program with this unit compiles SQLite, which takes several seconds. The result is kept for later builds (see <a href="./zc.html">zc</a>).</p>
+<p>SQLite is compiled with these extensions: FTS5, R*Tree, JSON, the mathematical functions, percentile, <code>dbstat</code> and <code>carray</code>. A text in double quotes is a name, never a string.
+Extensions can't be loaded while the program runs.</p>
+<p>These parts of SQLite are not available yet: functions and hooks written in zerolang, savepoints, and the interfaces for backup, for reading a blob in pieces, and for serializing.</p>
 </main>
 </body>
 </html>

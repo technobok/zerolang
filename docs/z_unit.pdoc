@@ -33,10 +33,8 @@
 
 [== Overview]
 
-[~ z] is the unit that says what a build is. The compiler [b writes] it,
-before the build begins, from the values the build uses after every flag:
-the target, the unit, the switches. A program reads them as ordinary
-constants of an ordinary unit:
+The unit [~ z] tells a program how it is built: for which system, with which switches, and with which settings of the project. [~ zc] writes the unit for each
+build. Its members are ordinary constants:
 
 [code language: zerolang """
   main: function is {
@@ -45,9 +43,8 @@ constants of an ordinary unit:
   }
   """]
 
-There is no answer machinery behind it and nothing native about it: the
-values are constants written into a file, so a unit-level [~ if] folds on
-them like on any other constant, and a branch it decides never reaches the C.
+An [~ if] with such a constant as its condition is decided while the program is compiled. The other branch isn't part of the program. So code for one
+system can stand beside code for another:
 
 [code language: zerolang """
   exeSuffix: (
@@ -63,14 +60,39 @@ them like on any other constant, and a branch it decides never reaches the C.
   }
   """]
 
-[== Where it lives]
 
-The files are generated into the compiler's own folder, [~ .zerolang/],
-which sits beside a project's [~ project.zd] (see [~ zc.pdoc]). Outside a
-project it is a folder of the user's cache directory
-([~ $XDG_CACHE_HOME/zerolang/], else [~ ~/.cache/zerolang/]), so nothing is
-ever written beside a lone source file. Each target has a folder of its
-own, so builds for several targets sit side by side:
+[== z.build]
+
+[table cols: "2 5"]:
+  Constant                                      |Meaning
+  [~ os]                                        |the operating system: [~ linux], [~ darwin], [~ windows] or [~ other], an arm of [~ z.build.oskind]
+  [~ arch]                                      |the processor: [~ x86_64], [~ aarch64] or [~ other], an arm of [~ z.build.archkind]
+  [~ triple]                                    |the target as a text, such as [~ x86_64-linux]
+  [~ main]                                      |the name of the program's unit
+  [~ sourceDirs]                                |the source folders, relative to the project's folder
+  [~ outputDir]                                 |the folder for the executable
+  [~ release], [~ fastHash], [~ readableNames]  |whether the switch is on
+  [~ zcVersion]                                 |the version of [~ zc]
+
+Test for a system with [~ z.build.os.linux].
+
+[~ os] and [~ arch] come from the option [~ --target], or from the project's setting [~ target]. Without either, they describe the computer that compiles.
+So give [~ --target] too if you compile for another system with [~ --cc] (see [> to: ./zc.html zc]).
+
+No constant contains an absolute path or the name of the C compiler. So a program doesn't depend on the computer that built it.
+
+
+[== z.project]
+
+[~ z.project] has a constant for each setting that [~ project.zd] can have, such as [~ z.project.sourceDirs] and [~ z.project.programs] (see
+[> to: ./zc.html zc]). A setting that the file leaves out has its default. An option on the command line changes [~ release],
+[~ fastHash] and [~ readableNames] here too. The unit exists only in a project.
+
+
+[== The Files]
+
+[~ zc] writes the unit to the folder [~ .zerolang] beside [~ project.zd]. Outside a project, this is a folder in your cache directory. You can delete it at any
+time. Each target has its own folder:
 
 [code """
   .zerolang/
@@ -81,62 +103,4 @@ own, so builds for several targets sit side by side:
       z/project.z                 -- the project's settings, in a project
   """]
 
-[~ z/project.z] holds the settings [~ project.zd] gives, so
-[~ z.project.programs] is the [~ programs] the project file lists. A file is
-rewritten only when its text
-changes, and the build reads the text it generated, not the copy on disk,
-so two builds running at once never read each other's values.
-
-The generated layer is bound [b between] the source roots and the
-stdlib: a project's own unit named [~ z] shadows it, exactly as a user unit
-shadows the stdlib's.
-
-[== z.build]
-
-[ul]:
-  [* [~ os] -- the operating system the build is for, an [~ oskind]]
-  [* [~ arch] -- the architecture the build is for, an [~ archkind]]
-  [* [~ triple] -- the [~ --target] triple as given (or the project's
-    [~ target]), else the host's, as [~ <arch>-<os>]]
-  [* [~ main] -- the unit the build compiles]
-  [* [~ sourceDirs] -- the source roots, the first searched first, each
-    relative to the project directory ([~ "\"\""] for one outside it): a
-    [~ staticlist StringView]]
-  [* [~ outputDir] -- where the executable goes when [~ -o] names none]
-  [* [~ release], [~ fastHash], [~ readableNames] -- the
-    switches, [~ true] or [~ false]]
-  [* [~ zcVersion] -- the version of [~ zc] that wrote the file]
-
-[ul]:
-  [* [~ oskind] -- [~ variant { linux: null  darwin: null  windows: null  other: null }]]
-  [* [~ archkind] -- [~ variant { x86_64: null  aarch64: null  other: null }]]
-
-[~ value.arm] is always a predicate, so [~ z.build.os.linux] and
-[~ z.build.os == z.build.oskind.linux] fold alike.
-
-No value names an absolute path: a path is relative to the project
-directory, so the file has the same shape on every machine. The header
-comment lays out where each root of the build comes from, and names the C
-toolchain the build used -- in the comment only. The toolchain is the C
-backend's business, and no constant a program can read names it.
-
-[p [b Caveat]]
-
-[~ os] and [~ arch] come from [~ --target] (or the project's [~ target])
-when one is given and from the host otherwise. A cross [~ --cc] used
-[b without] [~ --target] therefore leaves them describing the host while
-the C compiler targets something else.
-
-The triple is [b parsed], not substring-matched: each [~ -] separated
-component is matched whole against the arm names and their aliases, and a
-triple naming no operating system or two of them is refused at the flag.
-See the cross-compilation section of [~ zc.pdoc] for the vocabulary.
-
-[== z.project]
-
-The project's settings, when there is a project: [~ z.project.sourceDirs],
-[~ z.project.programs], and every other setting of [~ toolchain.project] (see
-[~ zc.pdoc], Projects), each at its default where [~ project.zd] leaves it out,
-and each switch ([~ release], [~ fastHash], [~ readableNames]) as the
-build's flags left it. A string is a [~ StringView] constant, a list a
-[~ staticlist StringView], a switch a [~ bool].
+If a project has a unit [~ z] of its own, that unit is used in its place.
