@@ -30,32 +30,27 @@
   [div id: tocfile Table of Contents]
   [doc.toc]
 
-[== What a native unit is]
+[== What a Native Unit Is]
 
-A declaration marked [~ is native] has no body in zerolang. Its body is
-written in C, in the [_* C implementation file] of its unit:
-[~ <unit>/nativec.zd], in the directory of the unit's own name beside
-[~ <unit>.z]. A unit with such a declaration is a [_* native unit]. The file
-can hold the C for functions, for a class's methods, and for whole classes.
-It also holds what the unit needs from the C toolchain: the libraries to link,
-the C sources to build, and the compilers that cannot build it.
+Most code is written in zerolang only. Two things need C: to call a C library, and to call the operating system in a way that the standard
+library doesn't offer. For these, a function or a class can be declared with [~ is native] and written in C. A unit that does this is a
+[_* native unit].
 
-The file is a data file (see [> to: ./zdata.html zdata]). Its value has the
-type [~ runtime.nativec], which [~ lib/system/runtime.zd] declares. That file
-also documents each field. The standard library's units are native units in
-the same way: the C of [~ io] is in [~ lib/system/io/nativec.zd].
+The C stands in a data file of the unit, [~ nativec.zd], in the folder with the unit's name:
 
-[ul]:
-  [* The standard library's files are built into [~ zc]. A build does not
-    read them.]
-  [* The file of any other unit is read and checked each time a program that
-    reaches the unit is built, as [~ zc data] checks a data file. An error in
-    the file stops the build, and names the file and the line.]
-  [* A native declaration that the program uses, and that has no row in its
-    unit's file, is error [~ E0501]. When the unit has no file, the error names
-    the file that it looked for.]
+[code """
+  counter.z             the unit
+  counter/nativec.zd    its C
+  """]
 
-[== A first native unit]
+The file also says which libraries the program has to be linked with. The compiler reads the file when it builds a program that uses the unit,
+and reports errors in it with their line. A native function that is used and has no C is refused with [~ E0501].
+
+The checker knows only what the declaration says. It can't see what the C does, so a mistake in the C can break what the language
+promises elsewhere: that memory is used correctly, and that threads don't disturb each other. Keep the C small.
+
+
+[== A First Native Unit]
 
 The unit [~ counter] declares two native functions:
 
@@ -74,19 +69,8 @@ The unit [~ counter] declares two native functions:
   }
   """]
 
-Its C is in [~ counter/nativec.zd]. Each native has a [_* row], found by its
-[~ key]: the name of the declaration in its unit. The row's fragment is C that
-is written once into a program that uses the native. The C function of a
-native free function is named [~ z_<unit>_<name>], and takes its arguments in
-their declared order. An argument is passed the same way whatever the
-parameter's marker, and what the marker says of the value is the C function's
-part of the agreement: it keeps, or ends, what a [~ .take] parameter is given,
-and neither ends nor keeps what it is given by any other. A [~ .drop]
-parameter's value is ended by the caller when the function returns. A native
-method's receiver is a pointer to the object, whatever its marker, and follows the
-same rule: the caller ends a [~ .drop] receiver, and the C function owns what a
-[~ .take] receiver points at. [~ hypot] calls [~ sqrt], so a program that reaches
-the unit links the C math library ([~ m]):
+Its file [~ counter/nativec.zd] has a [_* row] for each. The row's [~ key] is the name of the function, and its [~ fragments] hold the C. The second
+function calls [~ sqrt], so the unit links the C library [~ m]\:
 
 [code language: zdata """"
   # nativec -- counter's C implementation
@@ -129,105 +113,196 @@ the unit links the C math library ([~ m]):
   5
   """]
 
-The fixtures under [~ tests/fixtures/user_native/] are two larger native
-units. [~ mystery] has a hidden subunit's native, a fragment that calls the
-standard library's C, and a variant row chosen by a fact. [~ cellar] has
-native classes written from C templates.
+Both parts are data values of types from the unit [~ runtime] (see [> to: ./zdata.html zdata]). The file
+[~ lib/system/runtime.zd] describes every type and field. The standard library's own native units are good examples: the C of the unit
+[~ io] is in [~ lib/system/io/nativec.zd].
+
+
+[== Functions]
+
+The C function for the function [~ name] of the unit [~ unit] is called [~ z_unit_name]. Its parameters are those of the declaration, in the
+same order:
+
+[table cols: "3 3 3"]:
+  In zerolang                              |In C, for a function                     |In C, for a method
+  [~ i64], [~ u8], and the other integers  |[~ int64_t], [~ uint8_t], …              |the same
+  [~ f64], [~ f32], [~ bool]               |[~ double], [~ float], [~ bool]          |the same
+  [~ StringView] and the other views       |the struct                               |the struct
+  a record, a variant or an option         |the struct                               |the struct
+  [~ String]                               |the struct                               |the struct
+  a list or [~ Bytes]                      |a pointer, but the struct for [~ .take]  |a pointer
+  a map or a set                           |a pointer                                |a pointer
+  a class or a union                       |a pointer, but the struct for [~ .take]  |the struct
+  the receiver                             |–                                        |a pointer
+
+A result is returned in the same form as an argument of a function: as the struct, or as the number.
+
+A fragment is ordinary C. It is written once into each program that uses the function.
+
+[=== Names of Types]
+
+The C names of types are chosen by the compiler. In a fragment, a name between two [~ @] is a [_* hole], which the compiler fills with the real name.
+So [~ z_@StringView@_t] is the struct of [~ StringView], and [~ z_@String@_append] is the C function that appends to a [~ String]\:
+
+[code language: zerolang check: none """
+  # upper -- s with its ASCII letters in upper case
+  upper: function {s: StringView} out String is native
+
+  # Counter -- a number that C counts up
+  Counter: class { n: i64 } as {
+      bump: function {t: this.borrow by: i64} out i64 is native
+  }
+
+  main: function is {
+      print (upper "abc")
+      c: Counter n: 1
+      print "\{c.bump 4} \{c.n}"
+  }
+  """]
+
+[code language: zdata """"
+  c: runtime.nativec
+
+  implementation: (
+      c.implementation
+      rows: list {
+          (
+              c.row
+              key: "upper"
+              needs: list { "prelude.@String_create" "prelude.@String_append" }
+              fragments: list {
+                  """
+                  static z_@String@_t z_words_upper(z_@StringView@_t s) {
+                      z_@String@_t out = z_@String@_create(s.size);
+                          z_@String@_append(&out, s.data, s.size);
+                      for (uint64_t i = 0; i < out.size; i++) {
+                          if (out.data[i] >= 'a' && out.data[i] <= 'z') out.data[i] -= 32;
+                      }
+                      return out;
+                  }
+                  """
+              }
+          )
+          (
+              c.row
+              key: "Counter.bump"
+              fragments: list {
+                  """
+                  static int64_t z_@Counter@_bump(z_@Counter@_t* c, int64_t by) {
+                      c->@MEMBER_Counter.n@ += by;
+                      return c->@MEMBER_Counter.n@;
+                  }
+                  """
+              }
+          )
+      }
+  )
+  """"]
+
+[code """
+  $ zc run words.z
+  ABC
+  5 5
+  """]
+
+The text of a [~ StringView] and of a [~ String] is in [~ data], and its number of bytes in [~ size]. A byte 0 at the end is not promised. The C functions
+for [~ String] are in the unit [~ prelude], and a row says which it calls in [~ needs]. [> to: holes Holes] below lists the other holes.
+
+[=== Who Ends an Argument]
+
+[ul]:
+  [* An argument for a [~ .take] parameter belongs to the C function. It has to keep the value or end it. A [~ String] is
+    ended with [~ z_@String@_free(&s)], which needs [~ prelude.@String_free].]
+  [* Any other argument belongs to the caller. The C function neither ends it nor keeps it. This holds for a [~ .drop] parameter too: the
+    caller ends the value when the function returns.]
+
+[=== Functions That Can Panic]
+
+A function that can fail because of a mistake in the program should report the place of the call. If its row has [~ "place: true"], it
+gets the place as its first parameter, [~ uint64_t _at], and passes it to [~ z_panic_at]\:
+
+[code """
+  static int64_t z_counter_half(uint64_t _at, int64_t n) {
+      if (n % 2 != 0) z_panic_at(_at, "half of an odd number");
+      return n / 2;
+  }
+  """]
+
 
 [== Rows]
 
-A row's [~ key] says what the row implements:
+A row's [~ key] says what the row is for:
 
 [ul]:
-  [* [~ <function>] -- a free function of the unit ([~ readText]).]
-  [* [~ <type>.<member>] -- a member of a type of the unit ([~ File.close],
-    [~ u8.+]).]
-  [* [~ @<name>] -- a helper, which several rows share. No declaration of the
-    unit can spell a name that starts with [~ @].]
+  [* [~ function] is a function of the unit.]
+  [* [~ type.member] is a method or an operator of a type of the unit: [~ File.close], [~ point.+].]
+  [* [~ @name] is C that several rows share. It belongs to no declaration.]
 
-A row holds C in one of three forms:
+The C is given in one of three ways:
 
 [ul]:
-  [* [~ body] -- a C expression, written where the native is used. A body
-    is for a member of a type: an operator, a conversion, a method. Its holes
-    (below) are the operands.]
-  [* [~ fragments] -- C functions, each written once into a program that
-    uses the native.]
-  [* [~ pieces] -- a fragment in parts. A piece is written only when a need
-    names its demand; a piece with no demand is written always.]
+  [* [~ fragments] are C functions.]
+  [* [~ body] is a C expression, which is written in place of each call. It suits operators and short methods.]
+  [* [~ pieces] are fragments that are written only if something needs them.]
 
-The other fields of a row:
+These fields are used most:
 
-[table]:
-  [tr [th Field] [th What it says]]
-  [tr [td [~ needs]] [td the rows that this row's C calls. A need is
-    a demand of the row's own unit ([~ @errno]) or [~ <unit>.<demand>] of
-    another unit's ([~ prelude.@xmalloc]). Without the need, the callee is not
-    written, and the C does not compile.]]
-  [tr [td [~ demand]] [td the demands that reach the row, when that is
-    not the last part of the key: a member's name, [~ @unit] (the unit is
-    used), [~ uses_<T>] (the C names the unit's type [~ T]).]]
-  [tr [td [~ form]] [td what the body is: [~ c.form.call], a call
-    (the default), or [~ c.form.value], a value computed from the holes with
-    no call.]]
-  [tr [td [~ byPointer]] [td the body takes its operands by pointer.]]
-  [tr [td [~ constant]] [td a variant row, used in place of the plain
-    row of the same key when the arguments at these positions are constants.]]
-  [tr [td [~ fact]] [td a variant row, used in place of the plain row of
-    the same key when the fact holds (below).]]
-  [tr [td [~ pulls]] [td the demands of other units that using the row
-    makes at once.]]
-  [tr [td [~ members]] [td the template members of other instances
-    that the fragments call ([~ List_String.append]).]]
-  [tr [td [~ via]] [td on a native free function: the template function
-    of the class instance that the function returns is its body.]]
-  [tr [td [~ callsEquals]] [td on an [~ ==]/[~ !=] row: the body calls
-    the generated [~ ==] of its type.]]
-  [tr [td [~ call]] [td on a [~ StringView] member: how a call of the
-    member is written.]]
-  [tr [td [~ place]] [td the fragment's function can panic for its
-    caller: it takes the place of the call ([~ uint64_t _at], a
-    [~ Z_PLACE] value) as its first parameter, ahead of the receiver, and
-    gives it to [~ z_panic_at] or [~ z_oob]. A template section takes the
-    same field.]]
+[table cols: "2 8"]:
+  Field          |Meaning
+  [~ needs]      |the rows whose C this row's C calls: [~ @name] in this unit, or [~ unit.@name] in another. Without it, the C that is called may be missing.
+  [~ demand]     |when to write the row, if that isn't said by its key: a list of members that use it
+  [~ place]      |the C function gets the place of the call
+  [~ fact]       |use this row only if the fact holds: see [> to: facts Facts]
+  [~ form]       |[~ c.form.value] for a body that only computes and calls nothing
+  [~ byPointer]  |the body gets its operands as pointers
 
-The rows of a unit are in [_* load order]: the C of a row is written after
-the C of the rows above it. A row must stand below every row whose C it uses.
+Rows are written in the order of the file. So a row stands below the rows whose C it uses.
+
 
 [== Holes]
 
-A body, a fragment and a piece can have [_* holes]: names between [~ @]
-characters, which [~ zc] fills when it writes the C.
+The compiler fills in these holes in a body, a fragment or a piece:
 
-[ul]:
-  [* [~ @L@], [~ @R@] -- the left and right operands of an operator.]
-  [* [~ @V@] -- the receiver of a row that takes no argument.]
-  [* [~ @A1@], [~ @A2@], ... -- the arguments, in declared order. The
-    receiver is not counted.]
-  [* [~ @AT@] -- the place of the call in the source, for a body whose
-    function can panic: the body passes it on, first
-    ([~ z_div_i64(@AT@, @L@, @R@)]).]
-  [* [~ @T@] -- the C name of the receiver's type, without its [~ z_].]
-  [* [~ @<Type>@] -- the C name of a type, without its [~ z_], by its
-    name ([~ z_@File@_t]).]
-  [* [~ @TAG_<type>@], [~ @ARM_<type>.<arm>@], [~ @MEMBER_<type>.<name>@]
-    -- the discriminator of a variant, the tag of one of its arms, and a member
-    of a struct that [~ zc] writes for a declaration.]
-  [* [~ @BOX_<type>.<protocol>@] -- the C name, without its [~ z_], of the
-    function that lends a value of the type as the protocol:
-    [~ z_<protocol>_t f(const z_<type>_t* val)]. [~ zc] writes the function
-    after the rows, so the fragment declares it before it calls it.]
+[table cols: "3 7"]:
+  Hole                     |Stands for
+  [~ @L@], [~ @R@]         |the left and the right operand of an operator
+  [~ @V@]                  |the receiver of a method without arguments
+  [~ @A1@], [~ @A2@], …    |the arguments in the order of the declaration, without the receiver
+  [~ @AT@]                 |the place of the call, for a body that calls a function that can panic
+  [~ @T@]                  |the C name of the receiver's type, without [~ z_]
+  [~ @Type@]               |the C name of the type [~ Type], without [~ z_]: [~ z_@File@_t] is the struct of [~ File]
+  [~ @TAG_type@]           |how the C reads the tag of a union or a variant
+  [~ @ARM_type.arm@]       |the tag of one arm
+  [~ @MEMBER_type.name@]   |the name of a field, or of an arm's value, in the C struct
+  [~ @BOX_type.protocol@]  |a function that lends a value of the type as a value of the protocol. Declare it before you call it: [~ z_protocol_t f(const z_type_t* val)]
 
-An operand is read once, in written order, before the body. A lone [~ @]
-opens a hole, so C that needs the character itself cannot have one in a
-fragment.
+An operand is computed once and in the order of the source, even if a body names it more than once. The character [~ @] itself can't be
+written in the C.
 
-[== Facts and variant rows]
 
-A [_* fact] is true of the whole program: it holds when the program uses any
-of the declarations it lists. A row with [~ fact] is a variant of the plain
-row of the same key. When the fact holds, the variant is used. When it does
-not hold, the variant is dropped. The variant stands above the plain row.
+[== Classes]
+
+A class with native methods is declared like any class. The C function for the method [~ name] is called [~ z_@Class@_name], and its first
+parameter is a pointer to the object:
+
+[code """
+  static void z_@File@_close(z_@File@_t* p) { … }
+  """]
+
+If the class holds something that has to be given back, such as a file or a handle, it declares [~ final] with
+[~ is native], and the C gives it back. The compiler calls [~ final] when the object ends, and then ends the object's fields. It may also call it for
+an object whose bytes are all zero, because a value has moved out of it. For such an object, [~ final] has to do nothing.
+
+A class whose [~ final] is written in zerolang has a hidden field [~ live]. C that makes such an object sets it: [~ p->live = true].
+
+A class can also have its whole struct written in C, and a generic class can have C with holes for its type arguments. The standard
+library writes its collections in this way. [~ lib/system/runtime.zd] describes it under [~ classes] and [~ templates].
+
+
+[== Facts]
+
+A [_* fact] says something about the whole program: it holds if the program uses one of the declarations that it lists. A row with a [~ fact] is
+used only if the fact holds. It stands above the row with the same key that is used otherwise:
 
 [code language: zdata """
   c: runtime.nativec
@@ -242,96 +317,39 @@ not hold, the variant is dropped. The variant stands above the plain row.
   )
   """]
 
-A link and a source can also hold under a fact. The standard library uses the
-fact [~ threaded], which holds when a program starts a thread: then its rows
-take locks and its C sources are built thread-safe.
+The standard library has the fact [~ threaded], which holds if the program starts a thread.
 
-[== Classes and templates]
 
-A class marked [~ is native] has its struct and methods written in C. The
-file's [~ classes] list holds one entry for each class whose C struct the
-runtime writes: its [~ key] is the class's name ([~ File]), and it can set
-these fields:
-
-[table]:
-  [tr [th Field] [th What it holds]]
-  [tr [td [~ template]] [td the template the class is written from.]]
-  [tr [td [~ live]] [td the instances that must all exist for the class
-    to be in use.]]
-  [tr [td [~ needs]] [td what the class's C calls, as a row's needs.]]
-
-A class's [~ template] names one of the file's [~ templates]. A template is C
-text with holes of its own: [~ @@NAME@@] is the C name of
-the instance, and for each type parameter [~ P], [~ @@P@@] is the C type of its
-argument and [~ @@P_DESTROY@@] a function that destroys one. A generic class
-is written once for each instance. A class that is not generic is written
-once. Storage a value moved out of is set to zeros, and its destructor may
-still be called there, so a template's destructor must do nothing for a struct
-that is all zeros.
-
-A class that has no template declares what its end does, where its fields cannot
-show it (a file descriptor, a handle), as a [~ final] marked [~ is native], and
-defines it in a row as it defines any method
-([~ z_@File@_final(z_@File@_t* p)]). The compiler calls it and then ends the fields. It
-too is given storage a value moved out of, and must do nothing for zeros.
-
-Where the [~ final] of a class is written in zerolang, its objects have one more field,
-[~ live], which the class's constructor sets and which tells an object from storage
-one moved out of. C that builds such an object itself must set it: [~ p->live = true].
-
-A template's [~ sections] can each belong to a member: a section is
-written only when its member is used. A section of a template the compiler
-fills itself may also name one of its type keys as [~ reached] ([~ MAPENTRY]):
-it is written only where the program reaches that type as well. The key of a
-cursor followed by [~ .call] ([~ SETITER.call]) keeps the section of the cursor's
-step: it is written only where the program steps that cursor. Each native method
-still has its row.
-
-A native method is a C function [~ z_<class>_<method>], called with a pointer
-to the receiver, then the arguments. A view ([~ StringView], a [~ .view]) is
-passed by value, an owned collection by pointer, and anything else by value. A
-template defines it as [~ z_@@NAME@@_<method>]. A method row of a class that
-has no template defines it in a fragment, with the class's C name as a hole:
-[~ z_@File@_close(z_@File@_t* p)].
-
-[== Toolchain requirements]
+[== Libraries and C Compilers]
 
 [ul]:
-  [* [~ links] -- a library to link ([~ (c.link library: "pthread")]).]
-  [* [~ sources] -- a C source under the vendor directory to compile and
-    link, with its [~ defines]. The driver builds it into its object cache
-    (see [~ zc cobj]).]
-  [* [~ refusals] -- what cannot build the unit: the C compilers that lack
-    a feature, or the only architectures that have it. A refused toolchain is
-    named before any C is compiled.]
+  [* [~ links] names a library of the system to link with: [~ "(c.link library: \"m\")"].]
+  [* [~ sources] names a C source to compile and link with the program. It stands in the vendor folder (see
+    [> to: ./zc.html#where-zc-finds-its-files Where zc Finds Its Files]). [~ defines] gives the macros to compile it with.]
+  [* [~ refusals] names what the unit can't be built with: a C compiler that lacks something, or an architecture. The user then gets a
+    message that says so, and no errors from the C compiler.]
 
-Each can be for one hidden subunit ([~ subunit]), for some operating systems
-only ([~ os]), or only when a fact holds ([~ fact]). A requirement applies
-only when its unit is reached: a program that does not use the unit does not
-link its library.
+Each of these can be limited to some operating systems with [~ os], or to a fact with [~ fact]. They apply only to programs that
+use the unit.
+
 
 [== Threads]
 
-A native's C must hold with other threads running, because the checker lets
-values move between threads and lets several threads read one value:
+The checker lets several threads read one value at the same time, and lets a value move to another thread. The C has to allow this:
 
 [ul]:
-  [* A method with a [~ .view] receiver gets a const pointer, and writes
-    nothing that its object reaches. Then any number of threads can read one
-    object at the same time.]
-  [* What two values share changes only atomically, or under a lock of its
-    own.]
-  [* State of the whole process is written before the program's [~ main]
-    runs, or by a row that holds under the fact [~ threaded].]
-  [* Use the reentrant C library calls ([~ getpwuid_r], not
-    [~ strerror]).]
+  [* A method with a [~ .view] receiver writes nothing in the object or in what it refers to.]
+  [* What two values share is changed with atomic operations or under a lock.]
+  [* Use the variants of C library functions that are safe with threads: [~ getpwuid_r], and not [~ getpwuid].]
 
-[== Finding what wrote a line of C]
 
-[~ zc emit --mark-natives] writes a comment line before each part of the C
-that a native unit's file gave: a row's fragment, a piece, a template, or one
-of the fixed files that every program's C starts with. The comment names the
-row and the file and line it is written at:
+[== Finding Mistakes]
+
+[~ zc natives check rows counter] checks the file in the folder [~ counter]: each native function has a row, each key names a declaration,
+and each hole can be filled.
+
+[~ zc emit --mark-natives] writes a comment above each part of the C that comes from a native unit. The comment names the row, the file and the
+line:
 
 [code """
   $ zc emit counter.z --mark-natives -o counter.c
@@ -342,17 +360,10 @@ row and the file and line it is written at:
   }
   """]
 
-Without the comment lines, the C is the same as without the flag.
+[~ zc natives show NAME] shows the C of the standard library, for example [~ zc natives show io.eprintln].
 
-[~ zc natives show] prints what [~ zc] has built in for the standard
-library: the rows of a unit ([~ zc natives show io]), one row with every
-variant of it, its fields and its C ([~ zc natives show io.eprintln]), or a
-template ([~ zc natives show List]). Each comes with the file and line that
-a mark names.
+Test a native unit with the sanitizers of gcc or clang, which report wrong uses of memory:
 
-[~ zc natives check rows counter] checks a unit's own file the way the
-standard library's are checked, [~ counter] being the unit's folder that
-holds its [~ nativec.zd]: every native function of the unit has a row, every
-row's key names a declaration of the unit, and every hole a text spells names
-a type, arm or member that exists. A mistyped key is found here; a build
-reports only the declaration it leaves without a row.
+[code """
+  zc run counter.z --cflags -fsanitize=address,undefined
+  """]
