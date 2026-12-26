@@ -30,377 +30,360 @@
   [div id: tocfile Table of Contents]
   [doc.toc]
 
-This document describes the ownership and pinning model for Zerolang. It
-covers owned and borrowed variables, pinning and the locks that enforce it,
-non-owned fields on classes,
-escape analysis, iterators, protocol instances and the lifetime guarantees the
-compiler enforces.
+Every value has one owner, and ends when its owner does. The compiler follows each
+value through the program and refuses one that would use a value after its end.
+This page gives the rules. The [> to: ./tutorial.html tutorial] shows the three that
+most code needs, and the [> to: ./glossary.html glossary] says what each term means.
 
 
 [== For Most Code]
 
-For most code, ownership works automatically. All function parameters borrow
-by default -- for valtypes (records, numbers) a borrow is a copy (the original
-is still valid); for reftypes (classes, unions) a borrow is a reference (the
-caller still owns it). Return values are owned. The compiler handles this
-without annotation. A programmer writing normal functions, records and classes
-rarely needs to think about ownership at all.
-
-The defaults:
+Ownership needs no markers in most code:
 
 [ul]:
-  [* Pass a record to a function? It is borrowed (copied). The original is still valid.]
-  [* Pass a class to a function? It is borrowed. The function can use it, and the caller still owns it.]
-  [* Return a new object? It is owned by the caller.]
-  [* Variable falls out of scope? Classes are destroyed. Records are forgotten.]
+  [* A function borrows what it is given. The caller still owns it afterwards.]
+  [* A function's result belongs to the caller.]
+  [* A value ends when the block that declares its owner ends.]
+  [* A number, a record and any other [> to: valtypes-and-reftypes valtype] is copied.]
 
-Top-level [~ data] items never fall out of scope and are never locked --
-they are immutable and freely shared across the whole program. A block's name
-used as a value is a view of its static array, copied when bound or passed.
+[~ .take] gives a value away:
 
-The advanced concepts below -- non-owned fields on classes, escape analysis --
-are needed only when writing iterators, views, or other types that hold
-references to external data. Most code never needs them. When ownership rules
-are violated, the compiler provides specific error messages with hints
-suggesting how to fix the problem.
+[code language: zerolang body: """
+  Crate: class { label: String weight: i64 }
+
+  # heavier -- borrows the crate and changes it; the caller still owns it
+  heavier: function {c: Crate by: i64} is { c.weight = c.weight + by }
+
+  # ship -- owns the crate from here on
+  ship: function {c: Crate.take} is { print "shipped \{c.label}" }
+
+  main: function is {
+      c: Crate label: "tea".string weight: 4
+      heavier c by: 2
+      print "\{c.label} \{c.weight}"
+      ship c: c.take
+  }
+  """ expect: """
+  tea 6
+  shipped tea
+  """]
+
+A top-level [~ data] block never ends and never changes, so the whole program reads
+it freely. Its name, used as a value, is a view of its elements.
+
+The rest of this page matters when you write a type that refers to values it does
+not own, such as an iterator or a view.
 
 
 [== Ownership Overview]
 
-Every variable in Zerolang has an ownership state tracked by the compiler at
-compile time. Two axes -- owned vs borrowed, and writable vs readonly --
-give four markers ([~ .take] / [~ .hold] on the owned side,
-[~ .borrow] / [~ .view] on the borrowed side). On the ownership axis there
-are exactly two states:
+The compiler knows two things about every variable: whether it owns its value, and
+whether it may change it. Together they give four markers:
+
+[table cols: "2 3 3"]:
+            |may change the value |readonly
+  owns      |[~ .take]            |[~ .hold]
+  borrows   |[~ .borrow]          |[~ .view]
 
 [ul]:
-  [* owned (taken) -- the variable owns its value. It is responsible for
-  the value's lifetime. When the variable falls out of scope the value is
-  destroyed (for reftypes) or forgotten (for valtypes). An owned variable has
-  full permission: it may be stored, swapped, passed to any parameter type,
-  returned, or explicitly destroyed.]
-  [* borrowed -- the variable has temporary access to a value it does not
-  own. It cannot copy, take, store, swap, or destroy the value. It can call
-  methods on it, read and write fields, and pass it to other [~ .borrow]
-  parameters. When the borrowed variable falls out of scope the borrow ends:
-  the reference is simply forgotten without destruction, and any locks held by
-  this variable are released.]
+  [* A variable that [_* owns] its value decides over it: it may store it, swap it,
+    return it, give it to any parameter, or end it. The value ends with the variable.]
+  [* A variable that [_* borrows] uses a value that something else owns. It may read
+    it, call its methods, change its fields unless it is readonly, and lend it on. It
+    may not give the value away, store it, swap it or end it. When the variable ends,
+    the value stays, and the [> to: ./glossary.html#lock locks] of the variable are
+    free.]
 
-Ownership forms a permission hierarchy on its axis: take > borrow (and
-readable-only [~ .view] / [~ .hold] are the readonly counterparts on the
-second axis). An owned variable can
-always be used in a context that expects a borrow (automatic downgrade). A
-borrowed variable can never be used in a context that expects a take (error:
-insufficient permission).
+An owner may be used wherever a borrow is expected. A borrow may not be used where an
+owner is expected (E0200).
 
-[~ this] within an object's method is borrowed, unless the method owns its
-receiver (see [> to: owning-receivers Owning Receivers]).
+Inside a method, [~ this] is borrowed, unless the method
+[> to: owning-receivers owns its receiver].
 
 
 [=== Valtypes and Reftypes]
 
-There are two major families of types with different runtime behaviour. An
-unmarked parameter does not take its argument in either family: a reftype one
-borrows it, and a valtype one copies it (see
-[> to: passing-conventions Passing Conventions]).
+A type belongs to one of two families.
 
-Value types (valtypes) are freely copyable. The primitives are the numeric
-types; the user defined compound value types are [~ record] (product value
-type) and [~ variant] (sum value type). Each copy is an independently owned
-value. Record fields are restricted to pure value data -- a record cannot
-contain [~ String], [~ List], [~ Box], [~ Map], or any other heap-backed type,
-and the checker refuses the declaration (E0100: [~ a record field holds
-valtypes; make 'R' a class to hold 'String']); a variant arm and a record's or
-variant's generic bound are refused the same way. A typedef takes its base's
-family, so a typedef over a reftype is a reftype.
+[ul]:
+  [* A [_* valtype] is copied. The numbers, [~ bool], and every [~ record],
+    [~ variant], [~ enum] and [~ facet] are valtypes. Each copy is a value of its own.]
+  [* A [_* reftype] has one owner and is never copied by itself. Every [~ class],
+    [~ union] and [~ protocol] is a reftype, and so are [~ String], [~ List] and
+    [~ Map]. Any other variable that refers to the value borrows it.]
 
-Function references are also valtypes. A function reference is a small,
-copyable pointer to immutable program text. [~ .copy] on a function's name
-makes one, and [~ .copy] of a reference makes another; a function's name is not
-storage, so [~ .take] on it is refused. A local, a parameter or a field
-HOLDING a reference is storage, and [~ .take] copies it, as it copies any
-value. Read bare, a function name or a reference is CALLED
-(spec.pdoc Function References).
+A valtype holds only valtypes: a record with a [~ String] field is refused, and so are
+a variant with such an arm and a generic argument that would put a reftype into either
+(E0100). Write a class instead. A typedef belongs to the family of the type it
+is made from.
 
-Reference types (reftypes) are interacted with via a reference. The user
-defined compound reference types are [~ class] (product reference type) and
-[~ union] (sum reference type). Reftypes are single-owner: they cannot be
-copied. Only one variable owns a reftype instance at a time; any additional
-variables that refer to it are borrowed.
+A reference to a function is a valtype. The name of a function, written alone, calls it, so
+write [~ f.copy] for a reference to [~ f]. A function's name is no variable, and
+[~ f.take] is refused. A variable, a parameter or a field that holds a reference
+is one, and [~ .take] of it copies the reference. See
+[> to: ./spec.html the specification], Function References.
 
-All user-defined types -- records, classes, variants, unions, protocol
-instances and facet instances -- are allocated on the stack. Only [~ Box] and
-the backing buffers of [~ String], [~ List] and similar containers live on the
-heap. A class lives inline on the stack, but copying is disallowed: the single
-stack slot for a class is its identity.
+Values live on the stack, inside whatever holds them. Only [~ Box] and the contents of
+a [~ String], a [~ List] and the other containers are on the heap.
 
 
 [=== Defaults]
 
-An unmarked function parameter borrows: the caller's value is not moved.
-Return values default to [~ .take]. A new local name bound from a named
-place borrows it too. A destination that declares ownership takes an
-unmarked source.
+This is what a plain name does, with no marker, for [~ d] of either family:
 
-[table cols: "3 3 3"]:
-  Context                                        |Valtype default |Reftype default
-  In parameters                                  |copy            |borrow (reference)
-  Out return values                              |take            |take
-  A new local name ([~ "b: d"], [~ with w: d do]) |copy           |borrow
-  An owning destination (see Implicit take)      |take            |take
-  A reassignment of an owned target ([~ x = d])  |copy            |refused ([~ d] is a borrow; [~ d.take] moves)
-  A reassignment of a borrowed target ([~ b = d]) |copy           |re-points [~ b] at [~ d]
-  A projection source ([~ Rd d], [~ P d])        |copy            |borrow; take in an owning destination
+[table cols: "4 2 4"]:
+  Where [~ d] is written                          |a valtype |a reftype
+  An argument                                     |copied    |borrowed
+  A new name: [~ "b: d"], [~ "with b: d do"]      |copied    |borrowed
+  A place that owns (see [> to: implicit-take Implicit take]) |copied |moved
+  Assigned to a variable that owns: [~ x = d]     |copied    |refused; write [~ d.take]
+  Assigned to a variable that borrows: [~ b = d]  |copied    |[~ b] borrows [~ d] from now on
 
-[b What a value written with no marker means.] A bare value has no meaning of
-its own beyond an [_* implied marker], resolved in this order:
+A function's result is owned.
+
+What a name means is decided in this order:
 
 [ol]:
-  [* [__ A callable is called.] A function's name, a local, parameter or
-  field holding a function reference, and a value whose type has a [~ call]
-  method are called with no arguments, and the result's ownership is the
-  call's own (its [~ out] or [~ outx]). An explicit marker names the thing
-  itself instead -- [~ f.copy] is a reference, [~ it.borrow] the iterator --
-  and parentheses force the call first: [~ (mk).copy] copies what [~ mk]
-  returns. [~ for each] asks for [~ iterate] before it calls.]
-  [* [__ An owning destination takes.] A field fill or write, a [~ .take]
-  or [~ .hold] parameter, a return, an append into an owning container and an
-  owned reassignment take what they are given. Taking a reftype MOVES its single
-  owner, and the source name is invalid afterwards; taking a valtype copies
-  its bytes -- a value has no owner -- and the source name stays usable,
-  whether the take is implied or written ([~ "b: a.take"]).]
-  [* [__ A new name or an unmarked parameter borrows a reftype] -- it is
-  never copied implicitly.]
-  [* [__ and copies a valtype] -- the compiler's byte copy, which no type
-  can change.]
+  [* What can be called is called: a function, a variable or a field that holds a
+    reference to one, and a value whose type has a [~ call] method. The result is owned or
+    borrowed as the call declares. A marker names the thing itself instead:
+    [~ f.copy] is a reference to [~ f], and [~ it.borrow] the iterator [~ it].
+    Parentheses call first: [~ (mk).copy] copies what [~ mk] answers. [~ for each]
+    asks for [~ iterate] before it calls.]
+  [* A place that owns takes the value. A reftype moves, and its old name may not be
+    used any more. A valtype is copied, and its old name stays good, also with
+    [~ .take] written.]
+  [* Anywhere else a reftype is borrowed.]
+  [* Anywhere else a valtype is copied, byte by byte. No type can change that.]
 
-For valtypes, an unmarked parameter is a COPY -- the callee reads and writes
-its own value, and the source is NOT invalidated. Writing [~ .borrow] on a
-valtype parameter passes it BY REFERENCE instead: the callee may write the
-caller's value, and the write is visible after the call. [~ .view] passes a
-valtype by reference too, readonly. For reftypes, an unmarked or [~ .borrow]
-parameter passes a reference -- the source is NOT invalidated. [~ .take] must
-be explicitly written on parameter definitions when ownership transfer is
-intended.
-
-A marker applies to a place: [~ .take], [~ .hold] and [~ .borrow] need a
-variable or a field, and on a value that names no storage -- a literal, a
-constant, a function's name, a call's result -- they are refused ([~ 'double'
-names no storage: '.take' applies to a variable or a field]). A marker after a
-callable path applies to the path itself, not to a call of it; parentheses
-force the call, so [~ (mk).copy] copies what [~ mk] returns.
-
-The defaults can be overridden by explicitly specifying [~ .take],
-[~ .borrow], [~ .view], [~ .hold] or [~ .drop]. A valtype [~ .borrow] parameter the body
-never writes pays for a reference it does not use, and lint L030 says so.
+A marker needs a variable or a field. A literal, a constant, a function's name and the
+result of a call are none, so [~ .take], [~ .hold] and [~ .borrow] on them are
+refused (E0100).
 
 
 [=== Passing Conventions]
 
+A parameter's marker says how it is given its argument:
+
 [ul]:
-  [* An unmarked valtype parameter is passed by value (the full value is
-  copied). The exceptions are passed by reference: [~ this] in methods, so
-  that methods can act on the fields in the value directly, and a parameter
-  marked [~ .borrow] (writable) or [~ .view] (readonly).]
-  [* A class, a union ([~ Option] and [~ Result] among them), a borrowed
-  String and a List are passed by reference (a pointer to the stack slot where
-  the instance lives), so the callee's writes reach the caller's value. That
-  includes an iterator: what the callee takes from it is gone for the caller
-  too. For a union it includes a write through a narrowed payload, whatever the
-  arm holds: the union is never copied to be borrowed, as a String is not.]
-  [* A view -- a [~ StringView], a [~ ListView], a span, a map entry -- is
-  passed by value. It is a pointer (with a length) into what it views, and
-  nothing done through a borrow of it changes the view itself, so its copy is
-  the borrow.]
-  [* A Set and a Map live on the heap: the value is its pointer, and that
-  pointer is what is passed.]
-  [* A protocol instance is passed by value: its [~ {vtable, data}] header is
-  copied and shares the boxed implementer it points at. The copy owns nothing --
-  an unmarked or [~ .view] parameter frees nothing, and the caller's source is
-  locked for the call -- so it is a borrow like any other. A view union
-  ([~ OptionView], [~ OptionMut] and their valtype twins) holds only a pointer
-  to what it refers to and
-  is passed by value, as the other views are.]
-  [* A receiver ([~ this]) is a pointer in every family. Handed on as an
-  argument, it is passed in the argument's own convention: loaded for a
-  by-value parameter, as it stands for a by-reference one.]
+  [* No marker, a reftype: the function works on the caller's value. What it changes, the
+    caller sees. That includes an iterator, which is further along after the call,
+    and the value inside a union.]
+  [* No marker, a valtype: the function has a copy. What it changes, the caller does
+    not see.]
+  [* [~ .borrow] on a valtype: the function works on the caller's value, as with a
+    reftype. A parameter that the body never changes needs no [~ .borrow], and the linter says so
+    (L030).]
+  [* [~ .view]: the function reads the caller's value and may not change it.]
+  [* [~ .take] and [~ .hold]: the function owns the value.]
+  [* [~ .drop]: the function owns the value, which ends when the call returns.]
+
+[code language: zerolang body: """
+  Point: record { x: i64 }
+
+  # moved -- works on a copy
+  moved: function {p: Point} out Point is {
+      p.x = p.x + 10
+      return p
+  }
+
+  # move -- works on the caller's point
+  move: function {p: Point.borrow} is { p.x = p.x + 10 }
+
+  main: function is {
+      p: Point x: 1
+      q: moved p
+      print "\{p.x} \{q.x}"
+      move p
+      print "\{p.x}"
+  }
+  """ expect: """
+  1 11
+  11
+  """]
+
+The receiver [~ this] is the caller's value in both families, so a method of a record can
+change the record.
+
+A value that only refers to others is itself copied when it is lent: a view
+([~ StringView], [~ ListView]), an entry of a map, a value of a protocol. The copy
+refers to the same thing and owns nothing.
 
 
 [== Owned Variables]
 
-An owned (taken) variable has full permission over its value.
-
 [=== What an owned variable can do]
 
+For a variable [~ p] that owns a reftype:
+
 [ul]:
-  [* Pass to a [~ .take] parameter -- transfers ownership to the callee]
-  [* Pass to a [~ .borrow] parameter -- temporary loan, ownership returns after the call]
-  [* Bind to a new name -- [~ "q: p"] borrows (see A bare bind borrows); [~ "q: p.take"] transfers ownership to the new name and invalidates the old one. For valtypes [~ "q: p"] copies and both names stay valid, and so does [~ "q: p.take"]: a value has no owner to move]
-  [* Reassign into another owned variable -- [~ x = p.take] transfers ownership, and [~ p] is invalidated; a bare [~ x = p] is refused (see A reassignment keeps the mode). A valtype copies]
-  [* Store in a field of an object]
-  [* Swap with another owned variable of the same type]
-  [* Return from a function (as [~ .take] or [~ .borrow])]
-  [* Pass to a [~ .drop] parameter, or as [~ p.drop] to one that borrows -- the value ends with the call]
-  [* Call a method that owns its receiver -- [~ p.close] takes [~ p], or ends it]
-  [* End with [~ p.drop], a statement of its own]
+  [* Lend it: [~ f p]. [~ p] owns it again after the call.]
+  [* Move it: to a new name ([~ "q: p.take"]), into another variable that owns
+    ([~ x = p.take]), into a field, to a parameter that owns, or out of the function with
+    [~ return p]. [~ p] may not be used afterwards.]
+  [* Swap it with a value of the same type.]
+  [* Call a method that owns its receiver, as [~ p.close]. It is the last use of [~ p].]
+  [* End it: [~ p.drop], alone on a line or as an argument.]
+
+A valtype has no owner to move. [~ .take] of it copies it, and both names stay good.
 
 [=== Implicit take]
 
-A destination that declares ownership takes an unmarked variable: the
-compiler applies [~ .take] even when the source does not write it. The
-destinations are:
+Some places own what they are given. A plain name moves there, as if [~ .take]
+were written:
 
 [ul]:
-  [* an explicitly declared [~ .take], [~ .hold] or [~ .drop] parameter ([~ xs.append d]), a receiver among them ([~ d.close])]
-  [* a constructor's field fill ([~ H f: d])]
-  [* a sum type's arm ([~ U.a d])]
-  [* [~ return d] (return values default to [~ .take]) and [~ yield d]]
+  [* a parameter marked [~ .take], [~ .hold] or [~ .drop], as in [~ xs.append d]; a
+    receiver marked so, as in [~ d.close]]
+  [* a field, where an object is made: [~ "Holder crate: d"]]
+  [* an arm of a union: [~ U.a d]]
+  [* [~ return d] and [~ yield d]]
 
-A projection's source ([~ Rd d], [~ Rd.create from: d], [~ P d] for a
-typedef [~ P]) follows the projection: handed to one of these destinations
-the projection takes its source, and anywhere else -- bound to a new name,
-handed to a borrowing parameter, used as a receiver -- it borrows it, as
-[~ Rd d.borrow] does.
+You may write the marker to show the move. It is then the marker of the parameter: see
+[> to: the-marker-of-an-argument The Marker of an Argument].
 
-The programmer can write the marker explicitly to make the transfer visible;
-an argument's marker is its parameter's (see [> to: the-marker-of-an-argument The Marker of an Argument]).
-A [~ return] or a [~ yield] needs none: [~ return d] says as much as [~ return d.take].
-After the transfer a reftype source name is invalidated. A valtype has no
-owner, so [~ .take] of one copies its bytes and its source stays as it was;
-a projection copies a valtype source too. Note that [~ .take] must be
-written on the parameter definition -- an unmarked parameter does not take its
-argument. A new local name is not a destination that declares ownership: it
-borrows.
+A protocol value, a facet value or a typedef made from [~ d] ([~ Rd d]) does with
+[~ d] what its own place does. In one of the places above it moves [~ d]; anywhere
+else it borrows it. A valtype is copied.
 
 [=== A bare bind borrows]
 
-Binding a reftype to a new name with no ownership method ([~ "q: p"]) is
-the same as [~ "q: p.borrow"]: the new name is a second name for [~ p]'s
-storage. A write through [~ q] reaches [~ p], [~ p] cannot be used by its
-own name -- read, written or moved -- while [~ q] lives, and [~ q] cannot be
-swapped or returned as an owned result -- reassigned, it re-points (see A
-reassignment keeps the mode). [~ "q: p.take"] moves:
-the new name owns the value, the old one is invalidated, and a later
-read of it is [~ cannot use 'p' after ownership transfer]. A valtype
-copies either way.
+[~ "q: p"] gives [~ p]'s value a second name and moves nothing. It says the same as
+[~ "q: p.borrow"]. While [~ q] lives, the value is used through [~ q] only: [~ p] may not
+be read, changed or moved. [~ q] may not be swapped, and may not be returned as an
+owned result.
 
-The same rule reaches a match arm's payload: inside [~ case some then]
-the subject name IS the payload, so [~ "s: opt"] borrows the payload and
-the subject stays usable after the arm. [~ "s: opt.take"] moves it out and
-the subject is invalidated for the rest of its scope.
-(A bare [_* return] of that payload is refused, because it would escape
-the arm's scope while the subject still owns the value.)
+[~ "q: p.take"] moves the value to [~ q]\:
+
+[code language: zerolang body: """
+  Crate: class { label: String weight: i64 }
+
+  main: function is {
+      c: Crate label: "tea".string weight: 4
+      with b: c do b.weight = 5  # b is c under another name
+      n: c.weight
+      n = n + 1  # n is a number of its own
+      print "\{c.weight} \{n}"
+      d: c.take  # the crate moves to d
+      print d.label
+      print c.label  # error E0200: c has given the crate away
+  }
+  """ error: E0200]
+
+An arm of a [~ match] works the same way. After [~ case some then] the name of the
+subject is what the arm holds. [~ "s: opt"] borrows that, and [~ opt] can be used
+after the arm. [~ "s: opt.take"] moves it out, and then [~ opt] can't be used. A plain
+[~ return opt] is refused there, because [~ opt] still owns what the arm holds.
 
 [=== A reassignment keeps the mode]
 
-A name keeps the ownership mode it was bound with. An owned local or field is
-reassigned an owned value: [~ x = d.take], a construction, a call's result. A
-bare [~ x = d] is refused ("Cannot reassign owned 'x' with a borrowed value: a
-reassignment keeps the ownership its target was bound with"): [~ d] unmarked is
-a borrow. So is a field read through a local ([~ x = h.g]), a borrowed
-parameter, an arm of an [~ if] or [~ match] that yields a bare local, and
-[~ x = d.borrow]; [~ x = d.hold] is refused the same way, since [~ .hold]
-rebinds only a [~ .hold] binding. A value type copies whatever the spelling.
+A variable that owns always owns, and one that borrows always borrows.
 
-An owned local whose value was moved out may be refilled: [~ "y: x.take"] then
-[~ x = mk] makes [~ x] usable again, and so does a refill every path runs: in
-a block, or in every arm of an [~ if] with an [~ else] or of a [~ match]. A
-refill on only some paths -- an [~ if] with no [~ else], a loop body -- leaves
-the local moved on the others: it is not readable after that statement, and it
-is freed at its own scope's end on the paths that refilled it. What refills an owned
-local is an owned value, which stays the local's after the statement; a borrow
-cannot refill it. A loop that consumes an outer local may refill it before the
-iteration ends ([~ for c loop { keep c: v.take; v = mk }]).
+[_* A variable or a field that owns] is given a value to own: one moved with [~ .take],
+a new one, or the result of a call. A borrow is refused, and a plain name is one. So
+are a field ([~ x = h.g]), a borrowed parameter, and an [~ if] or a [~ match] with an arm
+that is a plain name. [~ x = d.hold] is refused as well: a readonly value goes only to a
+variable that was made with [~ .hold]. A valtype is copied however it is written.
 
-A borrowed local or parameter is RE-POINTED by a reassignment: [~ b = z]
-makes [~ b] borrow [~ z] -- nothing is written through [~ b], and nothing is
-freed. Any borrow re-points to another borrow of its type: a place, unmarked or
-[~ .borrow]; an element a call hands back ([~ g = xs.get i: 1]); a view
-([~ lv = ys.listView]); a borrowed projection ([~ p = Rd e]). Written in the
-borrow's own scope, the re-point ends its borrow of the old source; written in
-a branch, a loop or a nested block it adds to it, so the old source stays
-locked until the borrow's scope ends on the paths that kept it. The new source
-must live as long as the borrow ("Cannot re-point 'b' at 'e': 'b' outlives
-'e'"), and a writable borrow is not re-pointed at a readonly one; nor is a
-borrow something else borrows through ("Cannot re-point 'b': 'c' borrows
-through it"). A [~ .take] or a [~ .hold] is refused ("Cannot reassign borrowed
-'b' with an owned value: a reassignment keeps the ownership its target was bound
-with").
+[code language: zerolang error: E0200 """
+  Crate: class { label: String }
 
-A borrow re-pointed at an OWNED value -- a call's result, a construction --
-refers to a companion that holds it: an unnamed owned local of the borrow's own
-scope, made for a borrow that is re-pointed at an owned value and declared empty
-beside it. The companion frees what it held each time it
-takes a new value (a loop re-pointing the borrow on each iteration frees the
-last one) and at the end of the borrow's scope, whichever way it is left. The
-value runs before the old one is freed, so it may read the borrow
-([~ b = mk n: b.n + 1]). A binding of an owned value stays owned
-([~ "b: mk n: 3"]); only a reassignment of a borrow makes a companion.
-A borrow is never swapped. An unmarked value-type parameter is the callee's own
-copy and is reassigned as a local is ([~ p = p + 1]); one passed by reference,
-[~ .borrow] or [~ .view], is written through its fields but not replaced
-whole.
+  main: function is {
+      a: Crate label: "a".string
+      b: Crate label: "b".string
+      x: Crate label: "x".string
+      x = a.take  # x owned a crate, and owns another now
+      print x.label
+      x = b  # error E0200: b alone is a borrow, and x owns
+  }
+  """]
+
+A variable whose value has moved away can be given a new one, and is good again. Every
+path has to do so: the block itself, or each arm of an [~ if] with an [~ else] or of a
+[~ match]. After an [~ if] without [~ else], or after a loop, the variable can't be
+read; what it may hold still ends with its block. A loop may move a variable from
+outside it if each round gives it a new value ([~ "for c loop { keep c: v.take; v = mk }"]).
+
+[_* A variable that borrows] borrows something else after a reassignment. Nothing is
+written to the old value, and nothing ends:
+
+[code language: zerolang body: """
+  Crate: class { label: String }
+
+  main: function is {
+      a: Crate label: "a".string
+      b: Crate label: "b".string
+      r: a
+      print r.label
+      r = b  # r borrows b now, and a is free again
+      a.label = "new".string
+      print "\{r.label} \{a.label}"
+  }
+  """ expect: """
+  a
+  b new
+  """]
+
+[ul]:
+  [* The new value may be any borrow of the type: a name, an element
+    ([~ "g = xs.get i: 1"]), a view ([~ lv = ys.listView]), a protocol value made from a
+    borrow ([~ p = Rd e]).]
+  [* The new value must live at least as long as the variable, and [~ .take] and [~ .hold]
+    are refused.]
+  [* A variable that may change its value is not given a readonly one.]
+  [* A variable that another one borrows through keeps what it has.]
+  [* In a branch, a loop or an inner block the old value stays locked too, until the variable
+    ends: on some path the variable still refers to it.]
+  [* A borrow is never swapped.]
+
+A borrow may also be given a value that nothing owns, such as the result of a call. The
+compiler then keeps the value for it, until the variable is given another such value or
+ends. The new value is made before the old one ends, so it may read it:
+[~ "b = mk n: b.n + 1"].
+
+A parameter that is an unmarked valtype is the function's own, and is reassigned like any
+variable. One marked [~ .borrow] or [~ .view] isn't replaced as a whole; with
+[~ .borrow] its fields can be written.
 
 [=== Scope exit]
 
-When an owned variable falls out of scope without being consumed:
-
-[ul]:
-  [* "Reftype: the instance is destroyed (destructor called, memory freed)"]
-  [* "Valtype: the stack value is simply forgotten (no action needed)"]
+When a variable that owns a reftype ends, its value ends too: its [~ final] runs if it
+has one, then its fields end, and its memory is free. See
+[> to: when-an-object-ends When an Object Ends]. Nothing happens for a valtype.
 
 
 [== Borrowed Variables]
 
-A borrowed variable has temporary, restricted access to a value it does not
-own. Both valtypes and reftypes can be borrowed. For reftypes, borrowing
-passes a reference without transferring ownership. For valtypes, borrowing
-passes a copy -- the copy is an independent owned value at the C level, but
-the compiler treats it as borrowed to maintain a uniform ownership model.
-
 [=== What a borrowed variable can do]
 
 [ul]:
-  [* Call methods on the value (including mutating methods via [~ this])]
-  [* Read and write fields (through the borrowed reference)]
-  [* Pass to a [~ .borrow] parameter in a function call]
-  [* Be re-pointed -- [~ b = z] makes it borrow [~ z] instead (see A reassignment keeps the mode)]
+  [* Read the value, and call its methods.]
+  [* Change its fields, unless the variable is readonly.]
+  [* Lend the value on, to a parameter that borrows.]
+  [* Borrow something else: [~ b = z]. See
+    [> to: a-reassignment-keeps-the-mode A reassignment keeps the mode].]
 
 [=== What a borrowed variable cannot do]
 
-[ul]:
-  [* Cannot be passed to a [~ .take] parameter (error: insufficient permission)]
-  [* Cannot call [~ .take] on it (error: cannot take a borrowed variable)]
-  [* Cannot be stored in a field of another object]
-  [* Cannot be swapped, on either side -- a [~ with] alias of a path included]
-  [* Cannot be reassigned [~ z.take] or [~ z.hold] -- a reassignment keeps the mode it was bound with; an owned value ([~ b = mk]) is held for it by a companion]
-
-[=== Scope exit]
-
-When a borrowed variable falls out of scope:
+Each of these is E0200:
 
 [ul]:
-  [* The borrow ends. The reference is forgotten. The underlying object is
-  [_* not] destroyed.]
-  [* Any locks held by this variable are released. The locked targets become
-  available for use again.]
+  [* Move the value: with [~ .take], to a parameter that owns, or into a field.]
+  [* Swap it, on either side. That includes the name a [~ with] gives.]
+  [* Be reassigned with [~ z.take] or [~ z.hold].]
+
+[=== End of a borrow]
+
+When a variable that borrows ends, the value stays as it is. What the variable kept locked
+can be used again.
 
 
 [== Naming]
 
-Instances also have a naming attribute that determines whether they are
-addressable by the programmer:
-
-[ul]:
-  [* named -- the object is associated with a name (a label). Named
-  instances include unit-level items, function parameters within the body of
-  the function, and local variables.]
-  [* unnamed -- the object is anonymous. Typically the result of a
-  function call that is not assigned to a label.]
-
-Unnamed instances are transient. Unless they are assigned to a name or passed
-to a [~ .take] parameter in a function call, they are destroyed at the end of
-the current statement.
+A value may have no name, as the result of a call has none until it is given one. A
+value without a name ends when
+[> to: temporary-expressions-in-lock-context the call that uses it] returns, unless
+something then owns it or the call's result refers to it.
 
 
 [== The Ownership Methods]
