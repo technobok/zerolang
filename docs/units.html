@@ -78,18 +78,24 @@
 <li><a href="#zero-language-units">Zero Language Units</a>
 <ul>
 <li><a href="#units">Units</a>
+<ul>
+<li><a href="#what-the-compiler-reads">What the compiler reads</a>
+</li>
+</ul>
 </li>
 <li><a href="#finding-a-unit">Finding a unit</a>
 </li>
-<li><a href="#visibility">Visibility</a>
+<li><a href="#subunits">Subunits</a>
+</li>
+<li><a href="#public-names">Public names</a>
+</li>
+<li><a href="#tests">Tests</a>
 </li>
 <li><a href="#generic-units">Generic units</a>
 </li>
-<li><a href="#toolchain-requirements">Toolchain requirements</a>
+<li><a href="#what-a-unit-needs-from-c">What a unit needs from C</a>
 </li>
-<li><a href="#the-project-unit-z">The project unit z</a>
-</li>
-<li><a href="#runtime-backed-stdlib-units">Runtime-backed stdlib units</a>
+<li><a href="#the-unit-z">The unit z</a>
 </li>
 </ul>
 </li>
@@ -97,96 +103,110 @@
 </nav>
 <main id="content">
 <h2 id="units"><a href="#units">1. Units</a></h2>
-<p>A program is built from units. A <em><strong>unit</strong></em> is a namespace of definitions:
-constants, lists, types, functions and other units. Every source file is
-one unit, named by its file name without the extension -- <code>geom.z</code> is the unit
-<code>geom</code> -- and a unit written inside another (<code>inner: unit { ... }</code>) is an
-<em><strong>inline unit</strong></em>, an ordinary definition of the unit around it. A unit has no
-initialisation and is never imported: its file is read when a definition the
-program reaches names it, and only what the program reaches is checked and
-emitted. A build therefore says nothing about a unit that only unused
-definitions name, a syntax error in it included; <code>zc check</code> reads every unit
-the checked one names.</p>
-<p>A unit's name is written in lowercase ASCII letters, digits and <code>_</code>, so that
-it is the same file name on every filesystem; a file named otherwise is not
-found as a unit.</p>
+<p>A program is built from units. A <a href="./glossary.html#unit">unit</a> is a namespace of
+definitions: constants, lists, types, functions and other units. Every source file
+is a unit, named by its file name without <code>.z</code>. This is the file <code>geom.z</code>, the
+unit <code>geom</code>:</p>
+<pre><code class="language-zerolang">area: function {side: i64} out i64 is { return side * side }
+
+# an inline unit: a unit written inside another
+corners: unit {
+    ofSquare: 4
+}</code></pre>
+<p>Another unit uses it by its name. Nothing is imported:</p>
+<pre><code class="language-zerolang">main: function is {
+    print "\{geom.area 3} with \{geom.corners.ofSquare} corners"
+}</code></pre>
+<pre class="expect"><code>9 with 4 corners</code></pre>
+<p>A unit does nothing when a program starts: it only declares.</p>
+<p>A unit's name has lowercase ASCII letters, digits and <code>_</code>, so that it is the same
+file name on every system. The compiler does not find a file named otherwise.</p>
+<h3 id="what-the-compiler-reads"><a href="#what-the-compiler-reads">1.1. What the compiler reads</a></h3>
+<p>The compiler reads a unit's file when a definition the program uses names the unit. It
+checks and builds only what the program uses. So <code>zc build</code> says nothing about a unit
+that only unused definitions name, not even that it has a syntax error. <code>zc check</code>
+checks every definition of the unit it is given, and so reads every unit they name.</p>
 <h2 id="finding-a-unit"><a href="#finding-a-unit">2. Finding a unit</a></h2>
-<p>A name the program writes is resolved outward: the unit it is written in, each
-unit enclosing that one up to the file unit, then <code>core</code>. A file unit is
-found on the <em><strong>source roots</strong></em> -- the project's <code>sourceDirs</code> when a
-<code>project.zd</code> names them, else the <code>--src</code> directories, else the current
-directory -- the first root searched first, and then in the standard library
-(<code>--system</code>). See <a href="./zc.html">zc</a> (Projects) for <code>project.zd</code> and its
-settings.</p>
-<p>Because the source roots are searched before the standard library, a file
-unit on a source root hides a library unit of the same name for the whole
+<p>The compiler looks a name up from the inside out: in the unit where it is written, in
+each unit around that one up to the file, then in <code>core</code>. A name that none of them
+has may be a file. The compiler looks for it in the
+<a href="./glossary.html#source-root">source roots</a>, in order:</p>
+<ol>
+<li>the program's own folders: the <code>sourceDirs</code> of <code>project.zd</code>, else the
+    <code>--src</code> folders, else the current folder;</li>
+<li>the standard library.</li>
+</ol>
+<p>See <a href="./zc.html#projects">projects</a> for <code>project.zd</code>.</p>
+<p><em><strong>Your unit wins.</strong></em> A unit of yours hides a library unit of the same name in the whole
 program, the library's own units included. A unit added to the library later
-therefore never changes what a program's names mean. In return, a program must
-not give one of its units the name of a library unit it needs: with its own
-<code>io.z</code>, every library unit that names <code>io</code> reads the program's <code>io</code>.</p>
-<p>A file unit may keep <em><strong>implementation subunits</strong></em> in a directory of its own
-name: <code>geom.z</code> beside <code>geom/</code> whose files are <code>geom</code>'s subunits. A name
-written in <code>geom</code> looks in <code>geom/</code> before the roots, so a subunit can
-shadow a unit of the same name elsewhere -- but only within <code>geom</code>. A
-subunit sees its parents as every unit does: it resolves outward through them.</p>
-<h2 id="visibility"><a href="#visibility">3. Visibility</a></h2>
-<p>A unit's top-level definitions are public by default. A
-<code>public: unit { ... }</code> block restricts the unit's surface to what it lists;
-an unlisted definition is private and unreachable from another unit (E0101).
-An entry may rename what it exposes: <code>:name</code> exposes <code>name</code> as itself,
-<code>alias: internal</code> exposes <code>internal</code> as <code>alias</code>. An implementation
-subunit is private to its parent unless the parent's <code>public:</code> block lists
-it (<code>public: unit { :impl }</code>), which is also what loads it for others.
-Privacy governs who may reach <em><strong>into</strong></em> a unit; it says nothing about what the
-unit sees. See the Visibility section of
-<a href="./spec.html">the language specification</a>.</p>
-<p>A unit's <code>tests:</code> block is a nested unit holding its tests: every function
-written directly in it is a test, which <code>zc test</code> runs. It reads the unit's
-definitions, listed or not, and nothing outside it reads into it, so a normal
-build never reaches it. See the Tests blocks section of the specification.</p>
-<h2 id="generic-units"><a href="#generic-units">4. Generic units</a></h2>
-<p>A unit may be generic over types or values. An inline unit declares its
-parameters in its body (<code>mathops: unit { t: anyval.generic ... }</code>);
-a file unit declares them at the top of the file, beside its other
-definitions (<code>t: anyval.generic</code> in <code>cells.z</code>). An instance is named by
-applying the unit to its arguments -- <code>(cells t: i64)</code>, at unit level
-<code>ic: (cells t: i64)</code> -- and is a namespace, not a value: the same arguments
-name the same instance wherever they are written, and a type the unit
-declares is named through it (<code>ic.Cell</code>). A numeric parameter
-(<code>n: u32.generic</code>) is, in each instance, a type with one value, the
-argument; the types and units the unit declares share that type, and a read
-through the instance (<code>w3.n</code>) is the value, known at compile time. See the
-Generic Units section of the specification.</p>
-<h2 id="toolchain-requirements"><a href="#toolchain-requirements">5. Toolchain requirements</a></h2>
-<p>What a unit needs from the host toolchain -- a library to link, a C source to
-build, a compiler it cannot be built with -- is written in its C implementation
-file, <code>&lt;unit&gt;/nativec.zd</code>, beside the unit: its <code>links</code>, <code>sources</code> and
-<code>refusals</code>, each of which may speak for one subunit or for some operating
-systems only (<code>(c.link library: "ws2_32" os: list { c.os.windows })</code>). A
-requirement applies only when its unit is reached: a program that never uses
-the unit does not link the library. See
-<a href="./native_units.html">Native Units</a>.</p>
-<h2 id="the-project-unit-z"><a href="#the-project-unit-z">6. The project unit <code>z</code></a></h2>
-<p>Every program can read the generated unit <code>z</code>: <code>z.build</code> describes the
-build (the target's architecture and operating system, the triple) and
-<code>z.project</code> the project's own <code>project.zd</code> settings, such as
-<code>z.project.sourceDirs</code>. It is served by the compiler, with a copy on disk
-under <code>.zerolang/</code> for people and editors. See
-<a href="./z_unit.html">the z unit</a>.</p>
-<h2 id="runtime-backed-stdlib-units"><a href="#runtime-backed-stdlib-units">7. Runtime-backed stdlib units</a></h2>
-<p>The core stdlib units (<code>system</code>, <code>core</code>, <code>collections</code>,
-<code>io</code>, <code>os</code>) are declaration surfaces for the C runtime:
-their types and <code>is native</code> functions are implemented in C by the rows
-of each unit's <code>nativec.zd</code>, while bodied free functions in them are ordinary
-compiled zerolang (demand-gated). Type methods there cannot carry
-<code>.z</code> bodies. Details in the compiler doc's "Runtime-backed stdlib
-units" section.</p>
-<p>The fixtures that pin these rules: <code>hidden_subunit.z</code> and
-<code>subunit_depth.z</code> (subunits, and a subunit's own subunit),
-<code>public_subunit_listed.z</code> (a subunit a <code>public:</code> block lists),
-<code>subunit_parent_read.z</code> and <code>subunit_grandparent_read.z</code> (a subunit
-reading outward), <code>gfu_cells.z</code> with <code>generic_file_unit_types.z</code> (a
-generic file unit), all under <code>tests/fixtures/emitc_corpus</code>.</p>
+therefore never changes your program. But do not give a unit the name of a library
+unit that your program needs: with an <code>io.z</code> of your own, every library unit that
+names <code>io</code> reads yours.</p>
+<h2 id="subunits"><a href="#subunits">3. Subunits</a></h2>
+<p>A unit can be split into files. The files in the folder <code>geom/</code>, beside <code>geom.z</code>, are
+the <a href="./glossary.html#subunit">subunits</a> of <code>geom</code>. Code in <code>geom</code> uses
+<code>geom/round.z</code> as <code>round</code>.</p>
+<ul>
+<li>A name written in <code>geom</code> is looked for in <code>geom/</code> before the source roots. A
+    subunit may therefore have the name of a unit elsewhere, and hides it only inside
+    <code>geom</code>.</li>
+<li>A subunit sees the definitions of the units around it.</li>
+<li>A subunit is private to its parent unless the parent's <code>public:</code> block lists
+    it.</li>
+</ul>
+<h2 id="public-names"><a href="#public-names">4. Public names</a></h2>
+<p>Every definition of a unit is public until the unit has a <code>public:</code> block. Then only
+the names in the block are, and another unit that uses any other name is refused:</p>
+<pre><code class="language-zerolang">public: unit {
+    :total
+    # known outside as `tax`
+    tax: taxOf
+}
+
+rate: 10
+
+taxOf: function {price: i64} out i64 is { return price / rate }
+
+total: function {price: i64} out i64 is { return price + (taxOf price) }</code></pre>
+<pre><code class="language-zerolang">main: function is {
+    print "\{till.total 50} \{till.tax 50}"
+    print "\{till.rate}"  # error E0101: the block does not list rate
+}</code></pre>
+<p>The block decides who may look into the unit. It changes nothing about what the unit
+itself sees. See <a href="./spec.html#visibility">visibility</a>.</p>
+<h2 id="tests"><a href="#tests">5. Tests</a></h2>
+<p>A unit's <code>tests:</code> block holds its tests. Every function written directly in the block
+is one, and <code>zc test</code> runs them. The tests can use every definition of the unit, public
+or not. Nothing outside the block can use what is in it, so a build never contains the
+tests. See <a href="./spec.html#tests-blocks">tests blocks</a>.</p>
+<h2 id="generic-units"><a href="#generic-units">6. Generic units</a></h2>
+<p>A unit may have generic parameters, for types or for numbers. An inline unit declares them
+in its body, and a file beside its other definitions. Give the unit its arguments and
+you have an instance, which is a namespace as every unit is:</p>
+<pre><code class="language-zerolang">cells: unit {
+    t: anyval.generic
+    Cell: class { value: t }
+    twice: function {c: Cell.view} out t is { return c.value + c.value }
+}
+
+numbers: (cells t: i64)
+
+main: function is {
+    c: numbers.Cell value: 21
+    print "\{numbers.twice c}"
+}</code></pre>
+<pre class="expect"><code>42</code></pre>
+<p>The same arguments give the same instance wherever they are written. See
+<a href="./spec.html#generic-units">generic units</a>.</p>
+<h2 id="what-a-unit-needs-from-c"><a href="#what-a-unit-needs-from-c">7. What a unit needs from C</a></h2>
+<p>A unit may need a C library, a C source file, or a C compiler that can build it. The
+unit's <code>nativec.zd</code>, in its folder, says so. A need counts only for a program that uses the
+unit: another program does not link the library. See
+<a href="./native_units.html">native units</a>.</p>
+<h2 id="the-unit-z"><a href="#the-unit-z">8. The unit <code>z</code></a></h2>
+<p>The compiler makes the unit <code>z</code> for each build. <code>z.build</code> describes the build, such as
+the operating system it is for, and <code>z.project</code> has the settings of <code>project.zd</code>. See
+<a href="./z_unit.html">z</a>.</p>
 </main>
 </body>
 </html>

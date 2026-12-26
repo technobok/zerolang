@@ -1,37 +1,14 @@
 # Zerolang
 
-Zerolang is a systems programming language that compiles to C. The compiler is
-self-hosted — written in Zerolang — and bootstraps from a small committed C
-seed, so a C toolchain is all you need to build it. It emits ISO C17, which
-gcc, clang, the vendored tcc and MSVC's cl all compile.
+Zerolang is a systems programming language. Its compiler, `zc`, writes C, which
+your C compiler turns into a program.
 
-## Documentation
-
-The full documentation is rendered to HTML and published with GitHub Pages:
-
-- **[Documentation home](https://technobok.github.io/zerolang/)** — language
-  spec, grammar, ownership model, and standard library reference.
-- **[`zc` command reference](https://technobok.github.io/zerolang/zc.html)** —
-  the compiler CLI: commands, flags, tree resolution, and cross-compilation.
-
-## Language Basics
-
-Zerolang uses a clean, keyword-driven syntax with no operator precedence (all
-binary operations evaluate left-to-right).
-
-### Hello World
-
-```zerolang
-main: function is {
-    print "Hello, World!"
-}
-```
-
-### Functions
-
-A function's parameters are a block of named fields; `out` gives the
-result type and `is` opens the body. A call names its arguments
-(`fib n: 10`), and the first may be written bare (`fib 10`):
+- **Memory without a collector.** Every value ends at a known place in the program.
+  The compiler refuses a program that would use a value after its end.
+- **One rule for reading an expression.** Operators have no precedence: they go
+  from left to right.
+- **Small tools, one repository.** The compiler, the linter and formatter, the
+  language server and the standard library are all written in Zerolang.
 
 ```zerolang
 fib: function {n: i64} out i64 is {
@@ -40,86 +17,38 @@ fib: function {n: i64} out i64 is {
     b: 1
     i: 2
     for i <= n loop {
-        temp: a + b
+        next: a + b
         a = b
-        b = temp
+        b = next
         i = i + 1
     }
     return b
 }
-```
 
-### Variables
-
-Variables are declared with `:` and reassigned with `=`:
-
-```zerolang name=vars
-x: 42        # declaration (type inferred)
-x = x + 1    # reassignment
-```
-
-### Control Flow
-
-```zerolang after=vars
-# if/when/then/else
-if x > 0 when x < 100 then print "in range" else print "out of range"
-
-# for/loop: the loop runs while its condition holds
-i: 0
-for i < 10 loop {
-    print "\{i}"
-    i = i + 1
-}
-
-# with/do (scoped binding)
-with y: -5.5.f64.abs do print "abs(-5.5) = \{y}"
-```
-
-### Records
-
-Records are value types, copied when passed or assigned. One is built by
-naming its fields; a field with a default may be left out, and a record
-whose fields all have one is built by its bare name (`origin: point`):
-
-```zerolang
-point: record {
-    x: 0.0
-    y: 0.0
-} as {
-    add: function {a: this b: point} out point is {
-        return (point x: a.x + b.x y: a.y + b.y)
-    }
+main: function is {
+    print "fib 10 is \{fib 10}"
 }
 ```
 
-### Strings
+## Documentation
 
-A string literal is read as a `StringView`; a `String` is the owned kind, which
-`append` grows. Interpolation uses `\{expr}`:
+Start with the [tutorial](https://technobok.github.io/zerolang/tutorial.html).
 
-```zerolang
-name: "Zerolang"
-print "Hello, \{name}!"
-```
-
-### Types
-
-Numeric types: `u8` `u16` `u32` `u64` `u128`, `i8` `i16` `i32` `i64`
-`i128`, `f16` `f32` `f64` `f128`, and the characters `c8` `c32`; plus `bool`.
-The `math` unit adds arbitrary precision (`BigInt`, `BigRat`, `BigFloat`)
-and fixed decimals.
+- [All pages](https://technobok.github.io/zerolang/)
+- [Glossary](https://technobok.github.io/zerolang/glossary.html): what each term means
+- [Standard library](https://technobok.github.io/zerolang/stdlib_index.html)
+- [Ownership](https://technobok.github.io/zerolang/ownership.html)
+- [Language specification](https://technobok.github.io/zerolang/spec.html)
+- [`zc` command reference](https://technobok.github.io/zerolang/zc.html)
 
 ## Quick Start
 
-### Prerequisites
+### What you need
 
-- a C compiler — `gcc` or `clang` (on Windows, MSYS2's UCRT64 gcc; MSVC's
-  `cl` builds the seed and every program too)
+- a C compiler: `gcc` or `clang`; on Windows, the UCRT64 `gcc` of MSYS2 or the `cl`
+  of MSVC
 - `make`
 - `git`
-
-Nothing else: the compiler is self-hosted and bootstraps from a committed C
-seed, so no other tooling is required.
 
 ### Build the compiler
 
@@ -129,48 +58,16 @@ cd zerolang
 make zc            # -> ./bin/zc
 ```
 
-`make zc` compiles the committed seed (`bootstrap/zc.c`) with your C compiler,
-then uses it to build the current compiler from `src/` into `./bin/zc`. Use a
-different compiler with `make zc CC=clang`.
+The compiler is written in Zerolang, so the repository carries a copy of it in C, the
+seed (`bootstrap/zc.c`). `make zc` compiles the seed, and the seed compiles `src/`. To
+use another C compiler, write `make zc CC=clang`.
 
-You can also build straight from the seed with nothing but a C compiler — the
-seed *is* the compiler:
+The seed is a complete compiler. This is enough to build it:
 
 ```bash
 cc -std=c17 -o zc bootstrap/zc.c
 cl -std:c17 -experimental:c11atomics -utf-8 -O2 bootstrap/zc.c -Fe:zc.exe   # MSVC
 ```
-
-### Run the tests
-
-A C toolchain is the only requirement: the test runner and the linter are
-themselves zerolang programs (`src/ztestrunner.z`, `src/zl.z`).
-
-```bash
-make check             # the lint and the formatter check
-make test              # the test runner's default kinds
-make ci                # every gate
-```
-
-[docs/testing.pdoc](docs/testing.pdoc) says what each target runs and how to
-add a test.
-
-Windows is tested five ways. `make test-mingw` (the run corpus built by
-mingw-w64 against the Universal C Runtime, run under wine; `sudo apt install
-gcc-mingw-w64-x86-64 wine`, gcc 14 or newer),
-`make test-tcc-mingw` (the same corpus built by the vendored tcc for Windows,
-under wine), `make test-msvc-wine` (MSVC itself under wine: the thread shim's
-test, and `zc build --cc cl` with a C library linked) and `make
-test-msvc-corpus` (the run corpus built by MSVC under wine; it fails only the
-`f128` programs zc refuses for cl and the POSIX-only ones) are part of `make
-ci` and skip without their tools. `make ci-windows` runs the Windows legs on a
-real Windows machine, such as the VM `tools/windows/winvm.sh` builds: every
-corpus binary natively, a console, drive and long paths, then zc, zl, zls and
-the vendored tcc built there natively (MSYS2 make, UCRT64 gcc), and `make ci`
-run with them -- the bootstrap proved under cl as well, and the run corpus
-built by the native cl. Setting
-each one up from scratch, and what to do when one reports something missing, is
-in [tools/windows/README.md](tools/windows/README.md).
 
 ### Write and run a program
 
@@ -182,54 +79,49 @@ main: function is {
 }
 ```
 
-Then build and run it — `zc` self-locates its standard library, so no flags are
-needed:
+Run it:
 
 ```bash
-./bin/zc run hello                  # build and run in one step
-./bin/zc build hello -o hello       # build an executable...
-./hello                             # ...then run it
+./bin/zc run hello                  # build it and run it
+./bin/zc build hello -o hello       # build it only
+./hello
 ```
 
-The bundled programs live in `examples/`, so point `--src` at them:
+`zc` finds its standard library from its own place, so it needs no flags.
+
+The programs in `examples/` run the same way, with their folder named:
 
 ```bash
 ./bin/zc run fibonacci --src examples
 ```
 
-See the [`zc` command reference](https://technobok.github.io/zerolang/zc.html)
-for every command and flag (`emit`, `dump`, `explain`, `env`, `--release`,
-`--target`, …).
+[Its README](examples/README.md) says which to read first.
 
 ### Install
 
-Install a self-contained tree plus a `zc` on your `PATH`:
-
 ```bash
-make install                                  # ~/.local/bin/zc + ~/.local/lib/zerolang
+make install                                  # into ~/.local
 make install ROOT=/opt/zerolang BINDIR=/usr/local/bin
 ```
 
-The installed `zc` finds its standard library from any directory (it resolves
-its own executable path).
+`ROOT` is the folder for the tools and the library, and `BINDIR` the one for the
+links to `zc`, `zl` and `zls`. Put `BINDIR` on your `PATH`.
 
-## Example Programs
+## Working on Zerolang
 
-The `examples/` directory holds small programs; [its README](examples/README.md)
-says which to read first. Among them:
+```bash
+make check             # the lint and the formatter check
+make test              # the tests
+make ci                # every check that this machine can run
+```
 
-| Program | Demonstrates |
-|---------|-------------|
-| `hello.z` | String literals, print |
-| `fibonacci.z` | Loops, arithmetic, functions |
-| `factorial.z` | Recursion, return values |
-| `records.z` | Record types, methods, field access |
-| `strings.z` | String interpolation |
-| `control.z` | if/when/then/else, for/while/loop, with/do |
-| `case.z` | Match expressions on a variant |
-| `swap.z` | `swap`, reassignment |
-| `data.z` | Constant data arrays |
-| `multimod.z` | A program over two units |
+The tests need only the C compiler. `make ci` also checks the Windows build when
+`wine` and `mingw-w64` are installed. See:
+
+- [docs/testing.pdoc](docs/testing.pdoc): what each target runs, and how to add a test
+- [docs/styleguide.pdoc](docs/styleguide.pdoc): how the code and the pages are written
+- [tools/windows/README.md](tools/windows/README.md): how to set up a Windows machine
+  for the tests
 
 ## License
 
@@ -251,13 +143,11 @@ shall be dual licensed as above, without any additional terms or conditions.
 
 ### Compiled output
 
-`zc` compiles the parts of the standard library (`lib/system/`, its units'
-C in each `nativec.zd` among them) that a program reaches into the C it emits, so they
-end up in the binary you build. Those portions stay under their own licenses: this
-project's, and for a standard-library unit ported from third-party source,
-that source's license as well (see the table below). Whoever distributes a
-binary includes the notices for what it carries. None of these licenses
-applies to your own source, which you may license as you choose.
+A program you build contains the parts of the standard library (`lib/system/`) that
+it uses. Those parts keep their licenses: this project's and, for a part that comes from
+another project, that project's too (see the table below). Whoever gives a program to
+others includes the notices for what it contains. None of these licenses applies
+to your own source, which you may license as you choose.
 
 ## Third-party components
 
