@@ -1216,364 +1216,200 @@ There is no limit for things that stand side by side, such as the cases of a [~ 
 
 [== Type System]
 
-This part describes the two families of types, each kind of type the language
-and its standard library define, and the operations on their values.
+A type says which values there are and what can be done with them. Each parameter, each field and each result names its type.
+A variable and a constant get theirs from the value they are given.
 
 [=== Overview]
 
-A type (or data type) is a group of values and the operations that can be
-performed on those values.
+Every type belongs to one of two families, and the family decides what a second name for a value means:
 
-All function parameter definitions and object fields must have a type
-specified. Variables and top level definitions have types inferred from their
-specified values.
+[table cols: "2 3 3"]:
+  Kind            |Valtype                                   |Reftype
+  A second name   |is a copy                                 |refers to the same object
+  Several fields  |[> record]                                |[> class]
+  One of several  |[> variant]                               |[> union]
+  An interface    |[> facet]                                 |[> protocol]
+  From the library|numbers, [~ bool], [~ str], [~ array]     |[~ String], [~ List], [~ Map], [~ File]
 
-All object types may have methods defined on them.
-
-There are two broad categories of types: value types and reference types.
+Any of these types can have methods.
 
 [==== Value Types (valtype)]
 
+A valtype is copied: into a variable, a field, an argument, a result.
+
 [ul]:
-  [* pass-by-value]
-  [* includes all fixed numeric types; and arrays]
-  [* 'record' is the user defined value product type]
-  [* 'variant' is the user defined value sum type]
-  [* 'facet' is the user defined value interface type]
-  [* records and variants can only contain other value types]
-  [* records have constructors]
-  [* no destructor: a valtype holds nothing that needs freeing -- a file,
-    a database handle or any other reftype cannot be one of its members]
-  [* single, contiguous block of memory of a fixed size (for all instances of this
-    type)]
-  [* variant is size of tag + size of largest possible member]
-  [* mutable (but private members may be protected with accessor methods)]
+  [* It holds only valtypes. A record or a variant with a [~ String] in it is refused (E0100): make it a class or a union.]
+  [* Nothing has to happen when it ends, so it has no [~ final].]
+  [* It has a fixed size. A variant is as large as its largest arm and the number that says which arm it holds.]
+  [* Its fields can be changed, unless the type keeps them private.]
+  [* It can be compared with [~ ==] if all its parts can: see [> to: auto-generated-equality equality].]
 
 [==== Reference Types (reftype)]
 
+A reftype value is an object with one owner. Another name for it is a reference, and nothing is copied. See
+[> to: ./ownership.html ownership].
+
 [ul]:
-  [* pass-by-reference]
-  [* for example [~ String], [~ List], [~ Map], [~ File], and every class,
-    union and protocol]
-  [* 'class' is the user defined reference product type]
-  [* 'union' is the user defined reference sum type]
-  [* 'protocol' is the user defined reference interface type]
-  [* can contain value types -- the value types will be embedded]
-  [* can contain other reftypes -- each is embedded too, and the class owns it]
-  [* classes have constructors]
-  [* a class can have a [~ final], a method that the compiler calls as an object ends
-    (the compiler frees the memory)]
-  [* single, contiguous block of memory of a fixed size: a [~ String] or
-    [~ List] field holds its fixed-size header, and its contents live in a
-    separate heap block]
-  [* mutable (but private members may be protected with accessor methods)]
-  [* a reftype variable must always contain a valid reference. The swap operator
-    can be used to take a new reference and return the old one. [~ .drop] ends the
-    object early, and then the variable is no longer valid (unless reassigned).]
+  [* It can hold valtypes and reftypes. It owns both, unless a field is marked as a reference.]
+  [* It ends with its owner. A class can have a [~ final] method, which runs at that point.]
+  [* A variable of a reftype always has an object. [~ .take] and [~ .drop] end the name's use, until it is assigned again.]
+  [* It has a [~ .copy] or an [~ ==] only if its author wrote one.]
 
 [==== Product types]
 
-Product types are a compound type that contain one or more fields of specified
-types. [> record] is the value product type. [> class] is the reference product
-type.
+A product type has several fields and holds a value for each of them: a [> record] or a [> class].
 
 [==== Sum types]
 
-Sum types hold a single value that can be one of a fixed list of types.
-[> variant] is the value sum type. [> union] is the reference sum type.
+A sum type has several [_* arms] and holds one of them at a time: a [> variant] or a [> union]. An arm has a name and the type of
+what it carries, or [~ null] if it carries nothing. A sum type can also be a [> to: generic-types bound].
 
-Sum types are available at run time but can also be used to specify
-[> to: generic-types generic parameter] constraints.
-
-A sum value is built through an arm: [~ kind.a 5]. The type's own name
-constructs nothing -- bare, given a value, or through [~ create], named directly
-or through its type arguments:
+A value is made through an arm. The type's name alone makes none:
 
 [code language: zerolang error: E0300 """
   kind: variant { a: i64 z: null }
-  x: kind.a 5  # the arm a, holding 5
+  x: kind.a 5  # the arm a, which carries 5
   y: kind 5  # error E0300: no arm is named
   z: kind.create a: 5  # error E0300: create does not name one either
   """]
 
 [===== Arm predicates]
 
-On a [_* value] of a sum type, naming an arm is a boolean predicate:
-[~ x.a] is true exactly when [~ x] currently holds arm [~ a]. This works
-for every arm — with or without a payload, including type-reference arms
-([~ s.StringView]) — and on any value receiver (a local, a field path
-like [~ this.state.a], or a call result). On the [_* type] the same
-spelling remains the construction reference: [~ kind.a] builds the arm,
-[~ x.a] tests it.
+On a value, the name of an arm asks a question: [~ x.a] is a [~ bool], true if [~ x] holds the arm [~ a]. It works for every arm and on
+every value: a variable, a field, the result of a call. It never reads what the arm carries; [> to: type-narrowing narrowing] does
+that.
 
-Negation is [~ .not], [~ bool]'s negation method: [~ if x.a.not then]
-reads "if x is not a". [~ bool] is itself a variant, so the arm
-predicates compose too -- a trailing [~ .false] negates and [~ .true]
-passes through -- and comparing with [~ == false] remains equivalent;
-[~ .not] is the idiom.
-
-The predicate is the [_* only] meaning of [~ x.arm] on a value — there
-is no payload read through the arm name. The payload is reached by
-narrowing: inside a [~ match] arm or the [~ then] branch of
-[~ if x.a then], the bare name [_* is] the payload, and [~ x.a] there
-is an ordinary member lookup on the payload type itself.
-
-[===== Narrowing in if]
-
-A bare arm predicate as an [> if] condition narrows its subject, when
-the subject is a bare variable name. A 2-arm sum value used directly as
-a condition is such a predicate with the arm left implicit (see
-[> to: truthiness truthiness]) and narrows the same way. In the [~ then] branch the value is
-known to hold the arm: the bare name [_* is] the payload, exactly as in
-a [~ match] arm. In the [~ else] branch (and in later [~ else if]
-clauses) the arm is excluded; exclusions accumulate across a clause
-chain, and when only one arm remains the subject collapses to the
-payload: the bare name [_* is] the payload, exactly as in the [~ then]
-branch. The negated conditions [~ x.a.not], [~ x.a.false] and
-[~ (x.a) == false] flip the two sides.
-Every bare-predicate conjunct of a [~ when] chain narrows in its
-[~ then] branch and in the conjuncts after it: a chain short-circuits,
-so a later conjunct is reached only where every earlier one held, and
-reads the payload they narrowed. [~ if x.some when x > 3] is the
-nested form written flat. Exclusions accumulate the same way, across
-conjuncts and into a nested [> if], so two negated predicates that
-between them leave one arm collapse the subject to that arm's payload.
-Multi-conjunct conditions contribute nothing to the else side. Loop
-conditions do not narrow.
+[~ x.a.not] is the opposite. [~ x.a.false] and [~ (x.a) == false] mean the same.
 
 [===== Falsy-first convention]
 
-For 2-arm sum types where one arm represents absence, failure, or
-falsity, list that arm first in the declaration so it receives
-discriminator tag 0. Stdlib types [~ Option], [~ optionval],
-[~ Result], [~ resultval], and [~ bool] all follow this convention.
+If one of two arms stands for "nothing", "failed" or "no", write it first. The sum can then be used as a condition that is true for
+the other arm. [~ bool], [~ Option], [~ optionval], [~ Result] and [~ resultval] are written this way.
 
-The convention has three benefits:
-
-[ul]:
-  [* Zero-initialised memory naturally reads as the falsy variant.]
-  [* A 2-arm sum type is usable directly as a condition -- see
-      [__ Truthiness] below.]
-  [* Visual reading is consistent: the early-exit / no-value case
-      is at the top of the declaration.]
-
-The convention is not enforced, and cannot be: which arm means "absent"
-is a question about intent, not about shape. What the compiler does is
-take the declaration at its word. A 2-arm sum type written falsy-first
-reads as a condition and means what its author intended; one written the
-other way round reads as a condition too, and means the opposite. The
-order the arms are written in is the whole of the specification.
+The compiler can't check this. Written the other way round, the condition compiles and means the opposite.
 
 [===== Truthiness]
 
-A condition -- the [~ when] argument of an [> if], and the [~ while]
-pre- and post-conditions of a [> for] -- may be a value of any 2-arm sum
-type whose arms carry discriminators 0 and 1, not only a [~ bool]. The
-condition holds when the value does [_* not] hold the arm whose
-discriminator is [_* 0]\:
+The conditions of [> if] and [> for] accept a [~ bool] or any other sum of two arms numbered 0 and 1. The condition is false if the value
+holds arm 0, and true otherwise:
 
-[code language: zerolang """
+[code language: zerolang body: """
   mood: variant { sad: null happy: null }
 
-  table: MapVR i64 V: String
-  k: 1
-  wide: 300.u64
-
-  m: mood.happy
-  if m then print "cheerful"          # true: `happy` is not the first arm
-
-  # `optionval`, `Option`, `resultval` and `Result` all follow the
-  # convention, so each reads as its own success test
-  hit: table.get key: k
-  if hit then print "present"         # true when the arm is not `none`
-  narrowed: wide.u32
-  if narrowed then print "converted"  # true when the arm is not `err`
+  main: function is {
+      m: mood.happy
+      if m then print "cheerful"
+      wide: 300.u64
+      narrow: wide.u8
+      if narrow then print "it fits" else print "too large"
+  }
+  """ expect: """
+  cheerful
+  too large
   """]
 
-[~ bool] is the stdlib instance of the shape --
-[~ variant { false: null  true: null }] -- so this is one rule rather
-than two: a boolean condition is a 2-arm sum condition whose falsy arm
-is spelled [~ false]. The logic methods [~ and], [~ or] and [~ not] are
-declared on [~ bool] alone: a [~ mood] is a condition, but it has no
-[~ .not] -- test its arm.
+[~ bool] is such a sum itself: [~ "variant { false: null true: null }"]. Only [~ bool] has [~ and], [~ or] and [~ not]; for another
+sum, name an arm.
 
-Falsy is a property of the discriminator's [_* value], not of where the
-arm was written. The two coincide under the default tag -- [~ u8],
-sequential from 0, so the arm written first carries 0 -- and writing the
-falsy arm first is therefore the least syntax that says this. It is what
-every stdlib pair does, and what the falsy-first convention is for.
+Arms are numbered from 0 in the order they are written. A type that takes its numbers from a list with [> tag] is a condition if the two
+numbers are 0 and 1, in either order:
 
-A type whose tag is sourced from a [~ list] names its own values,
-and there the position says nothing at all. Such a type is a condition
-when its two discriminators [_* are] 0 and 1 -- in either written order,
-with the arm carrying 0 as the falsy one:
+[code language: zerolang body: """
+  numbers: list { enabled: 1 disabled: 0 }
+  Flag: union { enabled: null disabled: null } as { tag: numbers.tag }
 
-[code language: zerolang """
-  flagValues: list { enabled: 1 disabled: 0 }
-  Flag: union { enabled: null disabled: null } as { tag: flagValues.tag }
-
-  f: Flag.disabled
-  if f then print "enabled" else print "disabled"   # disabled: it carries 0
+  main: function is {
+      f: Flag.disabled
+      if f then print "enabled" else print "disabled"
+  }
+  """ expect: """
+  disabled
   """]
 
-Any other set of values -- [~ list { low: 0  high: 10 }], or one with no
-zero at all -- describes an enumeration that happens to have two
-elements, not a truth value, and is not a condition. Neither is a sum
-type with three or more arms, a numeric, a string or an aggregate. All
-are type errors rather than invalid C.
-
-A bare 2-arm sum condition is an arm predicate with the arm left
-implicit, so it narrows exactly as the explicit form does. In the
-[~ then] branch the bare name [_* is] the payload; in the [~ else]
-branch the arm is excluded and the name keeps its sum type unless what
-remains carries a payload of its own:
-
-[code language: zerolang """
-  table: MapVR i64 V: String
-  k: 1
-  hit: table.get key: k
-  if hit then {
-      print "found \{hit}"        # `hit` IS the some-payload here
-  } else {
-      match hit case some then null case none then print "absent"
-  }                                # ... and still the optionval here
-  """]
-
-See [> to: type-narrowing type narrowing] for the general rule.
+Everything else is refused as a condition (E0100): a sum with other numbers or with three arms, a number, a string.
 
 [===== Non-owned union arms]
 
-A [~ union] arm may carry an ownership marker -- [~ .view], [~ .borrow] or
-[~ .hold]. The non-owned markers [~ .borrow] and [~ .view] indicate that
-the arm holds a reference into a parent rather
-than owning its payload ([~ .hold] stays owned but readonly):
-
-[code language: zerolang """
-  OptionView: union {
-      none: null
-      some: T.borrow
-  } as { T: AnyRef.generic }
-  """]
-
-Per-arm semantics:
+A union normally owns what its arm carries. An arm can be marked instead, as a parameter is:
 
 [ul]:
-  [* [b Owned arms] (the default — e.g. [~ "some: t"]): the constructor
-      takes ownership of the payload; the union's destructor frees the
-      payload.]
-  [* [b Non-owned arms] ([~ "some: t.borrow"]): the constructor takes a
-      pinned source via the [~ "from:"] parameter (consistent with a borrowed
-      projection, [~ protocol x.borrow]); the union's destructor releases
-      the pin without freeing the payload. The union's lifetime cannot
-      exceed the borrowed source's lifetime; escape analysis prevents
-      storing the union into an aggregate that outlives the source. The arm
-      points at its source whatever the payload's family -- a valtype is
-      pinned as a reftype is, so [~ Num.some x] with [~ "some: i64.view"]
-      keeps [~ x] from being written while the union lives -- and the source
-      must be a variable or a field of one: a literal, a constant, a
-      function's name or a call's result names no storage for the arm to
-      point at, and is refused.]
+  [* [~ .view] and [~ .borrow]: the arm refers to a value that something else owns. That value stays locked as long as the union lives. It has
+    to be a variable or a field; a literal or the result of a call is refused (E0200), as nothing would own it.]
+  [* [~ .hold]: the union owns the value, and it can only be read.]
 
-Mixed-ownership unions are permitted: arms may independently choose owned
-or borrowed semantics. The destructor walks the active arm via the tag and
-applies per-arm cleanup.
+One union can have arms of each kind. A variant can't have a marked arm (E0100), as copies of it would share the reference.
 
-The extension is union-only; [~ variant] arms must remain inline-stored
-valtypes. A borrowed arm holds a pointer to external data, which inherently
-introduces ownership/lifetime tracking that valtypes deliberately exclude.
+[code language: zerolang error: E0200 """
+  Found: union { none: null some: String.view }
 
-[b "Construction:"] the borrowed arm is constructed by passing [~ "from:"]
-with a borrowed source:
-
-[code language: zerolang """
-  source: "text".string
-  with v: source do {
-      ov: OptionView.some from: v
-      # ov.some is borrowed from v; ov cannot outlive this 'do' block
+  main: function is {
+      name: "Ada".string
+      f: Found.some name
+      name.append "!"  # error E0200: f refers to name
+      if f then print f
   }
   """]
 
-[b Destructor elision:] if every arm of a union is either [~ null] or a
-borrowed reference, no runtime cleanup is required and the compiler emits no
-destructor for the union. For mixed unions, the emitted destructor's
-[~ switch] only contains [~ case] clauses for arms that need cleanup.
-
 [===== Type Narrowing]
 
-The type of every expression is tracked at every point in the program, and the
-tracking is intra-function only: it does not cross a call boundary.
+Where the compiler knows which arm a variable holds, the variable's name stands for what the arm carries. This is called narrowing:
 
-[> to: sum-types Sum types] can be 'narrowed' back to their specific child types
-by using [> match] expressions, by [> to: sum-types arm predicates] in [> if]
-conditions, or by assignment to a specific subtype.
+[code language: zerolang body: """
+  show: function {o: optionval i64} is {
+      if o.none then {
+          print "nothing"
+          return
+      }
+      print "\{o + 1}"  # o is an i64 from here on
+  }
 
-Within a successful [~ then] clause of a [~ match], the narrowed name
-SHADOWS the parent binding — it takes on the payload type for the
-duration of the arm. Field access, method dispatch, re-matching, and
-ownership transfer ([~ .take]) all flow through the narrowed name as
-if it were the payload value. Inside [~ case ok then] on a
-[~ Result(filestat, IoError)], [~ s] IS the filestat — [~ s.size],
-[~ s.kind], and [~ s.modified] resolve directly; [~ match (s)]
-dispatches on filestat's layout; [~ "stolen: s.take"] transfers ownership
-and the resulting alias retains the narrowed view.
+  main: function is {
+      show o: optionval.some 4
+      show o: optionval.none i64
+  }
+  """ expect: """
+  5
+  nothing
+  """]
 
-Because the parent binding is shadowed, reaching back into the outer
-union through an explicit arm hop ([~ s.ok], [~ s.err]) is a compile
-error within the arm — the shadowed view has no such member and the
-typechecker emits a targeted diagnostic pointing at the shadowing.
-Passing the narrowed name to a function expecting the outer
-union/variant is also a type error for the same reason.
+[_* Where a name is narrowed:]
 
-Assignment-based narrowing is different — a variable assigned or
-constructed as a specific subtype ([~ "x: Result.ok 42"]) keeps its outer
-type so it remains passable as the full union, and it is [_* not]
-re-narrowed to the payload. The compiler records the known arm: a
-[> match] over such a value is exhaustive with only that arm's case.
-Arm names on the value remain [> to: sum-types predicates] ([~ x.ok]
-is [~ true] here); the payload is reached through [> match] or an
-[> if] predicate branch.
+[ul]:
+  [* In the [~ then] of [~ if x.a], and in the arm of [~ case a] in a [> match].]
+  [* In the [~ else] of either, once the arms before it leave only one.]
+  [* After an [~ if] or a [~ match] whose other arms all leave with [~ return], [~ break] or [~ continue].]
+  [* In the parts of a [~ when] chain after the test, and in its [~ then]: [~ if x.some when x > 3]. In the [~ else] of such a
+    chain nothing is known.]
+  [* In a condition that is the sum itself: [~ if x] narrows as [~ if x.some] does.]
+  [* In the body of a [~ for] that binds a name: it is what the iterator's option carries.]
 
-Also, a [~ match] clause that exits the current scope (using a [~ return], [~ break]
-or [~ continue]) will also 'narrow' a named target for the remainder of that
-scope -- ie. the type of that named target will exclude the subtypes where a
-matching [~ case] clause has resulted in exiting the current scope. The same
-applies to a diverging [> if] branch over an arm predicate: after
-[~ if o.none then return], the remainder of the scope knows the condition
-was false. When such exit-exclusions leave a single payload arm, the name
-collapses to the payload -- the bare name reads it for the rest of the
-scope (a reassignment ends the narrowing at that point).
+[_* Where it isn't:]
 
-Match exhaustiveness respects the flow state: a [> match] need only
-cover the arms its subject can still hold at that point. Arms excluded
-by enclosing flow — an [> if] arm-predicate guard, a [~ match] arm that
-exits the scope — drop out of the requirement, and a subject whose arm
-is known exactly needs only that arm's case. Reassignment resets all
-narrowing (and re-narrows when the new value is a specific subtype).
+[ul]:
+  [* A test inside a larger expression, such as [~ (x.some) and ready], doesn't narrow. Use [~ when].]
+  [* The conditions of a loop don't narrow.]
+  [* Only a variable's name is narrowed. Give a field a name first: [~ "s: h.state"], then [~ if s.ready].]
+  [* Nothing is known across a call: the function called starts with the whole type.]
+
+In a narrowed place the name is the payload and nothing else. The arms are no members of it ([~ x.some] is refused, E0100), and it
+can't be passed where the whole sum is expected (E0300).
+
+A variable made with one arm, as in [~ "x: kind.a 5"], keeps its whole type. The compiler still knows the arm, so a [~ match] on
+[~ x] needs only that case.
+
+A [~ match] has to cover only the arms that are still possible at that point. Everything after an [~ if] or a [~ match] whose arms all leave
+is never run. The compiler leaves it out, and [~ zl lint] reports it (L026).
 
 [====== A write ends narrowing wherever it can reach]
 
-Narrowing describes the value a name holds, so a write to the name -- a
-reassignment, or either side of a [~ swap] -- ends every narrowing of it for
-every point the write can reach, not only for the rest of its own block:
+An assignment or a [~ swap] gives the variable a new value, so what was known about the old one no longer holds. The name has its whole
+type again:
 
 [ul]:
-  [* A write inside a nested scope -- an [> if] branch, a [> match] arm, a
-  [> with] body, a block -- ends the narrowing an enclosing scope established,
-  for the rest of that enclosing scope too.]
-  [* A write anywhere in a loop -- its conditions, its body, a scope nested in
-  either -- ends the name's narrowing for the whole loop, before the write as
-  much as after it, since the next iteration reads what this one wrote; and for
-  the code after the loop.]
-  [* A write in a branch that leaves the function ([~ return], a [~ panic])
-  ends nothing after the branch: that path never reaches it.]
-  [* A write in one arm of an [> if] or a [> match] does not end the
-  narrowing in a sibling arm, which runs only when this one did not; it ends it
-  after the statement.]
-  [* A binding that shadows the name inside the loop or block makes a write
-  after it a write to the new binding, which ends nothing outside.]
-
-After the narrowing ends, the name has its declared type again, and a [> match]
-over it must cover every arm the type has.
+  [* for the rest of the block, and of every block around it;]
+  [* in a loop, for all of the loop, also before the assignment, and after the loop;]
+  [* not in the other arms of the same [~ if] or [~ match], since only one of them runs;]
+  [* not after a branch that leaves the function.]
 
 [code language: zerolang error: E0100 """
   o: Option.some "abc".string
@@ -1589,90 +1425,66 @@ over it must cover every arm the type has.
   } case none then null
   """]
 
-An [~ else] clause of a [~ match] sees the union/variant type with all explicit
-[~ case] subtypes excluded; when exactly one payload arm remains, the
-subject collapses to that payload — the bare name reads it in the else
-body, exactly as inside a [~ case] arm.
-
-An [> if] over arm predicates narrows the same way: the [~ then] branch
-of [~ if x.a then] SHADOWS [~ x] with the arm payload, exactly as a
-[~ case a] arm does. The [~ else] branch and later [~ else if] clauses
-see the tested arms excluded, and exclusions accumulate across the
-chain — when a single arm remains the subject collapses to the payload
-(the bare name reads it). The negated conditions [~ x.a.not],
-[~ x.a.false] and [~ (x.a) == false] swap the two sides.
-See [> to: sum-types Narrowing in if].
-
-If all branches of an [~ if] or [~ match] exit the current scope (return, break,
-continue), any statements following that expression are unreachable and are
-flagged as a compile error.
-
-For-loop binding narrowing: in [~ for x: operation loop {...}] where
-[~ operation] returns [~ Option(t)] or [~ optionval(t)] (or in
-[~ for each x: operation loop {...}], where the iterator's [~ .call] does), the
-loop variable
-'x' is narrowed to the some-payload type 't' inside the body. The
-wrapper is never visible — terminating on [~ none] is handled by the
-loop machinery, and [~ x] is the unwrapped value.
-
-Narrowing is purely a compile-time concept. The runtime representation of a
-variable is not changed by narrowing -- a union/variant variable retains its
-full tagged representation regardless of narrowing.
-
 [==== Interface types]
 
-Interface types specify a list of methods names and signatures. Items may
-implement an interface by supplying implementations of each those methods
-listed in an interface and explicitly listing the interface in an [~ as] member.
+An interface lists methods by name and signature. A type implements it by having these methods and by naming the interface in its
+[~ as] section: [~ "m: measurable.implement"].
 
-[> facet] is the value interface type. [> protocol] is the reference interface
-type.
+A [> facet] is an interface for valtypes and a [> protocol] one for reftypes. Both have two uses:
 
-Interface types are used for polymorphism at runtime but can also be used to
-specify [> to: generic-types generic parameter] constraints.
+[ul]:
+  [* as the type of a parameter, a field or a variable: which method runs is decided at run time;]
+  [* as the [> to: generic-types bound] of a generic parameter: it is decided at compile time.]
 
 [==== Generic types]
 
-[> to: class Classes], [> to: record records], [> to: union unions], [> to: variant variants], [> to: protocol protocols], [> to: facet facets], [> to: unit units] and [> to: function functions/specs] can be generic types.
+A generic definition leaves some types open. It names each of them as a [_* generic parameter], and a program fills it in with a
+[_* generic argument]. Each filled-in combination is an [_* instance], compiled as if it had been written out by hand. Uses with the
+same arguments share one instance.
 
-All defined unions, variants, protocols, facets and numeric types have a
-compiler generated 'generic' method, that allows that defined object to be used
-as a generic constraint when used as a type in a field or parameter. Also,
-'generic' is a predeclared type that takes a 'from' parameter naming the
-constraint, and can be used to specify generic fields or parameters.
+[code language: zerolang body: """
+  pair: record { first: t second: t } as { t: anyval.generic }
+
+  larger: function as { t: anyint.generic } in {a: t b: t} out t is {
+      return (if a > b then a else b)
+  }
+
+  main: function is {
+      p: pair first: 1 second: 2  # t is i64, from the values
+      q: (pair t: u8) first: 3 second: 4  # t is written
+      print "\{larger a: p.first b: p.second} \{larger a: q.first b: q.second}"
+  }
+  """ expect: """
+  2 4
+  """]
+
+A type, a function, an interface and a [> to: generic-units unit] can be generic. Types, interfaces and functions declare the parameter
+in the [~ as] section, a unit among its definitions.
+
+A generic argument is a type, not a value of it: [~ "t: u8"] calls no [~ create]. An instance is named wherever a type is, also through
+the unit it is in: [~ (pairs.Pair t: u64)].
 
 [p [b A bound admits one family.]]
 
-A generic parameter admits the types of ONE family: the family of the
-declaration that bounds it, whatever its members or implementers are.
+[~ .generic] follows the [_* bound], which says what the argument can be:
 
 [table cols: "4 2 5"]:
-  Bound                              |Admits          |Examples
-  [~ AnyRef], a union, a protocol    |reference types |[~ AnyRef], [~ StringLike], [~ RefHashable], [~ StringViewable]
-  [~ anyval], a variant, a facet     |value types     |[~ anyval], [~ optionval], [~ valhashable]
-  a numeric type                     |its constants   |[~ u64.generic]
+  Bound                              |Admits         |Examples
+  [~ AnyRef], a union, a protocol    |reftypes       |[~ AnyRef], [~ StringLike], [~ RefHashable], [~ StringViewable]
+  [~ anyval], a variant, a facet     |valtypes       |[~ anyval], [~ anyint], [~ valhashable]
+  an integer type                    |its constants  |[~ u64.generic]
 
-The family is checked for each argument where the instance is made, before
-membership or implementation, and [~ null] is reference-family. Implementation
-itself stays open: a record may implement a protocol, and a protocol
-[_* value] -- a parameter or field typed [~ StringViewable] -- holds a [~ str] and a
-[~ String] alike. What the rule refuses is the record as the generic
-[_* argument] of a protocol bound. So a [~ str] reaches a [~ StringLike]
-parameter ([~ print], [~ ==], [~ +]) as its view, [~ print g.stringView],
-with no implicit conversion.
+No bound admits both families. A record that implements a protocol is still no argument for a parameter bound by it. A
+[~ str] therefore reaches a [~ StringLike] parameter as its view: [~ print g.stringView].
 
-A bound that some member could never satisfy is refused where it is written: a
-union with a value-type member ([~ "Choice: union { num: i64 text: String }"]) is
-a legal type but not a legal bound, since no argument could ever be the
-[~ i64].
+[~ RefHashable] and [~ valhashable] admit the types that have [~ hash] and [~ ==], as the keys of a map need them.
+
+A union with a valtype arm can't be a bound, as no argument could be that arm (E0023).
 
 [p [b A typedef meets the arm its chain names.]]
 
-A union or variant bound admits a typedef when the typedef itself, or any type
-up its typedef chain, is admitted by one of the bound's arms. A typedef may be
-defined over another typedef, so the chain is tested one base at a time, to its
-root. The parameter binds the typedef itself, not the base that matched: an
-instance over [~ meters] works in [~ meters].
+A union or a variant as a bound admits a typedef if it admits the typedef's base, or the base of that, and so on. The parameter stands
+for the typedef itself:
 
 [code language: zerolang """
   meters: typedef u32
@@ -1691,106 +1503,48 @@ instance over [~ meters] works in [~ meters].
 
 [p [b A compile-time sum.]]
 
-A union or variant one of whose arms is a literal type ([~ intliteral],
-[~ floatliteral], [~ textliteral]) is a [_* compile-time sum]: like that arm, it
-has no run-time form. It may be declared, named and used as a bound -- the
-system's [~ anyint], [~ anyfloat] and [~ anynumber] are such sums, which is
-how a bound admits a literal -- but making a value of it is refused: an arm's
-construction ([~ anyint.i64 5]) or the type's name read as a value.
+[~ anyint], [~ anyfloat] and [~ anynumber] have an arm for literals ([~ intliteral], [~ floatliteral]), so they admit a plain number.
+A literal has no type at run time, so no value of such a sum can be made: [~ anyint.i64 5] is refused (E0100).
 
-For compound types and functions, generic parameters are declared in the
-[~ as] clause, not in instance fields or function parameters. A protocol and a
-facet are no exception: their body holds only their specs. Functions declare
-generic parameters via [~ as { name: constraint.generic }] alongside their
-[~ in], [~ out] and [~ is] clauses. See [> to: function-definition-arguments
-Function Definition Arguments] for details.
+[p [b Where an argument comes from.]]
 
-Any object (unit, function/spec, union, variant, class, object, protocol,
-facet) that has one or more such generic fields or parameters is a generic
-type.
+[ol]:
+  [* It is written: [~ "(pair t: u8)"]. The name can be left out for the first one: [~ (List String)].]
+  [* It is found from a value given to a parameter, a field or an arm whose type names the generic parameter. For [~ "items: (List T)"] it is
+    found from the list's elements. For an interface such as [~ "job: (Job R)"] it is found from what the argument implements.]
+  [* It is the parameter's default.]
+  [* Otherwise the call is refused.]
 
-Generic types do not exist at runtime. Top level code must define concrete
-types for all generic parameters (explicitly or implicitly). At that point, a
-specialised implementation is created, using the generic type as a template.
-This specialisation will be shared by other client locations that use this
-definition with the same type parameters.
+What is written has to agree with the values. An arm that carries nothing gives no value to find a type from, so write it: [~ Option.none String].
 
-A type declared in another unit is named through that unit ([~ pairs.Sh],
-[~ (pairs.Pair t: u64)]) in every position its bare name is: a parameter,
-field or return type, a typedef base, a unit-level alias, a type argument of
-another application ([~ ListVal (pairs.Pair t: u64)]), an implementation
-([~ "g: (pairs.Getter v: i64).implement"], [~ "r: pairs.Rd.implement"]), a bound, a construction or an
-arm ([~ (pairs.slot t: i64).full 3]), a projection ([~ pairs.Rd v]), and the
-subject of a [~ match].
+A generic parameter's default is written with the bound:
 
-Numeric generic parameters are parameterised by the numeric [_* value] rather
-than a type. They are declared using a numeric type constraint with [~ .generic],
-e.g. [~ "size: u64.generic"]. Only integer types (i8-i64, u8-u64, c8, c32) are
-valid constraints for numeric generics; float types are excluded.
+[code language: zerolang """
+  tagged: record {
+      value: t
+      label: u
+  } as {
+      t: anyval.generic
+      u: (anyval.generic default: i64)
+  }
 
-The value is written explicitly wherever the type is instantiated -- a
-construction, a type reference, a unit instantiation, a generic function call
--- and it is any compile-time integer: a literal ([~ (myrec size: 10)]), a named
-constant, or an expression of constants ([~ (myrec size: count * 2)],
-[~ (array t: i64 to: primes.length)]). A value only known at run time is
-[~ E0600]. Numeric generic values cannot be inferred from other arguments. The
-value stands in for the constraint type as a body argument does: an untyped
-constant must lie in its range, so a negative value is accepted only by a signed
-constraint, and a typed constant must convert to it without loss.
+  main: function is {
+      a: (tagged t: bool) value: true label: 5  # u is i64
+      print "\{a.label}"
+  }
+  """]
 
-Different numeric values produce different monomorphized types (e.g. [~ myrec_10]
-vs [~ myrec_20]). Negative values use a "neg" prefix in mangled names (e.g.
-[~ myrec_neg5] for value -5).
+The default is a type the bound admits, or a constant for an integer bound: [~ (u64.generic default: 16)]. It can name another generic parameter of the same
+definition, but not in a circle. If every generic parameter has a default, the bare name stands for the instance of the defaults. An
+alias of the generic type ([~ "B: tagged"]) still names the generic type and can be given other arguments.
 
-[p [b The parameter is a type.]]
+These are defaults for types. For defaults of values see [> to: default-values Default values].
 
-In each instance, a numeric generic parameter is a type of its own: its
-[_* singleton type]. This is a typedef over the bound (see
-[> to: typedef typedef]) whose one value is the instance's argument. With
-[~ "cap: u32.generic"], the type of [~ cap] in [~ (Box cap: 5)] is named
-[~ (Box cap: 5).cap], and inside the template [~ cap]. Its members are the
-bound's: [~ cap * 2] is a [~ u32], and [~ cap.u64] converts. It passes where
-the bound is expected. Like any typedef it does not widen: the type of a
-[~ u8.generic] parameter does not pass where a [~ u64] is expected. Its create
-takes no argument and makes the one value ([~ cap.create]), so
-[~ cap.create from: 5] is refused ([~ E0300]).
+[p [b A number as an argument.]]
 
-[p [b Read bare, the parameter folds.]]
-
-Read bare in a body, [~ cap] is its type's one value, known at compile time.
-An expression over it folds in each instance:
-
-[ul]:
-  [* [~ if cap > 4] keeps one arm, so an [~ error] it guards is triggered
-    or eliminated there (see [> to: compile-time-error Compile-Time Error]);]
-  [* a literal beside it reads as the bound: [~ 4 < cap] and [~ 4 + cap]
-    are over [~ u32];]
-  [* [~ match cap] dissects (see [> to: match match]);]
-  [* [~ "a: array t: i64 to: cap * 2"] sizes the array for each instance, and
-    [~ cap.times] counts to the value.]
-
-An operation on it folds in the bound's own type: with [~ "n: u64.generic"],
-[~ n * 18446744073709551615] overflows [~ u64] in [~ (Box n: 2)] and is
-refused there ([~ E0600]), while [~ (Box n: 1)] folds.
-
-[p [b Slots.]]
-
-A local ([~ "c: cap"]) or a field ([~ "stored: cap"]) of the singleton type is a
-[_* slot]: it holds the value at run time. A read of a slot is a run-time
-read, so it does not fold. [~ "a: array t: i64 to: c"] is refused
-([~ E0600]: 'c' is a run-time value), an [~ error] guarded by [~ c == 0]
-stays in the program as a run-time trap, and [~ match c] is refused. No code
-writes a slot: a reassignment or a [~ swap] of one is refused ([~ E0100]),
-"this cannot be written: its type, 'cap', has only one value". A message
-names the type as the code it points at does: [~ cap] inside the template,
-[~ (Box cap: 5).cap] outside it.
-
-A field declared by the bare parameter ([~ "stored: cap"]) is set by the
-compiler: the compiler-made create and [~ meta.create] set it to the one
-value. It takes no argument, so a positional argument binds the next field.
-Passing it by name is refused ([~ E0300]): "'stored' is of type
-'(rec cap: 9).cap' and holds its one value; it takes no argument". It is
-stored and compared by [~ ==] like any field.
+A parameter bound by an integer type ([~ "size: u64.generic"]) is filled in with a number that is known at compile time: a literal, a
+constant, or an expression of constants. A value known only at run time is refused (E0600), and so is a number outside the type's range
+(E0100). It always has to be written or have a default; it is never found from other arguments. Each number makes an instance of its own.
 
 [code language: zerolang """
   Box: record {
@@ -1819,26 +1573,38 @@ stored and compared by [~ ==] like any field.
   }
   """]
 
+[p [b The parameter is a type.]]
+
+In an instance, [~ cap] is a type with exactly one value, the argument. For [~ (Box cap: 5)] the compiler calls it
+[~ (Box cap: 5).cap]. It has the members of its bound ([~ cap * 2], [~ cap.u64]) and passes where the bound is expected, but, like any
+[> typedef], not where a wider type is.
+
+[p [b Read bare, the parameter folds.]]
+
+[~ cap] on its own is a constant of the instance, and so is an expression of it:
+
+[ul]:
+  [* [~ if cap > 4] keeps only one arm, so an [> to: compile-time-error error] in the other never happens.]
+  [* [~ "array t: i64 to: cap * 2"] has a size for each instance, and [~ cap.times] counts to the number.]
+  [* The arithmetic is that of the bound. A result out of its range is refused in the instance where it happens (E0600).]
+
+[p [b Slots.]]
+
+A field or a variable of this type ([~ "stored: cap"], [~ "c: cap"]) is a [_* slot]. It holds the number at run time.
+
+[ul]:
+  [* The compiler sets a slot field. It is no argument of the constructor (E0300).]
+  [* It can't be written, as its type has only one value (E0100).]
+  [* Reading it is no constant: it can't size an array (E0600), and an [~ if] on it is decided at run time.]
+  [* It is compared by [~ ==] as any field is.]
+
 [p [b Where it is a type.]]
 
-The singleton type types a field, a local, and a numeric argument of another
-generic application. A template may instantiate another over its own
-parameter: in a body with any compile-time integer of it
-([~ "a: array t: i64 to: cap * 2"]), and in a field, parameter or return type
-with the parameter itself ([~ "slots: (array t: i64 to: cap)"]), which names
-the array instance's type. Each instance of the template instantiates its
-own. A type computed from the parameter ([~ "to: cap + 1"] in a type) is
-refused ([~ E0600]).
+[~ cap] can be the type of a field and of a variable, and the argument of another generic type:
+[~ "slots: (array t: i64 to: cap)"]. An expression can be the argument only in a body, not in a declared type (E0600).
 
-Anywhere else the singleton type is refused ([~ E0100]): as a parameter type
-([~ "n: cap"], and a generic function's own [~ "x: k"]), as a return type
-([~ out cap]), with a marker ([~ cap.hold], on a field or a parameter) and as
-a type argument ([~ (ListVal t: cap)]). The message is "'cap' is a numeric
-generic parameter: as a type it has one value, so it types only a field or a
-local". Take or return the bound, [~ u32], and read [~ cap] for the value.
-When a call infers a type parameter from a value of the singleton type, the
-parameter binds the bound: [~ pick v: b.stored] binds [~ u32], as
-[~ pick v: 5] binds [~ i64].
+It can't be the type of a parameter or of a result, have a marker, or be a type argument (E0100). Use its bound there, [~ u32], and
+read [~ cap] for the number:
 
 [code language: zerolang error: E0100 """
   Box: class {
@@ -1855,38 +1621,14 @@ parameter binds the bound: [~ pick v: b.stored] binds [~ u32], as
   }
   """]
 
-No default is computed from the parameter. A field's or a parameter's
-default that reads it -- [~ "n: cap * 2"], [~ "n: cap.u64"], or [~ "n: D"] where
-[~ "D: cap * 3"] -- is refused ([~ E0100]), because each instance gives it
-another value. Declare the member by its type, then set a field in a
-[~ create], or have the caller pass a parameter (see
-[> to: default-values Default values]).
+A default can't be computed from [~ cap] either, as it would differ between instances (E0100). Set the field in a [~ create]
+instead.
 
 [p [b Reaching it from outside.]]
 
-A value does not reach its type's parameter. [~ b.cap], [~ this.cap] and a
-call's result [~ (mk).cap] are refused ([~ E0100]): "'cap' is a type of
-'(Box 5)'; a value reaches only its fields and methods". Inside the
-template, read it as [~ cap]. The same rule refuses an [~ as] alias reached
-through a value (see [> to: aliases Aliases]).
-
-A name of the instance reaches the parameter, as its singleton type's value:
-the instance itself ([~ (Box cap: 5).cap]), an alias of it
-([~ "B5: (Box cap: 5)"] then [~ B5.cap]), and a unit instance
-([~ "four: (sized cap: 4)"] then [~ four.cap]). Each of these folds as a bare
-read does, also in a folding [~ if] that guards an [~ error]. Inside the
-template, its own name reads the parameter as the bare name does
-([~ Box.cap] in a method of [~ Box] is each instance's). Through the template
-from anywhere else it is refused ([~ E0600]), since only an instance has a
-value for it.
-
-In a type position, a name of the instance is the singleton type, and it is
-placed as the bare name is. A field [~ "k: B5.cap"] or [~ "j: (wrap n: 3).n"] is
-a slot that the compiler sets to the one value, in any class or record. As
-a parameter type, a return type, with a marker, or as a type argument
-([~ "x: B5.cap"], [~ out B5.cap], [~ (ListVal t: B5.cap)]) it is refused
-([~ E0100]), "'(Box 5).cap' is a numeric generic parameter: as a type
-it has one value, so it types only a field or a local".
+A value does not lead to its type's generic parameter: [~ b.cap] and [~ this.cap] are refused (E0100). The name of an instance does:
+[~ (Box cap: 5).cap], or [~ B5.cap] for an alias. The generic type's own name does so only inside the type ([~ Box.cap]); elsewhere there is no
+number to read (E0600).
 
 [code language: zerolang """
   Box: class { used: u32 } as { cap: u32.generic }
@@ -1904,324 +1646,22 @@ it has one value, so it types only a field or a local".
   }
   """]
 
-A type or a unit written inside a generic unit inherits the unit's numeric
-parameter, and in each unit instance it is the same type. In
-[~ (wrap n: 3)], a field [~ "size: n"] of a nested record and a local [~ "c: n"]
-in a nested unit are both of type [~ (wrap n: 3).n].
+A type inside a generic unit has the unit's generic parameters as well.
 
 [p [b Constants over it.]]
 
-A constant of the template -- a generic unit's definition or an [~ as]
-constant -- may read the parameter ([~ "big: if cap > 4 then { 1 } else { 0 }"],
-[~ "doubled: cap * 2"]). It is evaluated for each instance. So is a constant
-that reads such a constant ([~ "quadrupled: doubled * 2"]), however long the
-chain is. [~ doubled] is a [~ u32] constant. [~ "capValue: cap.create"] is a constant of the
-singleton type, whose value is the argument. A constant is read bare inside
-the template, through a unit instance ([~ eight.big]), or through the type
-inside the template's own methods. Read through the template from anywhere
-else, it is refused ([~ E0600]), since only an instance has a value for it.
+A constant of the generic type or unit can read the parameter: [~ "doubled: cap * 2"]. Each instance has its own. It is read as the
+parameter is: by its bare name inside, and through an instance outside.
 
-[~ "K: cap"] names a type, so it is an alias of the singleton type, in an
-[~ as] section and in a generic unit alike. So is a unit-level definition
-that names the parameter through an instance ([~ "X: B5.cap"],
-[~ "X: (Box cap: 5).cap"], [~ "X: four.cap"]). An alias is placed as the
-parameter is: [~ "k: K"] is a slot, a field the construction sets or a local,
-and [~ "n: K"] as a parameter is refused ([~ E0100]). Read as a value, it is
-the type's one value and folds as the bare parameter does: [~ K],
-[~ K.u64], [~ B5.K] and [~ X] each read the argument. [~ Box.K] outside the
-template is refused as [~ Box.cap] is ([~ E0600]). A generic type written in a
-generic unit is read through an instance of the type too, for a constant over
-the unit's number as for one over its own: in the unit, [~ T.K] is refused and
-[~ (T m: 2).K] is not.
+[~ "K: cap"] is an alias of the type [~ cap]. The constant with the number is [~ "K: cap.create"].
 
-A numeric generic parameter adds no field to the concrete type: the type
-fixes its value, so nothing stores it unless a slot is declared. A member
-named like the parameter is refused. In the type's own body it is a duplicate
-name ([~ E0028]), since the parameters and the [~ is] and [~ as] members are
-one namespace. In a type written inside a generic unit, which inherits the
-unit's parameter, it is [~ E0100].
-
-Example:
-
-[code]:
-  sized: record {
-      val: t
-  } as {
-      t: anyval.generic
-      size: u64.generic
-  }
-
-  main: function is {
-      a: (sized t: i64 size: 10) val: 42
-  }
-
-Generic function example:
-
-[code]:
-  identity: function as { t: anyval.generic } in {val: t} out t is {
-      return val
-  }
-
-Note that when passing a generic argument, the type itself is passed to the generic
-parameter - an instance is not created; [~ create] is not automatically called
-as would be done for non-generic arguments. To make this optionally obvious at
-the call site, the [> to: generic-method generic method] can be 'called' on
-the argument.
-
-A generic parameter may have a default, specified using the call form
-[~ (constraint.generic default: type)] in an [~ as] block, or among a generic
-unit's definitions for a parameter of the unit. The default is any
-member of the parameter's constraint: a type the bound admits (a reference
-type, a union, an instance such as [~ (List String)], one of a union bound's
-arm types, [~ null] where it is a member), or a constant for a numeric
-constraint ([~ (u64.generic default: 16)]). It may name another parameter of
-the same declaration, written before or after it ([~ "e: (anyval.generic
-default: t)"]), as unit-level definitions may name each other; only a cycle is
-refused. The default is checked against the parameter's constraint where it
-is written -- the same check a user-supplied binding faces -- when the
-declaration is first instantiated.
-
-When a generic parameter is not written and cannot be inferred from the
-arguments, its default is taken, wherever an instance is made: a
-construction, a union or variant arm ([~ Opt.none], or [~ Tree.node s] whose
-payload names no parameter), a function call (a bare [~ mk] included), an
-application that leaves the parameter out ([~ (Either t: i64)]), a bare
-generic name in a type position ([~ "p: Pair"] is [~ (Pair t: i64)]; inside
-the type's own members too, where [~ type] names the instance being
-checked), and a generic unit named bare when every parameter it has has a
-default ([~ mathops.add] reads [~ (mathops t: i64).add]). An alias of a
-generic type or unit ([~ "B: Pair"], [~ "m: mathops"]) names the template, so it
-can still be applied with other arguments ([~ (m t: u8)]); its defaults are
-taken where it is used bare. The default makes the same instance the application written with
-it names. Explicit arguments and inference both take priority over defaults;
-a parameter with neither and no default is refused. To stay generic over a
-parameter that has a default, declare a constraint of your own and write it
-([~ Pair t: MyGeneric]).
-
-This is a default [_* type], and is a different mechanism from the default
-[_* values] of [> to: default-values Default values]: that section supplies a
-value at the call site from a single source, while a generic parameter's type is
-resolved from the three ranked sources below. The eligibility rules differ with
-them -- any reftype is a legitimate default type here, while a default value
-there is a constant, which of a reftype's values only a union's arm that carries
-nothing is.
-
-The resolution order for generic type arguments is:
-
-[ul]:
-  [* [_* Explicit]: providing the generic argument by name with a concrete
-  type at the call site]
-  [* [_* Inferred]: the compiler derives the type from a concrete value
-  supplied to a parameter/field declared as the generic type. This is the
-  preferred syntax where possible. An arm constructed on the bare sum type
-  infers only the parameters its DECLARED payload names: [~ "leaf: t"] binds
-  [~ t] from the value, [~ "many: (List T)"] binds [~ T] from the list's
-  element, and an arm that holds no parameter, or carries nothing, names none
-  -- write the type's arguments, [~ (Tree t: i64).node s] or
-  [~ (Opt t: i64).none] ([~ Opt.none i64] for a one-parameter type). A
-  parameter no value names is inferred through a CONFORMANCE: a bound
-  [~ "J: (Job R).generic"], or a parameter typed [~ (Job R)], met by a [~ Name]
-  that declares [~ "job: (Job String)"] binds [~ R] to [~ String]. A generic
-  function handing on its own [~ "J: (Job R).generic"] implements by that bound,
-  so the callee's [~ R] is the caller's. An argument that implements no
-  instance of [~ Job] is refused as an unmet bound]
-  [* [_* Default]: the default type specified in the generic parameter
-  declaration is used]
-  [* [_* Error]: if none of the above resolves the type, a compilation error
-  is emitted]
-
-If both an explicit generic argument and a concrete value argument are provided,
-they must be consistent. A conflict produces a compilation error.
-
-Generic function example with inference:
-
-[code language: zerolang """
-  identity: function as { t: anyval.generic } in {val: t} out t is {
-      return val
-  }
-
-  main: function is {
-      x: identity 42          # t inferred as i64
-      y: identity 2.5         # t inferred as f64
-      z: identity t: i64 val: 99   # explicit t=i64
-  }
-  """]
-
-Generic parameter with default type:
-
-[code language: zerolang """
-  myfn: function as { t: (anyval.generic default: i64) } in {val: t} out t is {
-      return val
-  }
-  """]
-
-Note that attempting to store a reference type into a value type via a generic
-type will fail to compile.
-
-A generic bound names the family it takes: [~ AnyRef.generic] admits any
-reference type (class, union, protocol, [~ String]), [~ anyval.generic] any
-value type (record, variant, numeric, [~ str], [~ array]), and the hashed
-positions use [~ RefHashable.generic] / [~ valhashable.generic], which also
-require [~ hash] and [~ ==] -- for a value type, a [~ hash] that agrees with
-its [~ ==] (see [> to: auto-generated-equality Auto-Generated Equality]). No bound admits both families: there is
-no [~ Any], and a spelling of it is the standard unknown-name error.
-
-Examples:
-
-[code language: zerolang """
-  # Option type for reference types (nullable pointer)
-  Option: union {
-      none: null
-      some: t
-  } as {
-      t: AnyRef.generic
-  }
-
-  # optionval type for value types (stack-allocated tagged variant)
-  optionval: variant {
-      none: null
-      some: t
-  } as {
-      t: anyval.generic
-  }
-
-  # usage:
-
-  # Option wraps reference types (classes, unions, strings, lists, maps)
-  x0: Option.some "hello".string
-  x1: Option.none String
-
-  # optionval wraps value types (records, integers, variants)
-  # the generic field type (t) is inferred from the concrete value supplied
-  x2: optionval.some 100
-  # same as:
-  x3: optionval.some t: i64 from: 100
-
-  # an optionval.none type. Note that the generic parameter cannot be inferred
-  # because 'none' does not take a concrete argument with a specific type,
-  # so must be specified
-  # none takes only a single generic argument so the argument name can be
-  # omitted
-  x4: optionval.none i32
-
-  # Result is the two-armed union counterpart; its parameters are bounded
-  # to reference types (resultval is the value-type counterpart), so a
-  # valtype success value is spelled with a Box argument
-  # ((Result (Box filestat) E: IoError)) -- ResultVR holds a small one in
-  # its own slot -- and a payload-less one is null
-  Result: union {
-      err: e
-      ok: t
-  } as {
-      t: AnyRef.generic
-      e: AnyRef.generic
-  }
-
-  # resultval is the all-valtype variant form (inline storage), with
-  # or/orPanic helpers; numeric conversions and parses return it
-  resultval: variant {
-      err: e
-      ok: t
-  } as {
-      t: anyval.generic
-      e: anyval.generic
-  }
-
-  # OptionView types for readonly borrowed views (used by container readers
-  # and iterators), one per family: a view of a valtype is still a reference,
-  # so the two share a layout and differ only in their bound. Built on top of
-  # non-owned union arms — see "Non-owned union arms" above.
-  OptionView: union {
-      none: null
-      some: T.view
-  } as {
-      T: AnyRef.generic
-  }
-
-  OptionViewVal: union {
-      none: null
-      some: t.view
-  } as {
-      t: anyval.generic
-  }
-
-  # their writable twins, handed back by the readers that may write in place
-  # (getMut, the iterateMut walks): the same layout, a `.borrow` arm
-  OptionMut: union {
-      none: null
-      some: T.borrow
-  } as {
-      T: AnyRef.generic
-  }
-
-  OptionMutVal: union {
-      none: null
-      some: t.borrow
-  } as {
-      t: anyval.generic
-  }
-
-  # OptionView.some takes a borrowed source via from:, and binds a
-  # borrowed view. The view's lifetime is tied to the pin on the source;
-  # the OptionView cannot be stored in an aggregate that outlives
-  # the source.
-  source: "text".string
-  with v: source do {
-      v0: OptionView.some from: v
-      v1: OptionViewVal.none i64
-  }
-  """]
+A generic parameter adds no field to the type. No field or method can have its name (E0028).
 
 [===== What a bound promises]
 
-A bound decides which types may instantiate a generic definition, and nothing
-more. Each instantiation checks that its concrete type satisfies the bound --
-a type outside a union bound, or one that does not implement a protocol or
-facet bound, is refused at the instantiating call -- and then checks the
-template's body again with that type in place of the parameter.
-
-The body is not checked against the bound. Every use of a member on a type
-parameter -- a method, a field, an operator -- is resolved in each instance,
-exactly as operators always were: operators are methods. A member the bound
-does not declare therefore works for a type that has it (duck typing), and
-the instance of a type that lacks it is refused there. The error points at
-the template's text, and its note names the instance and the call that made
-it:
-
-[code language: zerolang """
-  measurable: facet {
-      measure: function {t: this.view} out i64
-  }
-
-  pt: record { x: i64 } as {
-      m: measurable.implement
-      measure: function {t: this.view} out i64 is { return t.x }
-      extra: function {t: this.view} out i64 is { return 7 }
-  }
-
-  # `extra` is not measurable's: pt has it, so `g v: p` compiles; a second
-  # implementer without it would be refused in its own instance
-  g: function as { t: measurable.generic } in {v: t} out i64 is { return v.extra }
-  """]
-
-The parameter itself is a type in the body. Read bare, it is its instance's
-zero-argument construction; [~ t.create] is that type's [~ create]; called
-with arguments, it constructs that type. Each instance checks the
-construction as it checks any other:
-
-[code language: zerolang """
-  pt: record { x: i64 y: i64 }
-
-  # a value of the argument's type, built through the parameter: with t = pt
-  # it is `(pt x: 4 y: 5)`, and with t = i64 it is refused, as `(i64 4)` is
-  built: function as { t: anyval.generic } in {a: t} out t is {
-      b: t x: 4 y: 5
-      return b
-  }
-  """]
-
-A union bound admits exactly its members, and each instance is checked on
-its own:
+A bound decides which types can be arguments, and nothing more. It doesn't limit what the body does: the body is checked again for
+each instance, with the argument in place of the parameter. A method the bound doesn't name works if the argument has it. If it
+doesn't, the error is in the body, and a note names the instance and the call that made it.
 
 [code language: zerolang error: E0400 """
   Sq: class { edge: u64 }
@@ -2240,573 +1680,176 @@ its own:
   }
   """]
 
-The same holds for [~ anyval] and [~ anyref] bounds, where no set of members
-could be checked in advance. The cost is where the error lands: a member
-missing from one instantiating type is reported inside the generic body, not
-at the call -- hence the note. And a template nobody instantiates is checked
-only for what does not involve its parameters: [~ zc check] and
-[~ zl lint --full] cannot report a member use on a type parameter until some
-instantiation supplies a type.
+In the body, the parameter can be used as any type is: [~ "t x: 4 y: 5"] makes a value of the argument's type, if that type can be made this way.
+
+A generic definition without any instance is checked only where its parameters play no part.
 
 [===== Heterogeneous union constraints]
 
-A [~ union] used as a generic constraint via [~ .generic] may contain a mix of
-concrete reference-type members and protocol members. A concrete member
-accepts an argument whose type is exactly that concrete type, or a typedef
-whose chain reaches it (see [> to: generic-types generic types]); a protocol
-member accepts any reference-type argument whose type [_* implements] that
-protocol (an entry [~ "<label>: <protocol-name>.implement"] in the type's
-[~ as] clause). A
-union bound admits reference types only (see [> to: generic-types generic
-types]), so a value-type member -- a record, a scalar, a facet -- is refused
-where the bound is written.
+A union used as a bound can name concrete types and protocols together. An argument is admitted if it is one of the concrete types, a
+typedef over one, or if it implements one of the protocols. The arms are tried in the order they are written.
 
-Match precedence is [_* declaration order]: the typechecker walks the union's
-members from first to last and returns at the first match. There is no special
-"name-match beats protocol-match" rule — each member is tested on its own
-terms. The lib author controls dispatch entirely through the order in which
-members are listed.
+[code language: zerolang body: """
+  Named: protocol { name: function {t: this.view} outx StringView }
 
-[_* Compile time vs runtime] — this distinction applies to any heterogeneous
-union used as a generic constraint, not just the examples below:
-
-[ul]:
-  [* [_* Compile time] (the only case generic constraints use): when
-  [~ "T: SomeUnion.generic"] is being checked, T satisfies the constraint iff
-  the above walk finds a match. This is a pure compile-time set-membership
-  check; the generic function is monomorphized per concrete T, and there is
-  no runtime tag or dispatch.]
-  [* [_* Runtime] (allowed but rare): the same union may be [~ constructed]
-  at runtime, in which case it is a tagged union — concrete members carry
-  their value directly, protocol members carry a protocol-erased instance
-  (vtable + opaque data) per zerolang's standard protocol-value machinery.
-  Programs that go this route pay one indirect call per protocol-tagged read.
-  No new runtime machinery is introduced; it is the same protocol-erasure
-  used elsewhere.]
-
-Example — a StringLike constraint for generic-over-string functions:
-
-[code language: zerolang check: none """
-  # StringViewable protocol: the converter method any "StringLike" implementer provides
-  StringViewable: protocol {
-      stringView: function {t: this.view} outx StringView
+  Dog: class { called: String } as {
+      n: Named.implement
+      name: function {t: this.view} outx StringView is { return t.called.stringView }
   }
 
-  # heterogeneous union: one concrete type + one protocol
-  StringLike: union { :StringView :StringViewable }
+  # a text, or anything with a name
+  Nameable: union { :String :Named }
 
-  # String declares `:StringViewable` in its `as` clause, so it satisfies
-  # `StringLike` via the protocol member; StringView satisfies via the
-  # concrete member. A str implements StringViewable too, but it is a value type,
-  # and reaches the parameter as its view.
-
-  print: function as { T: StringLike.generic } in { msg: T.view } is native
+  greet: function as { T: Nameable.generic } in {who: T.view} is { print "hello" }
 
   main: function is {
-      print "hi"                     # T = StringView
-      print "hi".string              # T = String (implements StringViewable)
-      g: "hi".str to: 8
-      print g.stringView             # T = StringView
+      greet who: "Ada".string
+      greet who: (Dog called: "Rex".string)
   }
+  """ expect: """
+  hello
+  hello
   """]
 
-Note: [~ Option] is emitted as a nullable pointer in C. [~ Option.some val] stores the
-reference directly; [~ Option.none] is [~ NULL]. This means [~ Option(Option(T))] has a
-known ambiguity: the outer [~ none] (NULL) is indistinguishable from the inner [~ none]
-at runtime. Nesting options is legal but inadvisable; wrap in a class if needed.
+As a bound, the union exists only at compile time. No value of it is made, and nothing is decided at run time.
 
 [==== box]
 
-The [~ Box] type converts a [_* value type] into a reference type. It has a
-generic parameter [~ t] of type [~ anyval.generic] and a [~ "from:"] argument;
-a reference-type argument is rejected by the bound -- a class instance is
-already a heap pointer, so a box around one would be a pointer to a pointer.
+[~ Box] makes a reftype out of a valtype. The value moves to the heap, and the box owns it. Use it where a reftype is needed, or for a
+value too large to copy around.
 
-[~ Box from:] heap-allocates a copy of the value. The resulting variable is a
-reference type. Access to the boxed value is transparent: its operators, fields
-and methods work as if the value were unboxed, read and written through the
-cell -- a box's field is written in place, and a method is called with the
-cell as its receiver. The ownership and access markers ([~ .take],
-[~ .borrow], [~ .view], [~ .hold], [~ .drop]) act on the box itself, and a box
-has no [~ .copy]. A readonly box is readonly through its fields and methods,
-as the value would be. Destruction of a boxed value frees the allocated
-memory, whether a local, a parameter taken with [~ .take] or a class's field
-holds the box.
-
-Example: [~ "b: Box from: 42"] heap-allocates the integer; [~ "r: b + 8"] uses
-transparent arithmetic. [~ "p: Box from: (pt x: 1 y: 2)"] boxes a record, and
-[~ p.x], [~ p.x = 5] and [~ p.sum] read, write and call through the box.
-
-An instance of Box is made the same way, by its one value: [~ BP from: p]
-with [~ "BP: (Box pt)"], or [~ (Box pt) from: p]. A call of [~ Box] can also
-name the element type with its [~ "t:"] argument: [~ Box t: u8 from: 5]. When
-the element type is known, the value is checked as an argument is checked
-against its parameter: a literal takes the element type when its value fits
-([~ (Box u8) from: 5]), and a value of another type must convert to the
-element type without loss. When it is not known, the element type is the
-value's own type, and a literal takes its default type. Any other argument is
-refused, and so is an instance named with no value ([~ "b: BP"]): a box has no
-empty value.
-
-[~ (Box T)] spells a union's value-type arm that lives in a heap cell: it
-[_* collapses] -- the arm child is the element itself, construction takes the
-bare value, match arms bind the bare element -- and the arm is a cell, where a
-bare value-type arm is stored in the union's slot when it fits. Write it for
-a payload wider than the slot. The same collapse applies when a union is
-instantiated with a Box type argument, as in [~ (Result (Box filestat) E: IoError)].
-There the type parameter names the element in the union's methods too: one that
-answers [~ T.view] or [~ T.borrow] answers the cell's element, so
-[~ (io.stat path: p).orPanic] is a [~ filestat] to read.
-See [> union].
-
-Embedding a generic type in another type:
-
-[code language: zerolang """
-  # Given:
-
-  genericRec: record {
-      x: a
-      y: b
-  } as {
-      a: anyval.generic
-      b: anyval.generic
-  }
-
-  # Embed:
-
-  genericRec2: record {
-      # when creating a type reference for genericRec, the generic parameter
-      # types must be specified
-      bb: (genericRec a: aa b: aa)       # generic types 'passed down'
-      cc: (genericRec a: u32 b: u64)     # they can also be concrete types
-      dd: (genericRec a: aa b: u64)      # ..or could be a combination
-  } as {
-      aa: anyval.generic
-  }
-  """]
-
-Example generic protocol:
-
-[code language: zerolang """
-  GenericFactory: protocol {
-      next: function {:this} out t
-  } as {
-      t: AnyRef.generic
-  }
-  """]
-
-Example generic record based on an enum generic parameter:
-
-[code language: zerolang """
-  myenum: variant { A: null B: null }
-
-  myrec: record {
-      x: t   # always A or B
-  } as {
-      t: myenum.generic
-
-      mymethod: function {:this p: t} out i64 is {
-          # generic field -- the test is a compile-time one
-          if this.x.A then {
-              # ...
-          } else if this.x.B then {
-              # ...
-          }
-
-          # generic parameter -- likewise
-          if p.A then {
-              # ...
-          } else if p.B then {
-              # ...
-          }
-      }
-  }
-  """]
-
-Example generic function accepting an instance that implements a protocol:
-
-[code language: zerolang """
-  MyProtocol: protocol {
-      size: function {t: this} out u64
-  }
-
-  Sized: class { n: u64 } as {
-      MyProtocol: MyProtocol.implement
-      size: function {s: this} out u64 is { return s.n }
-  }
-
-  myfunc: function as { T: MyProtocol.generic } in {arg: T} is {
-      print "size \{arg.size}"
-  }
-
-  myref: Sized n: 3    # myref's type implements MyProtocol
-
-  # NO conversion to MyProtocol is performed
-  # compiler generates a specialised function for the type of myref
-  myfunc myref
-  """]
-
-[==== Visibility]
-
-Definitions within blocks defining: [> to: facet facets], [> to: protocol protocols],
-[> to: variant variants], [> to: union unions], [> to: record records],
-[> to: class classes] and [> to: unit units]; may each belong to 0 or more interfaces
-(protocols/facets).
-
-There are predeclared interfaces called 'public' and 'private' for each type.
-
-The default definitions for both 'public' and 'private' include all members: a
-type or a unit with no 'public:' block can be used in full from anywhere.
-The 'public' interface can be redefined within the block body to expose a chosen
-subset of members, and to expose a member under a different public name. It is
-not possible to redefine 'private'.
-
-Each entry of a 'public: unit { ... }' block names a member to expose. The form
-':name' exposes the member 'name' under its own name; the form 'alias: internal'
-exposes the member 'internal' under the public name 'alias' (a rename). ':name'
-is shorthand for 'name: name'. In a type's block a member has one public name: a second entry
-for a member already listed, under its own name or another, is an error. A member that is neither listed under its own name
-nor named as the target of a rename is private. For sum types the arm
-constructors are members too: list an arm to make its constructor public, omit it
-to make the arm private. An entry that names no member is an error, and so is a
-'public:' block written among a type's fields: it belongs in the 'as' section.
-
-The members the compiler generates are members like any other. A value type that
-writes a 'public:' block and leaves [~ ==] out of it cannot be compared outside the
-type, whether it writes the [~ ==] or not; [~ ":=="] makes it public, and the [~ !=]
-that is its negation with it. The same holds for [~ hash].
-
-A type that holds the value is outside it too. A holder's generated [~ ==] calls
-each part's, [~ contains] an element's and a [~ Map] or a [~ Set] its key's
-[~ ==] and [~ hash], so each needs the one it calls to be public: wrapping a
-value does not get around its block. A holder that writes its own [~ ==] decides
-for itself what it compares.
-
-A typedef's block covers what the base hands on as well as what the typedef
-declares: with [~ "public: unit { :+ }"] two [~ meters] over [~ i64] are added, and
-not multiplied, compared or converted ([~ m.i64]). It lists, or renames, what the
-base makes public, by the base's public names: [~ "across: x"], [~ "plus: +"],
-[~ "raw: i64"]. An entry for what the base leaves out is an error. A typedef with
-no block hands on everything the base makes public, under the same names.
-
-[code language: zerolang """
+[code language: zerolang body: """
   point: record { x: i64 y: i64 } as {
-      public: unit { :x :y :== }
+      sum: function {:this} out i64 is { return this.x + this.y }
   }
 
   main: function is {
-      p: point x: 1 y: 2
-      print "\{p == p} \{p != p}"          # true false: without :==, both are E0101
+      p: Box from: (point x: 1 y: 2)
+      p.x = 5
+      print "\{p.sum}"
+      n: Box t: u8 from: 40
+      print "\{n + 2}"
+  }
+  """ expect: """
+  7
+  42
+  """]
+
+[ul]:
+  [* The value's fields, methods and operators work on the box.]
+  [* [~ .take], [~ .borrow], [~ .hold] and [~ .drop] act on the box. It has no [~ .copy].]
+  [* A box is always made with its value; there is no empty one (E0300).]
+  [* A reftype is refused, as it is on the heap already.]
+
+As an arm of a union, or as a generic argument for one, [~ (Box T)] is written only in the type. The arm is given the plain value, and a
+[> match] gives the plain value back. Use it for a large value, as in [~ (Result (Box filestat) E: IoError)]. See [> union].
+
+[==== Visibility]
+
+All members of a type or a unit can be used from anywhere, unless it has a [~ "public:"] block. Then only what the block lists can be used
+outside:
+
+[code language: zerolang error: E0101 """
+  Counter: class { count: i64 step: i64 } as {
+      public: unit { :count advance: bump }
+      bump: function {:this} is { this.count = this.count + this.step }
+  }
+
+  main: function is {
+      c: Counter count: 0 step: 2
+      c.advance  # bump, by its public name
+      print "\{c.count}"
+      print "\{c.step}"  # error E0101: the block does not list step
   }
   """]
 
-A unit's 'public:' block is itself a nested unit named 'public', and a unit body:
-besides listing the unit's definitions it may DEFINE -- a constant, a function, a
-type -- and those definitions are on the unit's surface too. From outside they
-are spelled through the unit ('host.max'); the enclosing unit's own body reaches
-them by the qualified path 'public.max', never by a bare name (a bare name walks
-outward, not into a nested unit). 'public' is no member of the unit:
-'host.public.max' is refused, as is '.public' on a value, whose outside reader
-sees only the surface already. A definition inside the block resolves in the
-block's scope -- its own siblings first, then the enclosing unit's, outward.
+[ul]:
+  [* [~ ":name"] lists a member, and [~ "other: name"] lists it by another name. That name is then the only one outside.]
+  [* Each member is listed at most once. An entry for something that isn't a member is refused, and so is a new name that another
+    member has.]
+  [* In a type, the block is in the [~ as] section.]
+  [* The arms of a sum type are members: an arm that isn't listed can't be made outside.]
+  [* So are the methods the compiler writes. A record whose block leaves out [~ ==] can't be compared outside, and neither can a record or a
+    list that holds it. The same is true of [~ hash].]
+  [* Inside the type or the unit, all members are used by their own names.]
+  [* A constructor's arguments are the fields by their own names, listed or not.]
 
-Renaming applies to every definition block -- records, classes, variants, unions,
-facets, protocols and units -- and to both fields and methods. Once a member is
-exposed under a public alias its internal name is private from outside (reading it
-raises E0101); only the public alias resolves, wherever a name is written: in a
-body, as a type in a signature, a field or a typedef's base, as an argument or a
-bound, as a field's or a parameter's default, and for the interface a type
-implements. Inside the definition the 'private'
-interface always uses the members' declared names. A public alias whose name
-collides with another member's declared name is rejected, and so is a definition
-in a unit's block by a name the unit has already: a reader would be given one of
-the two, and nothing would say which.
+A [> typedef] with a block hands on only what the block lists of its base. Without one it hands on everything that is public in the base.
 
-The methods/fields accessible from outside the 'item' or 'unit' (static)
-namespace -- and on an instance -- are those included in 'public'. Units do not
-have instances, so their public interface is always 'public'. Reading a member
-that is not in 'public' from outside the type raises error E0101.
+The block of a unit can also define things. They are public, and the unit itself reads them as [~ public.max]\:
 
-'private' is the interface presented on 'this' when inside the definition of an
-'item' or 'unit'.
+[code language: zerolang body: """
+  limits: unit {
+      public: unit { :low max: 100 }
+      low: function out i64 is { return public.max / factor }
+      factor: 10
+  }
 
-The 'private' interface can also be explicitly referred to in 'friend'
-functions/'items'. A function/method accepting 'myitem.private' will be able to
-access the private interface of a 'myitem' instance passed into it. But note
-that [_* only] a method defined in 'myitem' itself [_* or] another friend
-of 'myitem' can pass the private interface of 'myitem' to this friend
-function/method.
+  main: function is { print "\{limits.low} \{limits.max}" }
+  """ expect: """
+  10 100
+  """]
 
-Producing a 'myitem.private' handle requires private access to the value:
-only a method of 'myitem' (its 'this' / a same-type receiver) or a holder of an
-existing 'myitem.private' handle may take it; external code holding only a
-public value cannot, and the attempt raises error E0102. Constructing a value
-may name its private fields directly (they are set at construction) -- only
-*reading* a private member of an already-acquired value from outside is
-rejected.
+[p [b Friends.]]
 
-Types must be public to the caller to be directly instantiated. But if an
-object is acquired (eg. via another public function in that unit), the public
-fields and methods of that instance are accessible.
+A function outside the type can be let in. Its parameter has the type [~ C.private], and only the type itself can give such an argument,
+with [~ this.private]. The function can hand it on to another one. Nobody else can make it (E0102):
+
+[code language: zerolang body: """
+  Safe: class { code: i64 } as {
+      public: unit { :check }
+      check: function {:this} out bool is { return (valid s: this.private) }
+  }
+
+  valid: function {s: Safe.private} out bool is { return s.code > 0 }
+
+  main: function is {
+      s: Safe code: 7
+      print "\{s.check}"
+  }
+  """ expect: """
+  true
+  """]
 
 [==== Ownership]
 
-Ownership is determined by how the variable is created/declared or received.
-Each instance has exactly one owner at most. When the owning variable falls out
-of scope, the object is destroyed. Top level objects (ie. [~ list]) never fall
-out of scope.
+Every object has one owner, and ends with it. Any other name for it is a reference. [> to: ./ownership.html ownership] has the
+whole model; this is the short form.
 
-See [> to: ./ownership.html ownership] for the full model.
+[table cols: "2 4 4"]:
+  Marker              |On a parameter                               |On a value
+  none                |refers to a reftype, copies a valtype        |[~ "b: a"] is a second name for a reftype
+  [~ .borrow]         |refers to the value, and may change it       |a reference to it
+  [~ .view]           |refers to the value, and only reads it       |only for an argument
+  [~ .take]           |owns the value                               |moves it
+  [~ .hold]           |owns the value, and only reads it            |moves it, and then it is only read
+  [~ .drop]           |owns the value, and ends it                  |ends it now
 
-Ownership states:
+A result is an owned value with [~ out]. With [~ outx] it refers to an argument or to the receiver, which stay locked as long as the result
+lives.
 
-[ul]:
-  [* Owned - the instance is owned at this location. All instances have exactly
-    one owner. Reftype constructors return owned instances. For valtypes,
-    every copy is a new owned instance.]
-  [* Borrowed - the instance at this location has been borrowed. All function
-    parameters borrow by default. For reftypes, borrowing passes a
-    reference. For valtypes, an unmarked parameter is a copy (treated as
-    borrowed by the compiler for uniform ownership tracking), and a
-    [~ .borrow] parameter is the caller's value, passed by reference.]
-
-[~ this] within object methods is always borrowed (you cannot own yourself).
-
-A field read through its parent is a borrow, even when the parent is owned. A
-valtype field is reassigned with [~ =], which copies the new value in. A reftype
-field is reassigned with [~ =] from an owned value, which destroys the old value
-and moves the new one in (see [> to: reassignment reassignment]), or it
-exchanges its value with another location by [~ swap]. Either way the field
-always holds a valid instance.
-
-Aliasing is never permitted for reftypes. (A [~ list] is no reftype: its
-name is a readonly view of one static array, which any number of names may
-share.) A reftype can
-only appear once as an argument or as a receiver in any single function call
-(enforced via [> to: locking locking]). A valtype passed by pointer -- a
-receiver, or an argument to a [~ .borrow] or [~ .view] parameter -- is held to
-the same rule; one passed by copy cannot alias.
-
-Ownership changes only through function calls ([~ .take] parameters and return
-values) and the [~ .take] method on runtime instances. Normal arguments are
-borrowed within the called function. In [~ match] statements, the target is
-borrowed in the body by default; [~ match] with [~ .take] takes ownership with
-type narrowing. [~ .take] arguments pass ownership into the called function:
-the caller's name is invalid after the call -- a reftype's; a valtype passed
-with [~ .take] is copied, and the caller's name stays usable.
-
-A local binding of a reftype BORROWS, the same treatment an argument gets:
-[~ "b: a"] is a second name for what [~ a] names, not a transfer of it. Both
-names stay readable, a write through either is seen through the other, and the
-source is pinned for the binding's scope exactly as [~ "b: a.borrow"] pins it --
-so a write to [~ a], a move out of it or a mutating method on it is refused
-while [~ b] lives, and [~ b] cannot escape into a position that owns what it
-holds. [~ .take] is the one spelling that moves, and [~ .copy] the one that
-duplicates.
-
-Unnamed instances (the result of a function call not assigned to a label) are
-transient. They are destroyed at the end of the current statement unless
-assigned or passed to an owned parameter.
-
-[===== Ownership Type Attributes on Functions]
-
-Ownership is specified on function parameters and return types using dotted
-type paths, and on return types by the choice of keyword as well: [~ out]
-hands back a value and pins nothing; [~ outx] hands back a value that keeps
-every [~ .borrow]/[~ .view] parameter and the receiver locked for as long as
-it lives. A function declares one or the other, never both.
-
-[ul]:
-  [* [~ type.take] - for [~ in] parameters, ownership is taken from the caller.
-    The caller must provide an owned reftype. The function must store or destroy
-    the value before it returns. For return types, [~ .take] is the default
-    (the function returns a new owned instance to the caller) and does not need
-    to be specified.]
-  [* [~ type.borrow] - for [~ in] parameters, ownership is not taken. The
-    function can call methods on the parameter but cannot store or destroy it.
-    For reftypes [~ .borrow] is the default for [~ in] parameters and does not
-    need to be specified: a reference is passed. For valtypes an unmarked
-    parameter is a copy (the source not invalidated), and [~ .borrow] passes
-    the caller's value by reference, so the callee's writes are the caller's. Generic type parameters are exempt from type-family
-    restrictions. A reference return is written [~ outx type.borrow]: the
-    returned instance lives inside a [~ .borrow]/[~ .view] parameter or the
-    receiver, which [~ outx] keeps locked. [~ out type.borrow] is refused.]
-  [* [~ type.view] - not owned and [__ readonly]: the callee receives a
-    reference it may only read. The pin is [__ shared], so the caller keeps
-    reading the argument across the call and several [~ .view] references to
-    one value coexist. A [~ .view] receiver is readonly for its whole body.
-    A readonly reference return is written [~ outx type.view].]
-  [* [~ type.hold] - [__ owned] and readonly: moved in as [~ .take] does,
-    then frozen. Rebinding requires another owned value ([~ h = y.hold]).]
-  [* [~ out T.hold] - an [__ owned] return the caller may only [__ read].
-    It pins nothing, so whatever the result was built from stays writable.]
-  [* [~ outx T] / [~ outx T.hold] - an [__ owned] return (writable, or
-    frozen) that [__ pins] every non-owned input of the call for as long as
-    the result lives: a [~ .borrow] parameter and a bare [~ :this] receiver
-    exclusively, a [~ .view] parameter and a [~ .view] receiver shared. This
-    is what a constructor needs when the value it returns holds a reference
-    into one of its arguments, and [~ outx] is required whenever an owned
-    result's type declares a [~ .borrow]/[~ .view] field. An [~ outx] with no
-    non-owned input to pin is refused, and so is a native one whose result's type
-    has no part that refers to anything: such a type says so with
-    [~ Referring].]
-
-[===== Ownership Methods on Instances]
-
-[~ .take], [~ .borrow] and [~ .hold] can also be used as compiler-generated
-methods on runtime instances. [~ .view] [__ cannot] -- it is a type marker
-only, and [~ x.view] is an error ([~ '.view' marks a parameter type readonly;
-a value cannot be viewed]):
-
-[ul]:
-  [* [~ x.take] - takes ownership from the variable [~ x]. For a reftype the
-    name [~ x] is invalid after the call; a valtype has no owner, so its
-    [~ .take] copies its bytes and [~ x] stays usable. Calling [~ .take] on an
-    expression that is not used (not assigned or passed) destroys the
-    instance.]
-  [* [~ x.borrow] - valid on all types. For reftypes, returns a borrowed
-    reference to [~ x] and exclusively pins [~ x] for the lifetime of the
-    borrowed reference. For valtypes, handed to a [~ .borrow] parameter it
-    passes [~ x] by reference; a binding of it ([~ "b: p.borrow"]) would borrow
-    nothing -- a binding copies a value -- and is refused (valtypes have no
-    identity to lock).]
-  [* [~ x.hold] - owned and readonly: ownership transfers but only
-    reading members may be called on the binding. As with [~ .take], a
-    valtype's [~ .hold] copies it and [~ x] stays usable; the binding is still
-    frozen.]
-  [* [~ x.copy] - a duplicate. A valtype's copy is always the compiler's
-    byte copy, and cannot be written or struck off; a reftype has no default
-    [~ .copy] -- its author declares one in the [~ as] block.]
-  [* [~ x.drop] - ends the variable's lifetime early: it releases every lock
-    the variable holds, then destroys the value if the variable owns it. See
-    [> to: drop-method drop].]
-
-[===== Non-Owned Fields on Classes]
-
-A class may declare a field non-owned ([~ .borrow] or [~ .view]). The field stores
-a locked reference to external data; the reference is locked for the
-instance's entire lifetime. Classes are single-owner and cannot be copied,
-so the lock cannot be duplicated.
-
-[code language: zerolang """
-  Container: class { x: i64 }
-
-  Iter: class {
-      pos: i64
-      target: Container.private.view
-  } as {
-      create: function {target: Container.private.view} outx this is {
-          return (meta.create pos: 0 :target)
-      }
-  }
-  """]
-
-[~ .borrow] and [~ .view] are the only field-type modifiers permitted
-([~ .take] on a field type is rejected). non-owned fields are only
-permitted on [_* classes]. A record with a non-owned field is a compile
-error because records are copied freely, which would duplicate the lock.
-A class that has any non-owned field cannot itself be nested as a field
-of another user-defined type (its lifetime must be scoped by the same
-block that owns the lock target).
-
-A function that returns a class holding non-owned fields must initialise
-those fields from [~ .borrow] parameters of the current function. The
-compiler performs escape analysis: every non-owned field of the returned
-instance must trace back to a [~ .borrow] parameter. The locks transfer
-from those parameters to the caller's variable holding the result, keeping
-the source locked for the returned instance's lifetime.
-
-See [> to: ./ownership.html ownership] for the full design and worked examples.
+A field can be marked [~ .borrow] or [~ .view] in a class, never in a record: see
+[> to: ./ownership.html#classes-with-non-owned-fields classes with non-owned fields].
 
 [==== Locking]
 
-Locking is an orthogonal attribute tracked alongside ownership. It prevents
-aliasing and data races at compile time. Locking is purely a compile-time
-mechanism with zero runtime overhead.
-
-Lock states:
-
-[ul]:
-  [* unlocked - the instance is not locked (default)]
-  [* exclusive - an exclusive lock is held over this instance]
-  [* shared - a shared lock is held over this instance]
-
-Passing an instance as an argument locks it at the parameter's strength --
-EXCLUSIVE for a borrowing (default or [~ .borrow]) parameter, SHARED for a
-[~ .view] one -- from when the call starts, after all its arguments are
-evaluated, until it returns; an owned marker moves the value in and locks
-nothing. A mutating method takes an
-EXCLUSIVE lock on its receiver. A shared lock is taken on the parent when a
-lock is taken on a child/grandchild member.
-
-Accessing a reftype field (eg. [~ "x: obj.field"]) produces a borrowed reference
-to that field. The borrowed reference holds a shared lock on the parent and
-an exclusive lock on the field.
-
-For a function that returns a borrowed instance: that instance retains the
-source's lock over the non-owned parameter ([~ .borrow] or [~ .view]) where
-the returned object lives,
-until the borrowed object falls out of scope.
-
-[===== Locking Algorithm]
-
-A call takes a lock on each argument matching that parameter's marker --
-exclusive for the default borrow, shared for [~ .view] -- plus a shared lock on
-every prefix of a dotted argument, and an exclusive lock on the receiver chain.
-Passing something already locked is an aliasing error. When the call returns,
-the locks a [~ .borrow] parameter took transfer to the returned value and the
-rest are freed.
-
-The step-by-step order, including sub-calls, is in
-[> to: ./ownership.html#locks-of-a-call Locks of a call].
-
-[~ for] loops over a reftype iteration target take the lock the iterator's
-receiver declares: [~ iterate] runs on a [~ .view] receiver (SHARED -- the
-container stays readable), while [~ iterateMut] / [~ iterateItems] run on
-[~ .borrow] (EXCLUSIVE, preventing all other access during iteration). Per-
-iteration locks on the iterator (and on any non-owned fields it carries)
-flow through the per-iteration method dispatch.
-
-[~ match], [~ if] and [~ with] take no lock of their own -- see
-[> to: match match] for why a match subject needs none.
-
-When an instance falls out of scope, all of its locks are freed. If the
-variable is borrowed, the borrow is dropped. If the variable is owned, it is
-destroyed.
-
+As long as a reference is in use, what it refers to is locked, so that nothing changes or ends it. A lock is [_* shared] if everyone
+only reads, and [_* exclusive] if the reference may write. Locks exist only at compile time, and a program that breaks one is refused
+(E0200). See [> to: ./ownership.html#locks locks].
 
 [==== Declarations and References]
 
-New user defined types are declared using the [> to: class class],
-[> to: record record], [> to: protocol protocol], [> to: union union],
-[> to: variant variant], [> to: function function] (for specs) keywords. Each user
-definition must be bound to a name (no anonymous or inline use). All must be
-defined directly within a unit.
+A type is declared with a name, at the top level of a file or in a unit. It can't be written in place, as the type of a field or a parameter.
 
-Every local-variable, constant and each subcomponent of the above user defined
-types (ie. fields, methods, parameters etc) are declared using a name binding
-to a type reference (of the form [~ "name: typereference"]).
+What follows the name of a field or a parameter is one of these:
 
-The declaration name must be a valid [> to: identifiers identifier].
-
-The declaration typereference follows the name. It is:
-
-[ul]:
-  [* the name of the type for standard fields and parameters (non-generic,
-    non-default, non-taken types)]
-  [* a default value, for fields and parameters that carry one -- a constant
-    numeric expression, or one of the other forms listed under
-    [> to: default-values Default values]]
-  [* the name of the type followed by each generic argument using syntax similar
-    to function calls (to specify a generic type). As with function calls, the
-    name of the first generic argument may be omitted]
-  [* a type followed by [~ .generic] (eg. [~ AnyRef.generic]) to create a generic
-    type parameter. It is declared in the [~ as] section, for every kind
-    of definition that takes one.]
-  [* a type followed by [~ .take], [~ .borrow], [~ .view] or [~ .hold] in
-    function parameter definitions to specify ownership and locking
-    semantics. See [> to: ./ownership.html ownership].]
-
+[table cols: "3 5"]:
+  Written                             |Meaning
+  [~ "n: i64"]                        |a type
+  [~ "n: 5"]                          |a constant: the default, which also gives the type. See [> to: default-values Default values]
+  [~ "items: (List String)"]          |an instance of a generic type. The first argument's name can be left out
+  [~ "name: String.take"]             |a type with a marker
+  [~ "t: anyval.generic"]             |a generic parameter; only in an [~ as] section or a generic unit
 
 [=== Unit Types]
 
@@ -5268,7 +4311,7 @@ the result holds references into the constructor's inputs, and [~ outx] keeps
 those inputs locked for the result's lifetime ([~ out this] is refused). The
 compiler checks that each non-owned field is initialised from a [~ .borrow] or
 [~ .view] parameter of the constructor (escape analysis). See
-[> to: non-owned-fields-on-classes Non-Owned Fields on Classes]
+[> to: ./ownership.html#classes-with-non-owned-fields classes with non-owned fields]
 and [> to: ./ownership.html ownership].
 
 Note that constructors are not executed for value types that are copied as
@@ -5698,7 +4741,7 @@ carry a non-owned field; such a field is refused where it is declared
 (E0100, [~ a record field holds valtypes; make 'R' a class to hold
 'String']). Types that need to hold a locked reference to
 external data are [_* classes] -- see
-[> to: non-owned-fields-on-classes Non-Owned Fields on Classes]
+[> to: ./ownership.html#classes-with-non-owned-fields classes with non-owned fields]
 and [> to: ./ownership.html ownership].
 
 [code language: zerolang """

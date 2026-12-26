@@ -1355,297 +1355,180 @@ main: function is {
 <p>A chain adds to the level of what it hangs on. If a program gets there, give a part of the expression a name.</p>
 <p>There is no limit for things that stand side by side, such as the cases of a <code>match</code> or the statements of a block.</p>
 <h2 id="type-system"><a href="#type-system">5. Type System</a></h2>
-<p>This part describes the two families of types, each kind of type the language
-and its standard library define, and the operations on their values.</p>
+<p>A type says which values there are and what can be done with them. Each parameter, each field and each result names its type.
+A variable and a constant get theirs from the value they are given.</p>
 <h3 id="overview"><a href="#overview">5.1. Overview</a></h3>
-<p>A type (or data type) is a group of values and the operations that can be
-performed on those values.</p>
-<p>All function parameter definitions and object fields must have a type
-specified. Variables and top level definitions have types inferred from their
-specified values.</p>
-<p>All object types may have methods defined on them.</p>
-<p>There are two broad categories of types: value types and reference types.</p>
+<p>Every type belongs to one of two families, and the family decides what a second name for a value means:</p>
+<table>
+<colgroup>
+<col style="width: 25%">
+<col style="width: 37%">
+<col style="width: 37%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Kind</th>
+<th style="text-align: left">Valtype</th>
+<th style="text-align: left">Reftype</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A second name</td>
+<td>is a copy</td>
+<td>refers to the same object</td>
+</tr>
+<tr>
+<td>Several fields</td>
+<td><a href="#record">record</a></td>
+<td><a href="#class">class</a></td>
+</tr>
+<tr>
+<td>One of several</td>
+<td><a href="#variant">variant</a></td>
+<td><a href="#union">union</a></td>
+</tr>
+<tr>
+<td>An interface</td>
+<td><a href="#facet">facet</a></td>
+<td><a href="#protocol">protocol</a></td>
+</tr>
+<tr>
+<td>From the library</td>
+<td>numbers, <code>bool</code>, <code>str</code>, <code>array</code></td>
+<td><code>String</code>, <code>List</code>, <code>Map</code>, <code>File</code></td>
+</tr>
+</tbody>
+</table>
+<p>Any of these types can have methods.</p>
 <h4 id="value-types-valtype"><a href="#value-types-valtype">5.1.1. Value Types (valtype)</a></h4>
+<p>A valtype is copied: into a variable, a field, an argument, a result.</p>
 <ul>
-<li>pass-by-value</li>
-<li>includes all fixed numeric types; and arrays</li>
-<li>'record' is the user defined value product type</li>
-<li>'variant' is the user defined value sum type</li>
-<li>'facet' is the user defined value interface type</li>
-<li>records and variants can only contain other value types</li>
-<li>records have constructors</li>
-<li>no destructor: a valtype holds nothing that needs freeing -- a file,
-    a database handle or any other reftype cannot be one of its members</li>
-<li>single, contiguous block of memory of a fixed size (for all instances of this
-    type)</li>
-<li>variant is size of tag + size of largest possible member</li>
-<li>mutable (but private members may be protected with accessor methods)</li>
+<li>It holds only valtypes. A record or a variant with a <code>String</code> in it is refused (E0100): make it a class or a union.</li>
+<li>Nothing has to happen when it ends, so it has no <code>final</code>.</li>
+<li>It has a fixed size. A variant is as large as its largest arm and the number that says which arm it holds.</li>
+<li>Its fields can be changed, unless the type keeps them private.</li>
+<li>It can be compared with <code>==</code> if all its parts can: see <a href="#auto-generated-equality">equality</a>.</li>
 </ul>
 <h4 id="reference-types-reftype"><a href="#reference-types-reftype">5.1.2. Reference Types (reftype)</a></h4>
+<p>A reftype value is an object with one owner. Another name for it is a reference, and nothing is copied. See
+<a href="./ownership.html">ownership</a>.</p>
 <ul>
-<li>pass-by-reference</li>
-<li>for example <code>String</code>, <code>List</code>, <code>Map</code>, <code>File</code>, and every class,
-    union and protocol</li>
-<li>'class' is the user defined reference product type</li>
-<li>'union' is the user defined reference sum type</li>
-<li>'protocol' is the user defined reference interface type</li>
-<li>can contain value types -- the value types will be embedded</li>
-<li>can contain other reftypes -- each is embedded too, and the class owns it</li>
-<li>classes have constructors</li>
-<li>a class can have a <code>final</code>, a method that the compiler calls as an object ends
-    (the compiler frees the memory)</li>
-<li>single, contiguous block of memory of a fixed size: a <code>String</code> or
-    <code>List</code> field holds its fixed-size header, and its contents live in a
-    separate heap block</li>
-<li>mutable (but private members may be protected with accessor methods)</li>
-<li>a reftype variable must always contain a valid reference. The swap operator
-    can be used to take a new reference and return the old one. <code>.drop</code> ends the
-    object early, and then the variable is no longer valid (unless reassigned).</li>
+<li>It can hold valtypes and reftypes. It owns both, unless a field is marked as a reference.</li>
+<li>It ends with its owner. A class can have a <code>final</code> method, which runs at that point.</li>
+<li>A variable of a reftype always has an object. <code>.take</code> and <code>.drop</code> end the name's use, until it is assigned again.</li>
+<li>It has a <code>.copy</code> or an <code>==</code> only if its author wrote one.</li>
 </ul>
 <h4 id="product-types"><a href="#product-types">5.1.3. Product types</a></h4>
-<p>Product types are a compound type that contain one or more fields of specified
-types. <a href="#record">record</a> is the value product type. <a href="#class">class</a> is the reference product
-type.</p>
+<p>A product type has several fields and holds a value for each of them: a <a href="#record">record</a> or a <a href="#class">class</a>.</p>
 <h4 id="sum-types"><a href="#sum-types">5.1.4. Sum types</a></h4>
-<p>Sum types hold a single value that can be one of a fixed list of types.
-<a href="#variant">variant</a> is the value sum type. <a href="#union">union</a> is the reference sum type.</p>
-<p>Sum types are available at run time but can also be used to specify
-<a href="#generic-types">generic parameter</a> constraints.</p>
-<p>A sum value is built through an arm: <code>kind.a 5</code>. The type's own name
-constructs nothing -- bare, given a value, or through <code>create</code>, named directly
-or through its type arguments:</p>
+<p>A sum type has several <em><strong>arms</strong></em> and holds one of them at a time: a <a href="#variant">variant</a> or a <a href="#union">union</a>. An arm has a name and the type of
+what it carries, or <code>null</code> if it carries nothing. A sum type can also be a <a href="#generic-types">bound</a>.</p>
+<p>A value is made through an arm. The type's name alone makes none:</p>
 <pre><code class="language-zerolang">kind: variant { a: i64 z: null }
-x: kind.a 5  # the arm a, holding 5
+x: kind.a 5  # the arm a, which carries 5
 y: kind 5  # error E0300: no arm is named
 z: kind.create a: 5  # error E0300: create does not name one either</code></pre>
 <h5 id="arm-predicates">Arm predicates</h5>
-<p>On a <em><strong>value</strong></em> of a sum type, naming an arm is a boolean predicate:
-<code>x.a</code> is true exactly when <code>x</code> currently holds arm <code>a</code>. This works
-for every arm — with or without a payload, including type-reference arms
-(<code>s.StringView</code>) — and on any value receiver (a local, a field path
-like <code>this.state.a</code>, or a call result). On the <em><strong>type</strong></em> the same
-spelling remains the construction reference: <code>kind.a</code> builds the arm,
-<code>x.a</code> tests it.</p>
-<p>Negation is <code>.not</code>, <code>bool</code>'s negation method: <code>if x.a.not then</code>
-reads "if x is not a". <code>bool</code> is itself a variant, so the arm
-predicates compose too -- a trailing <code>.false</code> negates and <code>.true</code>
-passes through -- and comparing with <code>== false</code> remains equivalent;
-<code>.not</code> is the idiom.</p>
-<p>The predicate is the <em><strong>only</strong></em> meaning of <code>x.arm</code> on a value — there
-is no payload read through the arm name. The payload is reached by
-narrowing: inside a <code>match</code> arm or the <code>then</code> branch of
-<code>if x.a then</code>, the bare name <em><strong>is</strong></em> the payload, and <code>x.a</code> there
-is an ordinary member lookup on the payload type itself.</p>
-<h5 id="narrowing-in-if">Narrowing in if</h5>
-<p>A bare arm predicate as an <a href="#if">if</a> condition narrows its subject, when
-the subject is a bare variable name. A 2-arm sum value used directly as
-a condition is such a predicate with the arm left implicit (see
-<a href="#truthiness">truthiness</a>) and narrows the same way. In the <code>then</code> branch the value is
-known to hold the arm: the bare name <em><strong>is</strong></em> the payload, exactly as in
-a <code>match</code> arm. In the <code>else</code> branch (and in later <code>else if</code>
-clauses) the arm is excluded; exclusions accumulate across a clause
-chain, and when only one arm remains the subject collapses to the
-payload: the bare name <em><strong>is</strong></em> the payload, exactly as in the <code>then</code>
-branch. The negated conditions <code>x.a.not</code>, <code>x.a.false</code> and
-<code>(x.a) == false</code> flip the two sides.
-Every bare-predicate conjunct of a <code>when</code> chain narrows in its
-<code>then</code> branch and in the conjuncts after it: a chain short-circuits,
-so a later conjunct is reached only where every earlier one held, and
-reads the payload they narrowed. <code>if x.some when x &gt; 3</code> is the
-nested form written flat. Exclusions accumulate the same way, across
-conjuncts and into a nested <a href="#if">if</a>, so two negated predicates that
-between them leave one arm collapse the subject to that arm's payload.
-Multi-conjunct conditions contribute nothing to the else side. Loop
-conditions do not narrow.</p>
+<p>On a value, the name of an arm asks a question: <code>x.a</code> is a <code>bool</code>, true if <code>x</code> holds the arm <code>a</code>. It works for every arm and on
+every value: a variable, a field, the result of a call. It never reads what the arm carries; <a href="#type-narrowing">narrowing</a> does
+that.</p>
+<p><code>x.a.not</code> is the opposite. <code>x.a.false</code> and <code>(x.a) == false</code> mean the same.</p>
 <h5 id="falsy-first-convention">Falsy-first convention</h5>
-<p>For 2-arm sum types where one arm represents absence, failure, or
-falsity, list that arm first in the declaration so it receives
-discriminator tag 0. Stdlib types <code>Option</code>, <code>optionval</code>,
-<code>Result</code>, <code>resultval</code>, and <code>bool</code> all follow this convention.</p>
-<p>The convention has three benefits:</p>
-<ul>
-<li>Zero-initialised memory naturally reads as the falsy variant.</li>
-<li>A 2-arm sum type is usable directly as a condition -- see
-      <em>Truthiness</em> below.</li>
-<li>Visual reading is consistent: the early-exit / no-value case
-      is at the top of the declaration.</li>
-</ul>
-<p>The convention is not enforced, and cannot be: which arm means "absent"
-is a question about intent, not about shape. What the compiler does is
-take the declaration at its word. A 2-arm sum type written falsy-first
-reads as a condition and means what its author intended; one written the
-other way round reads as a condition too, and means the opposite. The
-order the arms are written in is the whole of the specification.</p>
+<p>If one of two arms stands for "nothing", "failed" or "no", write it first. The sum can then be used as a condition that is true for
+the other arm. <code>bool</code>, <code>Option</code>, <code>optionval</code>, <code>Result</code> and <code>resultval</code> are written this way.</p>
+<p>The compiler can't check this. Written the other way round, the condition compiles and means the opposite.</p>
 <h5 id="truthiness">Truthiness</h5>
-<p>A condition -- the <code>when</code> argument of an <a href="#if">if</a>, and the <code>while</code>
-pre- and post-conditions of a <a href="#for">for</a> -- may be a value of any 2-arm sum
-type whose arms carry discriminators 0 and 1, not only a <code>bool</code>. The
-condition holds when the value does <em><strong>not</strong></em> hold the arm whose
-discriminator is <em><strong>0</strong></em>:</p>
+<p>The conditions of <a href="#if">if</a> and <a href="#for">for</a> accept a <code>bool</code> or any other sum of two arms numbered 0 and 1. The condition is false if the value
+holds arm 0, and true otherwise:</p>
 <pre><code class="language-zerolang">mood: variant { sad: null happy: null }
 
-table: MapVR i64 V: String
-k: 1
-wide: 300.u64
-
-m: mood.happy
-if m then print "cheerful"          # true: `happy` is not the first arm
-
-# `optionval`, `Option`, `resultval` and `Result` all follow the
-# convention, so each reads as its own success test
-hit: table.get key: k
-if hit then print "present"         # true when the arm is not `none`
-narrowed: wide.u32
-if narrowed then print "converted"  # true when the arm is not `err`</code></pre>
-<p><code>bool</code> is the stdlib instance of the shape --
-<code>variant { false: null  true: null }</code> -- so this is one rule rather
-than two: a boolean condition is a 2-arm sum condition whose falsy arm
-is spelled <code>false</code>. The logic methods <code>and</code>, <code>or</code> and <code>not</code> are
-declared on <code>bool</code> alone: a <code>mood</code> is a condition, but it has no
-<code>.not</code> -- test its arm.</p>
-<p>Falsy is a property of the discriminator's <em><strong>value</strong></em>, not of where the
-arm was written. The two coincide under the default tag -- <code>u8</code>,
-sequential from 0, so the arm written first carries 0 -- and writing the
-falsy arm first is therefore the least syntax that says this. It is what
-every stdlib pair does, and what the falsy-first convention is for.</p>
-<p>A type whose tag is sourced from a <code>list</code> names its own values,
-and there the position says nothing at all. Such a type is a condition
-when its two discriminators <em><strong>are</strong></em> 0 and 1 -- in either written order,
-with the arm carrying 0 as the falsy one:</p>
-<pre><code class="language-zerolang">flagValues: list { enabled: 1 disabled: 0 }
-Flag: union { enabled: null disabled: null } as { tag: flagValues.tag }
-
-f: Flag.disabled
-if f then print "enabled" else print "disabled"   # disabled: it carries 0</code></pre>
-<p>Any other set of values -- <code>list { low: 0  high: 10 }</code>, or one with no
-zero at all -- describes an enumeration that happens to have two
-elements, not a truth value, and is not a condition. Neither is a sum
-type with three or more arms, a numeric, a string or an aggregate. All
-are type errors rather than invalid C.</p>
-<p>A bare 2-arm sum condition is an arm predicate with the arm left
-implicit, so it narrows exactly as the explicit form does. In the
-<code>then</code> branch the bare name <em><strong>is</strong></em> the payload; in the <code>else</code>
-branch the arm is excluded and the name keeps its sum type unless what
-remains carries a payload of its own:</p>
-<pre><code class="language-zerolang">table: MapVR i64 V: String
-k: 1
-hit: table.get key: k
-if hit then {
-    print "found \{hit}"        # `hit` IS the some-payload here
-} else {
-    match hit case some then null case none then print "absent"
-}                                # ... and still the optionval here</code></pre>
-<p>See <a href="#type-narrowing">type narrowing</a> for the general rule.</p>
-<h5 id="non-owned-union-arms">Non-owned union arms</h5>
-<p>A <code>union</code> arm may carry an ownership marker -- <code>.view</code>, <code>.borrow</code> or
-<code>.hold</code>. The non-owned markers <code>.borrow</code> and <code>.view</code> indicate that
-the arm holds a reference into a parent rather
-than owning its payload (<code>.hold</code> stays owned but readonly):</p>
-<pre><code class="language-zerolang">OptionView: union {
-    none: null
-    some: T.borrow
-} as { T: AnyRef.generic }</code></pre>
-<p>Per-arm semantics:</p>
-<ul>
-<li><strong>Owned arms</strong> (the default — e.g. <code>some: t</code>): the constructor
-      takes ownership of the payload; the union's destructor frees the
-      payload.</li>
-<li><strong>Non-owned arms</strong> (<code>some: t.borrow</code>): the constructor takes a
-      pinned source via the <code>from:</code> parameter (consistent with a borrowed
-      projection, <code>protocol x.borrow</code>); the union's destructor releases
-      the pin without freeing the payload. The union's lifetime cannot
-      exceed the borrowed source's lifetime; escape analysis prevents
-      storing the union into an aggregate that outlives the source. The arm
-      points at its source whatever the payload's family -- a valtype is
-      pinned as a reftype is, so <code>Num.some x</code> with <code>some: i64.view</code>
-      keeps <code>x</code> from being written while the union lives -- and the source
-      must be a variable or a field of one: a literal, a constant, a
-      function's name or a call's result names no storage for the arm to
-      point at, and is refused.</li>
-</ul>
-<p>Mixed-ownership unions are permitted: arms may independently choose owned
-or borrowed semantics. The destructor walks the active arm via the tag and
-applies per-arm cleanup.</p>
-<p>The extension is union-only; <code>variant</code> arms must remain inline-stored
-valtypes. A borrowed arm holds a pointer to external data, which inherently
-introduces ownership/lifetime tracking that valtypes deliberately exclude.</p>
-<p><strong>Construction:</strong> the borrowed arm is constructed by passing <code>from:</code>
-with a borrowed source:</p>
-<pre><code class="language-zerolang">source: "text".string
-with v: source do {
-    ov: OptionView.some from: v
-    # ov.some is borrowed from v; ov cannot outlive this 'do' block
+main: function is {
+    m: mood.happy
+    if m then print "cheerful"
+    wide: 300.u64
+    narrow: wide.u8
+    if narrow then print "it fits" else print "too large"
 }</code></pre>
-<p><strong>Destructor elision:</strong> if every arm of a union is either <code>null</code> or a
-borrowed reference, no runtime cleanup is required and the compiler emits no
-destructor for the union. For mixed unions, the emitted destructor's
-<code>switch</code> only contains <code>case</code> clauses for arms that need cleanup.</p>
-<h5 id="type-narrowing">Type Narrowing</h5>
-<p>The type of every expression is tracked at every point in the program, and the
-tracking is intra-function only: it does not cross a call boundary.</p>
-<p><a href="#sum-types">Sum types</a> can be 'narrowed' back to their specific child types
-by using <a href="#match">match</a> expressions, by <a href="#sum-types">arm predicates</a> in <a href="#if">if</a>
-conditions, or by assignment to a specific subtype.</p>
-<p>Within a successful <code>then</code> clause of a <code>match</code>, the narrowed name
-SHADOWS the parent binding — it takes on the payload type for the
-duration of the arm. Field access, method dispatch, re-matching, and
-ownership transfer (<code>.take</code>) all flow through the narrowed name as
-if it were the payload value. Inside <code>case ok then</code> on a
-<code>Result(filestat, IoError)</code>, <code>s</code> IS the filestat — <code>s.size</code>,
-<code>s.kind</code>, and <code>s.modified</code> resolve directly; <code>match (s)</code>
-dispatches on filestat's layout; <code>stolen: s.take</code> transfers ownership
-and the resulting alias retains the narrowed view.</p>
-<p>Because the parent binding is shadowed, reaching back into the outer
-union through an explicit arm hop (<code>s.ok</code>, <code>s.err</code>) is a compile
-error within the arm — the shadowed view has no such member and the
-typechecker emits a targeted diagnostic pointing at the shadowing.
-Passing the narrowed name to a function expecting the outer
-union/variant is also a type error for the same reason.</p>
-<p>Assignment-based narrowing is different — a variable assigned or
-constructed as a specific subtype (<code>x: Result.ok 42</code>) keeps its outer
-type so it remains passable as the full union, and it is <em><strong>not</strong></em>
-re-narrowed to the payload. The compiler records the known arm: a
-<a href="#match">match</a> over such a value is exhaustive with only that arm's case.
-Arm names on the value remain <a href="#sum-types">predicates</a> (<code>x.ok</code>
-is <code>true</code> here); the payload is reached through <a href="#match">match</a> or an
-<a href="#if">if</a> predicate branch.</p>
-<p>Also, a <code>match</code> clause that exits the current scope (using a <code>return</code>, <code>break</code>
-or <code>continue</code>) will also 'narrow' a named target for the remainder of that
-scope -- ie. the type of that named target will exclude the subtypes where a
-matching <code>case</code> clause has resulted in exiting the current scope. The same
-applies to a diverging <a href="#if">if</a> branch over an arm predicate: after
-<code>if o.none then return</code>, the remainder of the scope knows the condition
-was false. When such exit-exclusions leave a single payload arm, the name
-collapses to the payload -- the bare name reads it for the rest of the
-scope (a reassignment ends the narrowing at that point).</p>
-<p>Match exhaustiveness respects the flow state: a <a href="#match">match</a> need only
-cover the arms its subject can still hold at that point. Arms excluded
-by enclosing flow — an <a href="#if">if</a> arm-predicate guard, a <code>match</code> arm that
-exits the scope — drop out of the requirement, and a subject whose arm
-is known exactly needs only that arm's case. Reassignment resets all
-narrowing (and re-narrows when the new value is a specific subtype).</p>
-<h6 id="a-write-ends-narrowing-wherever-it-can-reach">A write ends narrowing wherever it can reach</h6>
-<p>Narrowing describes the value a name holds, so a write to the name -- a
-reassignment, or either side of a <code>swap</code> -- ends every narrowing of it for
-every point the write can reach, not only for the rest of its own block:</p>
+<pre class="expect"><code>cheerful
+too large</code></pre>
+<p><code>bool</code> is such a sum itself: <code>variant { false: null true: null }</code>. Only <code>bool</code> has <code>and</code>, <code>or</code> and <code>not</code>; for another
+sum, name an arm.</p>
+<p>Arms are numbered from 0 in the order they are written. A type that takes its numbers from a list with <a href="#tag">tag</a> is a condition if the two
+numbers are 0 and 1, in either order:</p>
+<pre><code class="language-zerolang">numbers: list { enabled: 1 disabled: 0 }
+Flag: union { enabled: null disabled: null } as { tag: numbers.tag }
+
+main: function is {
+    f: Flag.disabled
+    if f then print "enabled" else print "disabled"
+}</code></pre>
+<pre class="expect"><code>disabled</code></pre>
+<p>Everything else is refused as a condition (E0100): a sum with other numbers or with three arms, a number, a string.</p>
+<h5 id="non-owned-union-arms">Non-owned union arms</h5>
+<p>A union normally owns what its arm carries. An arm can be marked instead, as a parameter is:</p>
 <ul>
-<li>A write inside a nested scope -- an <a href="#if">if</a> branch, a <a href="#match">match</a> arm, a
-  <a href="#with">with</a> body, a block -- ends the narrowing an enclosing scope established,
-  for the rest of that enclosing scope too.</li>
-<li>A write anywhere in a loop -- its conditions, its body, a scope nested in
-  either -- ends the name's narrowing for the whole loop, before the write as
-  much as after it, since the next iteration reads what this one wrote; and for
-  the code after the loop.</li>
-<li>A write in a branch that leaves the function (<code>return</code>, a <code>panic</code>)
-  ends nothing after the branch: that path never reaches it.</li>
-<li>A write in one arm of an <a href="#if">if</a> or a <a href="#match">match</a> does not end the
-  narrowing in a sibling arm, which runs only when this one did not; it ends it
-  after the statement.</li>
-<li>A binding that shadows the name inside the loop or block makes a write
-  after it a write to the new binding, which ends nothing outside.</li>
+<li><code>.view</code> and <code>.borrow</code>: the arm refers to a value that something else owns. That value stays locked as long as the union lives. It has
+    to be a variable or a field; a literal or the result of a call is refused (E0200), as nothing would own it.</li>
+<li><code>.hold</code>: the union owns the value, and it can only be read.</li>
 </ul>
-<p>After the narrowing ends, the name has its declared type again, and a <a href="#match">match</a>
-over it must cover every arm the type has.</p>
+<p>One union can have arms of each kind. A variant can't have a marked arm (E0100), as copies of it would share the reference.</p>
+<pre><code class="language-zerolang">Found: union { none: null some: String.view }
+
+main: function is {
+    name: "Ada".string
+    f: Found.some name
+    name.append "!"  # error E0200: f refers to name
+    if f then print f
+}</code></pre>
+<h5 id="type-narrowing">Type Narrowing</h5>
+<p>Where the compiler knows which arm a variable holds, the variable's name stands for what the arm carries. This is called narrowing:</p>
+<pre><code class="language-zerolang">show: function {o: optionval i64} is {
+    if o.none then {
+        print "nothing"
+        return
+    }
+    print "\{o + 1}"  # o is an i64 from here on
+}
+
+main: function is {
+    show o: optionval.some 4
+    show o: optionval.none i64
+}</code></pre>
+<pre class="expect"><code>5
+nothing</code></pre>
+<p><em><strong>Where a name is narrowed:</strong></em></p>
+<ul>
+<li>In the <code>then</code> of <code>if x.a</code>, and in the arm of <code>case a</code> in a <a href="#match">match</a>.</li>
+<li>In the <code>else</code> of either, once the arms before it leave only one.</li>
+<li>After an <code>if</code> or a <code>match</code> whose other arms all leave with <code>return</code>, <code>break</code> or <code>continue</code>.</li>
+<li>In the parts of a <code>when</code> chain after the test, and in its <code>then</code>: <code>if x.some when x &gt; 3</code>. In the <code>else</code> of such a
+    chain nothing is known.</li>
+<li>In a condition that is the sum itself: <code>if x</code> narrows as <code>if x.some</code> does.</li>
+<li>In the body of a <code>for</code> that binds a name: it is what the iterator's option carries.</li>
+</ul>
+<p><em><strong>Where it isn't:</strong></em></p>
+<ul>
+<li>A test inside a larger expression, such as <code>(x.some) and ready</code>, doesn't narrow. Use <code>when</code>.</li>
+<li>The conditions of a loop don't narrow.</li>
+<li>Only a variable's name is narrowed. Give a field a name first: <code>s: h.state</code>, then <code>if s.ready</code>.</li>
+<li>Nothing is known across a call: the function called starts with the whole type.</li>
+</ul>
+<p>In a narrowed place the name is the payload and nothing else. The arms are no members of it (<code>x.some</code> is refused, E0100), and it
+can't be passed where the whole sum is expected (E0300).</p>
+<p>A variable made with one arm, as in <code>x: kind.a 5</code>, keeps its whole type. The compiler still knows the arm, so a <code>match</code> on
+<code>x</code> needs only that case.</p>
+<p>A <code>match</code> has to cover only the arms that are still possible at that point. Everything after an <code>if</code> or a <code>match</code> whose arms all leave
+is never run. The compiler leaves it out, and <code>zl lint</code> reports it (L026).</p>
+<h6 id="a-write-ends-narrowing-wherever-it-can-reach">A write ends narrowing wherever it can reach</h6>
+<p>An assignment or a <code>swap</code> gives the variable a new value, so what was known about the old one no longer holds. The name has its whole
+type again:</p>
+<ul>
+<li>for the rest of the block, and of every block around it;</li>
+<li>in a loop, for all of the loop, also before the assignment, and after the loop;</li>
+<li>not in the other arms of the same <code>if</code> or <code>match</code>, since only one of them runs;</li>
+<li>not after a branch that leaves the function.</li>
+</ul>
 <pre><code class="language-zerolang">o: Option.some "abc".string
 retry: true
 match (
@@ -1657,49 +1540,36 @@ match (
     # error E0100: o may be none by now, so it is an Option again
     n: o.length
 } case none then null</code></pre>
-<p>An <code>else</code> clause of a <code>match</code> sees the union/variant type with all explicit
-<code>case</code> subtypes excluded; when exactly one payload arm remains, the
-subject collapses to that payload — the bare name reads it in the else
-body, exactly as inside a <code>case</code> arm.</p>
-<p>An <a href="#if">if</a> over arm predicates narrows the same way: the <code>then</code> branch
-of <code>if x.a then</code> SHADOWS <code>x</code> with the arm payload, exactly as a
-<code>case a</code> arm does. The <code>else</code> branch and later <code>else if</code> clauses
-see the tested arms excluded, and exclusions accumulate across the
-chain — when a single arm remains the subject collapses to the payload
-(the bare name reads it). The negated conditions <code>x.a.not</code>,
-<code>x.a.false</code> and <code>(x.a) == false</code> swap the two sides.
-See <a href="#sum-types">Narrowing in if</a>.</p>
-<p>If all branches of an <code>if</code> or <code>match</code> exit the current scope (return, break,
-continue), any statements following that expression are unreachable and are
-flagged as a compile error.</p>
-<p>For-loop binding narrowing: in <code>for x: operation loop {...}</code> where
-<code>operation</code> returns <code>Option(t)</code> or <code>optionval(t)</code> (or in
-<code>for each x: operation loop {...}</code>, where the iterator's <code>.call</code> does), the
-loop variable
-'x' is narrowed to the some-payload type 't' inside the body. The
-wrapper is never visible — terminating on <code>none</code> is handled by the
-loop machinery, and <code>x</code> is the unwrapped value.</p>
-<p>Narrowing is purely a compile-time concept. The runtime representation of a
-variable is not changed by narrowing -- a union/variant variable retains its
-full tagged representation regardless of narrowing.</p>
 <h4 id="interface-types"><a href="#interface-types">5.1.5. Interface types</a></h4>
-<p>Interface types specify a list of methods names and signatures. Items may
-implement an interface by supplying implementations of each those methods
-listed in an interface and explicitly listing the interface in an <code>as</code> member.</p>
-<p><a href="#facet">facet</a> is the value interface type. <a href="#protocol">protocol</a> is the reference interface
-type.</p>
-<p>Interface types are used for polymorphism at runtime but can also be used to
-specify <a href="#generic-types">generic parameter</a> constraints.</p>
+<p>An interface lists methods by name and signature. A type implements it by having these methods and by naming the interface in its
+<code>as</code> section: <code>m: measurable.implement</code>.</p>
+<p>A <a href="#facet">facet</a> is an interface for valtypes and a <a href="#protocol">protocol</a> one for reftypes. Both have two uses:</p>
+<ul>
+<li>as the type of a parameter, a field or a variable: which method runs is decided at run time;</li>
+<li>as the <a href="#generic-types">bound</a> of a generic parameter: it is decided at compile time.</li>
+</ul>
 <h4 id="generic-types"><a href="#generic-types">5.1.6. Generic types</a></h4>
-<p><a href="#class">Classes</a>, <a href="#record">records</a>, <a href="#union">unions</a>, <a href="#variant">variants</a>, <a href="#protocol">protocols</a>, <a href="#facet">facets</a>, <a href="#unit">units</a> and <a href="#function">functions/specs</a> can be generic types.</p>
-<p>All defined unions, variants, protocols, facets and numeric types have a
-compiler generated 'generic' method, that allows that defined object to be used
-as a generic constraint when used as a type in a field or parameter. Also,
-'generic' is a predeclared type that takes a 'from' parameter naming the
-constraint, and can be used to specify generic fields or parameters.</p>
+<p>A generic definition leaves some types open. It names each of them as a <em><strong>generic parameter</strong></em>, and a program fills it in with a
+<em><strong>generic argument</strong></em>. Each filled-in combination is an <em><strong>instance</strong></em>, compiled as if it had been written out by hand. Uses with the
+same arguments share one instance.</p>
+<pre><code class="language-zerolang">pair: record { first: t second: t } as { t: anyval.generic }
+
+larger: function as { t: anyint.generic } in {a: t b: t} out t is {
+    return (if a &gt; b then a else b)
+}
+
+main: function is {
+    p: pair first: 1 second: 2  # t is i64, from the values
+    q: (pair t: u8) first: 3 second: 4  # t is written
+    print "\{larger a: p.first b: p.second} \{larger a: q.first b: q.second}"
+}</code></pre>
+<pre class="expect"><code>2 4</code></pre>
+<p>A type, a function, an interface and a <a href="#generic-units">unit</a> can be generic. Types, interfaces and functions declare the parameter
+in the <code>as</code> section, a unit among its definitions.</p>
+<p>A generic argument is a type, not a value of it: <code>t: u8</code> calls no <code>create</code>. An instance is named wherever a type is, also through
+the unit it is in: <code>(pairs.Pair t: u64)</code>.</p>
 <p><strong>A bound admits one family.</strong></p>
-<p>A generic parameter admits the types of ONE family: the family of the
-declaration that bounds it, whatever its members or implementers are.</p>
+<p><code>.generic</code> follows the <em><strong>bound</strong></em>, which says what the argument can be:</p>
 <table>
 <colgroup>
 <col style="width: 36%">
@@ -1716,39 +1586,28 @@ declaration that bounds it, whatever its members or implementers are.</p>
 <tbody>
 <tr>
 <td><code>AnyRef</code>, a union, a protocol</td>
-<td>reference types</td>
+<td>reftypes</td>
 <td><code>AnyRef</code>, <code>StringLike</code>, <code>RefHashable</code>, <code>StringViewable</code></td>
 </tr>
 <tr>
 <td><code>anyval</code>, a variant, a facet</td>
-<td>value types</td>
-<td><code>anyval</code>, <code>optionval</code>, <code>valhashable</code></td>
+<td>valtypes</td>
+<td><code>anyval</code>, <code>anyint</code>, <code>valhashable</code></td>
 </tr>
 <tr>
-<td>a numeric type</td>
+<td>an integer type</td>
 <td>its constants</td>
 <td><code>u64.generic</code></td>
 </tr>
 </tbody>
 </table>
-<p>The family is checked for each argument where the instance is made, before
-membership or implementation, and <code>null</code> is reference-family. Implementation
-itself stays open: a record may implement a protocol, and a protocol
-<em><strong>value</strong></em> -- a parameter or field typed <code>StringViewable</code> -- holds a <code>str</code> and a
-<code>String</code> alike. What the rule refuses is the record as the generic
-<em><strong>argument</strong></em> of a protocol bound. So a <code>str</code> reaches a <code>StringLike</code>
-parameter (<code>print</code>, <code>==</code>, <code>+</code>) as its view, <code>print g.stringView</code>,
-with no implicit conversion.</p>
-<p>A bound that some member could never satisfy is refused where it is written: a
-union with a value-type member (<code>Choice: union { num: i64 text: String }</code>) is
-a legal type but not a legal bound, since no argument could ever be the
-<code>i64</code>.</p>
+<p>No bound admits both families. A record that implements a protocol is still no argument for a parameter bound by it. A
+<code>str</code> therefore reaches a <code>StringLike</code> parameter as its view: <code>print g.stringView</code>.</p>
+<p><code>RefHashable</code> and <code>valhashable</code> admit the types that have <code>hash</code> and <code>==</code>, as the keys of a map need them.</p>
+<p>A union with a valtype arm can't be a bound, as no argument could be that arm (E0023).</p>
 <p><strong>A typedef meets the arm its chain names.</strong></p>
-<p>A union or variant bound admits a typedef when the typedef itself, or any type
-up its typedef chain, is admitted by one of the bound's arms. A typedef may be
-defined over another typedef, so the chain is tested one base at a time, to its
-root. The parameter binds the typedef itself, not the base that matched: an
-instance over <code>meters</code> works in <code>meters</code>.</p>
+<p>A union or a variant as a bound admits a typedef if it admits the typedef's base, or the base of that, and so on. The parameter stands
+for the typedef itself:</p>
 <pre><code class="language-zerolang">meters: typedef u32
 cm: typedef meters
 wide: variant { :u32 :u64 }
@@ -1762,90 +1621,38 @@ main: function is {
     d: same x: c    # d is a cm: the chain cm -&gt; meters -&gt; u32 meets :u32
 }</code></pre>
 <p><strong>A compile-time sum.</strong></p>
-<p>A union or variant one of whose arms is a literal type (<code>intliteral</code>,
-<code>floatliteral</code>, <code>textliteral</code>) is a <em><strong>compile-time sum</strong></em>: like that arm, it
-has no run-time form. It may be declared, named and used as a bound -- the
-system's <code>anyint</code>, <code>anyfloat</code> and <code>anynumber</code> are such sums, which is
-how a bound admits a literal -- but making a value of it is refused: an arm's
-construction (<code>anyint.i64 5</code>) or the type's name read as a value.</p>
-<p>For compound types and functions, generic parameters are declared in the
-<code>as</code> clause, not in instance fields or function parameters. A protocol and a
-facet are no exception: their body holds only their specs. Functions declare
-generic parameters via <code>as { name: constraint.generic }</code> alongside their
-<code>in</code>, <code>out</code> and <code>is</code> clauses. See <a href="#function-definition-arguments">Function Definition Arguments</a> for details.</p>
-<p>Any object (unit, function/spec, union, variant, class, object, protocol,
-facet) that has one or more such generic fields or parameters is a generic
-type.</p>
-<p>Generic types do not exist at runtime. Top level code must define concrete
-types for all generic parameters (explicitly or implicitly). At that point, a
-specialised implementation is created, using the generic type as a template.
-This specialisation will be shared by other client locations that use this
-definition with the same type parameters.</p>
-<p>A type declared in another unit is named through that unit (<code>pairs.Sh</code>,
-<code>(pairs.Pair t: u64)</code>) in every position its bare name is: a parameter,
-field or return type, a typedef base, a unit-level alias, a type argument of
-another application (<code>ListVal (pairs.Pair t: u64)</code>), an implementation
-(<code>g: (pairs.Getter v: i64).implement</code>, <code>r: pairs.Rd.implement</code>), a bound, a construction or an
-arm (<code>(pairs.slot t: i64).full 3</code>), a projection (<code>pairs.Rd v</code>), and the
-subject of a <code>match</code>.</p>
-<p>Numeric generic parameters are parameterised by the numeric <em><strong>value</strong></em> rather
-than a type. They are declared using a numeric type constraint with <code>.generic</code>,
-e.g. <code>size: u64.generic</code>. Only integer types (i8-i64, u8-u64, c8, c32) are
-valid constraints for numeric generics; float types are excluded.</p>
-<p>The value is written explicitly wherever the type is instantiated -- a
-construction, a type reference, a unit instantiation, a generic function call
--- and it is any compile-time integer: a literal (<code>(myrec size: 10)</code>), a named
-constant, or an expression of constants (<code>(myrec size: count * 2)</code>,
-<code>(array t: i64 to: primes.length)</code>). A value only known at run time is
-<code>E0600</code>. Numeric generic values cannot be inferred from other arguments. The
-value stands in for the constraint type as a body argument does: an untyped
-constant must lie in its range, so a negative value is accepted only by a signed
-constraint, and a typed constant must convert to it without loss.</p>
-<p>Different numeric values produce different monomorphized types (e.g. <code>myrec_10</code>
-vs <code>myrec_20</code>). Negative values use a "neg" prefix in mangled names (e.g.
-<code>myrec_neg5</code> for value -5).</p>
-<p><strong>The parameter is a type.</strong></p>
-<p>In each instance, a numeric generic parameter is a type of its own: its
-<em><strong>singleton type</strong></em>. This is a typedef over the bound (see
-<a href="#typedef">typedef</a>) whose one value is the instance's argument. With
-<code>cap: u32.generic</code>, the type of <code>cap</code> in <code>(Box cap: 5)</code> is named
-<code>(Box cap: 5).cap</code>, and inside the template <code>cap</code>. Its members are the
-bound's: <code>cap * 2</code> is a <code>u32</code>, and <code>cap.u64</code> converts. It passes where
-the bound is expected. Like any typedef it does not widen: the type of a
-<code>u8.generic</code> parameter does not pass where a <code>u64</code> is expected. Its create
-takes no argument and makes the one value (<code>cap.create</code>), so
-<code>cap.create from: 5</code> is refused (<code>E0300</code>).</p>
-<p><strong>Read bare, the parameter folds.</strong></p>
-<p>Read bare in a body, <code>cap</code> is its type's one value, known at compile time.
-An expression over it folds in each instance:</p>
-<ul>
-<li><code>if cap &gt; 4</code> keeps one arm, so an <code>error</code> it guards is triggered
-    or eliminated there (see <a href="#compile-time-error">Compile-Time Error</a>);</li>
-<li>a literal beside it reads as the bound: <code>4 &lt; cap</code> and <code>4 + cap</code>
-    are over <code>u32</code>;</li>
-<li><code>match cap</code> dissects (see <a href="#match">match</a>);</li>
-<li><code>a: array t: i64 to: cap * 2</code> sizes the array for each instance, and
-    <code>cap.times</code> counts to the value.</li>
-</ul>
-<p>An operation on it folds in the bound's own type: with <code>n: u64.generic</code>,
-<code>n * 18446744073709551615</code> overflows <code>u64</code> in <code>(Box n: 2)</code> and is
-refused there (<code>E0600</code>), while <code>(Box n: 1)</code> folds.</p>
-<p><strong>Slots.</strong></p>
-<p>A local (<code>c: cap</code>) or a field (<code>stored: cap</code>) of the singleton type is a
-<em><strong>slot</strong></em>: it holds the value at run time. A read of a slot is a run-time
-read, so it does not fold. <code>a: array t: i64 to: c</code> is refused
-(<code>E0600</code>: 'c' is a run-time value), an <code>error</code> guarded by <code>c == 0</code>
-stays in the program as a run-time trap, and <code>match c</code> is refused. No code
-writes a slot: a reassignment or a <code>swap</code> of one is refused (<code>E0100</code>),
-"this cannot be written: its type, 'cap', has only one value". A message
-names the type as the code it points at does: <code>cap</code> inside the template,
-<code>(Box cap: 5).cap</code> outside it.</p>
-<p>A field declared by the bare parameter (<code>stored: cap</code>) is set by the
-compiler: the compiler-made create and <code>meta.create</code> set it to the one
-value. It takes no argument, so a positional argument binds the next field.
-Passing it by name is refused (<code>E0300</code>): "'stored' is of type
-'(rec cap: 9).cap' and holds its one value; it takes no argument". It is
-stored and compared by <code>==</code> like any field.</p>
+<p><code>anyint</code>, <code>anyfloat</code> and <code>anynumber</code> have an arm for literals (<code>intliteral</code>, <code>floatliteral</code>), so they admit a plain number.
+A literal has no type at run time, so no value of such a sum can be made: <code>anyint.i64 5</code> is refused (E0100).</p>
+<p><strong>Where an argument comes from.</strong></p>
+<ol>
+<li>It is written: <code>(pair t: u8)</code>. The name can be left out for the first one: <code>(List String)</code>.</li>
+<li>It is found from a value given to a parameter, a field or an arm whose type names the generic parameter. For <code>items: (List T)</code> it is
+    found from the list's elements. For an interface such as <code>job: (Job R)</code> it is found from what the argument implements.</li>
+<li>It is the parameter's default.</li>
+<li>Otherwise the call is refused.</li>
+</ol>
+<p>What is written has to agree with the values. An arm that carries nothing gives no value to find a type from, so write it: <code>Option.none String</code>.</p>
+<p>A generic parameter's default is written with the bound:</p>
+<pre><code class="language-zerolang">tagged: record {
+    value: t
+    label: u
+} as {
+    t: anyval.generic
+    u: (anyval.generic default: i64)
+}
+
+main: function is {
+    a: (tagged t: bool) value: true label: 5  # u is i64
+    print "\{a.label}"
+}</code></pre>
+<p>The default is a type the bound admits, or a constant for an integer bound: <code>(u64.generic default: 16)</code>. It can name another generic parameter of the same
+definition, but not in a circle. If every generic parameter has a default, the bare name stands for the instance of the defaults. An
+alias of the generic type (<code>B: tagged</code>) still names the generic type and can be given other arguments.</p>
+<p>These are defaults for types. For defaults of values see <a href="#default-values">Default values</a>.</p>
+<p><strong>A number as an argument.</strong></p>
+<p>A parameter bound by an integer type (<code>size: u64.generic</code>) is filled in with a number that is known at compile time: a literal, a
+constant, or an expression of constants. A value known only at run time is refused (E0600), and so is a number outside the type's range
+(E0100). It always has to be written or have a default; it is never found from other arguments. Each number makes an instance of its own.</p>
 <pre><code class="language-zerolang">Box: record {
     stored: cap # a slot, set to the one value by every create
     used: u32
@@ -1870,24 +1677,30 @@ main: function is {
     if B5.cap == 0 then { error msg: "a Box needs room" } # folded away
     print "\{k} \{b == (B5 used: 3)}"
 }</code></pre>
+<p><strong>The parameter is a type.</strong></p>
+<p>In an instance, <code>cap</code> is a type with exactly one value, the argument. For <code>(Box cap: 5)</code> the compiler calls it
+<code>(Box cap: 5).cap</code>. It has the members of its bound (<code>cap * 2</code>, <code>cap.u64</code>) and passes where the bound is expected, but, like any
+<a href="#typedef">typedef</a>, not where a wider type is.</p>
+<p><strong>Read bare, the parameter folds.</strong></p>
+<p><code>cap</code> on its own is a constant of the instance, and so is an expression of it:</p>
+<ul>
+<li><code>if cap &gt; 4</code> keeps only one arm, so an <a href="#compile-time-error">error</a> in the other never happens.</li>
+<li><code>array t: i64 to: cap * 2</code> has a size for each instance, and <code>cap.times</code> counts to the number.</li>
+<li>The arithmetic is that of the bound. A result out of its range is refused in the instance where it happens (E0600).</li>
+</ul>
+<p><strong>Slots.</strong></p>
+<p>A field or a variable of this type (<code>stored: cap</code>, <code>c: cap</code>) is a <em><strong>slot</strong></em>. It holds the number at run time.</p>
+<ul>
+<li>The compiler sets a slot field. It is no argument of the constructor (E0300).</li>
+<li>It can't be written, as its type has only one value (E0100).</li>
+<li>Reading it is no constant: it can't size an array (E0600), and an <code>if</code> on it is decided at run time.</li>
+<li>It is compared by <code>==</code> as any field is.</li>
+</ul>
 <p><strong>Where it is a type.</strong></p>
-<p>The singleton type types a field, a local, and a numeric argument of another
-generic application. A template may instantiate another over its own
-parameter: in a body with any compile-time integer of it
-(<code>a: array t: i64 to: cap * 2</code>), and in a field, parameter or return type
-with the parameter itself (<code>slots: (array t: i64 to: cap)</code>), which names
-the array instance's type. Each instance of the template instantiates its
-own. A type computed from the parameter (<code>to: cap + 1</code> in a type) is
-refused (<code>E0600</code>).</p>
-<p>Anywhere else the singleton type is refused (<code>E0100</code>): as a parameter type
-(<code>n: cap</code>, and a generic function's own <code>x: k</code>), as a return type
-(<code>out cap</code>), with a marker (<code>cap.hold</code>, on a field or a parameter) and as
-a type argument (<code>(ListVal t: cap)</code>). The message is "'cap' is a numeric
-generic parameter: as a type it has one value, so it types only a field or a
-local". Take or return the bound, <code>u32</code>, and read <code>cap</code> for the value.
-When a call infers a type parameter from a value of the singleton type, the
-parameter binds the bound: <code>pick v: b.stored</code> binds <code>u32</code>, as
-<code>pick v: 5</code> binds <code>i64</code>.</p>
+<p><code>cap</code> can be the type of a field and of a variable, and the argument of another generic type:
+<code>slots: (array t: i64 to: cap)</code>. An expression can be the argument only in a body, not in a declared type (E0600).</p>
+<p>It can't be the type of a parameter or of a result, have a marker, or be a type argument (E0100). Use its bound there, <code>u32</code>, and
+read <code>cap</code> for the number:</p>
 <pre><code class="language-zerolang">Box: class {
     used: u32
     # error E0100: a parameter cannot have the type cap
@@ -1900,34 +1713,12 @@ main: function is {
     b: (Box cap: 5) used: 0
     b.grow n: 5
 }</code></pre>
-<p>No default is computed from the parameter. A field's or a parameter's
-default that reads it -- <code>n: cap * 2</code>, <code>n: cap.u64</code>, or <code>n: D</code> where
-<code>D: cap * 3</code> -- is refused (<code>E0100</code>), because each instance gives it
-another value. Declare the member by its type, then set a field in a
-<code>create</code>, or have the caller pass a parameter (see
-<a href="#default-values">Default values</a>).</p>
+<p>A default can't be computed from <code>cap</code> either, as it would differ between instances (E0100). Set the field in a <code>create</code>
+instead.</p>
 <p><strong>Reaching it from outside.</strong></p>
-<p>A value does not reach its type's parameter. <code>b.cap</code>, <code>this.cap</code> and a
-call's result <code>(mk).cap</code> are refused (<code>E0100</code>): "'cap' is a type of
-'(Box 5)'; a value reaches only its fields and methods". Inside the
-template, read it as <code>cap</code>. The same rule refuses an <code>as</code> alias reached
-through a value (see <a href="#aliases">Aliases</a>).</p>
-<p>A name of the instance reaches the parameter, as its singleton type's value:
-the instance itself (<code>(Box cap: 5).cap</code>), an alias of it
-(<code>B5: (Box cap: 5)</code> then <code>B5.cap</code>), and a unit instance
-(<code>four: (sized cap: 4)</code> then <code>four.cap</code>). Each of these folds as a bare
-read does, also in a folding <code>if</code> that guards an <code>error</code>. Inside the
-template, its own name reads the parameter as the bare name does
-(<code>Box.cap</code> in a method of <code>Box</code> is each instance's). Through the template
-from anywhere else it is refused (<code>E0600</code>), since only an instance has a
-value for it.</p>
-<p>In a type position, a name of the instance is the singleton type, and it is
-placed as the bare name is. A field <code>k: B5.cap</code> or <code>j: (wrap n: 3).n</code> is
-a slot that the compiler sets to the one value, in any class or record. As
-a parameter type, a return type, with a marker, or as a type argument
-(<code>x: B5.cap</code>, <code>out B5.cap</code>, <code>(ListVal t: B5.cap)</code>) it is refused
-(<code>E0100</code>), "'(Box 5).cap' is a numeric generic parameter: as a type
-it has one value, so it types only a field or a local".</p>
+<p>A value does not lead to its type's generic parameter: <code>b.cap</code> and <code>this.cap</code> are refused (E0100). The name of an instance does:
+<code>(Box cap: 5).cap</code>, or <code>B5.cap</code> for an alias. The generic type's own name does so only inside the type (<code>Box.cap</code>); elsewhere there is no
+number to read (E0600).</p>
 <pre><code class="language-zerolang">Box: class { used: u32 } as { cap: u32.generic }
 
 B5: (Box cap: 5)
@@ -1941,282 +1732,16 @@ main: function is {
     h: Holder used: 1
     print "\{h.room} \{h.used}" # 5 1
 }</code></pre>
-<p>A type or a unit written inside a generic unit inherits the unit's numeric
-parameter, and in each unit instance it is the same type. In
-<code>(wrap n: 3)</code>, a field <code>size: n</code> of a nested record and a local <code>c: n</code>
-in a nested unit are both of type <code>(wrap n: 3).n</code>.</p>
+<p>A type inside a generic unit has the unit's generic parameters as well.</p>
 <p><strong>Constants over it.</strong></p>
-<p>A constant of the template -- a generic unit's definition or an <code>as</code>
-constant -- may read the parameter (<code>big: if cap &gt; 4 then { 1 } else { 0 }</code>,
-<code>doubled: cap * 2</code>). It is evaluated for each instance. So is a constant
-that reads such a constant (<code>quadrupled: doubled * 2</code>), however long the
-chain is. <code>doubled</code> is a <code>u32</code> constant. <code>capValue: cap.create</code> is a constant of the
-singleton type, whose value is the argument. A constant is read bare inside
-the template, through a unit instance (<code>eight.big</code>), or through the type
-inside the template's own methods. Read through the template from anywhere
-else, it is refused (<code>E0600</code>), since only an instance has a value for it.</p>
-<p><code>K: cap</code> names a type, so it is an alias of the singleton type, in an
-<code>as</code> section and in a generic unit alike. So is a unit-level definition
-that names the parameter through an instance (<code>X: B5.cap</code>,
-<code>X: (Box cap: 5).cap</code>, <code>X: four.cap</code>). An alias is placed as the
-parameter is: <code>k: K</code> is a slot, a field the construction sets or a local,
-and <code>n: K</code> as a parameter is refused (<code>E0100</code>). Read as a value, it is
-the type's one value and folds as the bare parameter does: <code>K</code>,
-<code>K.u64</code>, <code>B5.K</code> and <code>X</code> each read the argument. <code>Box.K</code> outside the
-template is refused as <code>Box.cap</code> is (<code>E0600</code>). A generic type written in a
-generic unit is read through an instance of the type too, for a constant over
-the unit's number as for one over its own: in the unit, <code>T.K</code> is refused and
-<code>(T m: 2).K</code> is not.</p>
-<p>A numeric generic parameter adds no field to the concrete type: the type
-fixes its value, so nothing stores it unless a slot is declared. A member
-named like the parameter is refused. In the type's own body it is a duplicate
-name (<code>E0028</code>), since the parameters and the <code>is</code> and <code>as</code> members are
-one namespace. In a type written inside a generic unit, which inherits the
-unit's parameter, it is <code>E0100</code>.</p>
-<p>Example:</p>
-<pre><code>sized: record {
-    val: t
-} as {
-    t: anyval.generic
-    size: u64.generic
-}</code></pre>
-<p>main: function is {
-      a: (sized t: i64 size: 10) val: 42
-  }</p>
-<p>Generic function example:</p>
-<pre><code>identity: function as { t: anyval.generic } in {val: t} out t is {
-    return val
-}</code></pre>
-<p>Note that when passing a generic argument, the type itself is passed to the generic
-parameter - an instance is not created; <code>create</code> is not automatically called
-as would be done for non-generic arguments. To make this optionally obvious at
-the call site, the <a href="#generic-method">generic method</a> can be 'called' on
-the argument.</p>
-<p>A generic parameter may have a default, specified using the call form
-<code>(constraint.generic default: type)</code> in an <code>as</code> block, or among a generic
-unit's definitions for a parameter of the unit. The default is any
-member of the parameter's constraint: a type the bound admits (a reference
-type, a union, an instance such as <code>(List String)</code>, one of a union bound's
-arm types, <code>null</code> where it is a member), or a constant for a numeric
-constraint (<code>(u64.generic default: 16)</code>). It may name another parameter of
-the same declaration, written before or after it (<code>e: (anyval.generic
-default: t)</code>), as unit-level definitions may name each other; only a cycle is
-refused. The default is checked against the parameter's constraint where it
-is written -- the same check a user-supplied binding faces -- when the
-declaration is first instantiated.</p>
-<p>When a generic parameter is not written and cannot be inferred from the
-arguments, its default is taken, wherever an instance is made: a
-construction, a union or variant arm (<code>Opt.none</code>, or <code>Tree.node s</code> whose
-payload names no parameter), a function call (a bare <code>mk</code> included), an
-application that leaves the parameter out (<code>(Either t: i64)</code>), a bare
-generic name in a type position (<code>p: Pair</code> is <code>(Pair t: i64)</code>; inside
-the type's own members too, where <code>type</code> names the instance being
-checked), and a generic unit named bare when every parameter it has has a
-default (<code>mathops.add</code> reads <code>(mathops t: i64).add</code>). An alias of a
-generic type or unit (<code>B: Pair</code>, <code>m: mathops</code>) names the template, so it
-can still be applied with other arguments (<code>(m t: u8)</code>); its defaults are
-taken where it is used bare. The default makes the same instance the application written with
-it names. Explicit arguments and inference both take priority over defaults;
-a parameter with neither and no default is refused. To stay generic over a
-parameter that has a default, declare a constraint of your own and write it
-(<code>Pair t: MyGeneric</code>).</p>
-<p>This is a default <em><strong>type</strong></em>, and is a different mechanism from the default
-<em><strong>values</strong></em> of <a href="#default-values">Default values</a>: that section supplies a
-value at the call site from a single source, while a generic parameter's type is
-resolved from the three ranked sources below. The eligibility rules differ with
-them -- any reftype is a legitimate default type here, while a default value
-there is a constant, which of a reftype's values only a union's arm that carries
-nothing is.</p>
-<p>The resolution order for generic type arguments is:</p>
-<ul>
-<li><em><strong>Explicit</strong></em>: providing the generic argument by name with a concrete
-  type at the call site</li>
-<li><em><strong>Inferred</strong></em>: the compiler derives the type from a concrete value
-  supplied to a parameter/field declared as the generic type. This is the
-  preferred syntax where possible. An arm constructed on the bare sum type
-  infers only the parameters its DECLARED payload names: <code>leaf: t</code> binds
-  <code>t</code> from the value, <code>many: (List T)</code> binds <code>T</code> from the list's
-  element, and an arm that holds no parameter, or carries nothing, names none
-  -- write the type's arguments, <code>(Tree t: i64).node s</code> or
-  <code>(Opt t: i64).none</code> (<code>Opt.none i64</code> for a one-parameter type). A
-  parameter no value names is inferred through a CONFORMANCE: a bound
-  <code>J: (Job R).generic</code>, or a parameter typed <code>(Job R)</code>, met by a <code>Name</code>
-  that declares <code>job: (Job String)</code> binds <code>R</code> to <code>String</code>. A generic
-  function handing on its own <code>J: (Job R).generic</code> implements by that bound,
-  so the callee's <code>R</code> is the caller's. An argument that implements no
-  instance of <code>Job</code> is refused as an unmet bound</li>
-<li><em><strong>Default</strong></em>: the default type specified in the generic parameter
-  declaration is used</li>
-<li><em><strong>Error</strong></em>: if none of the above resolves the type, a compilation error
-  is emitted</li>
-</ul>
-<p>If both an explicit generic argument and a concrete value argument are provided,
-they must be consistent. A conflict produces a compilation error.</p>
-<p>Generic function example with inference:</p>
-<pre><code class="language-zerolang">identity: function as { t: anyval.generic } in {val: t} out t is {
-    return val
-}
-
-main: function is {
-    x: identity 42          # t inferred as i64
-    y: identity 2.5         # t inferred as f64
-    z: identity t: i64 val: 99   # explicit t=i64
-}</code></pre>
-<p>Generic parameter with default type:</p>
-<pre><code class="language-zerolang">myfn: function as { t: (anyval.generic default: i64) } in {val: t} out t is {
-    return val
-}</code></pre>
-<p>Note that attempting to store a reference type into a value type via a generic
-type will fail to compile.</p>
-<p>A generic bound names the family it takes: <code>AnyRef.generic</code> admits any
-reference type (class, union, protocol, <code>String</code>), <code>anyval.generic</code> any
-value type (record, variant, numeric, <code>str</code>, <code>array</code>), and the hashed
-positions use <code>RefHashable.generic</code> / <code>valhashable.generic</code>, which also
-require <code>hash</code> and <code>==</code> -- for a value type, a <code>hash</code> that agrees with
-its <code>==</code> (see <a href="#auto-generated-equality">Auto-Generated Equality</a>). No bound admits both families: there is
-no <code>Any</code>, and a spelling of it is the standard unknown-name error.</p>
-<p>Examples:</p>
-<pre><code class="language-zerolang"># Option type for reference types (nullable pointer)
-Option: union {
-    none: null
-    some: t
-} as {
-    t: AnyRef.generic
-}
-
-# optionval type for value types (stack-allocated tagged variant)
-optionval: variant {
-    none: null
-    some: t
-} as {
-    t: anyval.generic
-}
-
-# usage:
-
-# Option wraps reference types (classes, unions, strings, lists, maps)
-x0: Option.some "hello".string
-x1: Option.none String
-
-# optionval wraps value types (records, integers, variants)
-# the generic field type (t) is inferred from the concrete value supplied
-x2: optionval.some 100
-# same as:
-x3: optionval.some t: i64 from: 100
-
-# an optionval.none type. Note that the generic parameter cannot be inferred
-# because 'none' does not take a concrete argument with a specific type,
-# so must be specified
-# none takes only a single generic argument so the argument name can be
-# omitted
-x4: optionval.none i32
-
-# Result is the two-armed union counterpart; its parameters are bounded
-# to reference types (resultval is the value-type counterpart), so a
-# valtype success value is spelled with a Box argument
-# ((Result (Box filestat) E: IoError)) -- ResultVR holds a small one in
-# its own slot -- and a payload-less one is null
-Result: union {
-    err: e
-    ok: t
-} as {
-    t: AnyRef.generic
-    e: AnyRef.generic
-}
-
-# resultval is the all-valtype variant form (inline storage), with
-# or/orPanic helpers; numeric conversions and parses return it
-resultval: variant {
-    err: e
-    ok: t
-} as {
-    t: anyval.generic
-    e: anyval.generic
-}
-
-# OptionView types for readonly borrowed views (used by container readers
-# and iterators), one per family: a view of a valtype is still a reference,
-# so the two share a layout and differ only in their bound. Built on top of
-# non-owned union arms — see "Non-owned union arms" above.
-OptionView: union {
-    none: null
-    some: T.view
-} as {
-    T: AnyRef.generic
-}
-
-OptionViewVal: union {
-    none: null
-    some: t.view
-} as {
-    t: anyval.generic
-}
-
-# their writable twins, handed back by the readers that may write in place
-# (getMut, the iterateMut walks): the same layout, a `.borrow` arm
-OptionMut: union {
-    none: null
-    some: T.borrow
-} as {
-    T: AnyRef.generic
-}
-
-OptionMutVal: union {
-    none: null
-    some: t.borrow
-} as {
-    t: anyval.generic
-}
-
-# OptionView.some takes a borrowed source via from:, and binds a
-# borrowed view. The view's lifetime is tied to the pin on the source;
-# the OptionView cannot be stored in an aggregate that outlives
-# the source.
-source: "text".string
-with v: source do {
-    v0: OptionView.some from: v
-    v1: OptionViewVal.none i64
-}</code></pre>
+<p>A constant of the generic type or unit can read the parameter: <code>doubled: cap * 2</code>. Each instance has its own. It is read as the
+parameter is: by its bare name inside, and through an instance outside.</p>
+<p><code>K: cap</code> is an alias of the type <code>cap</code>. The constant with the number is <code>K: cap.create</code>.</p>
+<p>A generic parameter adds no field to the type. No field or method can have its name (E0028).</p>
 <h5 id="what-a-bound-promises">What a bound promises</h5>
-<p>A bound decides which types may instantiate a generic definition, and nothing
-more. Each instantiation checks that its concrete type satisfies the bound --
-a type outside a union bound, or one that does not implement a protocol or
-facet bound, is refused at the instantiating call -- and then checks the
-template's body again with that type in place of the parameter.</p>
-<p>The body is not checked against the bound. Every use of a member on a type
-parameter -- a method, a field, an operator -- is resolved in each instance,
-exactly as operators always were: operators are methods. A member the bound
-does not declare therefore works for a type that has it (duck typing), and
-the instance of a type that lacks it is refused there. The error points at
-the template's text, and its note names the instance and the call that made
-it:</p>
-<pre><code class="language-zerolang">measurable: facet {
-    measure: function {t: this.view} out i64
-}
-
-pt: record { x: i64 } as {
-    m: measurable.implement
-    measure: function {t: this.view} out i64 is { return t.x }
-    extra: function {t: this.view} out i64 is { return 7 }
-}
-
-# `extra` is not measurable's: pt has it, so `g v: p` compiles; a second
-# implementer without it would be refused in its own instance
-g: function as { t: measurable.generic } in {v: t} out i64 is { return v.extra }</code></pre>
-<p>The parameter itself is a type in the body. Read bare, it is its instance's
-zero-argument construction; <code>t.create</code> is that type's <code>create</code>; called
-with arguments, it constructs that type. Each instance checks the
-construction as it checks any other:</p>
-<pre><code class="language-zerolang">pt: record { x: i64 y: i64 }
-
-# a value of the argument's type, built through the parameter: with t = pt
-# it is `(pt x: 4 y: 5)`, and with t = i64 it is refused, as `(i64 4)` is
-built: function as { t: anyval.generic } in {a: t} out t is {
-    b: t x: 4 y: 5
-    return b
-}</code></pre>
-<p>A union bound admits exactly its members, and each instance is checked on
-its own:</p>
+<p>A bound decides which types can be arguments, and nothing more. It doesn't limit what the body does: the body is checked again for
+each instance, with the argument in place of the parameter. A method the bound doesn't name works if the argument has it. If it
+doesn't, the error is in the body, and a note names the instance and the call that made it.</p>
 <pre><code class="language-zerolang">Sq: class { edge: u64 }
 Circ: class { radius: u64 }
 Rock: class { weight: u64 }
@@ -2231,483 +1756,198 @@ main: function is {
     b: edgeOf s: (Circ radius: 2)  # makes the instance refused above
     c: edgeOf s: (Rock weight: 9)  # error E0400: Rock is no member of Fig
 }</code></pre>
-<p>The same holds for <code>anyval</code> and <code>anyref</code> bounds, where no set of members
-could be checked in advance. The cost is where the error lands: a member
-missing from one instantiating type is reported inside the generic body, not
-at the call -- hence the note. And a template nobody instantiates is checked
-only for what does not involve its parameters: <code>zc check</code> and
-<code>zl lint --full</code> cannot report a member use on a type parameter until some
-instantiation supplies a type.</p>
+<p>In the body, the parameter can be used as any type is: <code>t x: 4 y: 5</code> makes a value of the argument's type, if that type can be made this way.</p>
+<p>A generic definition without any instance is checked only where its parameters play no part.</p>
 <h5 id="heterogeneous-union-constraints">Heterogeneous union constraints</h5>
-<p>A <code>union</code> used as a generic constraint via <code>.generic</code> may contain a mix of
-concrete reference-type members and protocol members. A concrete member
-accepts an argument whose type is exactly that concrete type, or a typedef
-whose chain reaches it (see <a href="#generic-types">generic types</a>); a protocol
-member accepts any reference-type argument whose type <em><strong>implements</strong></em> that
-protocol (an entry <code>&lt;label&gt;: &lt;protocol-name&gt;.implement</code> in the type's
-<code>as</code> clause). A
-union bound admits reference types only (see <a href="#generic-types">generic
-types</a>), so a value-type member -- a record, a scalar, a facet -- is refused
-where the bound is written.</p>
-<p>Match precedence is <em><strong>declaration order</strong></em>: the typechecker walks the union's
-members from first to last and returns at the first match. There is no special
-"name-match beats protocol-match" rule — each member is tested on its own
-terms. The lib author controls dispatch entirely through the order in which
-members are listed.</p>
-<p><em><strong>Compile time vs runtime</strong></em> — this distinction applies to any heterogeneous
-union used as a generic constraint, not just the examples below:</p>
-<ul>
-<li><em><strong>Compile time</strong></em> (the only case generic constraints use): when
-  <code>T: SomeUnion.generic</code> is being checked, T satisfies the constraint iff
-  the above walk finds a match. This is a pure compile-time set-membership
-  check; the generic function is monomorphized per concrete T, and there is
-  no runtime tag or dispatch.</li>
-<li><em><strong>Runtime</strong></em> (allowed but rare): the same union may be <code>constructed</code>
-  at runtime, in which case it is a tagged union — concrete members carry
-  their value directly, protocol members carry a protocol-erased instance
-  (vtable + opaque data) per zerolang's standard protocol-value machinery.
-  Programs that go this route pay one indirect call per protocol-tagged read.
-  No new runtime machinery is introduced; it is the same protocol-erasure
-  used elsewhere.</li>
-</ul>
-<p>Example — a StringLike constraint for generic-over-string functions:</p>
-<pre><code class="language-zerolang"># StringViewable protocol: the converter method any "StringLike" implementer provides
-StringViewable: protocol {
-    stringView: function {t: this.view} outx StringView
+<p>A union used as a bound can name concrete types and protocols together. An argument is admitted if it is one of the concrete types, a
+typedef over one, or if it implements one of the protocols. The arms are tried in the order they are written.</p>
+<pre><code class="language-zerolang">Named: protocol { name: function {t: this.view} outx StringView }
+
+Dog: class { called: String } as {
+    n: Named.implement
+    name: function {t: this.view} outx StringView is { return t.called.stringView }
 }
 
-# heterogeneous union: one concrete type + one protocol
-StringLike: union { :StringView :StringViewable }
+# a text, or anything with a name
+Nameable: union { :String :Named }
 
-# String declares `:StringViewable` in its `as` clause, so it satisfies
-# `StringLike` via the protocol member; StringView satisfies via the
-# concrete member. A str implements StringViewable too, but it is a value type,
-# and reaches the parameter as its view.
-
-print: function as { T: StringLike.generic } in { msg: T.view } is native
+greet: function as { T: Nameable.generic } in {who: T.view} is { print "hello" }
 
 main: function is {
-    print "hi"                     # T = StringView
-    print "hi".string              # T = String (implements StringViewable)
-    g: "hi".str to: 8
-    print g.stringView             # T = StringView
+    greet who: "Ada".string
+    greet who: (Dog called: "Rex".string)
 }</code></pre>
-<p>Note: <code>Option</code> is emitted as a nullable pointer in C. <code>Option.some val</code> stores the
-reference directly; <code>Option.none</code> is <code>NULL</code>. This means <code>Option(Option(T))</code> has a
-known ambiguity: the outer <code>none</code> (NULL) is indistinguishable from the inner <code>none</code>
-at runtime. Nesting options is legal but inadvisable; wrap in a class if needed.</p>
+<pre class="expect"><code>hello
+hello</code></pre>
+<p>As a bound, the union exists only at compile time. No value of it is made, and nothing is decided at run time.</p>
 <h4 id="box"><a href="#box">5.1.7. box</a></h4>
-<p>The <code>Box</code> type converts a <em><strong>value type</strong></em> into a reference type. It has a
-generic parameter <code>t</code> of type <code>anyval.generic</code> and a <code>from:</code> argument;
-a reference-type argument is rejected by the bound -- a class instance is
-already a heap pointer, so a box around one would be a pointer to a pointer.</p>
-<p><code>Box from:</code> heap-allocates a copy of the value. The resulting variable is a
-reference type. Access to the boxed value is transparent: its operators, fields
-and methods work as if the value were unboxed, read and written through the
-cell -- a box's field is written in place, and a method is called with the
-cell as its receiver. The ownership and access markers (<code>.take</code>,
-<code>.borrow</code>, <code>.view</code>, <code>.hold</code>, <code>.drop</code>) act on the box itself, and a box
-has no <code>.copy</code>. A readonly box is readonly through its fields and methods,
-as the value would be. Destruction of a boxed value frees the allocated
-memory, whether a local, a parameter taken with <code>.take</code> or a class's field
-holds the box.</p>
-<p>Example: <code>b: Box from: 42</code> heap-allocates the integer; <code>r: b + 8</code> uses
-transparent arithmetic. <code>p: Box from: (pt x: 1 y: 2)</code> boxes a record, and
-<code>p.x</code>, <code>p.x = 5</code> and <code>p.sum</code> read, write and call through the box.</p>
-<p>An instance of Box is made the same way, by its one value: <code>BP from: p</code>
-with <code>BP: (Box pt)</code>, or <code>(Box pt) from: p</code>. A call of <code>Box</code> can also
-name the element type with its <code>t:</code> argument: <code>Box t: u8 from: 5</code>. When
-the element type is known, the value is checked as an argument is checked
-against its parameter: a literal takes the element type when its value fits
-(<code>(Box u8) from: 5</code>), and a value of another type must convert to the
-element type without loss. When it is not known, the element type is the
-value's own type, and a literal takes its default type. Any other argument is
-refused, and so is an instance named with no value (<code>b: BP</code>): a box has no
-empty value.</p>
-<p><code>(Box T)</code> spells a union's value-type arm that lives in a heap cell: it
-<em><strong>collapses</strong></em> -- the arm child is the element itself, construction takes the
-bare value, match arms bind the bare element -- and the arm is a cell, where a
-bare value-type arm is stored in the union's slot when it fits. Write it for
-a payload wider than the slot. The same collapse applies when a union is
-instantiated with a Box type argument, as in <code>(Result (Box filestat) E: IoError)</code>.
-There the type parameter names the element in the union's methods too: one that
-answers <code>T.view</code> or <code>T.borrow</code> answers the cell's element, so
-<code>(io.stat path: p).orPanic</code> is a <code>filestat</code> to read.
-See <a href="#union">union</a>.</p>
-<p>Embedding a generic type in another type:</p>
-<pre><code class="language-zerolang"># Given:
-
-genericRec: record {
-    x: a
-    y: b
-} as {
-    a: anyval.generic
-    b: anyval.generic
-}
-
-# Embed:
-
-genericRec2: record {
-    # when creating a type reference for genericRec, the generic parameter
-    # types must be specified
-    bb: (genericRec a: aa b: aa)       # generic types 'passed down'
-    cc: (genericRec a: u32 b: u64)     # they can also be concrete types
-    dd: (genericRec a: aa b: u64)      # ..or could be a combination
-} as {
-    aa: anyval.generic
-}</code></pre>
-<p>Example generic protocol:</p>
-<pre><code class="language-zerolang">GenericFactory: protocol {
-    next: function {:this} out t
-} as {
-    t: AnyRef.generic
-}</code></pre>
-<p>Example generic record based on an enum generic parameter:</p>
-<pre><code class="language-zerolang">myenum: variant { A: null B: null }
-
-myrec: record {
-    x: t   # always A or B
-} as {
-    t: myenum.generic
-
-    mymethod: function {:this p: t} out i64 is {
-        # generic field -- the test is a compile-time one
-        if this.x.A then {
-            # ...
-        } else if this.x.B then {
-            # ...
-        }
-
-        # generic parameter -- likewise
-        if p.A then {
-            # ...
-        } else if p.B then {
-            # ...
-        }
-    }
-}</code></pre>
-<p>Example generic function accepting an instance that implements a protocol:</p>
-<pre><code class="language-zerolang">MyProtocol: protocol {
-    size: function {t: this} out u64
-}
-
-Sized: class { n: u64 } as {
-    MyProtocol: MyProtocol.implement
-    size: function {s: this} out u64 is { return s.n }
-}
-
-myfunc: function as { T: MyProtocol.generic } in {arg: T} is {
-    print "size \{arg.size}"
-}
-
-myref: Sized n: 3    # myref's type implements MyProtocol
-
-# NO conversion to MyProtocol is performed
-# compiler generates a specialised function for the type of myref
-myfunc myref</code></pre>
-<h4 id="visibility"><a href="#visibility">5.1.8. Visibility</a></h4>
-<p>Definitions within blocks defining: <a href="#facet">facets</a>, <a href="#protocol">protocols</a>,
-<a href="#variant">variants</a>, <a href="#union">unions</a>, <a href="#record">records</a>,
-<a href="#class">classes</a> and <a href="#unit">units</a>; may each belong to 0 or more interfaces
-(protocols/facets).</p>
-<p>There are predeclared interfaces called 'public' and 'private' for each type.</p>
-<p>The default definitions for both 'public' and 'private' include all members: a
-type or a unit with no 'public:' block can be used in full from anywhere.
-The 'public' interface can be redefined within the block body to expose a chosen
-subset of members, and to expose a member under a different public name. It is
-not possible to redefine 'private'.</p>
-<p>Each entry of a 'public: unit { ... }' block names a member to expose. The form
-':name' exposes the member 'name' under its own name; the form 'alias: internal'
-exposes the member 'internal' under the public name 'alias' (a rename). ':name'
-is shorthand for 'name: name'. In a type's block a member has one public name: a second entry
-for a member already listed, under its own name or another, is an error. A member that is neither listed under its own name
-nor named as the target of a rename is private. For sum types the arm
-constructors are members too: list an arm to make its constructor public, omit it
-to make the arm private. An entry that names no member is an error, and so is a
-'public:' block written among a type's fields: it belongs in the 'as' section.</p>
-<p>The members the compiler generates are members like any other. A value type that
-writes a 'public:' block and leaves <code>==</code> out of it cannot be compared outside the
-type, whether it writes the <code>==</code> or not; <code>:==</code> makes it public, and the <code>!=</code>
-that is its negation with it. The same holds for <code>hash</code>.</p>
-<p>A type that holds the value is outside it too. A holder's generated <code>==</code> calls
-each part's, <code>contains</code> an element's and a <code>Map</code> or a <code>Set</code> its key's
-<code>==</code> and <code>hash</code>, so each needs the one it calls to be public: wrapping a
-value does not get around its block. A holder that writes its own <code>==</code> decides
-for itself what it compares.</p>
-<p>A typedef's block covers what the base hands on as well as what the typedef
-declares: with <code>public: unit { :+ }</code> two <code>meters</code> over <code>i64</code> are added, and
-not multiplied, compared or converted (<code>m.i64</code>). It lists, or renames, what the
-base makes public, by the base's public names: <code>across: x</code>, <code>plus: +</code>,
-<code>raw: i64</code>. An entry for what the base leaves out is an error. A typedef with
-no block hands on everything the base makes public, under the same names.</p>
+<p><code>Box</code> makes a reftype out of a valtype. The value moves to the heap, and the box owns it. Use it where a reftype is needed, or for a
+value too large to copy around.</p>
 <pre><code class="language-zerolang">point: record { x: i64 y: i64 } as {
-    public: unit { :x :y :== }
+    sum: function {:this} out i64 is { return this.x + this.y }
 }
 
 main: function is {
-    p: point x: 1 y: 2
-    print "\{p == p} \{p != p}"          # true false: without :==, both are E0101
+    p: Box from: (point x: 1 y: 2)
+    p.x = 5
+    print "\{p.sum}"
+    n: Box t: u8 from: 40
+    print "\{n + 2}"
 }</code></pre>
-<p>A unit's 'public:' block is itself a nested unit named 'public', and a unit body:
-besides listing the unit's definitions it may DEFINE -- a constant, a function, a
-type -- and those definitions are on the unit's surface too. From outside they
-are spelled through the unit ('host.max'); the enclosing unit's own body reaches
-them by the qualified path 'public.max', never by a bare name (a bare name walks
-outward, not into a nested unit). 'public' is no member of the unit:
-'host.public.max' is refused, as is '.public' on a value, whose outside reader
-sees only the surface already. A definition inside the block resolves in the
-block's scope -- its own siblings first, then the enclosing unit's, outward.</p>
-<p>Renaming applies to every definition block -- records, classes, variants, unions,
-facets, protocols and units -- and to both fields and methods. Once a member is
-exposed under a public alias its internal name is private from outside (reading it
-raises E0101); only the public alias resolves, wherever a name is written: in a
-body, as a type in a signature, a field or a typedef's base, as an argument or a
-bound, as a field's or a parameter's default, and for the interface a type
-implements. Inside the definition the 'private'
-interface always uses the members' declared names. A public alias whose name
-collides with another member's declared name is rejected, and so is a definition
-in a unit's block by a name the unit has already: a reader would be given one of
-the two, and nothing would say which.</p>
-<p>The methods/fields accessible from outside the 'item' or 'unit' (static)
-namespace -- and on an instance -- are those included in 'public'. Units do not
-have instances, so their public interface is always 'public'. Reading a member
-that is not in 'public' from outside the type raises error E0101.</p>
-<p>'private' is the interface presented on 'this' when inside the definition of an
-'item' or 'unit'.</p>
-<p>The 'private' interface can also be explicitly referred to in 'friend'
-functions/'items'. A function/method accepting 'myitem.private' will be able to
-access the private interface of a 'myitem' instance passed into it. But note
-that <em><strong>only</strong></em> a method defined in 'myitem' itself <em><strong>or</strong></em> another friend
-of 'myitem' can pass the private interface of 'myitem' to this friend
-function/method.</p>
-<p>Producing a 'myitem.private' handle requires private access to the value:
-only a method of 'myitem' (its 'this' / a same-type receiver) or a holder of an
-existing 'myitem.private' handle may take it; external code holding only a
-public value cannot, and the attempt raises error E0102. Constructing a value
-may name its private fields directly (they are set at construction) -- only
-*reading* a private member of an already-acquired value from outside is
-rejected.</p>
-<p>Types must be public to the caller to be directly instantiated. But if an
-object is acquired (eg. via another public function in that unit), the public
-fields and methods of that instance are accessible.</p>
-<h4 id="ownership"><a href="#ownership">5.1.9. Ownership</a></h4>
-<p>Ownership is determined by how the variable is created/declared or received.
-Each instance has exactly one owner at most. When the owning variable falls out
-of scope, the object is destroyed. Top level objects (ie. <code>list</code>) never fall
-out of scope.</p>
-<p>See <a href="./ownership.html">ownership</a> for the full model.</p>
-<p>Ownership states:</p>
+<pre class="expect"><code>7
+42</code></pre>
 <ul>
-<li>Owned - the instance is owned at this location. All instances have exactly
-    one owner. Reftype constructors return owned instances. For valtypes,
-    every copy is a new owned instance.</li>
-<li>Borrowed - the instance at this location has been borrowed. All function
-    parameters borrow by default. For reftypes, borrowing passes a
-    reference. For valtypes, an unmarked parameter is a copy (treated as
-    borrowed by the compiler for uniform ownership tracking), and a
-    <code>.borrow</code> parameter is the caller's value, passed by reference.</li>
+<li>The value's fields, methods and operators work on the box.</li>
+<li><code>.take</code>, <code>.borrow</code>, <code>.hold</code> and <code>.drop</code> act on the box. It has no <code>.copy</code>.</li>
+<li>A box is always made with its value; there is no empty one (E0300).</li>
+<li>A reftype is refused, as it is on the heap already.</li>
 </ul>
-<p><code>this</code> within object methods is always borrowed (you cannot own yourself).</p>
-<p>A field read through its parent is a borrow, even when the parent is owned. A
-valtype field is reassigned with <code>=</code>, which copies the new value in. A reftype
-field is reassigned with <code>=</code> from an owned value, which destroys the old value
-and moves the new one in (see <a href="#reassignment">reassignment</a>), or it
-exchanges its value with another location by <code>swap</code>. Either way the field
-always holds a valid instance.</p>
-<p>Aliasing is never permitted for reftypes. (A <code>list</code> is no reftype: its
-name is a readonly view of one static array, which any number of names may
-share.) A reftype can
-only appear once as an argument or as a receiver in any single function call
-(enforced via <a href="#locking">locking</a>). A valtype passed by pointer -- a
-receiver, or an argument to a <code>.borrow</code> or <code>.view</code> parameter -- is held to
-the same rule; one passed by copy cannot alias.</p>
-<p>Ownership changes only through function calls (<code>.take</code> parameters and return
-values) and the <code>.take</code> method on runtime instances. Normal arguments are
-borrowed within the called function. In <code>match</code> statements, the target is
-borrowed in the body by default; <code>match</code> with <code>.take</code> takes ownership with
-type narrowing. <code>.take</code> arguments pass ownership into the called function:
-the caller's name is invalid after the call -- a reftype's; a valtype passed
-with <code>.take</code> is copied, and the caller's name stays usable.</p>
-<p>A local binding of a reftype BORROWS, the same treatment an argument gets:
-<code>b: a</code> is a second name for what <code>a</code> names, not a transfer of it. Both
-names stay readable, a write through either is seen through the other, and the
-source is pinned for the binding's scope exactly as <code>b: a.borrow</code> pins it --
-so a write to <code>a</code>, a move out of it or a mutating method on it is refused
-while <code>b</code> lives, and <code>b</code> cannot escape into a position that owns what it
-holds. <code>.take</code> is the one spelling that moves, and <code>.copy</code> the one that
-duplicates.</p>
-<p>Unnamed instances (the result of a function call not assigned to a label) are
-transient. They are destroyed at the end of the current statement unless
-assigned or passed to an owned parameter.</p>
-<h5 id="ownership-type-attributes-on-functions">Ownership Type Attributes on Functions</h5>
-<p>Ownership is specified on function parameters and return types using dotted
-type paths, and on return types by the choice of keyword as well: <code>out</code>
-hands back a value and pins nothing; <code>outx</code> hands back a value that keeps
-every <code>.borrow</code>/<code>.view</code> parameter and the receiver locked for as long as
-it lives. A function declares one or the other, never both.</p>
-<ul>
-<li><code>type.take</code> - for <code>in</code> parameters, ownership is taken from the caller.
-    The caller must provide an owned reftype. The function must store or destroy
-    the value before it returns. For return types, <code>.take</code> is the default
-    (the function returns a new owned instance to the caller) and does not need
-    to be specified.</li>
-<li><code>type.borrow</code> - for <code>in</code> parameters, ownership is not taken. The
-    function can call methods on the parameter but cannot store or destroy it.
-    For reftypes <code>.borrow</code> is the default for <code>in</code> parameters and does not
-    need to be specified: a reference is passed. For valtypes an unmarked
-    parameter is a copy (the source not invalidated), and <code>.borrow</code> passes
-    the caller's value by reference, so the callee's writes are the caller's. Generic type parameters are exempt from type-family
-    restrictions. A reference return is written <code>outx type.borrow</code>: the
-    returned instance lives inside a <code>.borrow</code>/<code>.view</code> parameter or the
-    receiver, which <code>outx</code> keeps locked. <code>out type.borrow</code> is refused.</li>
-<li><code>type.view</code> - not owned and <em>readonly</em>: the callee receives a
-    reference it may only read. The pin is <em>shared</em>, so the caller keeps
-    reading the argument across the call and several <code>.view</code> references to
-    one value coexist. A <code>.view</code> receiver is readonly for its whole body.
-    A readonly reference return is written <code>outx type.view</code>.</li>
-<li><code>type.hold</code> - <em>owned</em> and readonly: moved in as <code>.take</code> does,
-    then frozen. Rebinding requires another owned value (<code>h = y.hold</code>).</li>
-<li><code>out T.hold</code> - an <em>owned</em> return the caller may only <em>read</em>.
-    It pins nothing, so whatever the result was built from stays writable.</li>
-<li><code>outx T</code> / <code>outx T.hold</code> - an <em>owned</em> return (writable, or
-    frozen) that <em>pins</em> every non-owned input of the call for as long as
-    the result lives: a <code>.borrow</code> parameter and a bare <code>:this</code> receiver
-    exclusively, a <code>.view</code> parameter and a <code>.view</code> receiver shared. This
-    is what a constructor needs when the value it returns holds a reference
-    into one of its arguments, and <code>outx</code> is required whenever an owned
-    result's type declares a <code>.borrow</code>/<code>.view</code> field. An <code>outx</code> with no
-    non-owned input to pin is refused, and so is a native one whose result's type
-    has no part that refers to anything: such a type says so with
-    <code>Referring</code>.</li>
-</ul>
-<h5 id="ownership-methods-on-instances">Ownership Methods on Instances</h5>
-<p><code>.take</code>, <code>.borrow</code> and <code>.hold</code> can also be used as compiler-generated
-methods on runtime instances. <code>.view</code> <em>cannot</em> -- it is a type marker
-only, and <code>x.view</code> is an error (<code>'.view' marks a parameter type readonly;
-a value cannot be viewed</code>):</p>
-<ul>
-<li><code>x.take</code> - takes ownership from the variable <code>x</code>. For a reftype the
-    name <code>x</code> is invalid after the call; a valtype has no owner, so its
-    <code>.take</code> copies its bytes and <code>x</code> stays usable. Calling <code>.take</code> on an
-    expression that is not used (not assigned or passed) destroys the
-    instance.</li>
-<li><code>x.borrow</code> - valid on all types. For reftypes, returns a borrowed
-    reference to <code>x</code> and exclusively pins <code>x</code> for the lifetime of the
-    borrowed reference. For valtypes, handed to a <code>.borrow</code> parameter it
-    passes <code>x</code> by reference; a binding of it (<code>b: p.borrow</code>) would borrow
-    nothing -- a binding copies a value -- and is refused (valtypes have no
-    identity to lock).</li>
-<li><code>x.hold</code> - owned and readonly: ownership transfers but only
-    reading members may be called on the binding. As with <code>.take</code>, a
-    valtype's <code>.hold</code> copies it and <code>x</code> stays usable; the binding is still
-    frozen.</li>
-<li><code>x.copy</code> - a duplicate. A valtype's copy is always the compiler's
-    byte copy, and cannot be written or struck off; a reftype has no default
-    <code>.copy</code> -- its author declares one in the <code>as</code> block.</li>
-<li><code>x.drop</code> - ends the variable's lifetime early: it releases every lock
-    the variable holds, then destroys the value if the variable owns it. See
-    <a href="#drop-method">drop</a>.</li>
-</ul>
-<h5 id="non-owned-fields-on-classes">Non-Owned Fields on Classes</h5>
-<p>A class may declare a field non-owned (<code>.borrow</code> or <code>.view</code>). The field stores
-a locked reference to external data; the reference is locked for the
-instance's entire lifetime. Classes are single-owner and cannot be copied,
-so the lock cannot be duplicated.</p>
-<pre><code class="language-zerolang">Container: class { x: i64 }
+<p>As an arm of a union, or as a generic argument for one, <code>(Box T)</code> is written only in the type. The arm is given the plain value, and a
+<a href="#match">match</a> gives the plain value back. Use it for a large value, as in <code>(Result (Box filestat) E: IoError)</code>. See <a href="#union">union</a>.</p>
+<h4 id="visibility"><a href="#visibility">5.1.8. Visibility</a></h4>
+<p>All members of a type or a unit can be used from anywhere, unless it has a <code>public:</code> block. Then only what the block lists can be used
+outside:</p>
+<pre><code class="language-zerolang">Counter: class { count: i64 step: i64 } as {
+    public: unit { :count advance: bump }
+    bump: function {:this} is { this.count = this.count + this.step }
+}
 
-Iter: class {
-    pos: i64
-    target: Container.private.view
-} as {
-    create: function {target: Container.private.view} outx this is {
-        return (meta.create pos: 0 :target)
-    }
+main: function is {
+    c: Counter count: 0 step: 2
+    c.advance  # bump, by its public name
+    print "\{c.count}"
+    print "\{c.step}"  # error E0101: the block does not list step
 }</code></pre>
-<p><code>.borrow</code> and <code>.view</code> are the only field-type modifiers permitted
-(<code>.take</code> on a field type is rejected). non-owned fields are only
-permitted on <em><strong>classes</strong></em>. A record with a non-owned field is a compile
-error because records are copied freely, which would duplicate the lock.
-A class that has any non-owned field cannot itself be nested as a field
-of another user-defined type (its lifetime must be scoped by the same
-block that owns the lock target).</p>
-<p>A function that returns a class holding non-owned fields must initialise
-those fields from <code>.borrow</code> parameters of the current function. The
-compiler performs escape analysis: every non-owned field of the returned
-instance must trace back to a <code>.borrow</code> parameter. The locks transfer
-from those parameters to the caller's variable holding the result, keeping
-the source locked for the returned instance's lifetime.</p>
-<p>See <a href="./ownership.html">ownership</a> for the full design and worked examples.</p>
+<ul>
+<li><code>:name</code> lists a member, and <code>other: name</code> lists it by another name. That name is then the only one outside.</li>
+<li>Each member is listed at most once. An entry for something that isn't a member is refused, and so is a new name that another
+    member has.</li>
+<li>In a type, the block is in the <code>as</code> section.</li>
+<li>The arms of a sum type are members: an arm that isn't listed can't be made outside.</li>
+<li>So are the methods the compiler writes. A record whose block leaves out <code>==</code> can't be compared outside, and neither can a record or a
+    list that holds it. The same is true of <code>hash</code>.</li>
+<li>Inside the type or the unit, all members are used by their own names.</li>
+<li>A constructor's arguments are the fields by their own names, listed or not.</li>
+</ul>
+<p>A <a href="#typedef">typedef</a> with a block hands on only what the block lists of its base. Without one it hands on everything that is public in the base.</p>
+<p>The block of a unit can also define things. They are public, and the unit itself reads them as <code>public.max</code>:</p>
+<pre><code class="language-zerolang">limits: unit {
+    public: unit { :low max: 100 }
+    low: function out i64 is { return public.max / factor }
+    factor: 10
+}
+
+main: function is { print "\{limits.low} \{limits.max}" }</code></pre>
+<pre class="expect"><code>10 100</code></pre>
+<p><strong>Friends.</strong></p>
+<p>A function outside the type can be let in. Its parameter has the type <code>C.private</code>, and only the type itself can give such an argument,
+with <code>this.private</code>. The function can hand it on to another one. Nobody else can make it (E0102):</p>
+<pre><code class="language-zerolang">Safe: class { code: i64 } as {
+    public: unit { :check }
+    check: function {:this} out bool is { return (valid s: this.private) }
+}
+
+valid: function {s: Safe.private} out bool is { return s.code &gt; 0 }
+
+main: function is {
+    s: Safe code: 7
+    print "\{s.check}"
+}</code></pre>
+<pre class="expect"><code>true</code></pre>
+<h4 id="ownership"><a href="#ownership">5.1.9. Ownership</a></h4>
+<p>Every object has one owner, and ends with it. Any other name for it is a reference. <a href="./ownership.html">ownership</a> has the
+whole model; this is the short form.</p>
+<table>
+<colgroup>
+<col style="width: 20%">
+<col style="width: 40%">
+<col style="width: 40%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Marker</th>
+<th style="text-align: left">On a parameter</th>
+<th style="text-align: left">On a value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>none</td>
+<td>refers to a reftype, copies a valtype</td>
+<td><code>b: a</code> is a second name for a reftype</td>
+</tr>
+<tr>
+<td><code>.borrow</code></td>
+<td>refers to the value, and may change it</td>
+<td>a reference to it</td>
+</tr>
+<tr>
+<td><code>.view</code></td>
+<td>refers to the value, and only reads it</td>
+<td>only for an argument</td>
+</tr>
+<tr>
+<td><code>.take</code></td>
+<td>owns the value</td>
+<td>moves it</td>
+</tr>
+<tr>
+<td><code>.hold</code></td>
+<td>owns the value, and only reads it</td>
+<td>moves it, and then it is only read</td>
+</tr>
+<tr>
+<td><code>.drop</code></td>
+<td>owns the value, and ends it</td>
+<td>ends it now</td>
+</tr>
+</tbody>
+</table>
+<p>A result is an owned value with <code>out</code>. With <code>outx</code> it refers to an argument or to the receiver, which stay locked as long as the result
+lives.</p>
+<p>A field can be marked <code>.borrow</code> or <code>.view</code> in a class, never in a record: see
+<a href="./ownership.html#classes-with-non-owned-fields">classes with non-owned fields</a>.</p>
 <h4 id="locking"><a href="#locking">5.1.10. Locking</a></h4>
-<p>Locking is an orthogonal attribute tracked alongside ownership. It prevents
-aliasing and data races at compile time. Locking is purely a compile-time
-mechanism with zero runtime overhead.</p>
-<p>Lock states:</p>
-<ul>
-<li>unlocked - the instance is not locked (default)</li>
-<li>exclusive - an exclusive lock is held over this instance</li>
-<li>shared - a shared lock is held over this instance</li>
-</ul>
-<p>Passing an instance as an argument locks it at the parameter's strength --
-EXCLUSIVE for a borrowing (default or <code>.borrow</code>) parameter, SHARED for a
-<code>.view</code> one -- from when the call starts, after all its arguments are
-evaluated, until it returns; an owned marker moves the value in and locks
-nothing. A mutating method takes an
-EXCLUSIVE lock on its receiver. A shared lock is taken on the parent when a
-lock is taken on a child/grandchild member.</p>
-<p>Accessing a reftype field (eg. <code>x: obj.field</code>) produces a borrowed reference
-to that field. The borrowed reference holds a shared lock on the parent and
-an exclusive lock on the field.</p>
-<p>For a function that returns a borrowed instance: that instance retains the
-source's lock over the non-owned parameter (<code>.borrow</code> or <code>.view</code>) where
-the returned object lives,
-until the borrowed object falls out of scope.</p>
-<h5 id="locking-algorithm">Locking Algorithm</h5>
-<p>A call takes a lock on each argument matching that parameter's marker --
-exclusive for the default borrow, shared for <code>.view</code> -- plus a shared lock on
-every prefix of a dotted argument, and an exclusive lock on the receiver chain.
-Passing something already locked is an aliasing error. When the call returns,
-the locks a <code>.borrow</code> parameter took transfer to the returned value and the
-rest are freed.</p>
-<p>The step-by-step order, including sub-calls, is in
-<a href="./ownership.html#locks-of-a-call">Locks of a call</a>.</p>
-<p><code>for</code> loops over a reftype iteration target take the lock the iterator's
-receiver declares: <code>iterate</code> runs on a <code>.view</code> receiver (SHARED -- the
-container stays readable), while <code>iterateMut</code> / <code>iterateItems</code> run on
-<code>.borrow</code> (EXCLUSIVE, preventing all other access during iteration). Per-
-iteration locks on the iterator (and on any non-owned fields it carries)
-flow through the per-iteration method dispatch.</p>
-<p><code>match</code>, <code>if</code> and <code>with</code> take no lock of their own -- see
-<a href="#match">match</a> for why a match subject needs none.</p>
-<p>When an instance falls out of scope, all of its locks are freed. If the
-variable is borrowed, the borrow is dropped. If the variable is owned, it is
-destroyed.</p>
+<p>As long as a reference is in use, what it refers to is locked, so that nothing changes or ends it. A lock is <em><strong>shared</strong></em> if everyone
+only reads, and <em><strong>exclusive</strong></em> if the reference may write. Locks exist only at compile time, and a program that breaks one is refused
+(E0200). See <a href="./ownership.html#locks">locks</a>.</p>
 <h4 id="declarations-and-references"><a href="#declarations-and-references">5.1.11. Declarations and References</a></h4>
-<p>New user defined types are declared using the <a href="#class">class</a>,
-<a href="#record">record</a>, <a href="#protocol">protocol</a>, <a href="#union">union</a>,
-<a href="#variant">variant</a>, <a href="#function">function</a> (for specs) keywords. Each user
-definition must be bound to a name (no anonymous or inline use). All must be
-defined directly within a unit.</p>
-<p>Every local-variable, constant and each subcomponent of the above user defined
-types (ie. fields, methods, parameters etc) are declared using a name binding
-to a type reference (of the form <code>name: typereference</code>).</p>
-<p>The declaration name must be a valid <a href="#identifiers">identifier</a>.</p>
-<p>The declaration typereference follows the name. It is:</p>
-<ul>
-<li>the name of the type for standard fields and parameters (non-generic,
-    non-default, non-taken types)</li>
-<li>a default value, for fields and parameters that carry one -- a constant
-    numeric expression, or one of the other forms listed under
-    <a href="#default-values">Default values</a></li>
-<li>the name of the type followed by each generic argument using syntax similar
-    to function calls (to specify a generic type). As with function calls, the
-    name of the first generic argument may be omitted</li>
-<li>a type followed by <code>.generic</code> (eg. <code>AnyRef.generic</code>) to create a generic
-    type parameter. It is declared in the <code>as</code> section, for every kind
-    of definition that takes one.</li>
-<li>a type followed by <code>.take</code>, <code>.borrow</code>, <code>.view</code> or <code>.hold</code> in
-    function parameter definitions to specify ownership and locking
-    semantics. See <a href="./ownership.html">ownership</a>.</li>
-</ul>
+<p>A type is declared with a name, at the top level of a file or in a unit. It can't be written in place, as the type of a field or a parameter.</p>
+<p>What follows the name of a field or a parameter is one of these:</p>
+<table>
+<colgroup>
+<col style="width: 37%">
+<col style="width: 62%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Written</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>n: i64</code></td>
+<td>a type</td>
+</tr>
+<tr>
+<td><code>n: 5</code></td>
+<td>a constant: the default, which also gives the type. See <a href="#default-values">Default values</a></td>
+</tr>
+<tr>
+<td><code>items: (List String)</code></td>
+<td>an instance of a generic type. The first argument's name can be left out</td>
+</tr>
+<tr>
+<td><code>name: String.take</code></td>
+<td>a type with a marker</td>
+</tr>
+<tr>
+<td><code>t: anyval.generic</code></td>
+<td>a generic parameter; only in an <code>as</code> section or a generic unit</td>
+</tr>
+</tbody>
+</table>
 <h3 id="unit-types"><a href="#unit-types">5.2. Unit Types</a></h3>
 <p>Programs are constructed from one or more units.</p>
 <p>A unit is used to hold logically related constant definitions. A unit must have
@@ -4880,7 +4120,7 @@ the result holds references into the constructor's inputs, and <code>outx</code>
 those inputs locked for the result's lifetime (<code>out this</code> is refused). The
 compiler checks that each non-owned field is initialised from a <code>.borrow</code> or
 <code>.view</code> parameter of the constructor (escape analysis). See
-<a href="#non-owned-fields-on-classes">Non-Owned Fields on Classes</a>
+<a href="./ownership.html#classes-with-non-owned-fields">classes with non-owned fields</a>
 and <a href="./ownership.html">ownership</a>.</p>
 <p>Note that constructors are not executed for value types that are copied as
 those values are a clone of the original. Constructors for value types are only
@@ -5250,7 +4490,7 @@ carry a non-owned field; such a field is refused where it is declared
 (E0100, <code>a record field holds valtypes; make 'R' a class to hold
 'String'</code>). Types that need to hold a locked reference to
 external data are <em><strong>classes</strong></em> -- see
-<a href="#non-owned-fields-on-classes">Non-Owned Fields on Classes</a>
+<a href="./ownership.html#classes-with-non-owned-fields">classes with non-owned fields</a>
 and <a href="./ownership.html">ownership</a>.</p>
 <pre><code class="language-zerolang">Bag: class { items: List String }
 
