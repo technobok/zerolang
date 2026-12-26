@@ -369,7 +369,7 @@ consumeProjectionSource: function {
     srcVid: st.lookupVarId nameId: srcId
     if srcVid.some then {
         takeHeldLocks :st from: srcVid
-        st.invalidate nameId: srcId loc: takenHere
+        st.invalidate nameId: srcId loc: (movedAt :ast nid: arg.operation)
     }
 }
 
@@ -1484,7 +1484,7 @@ endOrMoveVar: function {
         noteDropReleasedTemps :st dropNid: dp.nid
         st.recordNamedDestroy nid: dp.nid nameId: rootId
     }
-    st.invalidate nameId: rootId loc: takenHere
+    st.invalidate nameId: rootId loc: (movedAt :ast nid: dp.nid)
 }
 
 # endAsWritten -- a refused `x.take` still ends an owned x, as its author meant:
@@ -1499,7 +1499,7 @@ endAsWritten: function {st: zenv.ZSymbolTable ast: Ast dp: dpref bt: ztypes.tid}
     ) case some then {
         if (isBorrowedVar :st vid: mvo) then return
         valuechecks.releaseCascade :st holder: ztypes.zlockholder.var mvo
-        st.invalidate nameId: rootId loc: takenHere
+        st.invalidate nameId: rootId loc: (movedAt :ast nid: dp.nid)
     } case none then null
 }
 
@@ -4588,8 +4588,19 @@ lockCallPath: function {
     )
 }
 
-# takenHere -- the location stamp an ownership-transfer overlay carries (pop
-# propagates only located takes into the enclosing scope).
+# movedAt -- the place of the value at `nid`, which a local moves from there.
+movedAt: function {ast: Ast.view nid: zast.nodeid} out optionval ztypes.zsrcpos is {
+    n: ast.nodes.getView i: nid
+    return (optionval.some (
+        ztypes.zsrcpos
+        fsno: zvfs.fsno
+        lineno: (nodeLine :n)
+        colno: (nodeCol :n)
+    )
+    )
+}
+
+# takenHere -- the place of a move of a temporary, which has none in the source.
 takenHere: function {} out optionval ztypes.zsrcpos is {
     return (optionval.some (ztypes.zsrcpos fsno: zvfs.fsno lineno: 0 colno: 0))
 }
@@ -4660,7 +4671,7 @@ consumeBareArgOwnership: function {
                 :lineno
                 :colno
             )
-            st.invalidate nameId: (nameIdOf :ast :name) loc: takenHere
+            st.invalidate nameId: (nameIdOf :ast :name) loc: (movedAt :ast nid: nodeid)
         }
     }
 }
@@ -7887,12 +7898,7 @@ moveReturnedArms: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid} is 
                 (
                     st.invalidateDeclAs
                     declId: (st.findLocal nameId: (zast.atomNameIdOf n: lfn))
-                    loc: optionval.some (
-                        ztypes.zsrcpos
-                        fsno: zvfs.fsno
-                        lineno: (nodeLine n: lfn)
-                        colno: (nodeCol n: lfn)
-                    )
+                    loc: (movedAt :ast nid: lf)
                     maybe: partial
                 )
                 st.typing.armLeafMoves.add item: lf
@@ -8782,7 +8788,7 @@ moveYieldedValue: function {st: zenv.ZSymbolTable ast: Ast valueNid: zast.nodeid
         d: st.findLocal nameId: (zast.atomNameIdOf n: (ast.nodes.getView i: lf))
         if (st.innermostOpenIs scope: (st.typing.declParentOf declId: d)).not then continue
         partial: armLeafIsPartial :st :ast :leaves :from
-        st.invalidateDeclAs declId: d loc: takenHere maybe: partial
+        st.invalidateDeclAs declId: d loc: (movedAt :ast nid: lf) maybe: partial
         st.typing.armLeafMoves.add item: lf
     }
 }

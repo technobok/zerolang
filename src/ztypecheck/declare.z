@@ -1584,7 +1584,7 @@ checkReturnPins: function {
             lineno: fnode.lineno
             colno: fnode.colno
             e: zast.err.ownerError
-            msg: "`outx` pins nothing here: no parameter or receiver is `.borrow` or `.view` -- write `out`, or mark the source the result reads through (e.g. `t: this.view`)".string
+            msg: "`outx` locks nothing here: no parameter or receiver is `.borrow` or `.view` -- write `out`, or mark the source the result reads through (e.g. `t: this.view`)".string
             :width
         )
     }
@@ -5903,6 +5903,14 @@ refuseSpecReceiver: function {
     kind: StringView
 } is {
     if (ast.nodes.get i: sm.operation).functiondef.not then return
+    if (bodies.isFunctionDefWithBody o: (ast.nodes.getView i: sm.operation)) then (
+        refuseSpecBody
+        :st
+        :ast
+        :sm
+        :defNameId
+        :kind
+    )
     if (memberaccess.functionNamesReceiver :ast fnId: sm.operation) then {
         memberaccess.checkSpecReceiver :st :ast fnId: sm.operation
         return
@@ -5923,6 +5931,33 @@ refuseSpecReceiver: function {
         )}' takes no receiver: a \{kind} value calls each spec on the value it holds"
         note: "".string
         hint: "give it a receiver (`t: this.view`), or declare it on each implementing type".string
+        width: mname.length
+    )
+}
+
+# refuseSpecBody -- a member `sm` of an interface (`kind` says which) written
+# with a body is refused: a value of the interface calls the implementing type's
+# method, and nothing would run the body.
+refuseSpecBody: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    sm: argref
+    defNameId: zast.nameid
+    kind: StringView
+} is {
+    mname: zast.nameTextAt :ast ref: sm.name
+    owner: zast.nameTextAt :ast ref: defNameId
+    n: ast.nodes.getView i: sm.nid
+    (
+        addErrorWithHint
+        :st
+        nodeid: sm.nid
+        lineno: (nodeLine :n)
+        colno: (nodeCol :n)
+        e: zast.err.typeError
+        msg: "'\{mname}' in \{kind} '\{owner}' has a body: a \{kind} value calls the implementing type's method, never this one"
+        note: "".string
+        hint: "leave out the body: each type that implements '\{owner}' writes its own"
         width: mname.length
     )
 }
@@ -6290,6 +6325,102 @@ reportFinal: function {
     )
 }
 
+# refuseIdleAsItems -- an `as` item of the definition `defn` that would change
+# nothing is refused (idleAsItemReason).
+refuseIdleAsItems: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    nameId: zast.nameid
+    defn: objref
+    # the type it declares
+    tid: ztypes.tid
+} is {
+    n: ast.nodes.get i: defn.nid
+    if n.objectdef.not then return
+    isSum: (
+        (defn.kind == zast.objectkind.unionDef) or
+        (defn.kind == zast.objectkind.variantDef) or
+        (defn.kind == zast.objectkind.choiceDef)
+    )
+    owner: zast.nameTextAt :ast ref: nameId
+    for each amId: (zast.kidsOf :ast span: n.asItems) loop {
+        am: argRefAt :ast nid: amId
+        op: ast.nodes.getView i: am.operation
+        # a method and a marker (`:name`) are never idle
+        if am.name.isZero or op.functiondef or (isLabelValue :op) then continue
+        isNull: resolve.namesNullTypeAt :st :ast :unitDecl :scope nameId: (zast.atomNameIdOf n: op)
+        idleNull: isNull and (removesMember :st item: am.name :tid).not
+        hint: String
+        msg: idleAsItemReason :ast :am owner: owner.stringView :isSum :idleNull :hint
+        if msg.length > 0 then (
+            addErrorWithHint
+            :st
+            nodeid: am.nid
+            lineno: am.lineno
+            colno: am.colno
+            e: zast.err.typeError
+            :msg
+            note: String
+            :hint
+            width: (zast.nameTextAt :ast ref: am.name).length
+        )
+    }
+}
+
+# idleAsItemReason -- why the `as` item `am` of the type `owner` would change
+# nothing, and what to write in `hint`: a `tag` entry on a type with no arms, a
+# sum's own `tag` that names no list of numbers, or `N: null` where there is no N
+# to remove. Empty when the item does something.
+idleAsItemReason: function {
+    ast: Ast.view
+    am: argref
+    owner: StringView
+    # the type has arms
+    isSum: bool
+    # the item is `N: null`, and the type has no N
+    idleNull: bool
+    hint: String.borrow
+} out String is {
+    readsTag: memberaccess.opIsTagRef :ast :am
+    isTag: am.name == zast.wellKnown.slot.wkTag
+    mname: zast.nameTextAt :ast ref: am.name
+    if isSum.not when readsTag or isTag then {
+        hint.append "only a union, a variant or a choice has a `tag` entry"
+        return "'\{mname}' says how arms are numbered, and '\{owner}' has no arms"
+    }
+    # `tag: tag` names itself, which its reading reports
+    namesItself: (
+        (zast.atomNameIdOf n: (ast.nodes.getView i: am.operation)) == zast.wellKnown.slot.wkTag
+    )
+    if isTag when (readsTag or namesItself).not then {
+        hint.append "write a number type's tag (`tag: u8.tag`), or the `tag` of a list of numbers"
+        return "the `tag` of '\{owner}' names no list of numbers"
+    }
+    if idleNull.not then return String
+    hint.append "`null` removes `create`, `==`, `hash` or `copy`, or a member that a typedef has from its base"
+    return "'\{owner}' has no '\{mname}' to remove"
+}
+
+# removesMember -- `item: null` in the definition of `tid` names a member there
+# is to remove: one the compiler provides, or one a typedef's base has.
+removesMember: function {st: zenv.ZSymbolTable.view item: zast.nameid tid: ztypes.tid} out bool is {
+    if (
+        (item == zast.wellKnown.slot.wkCreate) or
+        (item == zast.wellKnown.slot.wkOpEq) or
+        (item == zast.wellKnown.slot.wkOpNe) or
+        (item == zast.wellKnown.slot.wkHash) or
+        (item == zast.wellKnown.slot.wkCopy)
+    ) then return true
+    base: st.typing.typedefBaseTidOf :tid
+    if base.isZero then return false
+    link: conform.typedefLinkDeclaring typing: st.typing reg: st.reg tid: base name: item
+    # an instance answers for its members through its template
+    if (st.reg.genericOriginOf tid: link).notZero then return true
+    return (st.typing.declMemberIdOf parentTypeId: link nameId: item).notZero
+}
+
 # resolveObjectDef -- a record / class / generator / union / variant / facet /
 # protocol / unit definition, routed to its family's resolver. A generic one
 # resolves its constraint bounds first: a bound names a type the body then
@@ -6375,6 +6506,8 @@ resolveObjectDef: function {
     )
     if objrid.some then {
         ztyping.nodeTypeSet tbl: st.typing.nodeType nid: defn.nid tid: objrid
+        # asked last: a typedef's base is known now
+        refuseIdleAsItems :st :ast :unitDecl scope: rf :nameId :defn tid: objrid
     }
 }
 

@@ -1166,7 +1166,7 @@ refuseLiteralTyperef: function {
     wt9: zast.nameTextAt :ast ref: wn9
     lm9: "'\{ltn}' is a compile-time type and cannot be written as a declared type"
     if own.not then lm9 = "'\{wt9}' names '\{ltn}', a compile-time type, which cannot be written as a declared type"
-    ln9: "a literal wears it until context pins one; it never reaches emission".string
+    ln9: "a literal has it until the context gives the literal a type".string
     lh9: "name the type the value should have, such as `\{dflt}`"
     pos: zast.posOf n: (ast.nodes.getView i: nid)
     (
@@ -1297,7 +1297,7 @@ refuseLiteralTypeArg: function {
         colno: pos.col
         e: zast.err.typeError
         msg: "'\{ltn}' is a compile-time type and cannot be a type argument: what an instance holds at run time has a type of its own"
-        note: "a literal wears it until context pins one; it never reaches emission".string
+        note: "a literal has it until the context gives the literal a type".string
         hint: "name the type the value should have, such as `\{dflt}`"
         width: ltn.length
     )
@@ -7452,6 +7452,7 @@ validateGeneratorDef: function {
                 )
             }
             refuseYieldlessCall :st :ast :defName :callId
+            refuseReferenceElement :st :ast :defName :callId
         }
     }
 }
@@ -7496,6 +7497,37 @@ refuseYieldlessCall: function {
         hint: "add a `yield <value>` to the body".string
         width: 4
     )
+}
+
+# refuseReferenceElement -- a generator's `call` that returns `T.view` or
+# `T.borrow`: the option each call answers owns its element, so a reference to
+# what the generator holds would be moved out as if it were owned. The element is
+# read as `T` from there on, so the mistake is reported once.
+refuseReferenceElement: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    defName: StringView
+    callId: zast.nodeid
+} is {
+    cf: ast.nodes.get i: callId
+    if cf.functiondef.not then return
+    if (declare.returnHasBorrowMarker :ast oId: cf.returntype).not then return
+    rt: ast.nodes.get i: cf.returntype
+    if rt.dottedpath.not then return
+    (
+        addErrorWithHint
+        :st
+        nodeid: rt.nodeid
+        lineno: rt.lineno
+        colno: rt.colno
+        e: zast.err.ownerError
+        msg: "'\{defName}' cannot yield a reference: a generator hands out values that it owns"
+        note: String
+        hint: "leave out the marker, and yield a copy (`.copy`) of what the generator holds".string
+        width: 1
+    )
+    cfm: ast.nodes.getMut i: callId
+    if cfm.functiondef then cfm.returntype = rt.parent
 }
 
 # paramNamesReceiver -- the parameter `pId` of a function definition names its

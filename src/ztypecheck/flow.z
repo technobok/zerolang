@@ -1046,18 +1046,27 @@ reportLoopMove: function {
         nm: zast.nameTextAt :ast ref: nid
         lm: "cannot transfer ownership of '\{nm}' inside a loop (executes 0+ times; on later iterations '\{nm}' would already be consumed)"
         ln: "'\{nm}' is declared outside the loop; move it after the loop, end the iteration that moves it with 'break' or 'return', or declare the value inside the body so each iteration owns a fresh one"
-        lh: String
+        # reported at the move, or at the loop when it has no place
+        line: fornode.lineno
+        col: fornode.colno
+        width: 3.u64
+        place: st.movePlaceOf declId: d
+        if place.some when place.lineno != 0 then {
+            line = place.lineno
+            col = place.colno
+            width = nm.length
+        }
         (
             addErrorWithHint
             :st
             nodeid: fornode.nid
-            lineno: fornode.lineno
-            colno: fornode.colno
+            lineno: line
+            colno: col
             e: zast.err.ownerError
             msg: lm
             note: ln
-            hint: lh
-            width: 3
+            hint: String
+            :width
         )
     }
 }
@@ -1076,7 +1085,7 @@ relayBreakTakes: function {st: zenv.ZSymbolTable run: zenv.looprun} is {
         if (st.findLocal nameId: nid) == d then (
             st.invalidateDeclAs
             declId: d
-            loc: moves.takenHere
+            loc: (st.movePlaceOf declId: d)
             maybe: true
         )
     }
@@ -1228,7 +1237,7 @@ invalidateTakenAcross: function {st: zenv.ZSymbolTable decls: ArmTakes.view exha
     for each vd: decls.taken loop {
         c: (decls.counts.get key: vd).or d: 0
         every: exhaustive and (decls.reached > 0) and (c == decls.reached)
-        st.invalidateDeclAs declId: vd loc: moves.takenHere maybe: every.not
+        st.invalidateDeclAs declId: vd loc: (st.movePlaceOf declId: vd) maybe: every.not
     }
     # a lock every arm reaching the end of an exhaustive statement released is
     # released after it: each arm's close laid it again for the paths that did

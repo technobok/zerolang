@@ -912,6 +912,30 @@ hashU64C: function {ctx: Ctx v: StringView} out String is {
     return "z_hash_u64(\{v})"
 }
 
+# receiverC -- the C type a generated `hash` or comparison member of `tid` has for
+# its receiver: a pointer to the value, or a data value's handle.
+receiverC: function {prog: Program.view ctx: Ctx tid: ztypes.tid} out String is {
+    rt: nativerows.cTypeForNameTid :prog :ctx :tid
+    if (argforms.isStaticHandle :prog :tid) then return rt
+    return "const \{rt}*"
+}
+
+# receiverValueC -- the value of the receiver `_t` that receiverC declares.
+receiverValueC: function {prog: Program.view tid: ztypes.tid} out String is {
+    if (argforms.isStaticHandle :prog :tid) then return "_t".string
+    return "(*_t)".string
+}
+
+# hashSigC -- the signature of `owner`'s generated `hash` member `fid`, written to
+# `buf`.
+hashSigC: function {
+    prog: Program.view ctx: Ctx owner: ztypes.tid fid: ztypes.tid buf: String.borrow
+} is {
+    buf.append "static uint64_t "
+    buf.append (spelledCname :ctx tid: fid)
+    buf.append "(\{receiverC :prog :ctx tid: owner} _t)"
+}
+
 # emitHashMemberFnptrs -- the `_ft` typedef of each generated `hash` member
 # written C names as a value (hashMemberRead): it has no declaration for the
 # pass above to read, and emitHashDefs writes it taking its type by pointer.
@@ -926,9 +950,9 @@ emitHashMemberFnptrs: function {
         if fid.isZero or (ctx.reach.fnptrDemand.has item: fid).not then continue
         if (ctx.reach.fnptrWritten.has item: fid) then continue
         ctx.reach.fnptrWritten.add item: fid
-        rt: nativerows.cTypeForNameTid :prog :ctx tid: r
+        pt: receiverC :prog :ctx tid: r
         cb: types.ctxCnameView :ctx tid: fid
-        buf.append "typedef uint64_t (*\{cb}_ft)(const \{rt}*);\n"
+        buf.append "typedef uint64_t (*\{cb}_ft)(\{pt});\n"
     }
 }
 
@@ -1500,8 +1524,8 @@ emitHashPrototypes: function {
         r: ru
         fid: hashMemberRead :prog :ctx tid: r
         if fid.notZero then {
-            rt: nativerows.cTypeForNameTid :prog :ctx tid: r
-            buf.append "static uint64_t \{spelledCname :ctx tid: fid}(const \{rt}* _t);\n"
+            hashSigC :prog :ctx owner: r :fid :buf
+            buf.append ";\n"
         }
     }
 }
@@ -1538,7 +1562,7 @@ comparisonSigC: function {
     prog: Program.view ctx: Ctx owner: ztypes.tid fid: ztypes.tid
 } out String is {
     ct: nativerows.cTypeForNameTid :prog :ctx tid: owner
-    thisC: "const \{ct}*"
+    thisC: receiverC :prog :ctx tid: owner
     otherC: ct.copy
     partner: writtenPartner :prog :owner :fid
     if partner.notZero then {
@@ -1580,7 +1604,8 @@ emitComparisonDefs: function {prog: Program.view ctx: Ctx buf: String.borrow} is
             body = "!\{spelledCname :ctx tid: partner}(_t, _o\{dflt})"
         } else {
             same: String
-            partEqC :prog :ctx tid: owner lhs: "(*_t)" rhs: "_o" sel: "" dest: same
+            value: receiverValueC :prog tid: owner
+            partEqC :prog :ctx tid: owner lhs: value.stringView rhs: "_o" sel: "" dest: same
             body = same.copy
             if (isInequality :prog :owner :fid) then body = "!(\{same})"
         }
@@ -1600,10 +1625,10 @@ emitHashDefs: function {
         r: ru
         fid: hashMemberRead :prog :ctx tid: r
         if fid.notZero then {
-            rt: nativerows.cTypeForNameTid :prog :ctx tid: r
-            he: hashExprC :prog :ctx tid: r v: "(*_t)"
-            buf.append "static uint64_t \{spelledCname :ctx tid: fid}(const \{rt}* _t) {\n"
-            buf.append "    return \{he};\n}\n\n"
+            value: receiverValueC :prog tid: r
+            he: hashExprC :prog :ctx tid: r v: value.stringView
+            hashSigC :prog :ctx owner: r :fid :buf
+            buf.append " {\n    return \{he};\n}\n\n"
         }
     }
     oi: u64
