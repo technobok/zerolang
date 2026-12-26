@@ -127,31 +127,31 @@ instead, each moved to the thread that uses it.</p>
 <code>swap</code> because <code>swap</code> is a zerolang statement. <code>compareExchange</code> stores <code>new</code> only if the atomic holds
 <code>current</code>, and answers what it held -- so it stored exactly when the answer
 is <code>current</code>:</p>
-<pre><code class="language-zerolang">  # Adder -- adds to a counter it shares
-  Adder: class {
-      # its handle to the counter every Adder shares
-      total: sync.AtomicI64
-  } as {
-      task: (thread.Task null).implement
-      call: function {:this} is {
-          i: 0.i64
-          for i &lt; 1000 loop {
-              this.total.fetchAdd value: 1
-              i = i + 1
-          }
-      }
-  }
+<pre><code class="language-zerolang"># Adder -- adds to a counter it shares
+Adder: class {
+    # its handle to the counter every Adder shares
+    total: sync.AtomicI64
+} as {
+    task: (thread.Task null).implement
+    call: function {:this} is {
+        i: 0.i64
+        for i &lt; 1000 loop {
+            this.total.fetchAdd value: 1
+            i = i + 1
+        }
+    }
+}
 
-  main: function is {
-      total: sync.AtomicI64.create value: 0
-      {
-          a: thread.spawn task: (Adder total: total.share)
-          b: thread.spawn task: (Adder total: total.share)
-      }
-      print "total \{total.load}"
-      seen: total.compareExchange current: 2000 new: 0
-      print "it held \{seen}, now \{total.load}"
-  }</code></pre>
+main: function is {
+    total: sync.AtomicI64.create value: 0
+    {
+        a: thread.spawn task: (Adder total: total.share)
+        b: thread.spawn task: (Adder total: total.share)
+    }
+    print "total \{total.load}"
+    seen: total.compareExchange current: 2000 new: 0
+    print "it held \{seen}, now \{total.load}"
+}</code></pre>
 <h2 id="locks"><a href="#locks">3. Locks</a></h2>
 <ul>
 <li><strong>Mutex T</strong> -- owns a value one thread at a time reaches.
@@ -178,56 +178,56 @@ replaces the whole value and answers the one it held; a value type's
 changed. A guard unlocks on the thread that locked, so every guard implements
 <code>thread.ThreadBound</code>: it never reaches another thread (see
 <a href="./stdlib_thread.html">thread</a>).</p>
-<pre><code class="language-zerolang">  # Adder -- counts to 100 under the lock
-  Adder: class {
-      # its handle to the count every Adder shares
-      m: sync.MutexVal i64
-  } as {
-      task: (thread.Task null).implement
-      call: function {:this} is {
-          i: 0.i64
-          for i &lt; 100 loop {
-              g: this.m.lock
-              g.set value: g.value + 1
-              i = i + 1
-          }
-      }
-  }
+<pre><code class="language-zerolang"># Adder -- counts to 100 under the lock
+Adder: class {
+    # its handle to the count every Adder shares
+    m: sync.MutexVal i64
+} as {
+    task: (thread.Task null).implement
+    call: function {:this} is {
+        i: 0.i64
+        for i &lt; 100 loop {
+            g: this.m.lock
+            g.set value: g.value + 1
+            i = i + 1
+        }
+    }
+}
 
-  main: function is {
-      m: (sync.MutexVal i64).create value: 0
-      {
-          a: thread.spawn task: (Adder m: m.share)
-          b: thread.spawn task: (Adder m: m.share)
-      }
-      g: m.lock
-      print "counted \{g.value}"
-  }</code></pre>
-<pre><code class="language-zerolang">  # Filler -- appends to a list it shares
-  Filler: class {
-      # its handle to the list every Filler shares
-      m: sync.Mutex (ListVal i64)
-  } as {
-      task: (thread.Task null).implement
-      call: function {:this} is {
-          i: 0.i64
-          for i &lt; 100 loop {
-              g: this.m.lock
-              g.value.append i
-              i = i + 1
-          }
-      }
-  }
+main: function is {
+    m: (sync.MutexVal i64).create value: 0
+    {
+        a: thread.spawn task: (Adder m: m.share)
+        b: thread.spawn task: (Adder m: m.share)
+    }
+    g: m.lock
+    print "counted \{g.value}"
+}</code></pre>
+<pre><code class="language-zerolang"># Filler -- appends to a list it shares
+Filler: class {
+    # its handle to the list every Filler shares
+    m: sync.Mutex (ListVal i64)
+} as {
+    task: (thread.Task null).implement
+    call: function {:this} is {
+        i: 0.i64
+        for i &lt; 100 loop {
+            g: this.m.lock
+            g.value.append i
+            i = i + 1
+        }
+    }
+}
 
-  main: function is {
-      m: (sync.Mutex (ListVal i64)).create value: ListVal i64
-      {
-          a: thread.spawn task: (Filler m: m.share)
-          b: thread.spawn task: (Filler m: m.share)
-      }
-      g: m.lock
-      print "\{g.value.length} appended"
-  }</code></pre>
+main: function is {
+    m: (sync.Mutex (ListVal i64)).create value: ListVal i64
+    {
+        a: thread.spawn task: (Filler m: m.share)
+        b: thread.spawn task: (Filler m: m.share)
+    }
+    g: m.lock
+    print "\{g.value.length} appended"
+}</code></pre>
 <h2 id="waiting"><a href="#waiting">4. Waiting</a></h2>
 <ul>
 <li><strong>Condvar</strong> -- where a thread waits for a condition another makes
@@ -242,42 +242,42 @@ changed. A guard unlocks on the thread that locked, so every guard implements
     round's leader (exactly one is). The barrier is then ready for the next
     round.</li>
 </ul>
-<pre><code class="language-zerolang">  # Slot -- a value and whether it is set
-  Slot: class {
-      # whether `value` is set
-      ready: bool
-      # the value
-      value: i64
-  }
+<pre><code class="language-zerolang"># Slot -- a value and whether it is set
+Slot: class {
+    # whether `value` is set
+    ready: bool
+    # the value
+    value: i64
+}
 
-  # Setter -- sets the slot, then wakes the waiter
-  Setter: class {
-      # its handle to the slot, under its lock
-      m: sync.Mutex Slot
-      # its handle to where the waiter waits
-      cv: sync.Condvar
-  } as {
-      task: (thread.Task null).implement
-      call: function {:this} is {
-          {
-              g: this.m.lock
-              with s: g.value do {
-                  s.value = 7
-                  s.ready = true
-              }
-          }
-          this.cv.notifyAll
-      }
-  }
+# Setter -- sets the slot, then wakes the waiter
+Setter: class {
+    # its handle to the slot, under its lock
+    m: sync.Mutex Slot
+    # its handle to where the waiter waits
+    cv: sync.Condvar
+} as {
+    task: (thread.Task null).implement
+    call: function {:this} is {
+        {
+            g: this.m.lock
+            with s: g.value do {
+                s.value = 7
+                s.ready = true
+            }
+        }
+        this.cv.notifyAll
+    }
+}
 
-  main: function is {
-      m: (sync.Mutex Slot).create value: (Slot ready: false value: 0)
-      cv: sync.Condvar.create
-      h: thread.spawn task: (Setter m: m.share cv: cv.share)
-      g: m.lock
-      for g.value.ready.not loop g.wait cond: cv
-      print "set to \{g.value.value}"
-  }</code></pre>
+main: function is {
+    m: (sync.Mutex Slot).create value: (Slot ready: false value: 0)
+    cv: sync.Condvar.create
+    h: thread.spawn task: (Setter m: m.share cv: cv.share)
+    g: m.lock
+    for g.value.ready.not loop g.wait cond: cv
+    print "set to \{g.value.value}"
+}</code></pre>
 <h2 id="channels"><a href="#channels">5. Channels</a></h2>
 <p>A channel is two <strong>owned ends</strong>, each moved to the thread that uses it.</p>
 <ul>
@@ -315,27 +315,27 @@ field. A channel with a capacity is bounded both ways: two threads each
 sending to the other's full channel before either receives wait for each
 other forever, so let one side receive before it sends, or leave a capacity
 of <code>0</code>.</p>
-<pre><code class="language-zerolang">  # Producer -- sends numbered messages, then ends, and its Sender with it
-  Producer: class {
-      # where it sends
-      tx: sync.Sender String
-  } as {
-      task: (thread.Task null).implement
-      call: function {:this} is {
-          i: 0.i64
-          for i &lt; 3 loop {
-              this.tx.send value: "message \{i}"
-              i = i + 1
-          }
-      }
-  }
+<pre><code class="language-zerolang"># Producer -- sends numbered messages, then ends, and its Sender with it
+Producer: class {
+    # where it sends
+    tx: sync.Sender String
+} as {
+    task: (thread.Task null).implement
+    call: function {:this} is {
+        i: 0.i64
+        for i &lt; 3 loop {
+            this.tx.send value: "message \{i}"
+            i = i + 1
+        }
+    }
+}
 
-  main: function is {
-      rx: (sync.Receiver String).create capacity: 1
-      p: thread.spawn task: (Producer tx: rx.sender)
-      for each got: rx loop print got
-      print "the producer is done: \{rx.receive.none}"
-  }</code></pre>
+main: function is {
+    rx: (sync.Receiver String).create capacity: 1
+    p: thread.spawn task: (Producer tx: rx.sender)
+    for each got: rx loop print got
+    print "the producer is done: \{rx.receive.none}"
+}</code></pre>
 <h2 id="building"><a href="#building">6. Building</a></h2>
 <p>A program that uses <code>sync</code> links <code>pthread</code>, like one that starts a thread;
 every class is written from a C template over the shim

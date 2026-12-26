@@ -103,26 +103,26 @@ r)</code> when its result is a value type -- whose <code>call</code> answers the
 task is <strong>moved</strong> to the thread when it starts, so nothing else can touch it
 while it runs; it is destroyed <strong>on that thread</strong> as soon as <code>call</code>
 returns, and <code>join</code> answers what <code>call</code> answered:</p>
-<pre><code class="language-zerolang">  # Counter -- counts on its own thread
-  Counter: class {
-      # where it starts
-      n: i64
-  } as {
-      task: (thread.TaskVal i64).implement
-      call: function {:this} out i64 is {
-          i: 0.i64
-          for i &lt; 1000 loop {
-              this.n = this.n + 1
-              i = i + 1
-          }
-          return this.n
-      }
-  }
+<pre><code class="language-zerolang"># Counter -- counts on its own thread
+Counter: class {
+    # where it starts
+    n: i64
+} as {
+    task: (thread.TaskVal i64).implement
+    call: function {:this} out i64 is {
+        i: 0.i64
+        for i &lt; 1000 loop {
+            this.n = this.n + 1
+            i = i + 1
+        }
+        return this.n
+    }
+}
 
-  main: function is {
-      h: thread.spawnVal task: (Counter n: 0) name: "counter"
-      print "counted \{h.join}"
-  }</code></pre>
+main: function is {
+    h: thread.spawnVal task: (Counter n: 0) name: "counter"
+    print "counted \{h.join}"
+}</code></pre>
 <p>A task with no result is a <code>(thread.Task null)</code> whose <code>call</code> declares no
 <code>out</code>; its <code>join</code> answers nothing and waits.</p>
 <p>There are no shared mutable variables to protect by hand: what a thread uses is
@@ -171,30 +171,30 @@ owner keeps. The handle carries the task's locks (<code>spawn</code> is a native
 so while the handle lives the owner can neither write nor drop what the task
 views -- reading it is fine, as two readers cannot race -- and cannot touch
 what the task borrows at all, and two running tasks cannot write one source:</p>
-<pre><code class="language-zerolang">  # Summer -- sums a list its owner lends it
-  Summer: class {
-      # the borrowed input
-      xs: (ListVal i64).view
-  } as {
-      task: (thread.TaskVal i64).implement
-      call: function {:this} out i64 is {
-          total: 0.i64
-          for each x: this.xs loop total = total + x
-          return total
-      }
-  }
+<pre><code class="language-zerolang"># Summer -- sums a list its owner lends it
+Summer: class {
+    # the borrowed input
+    xs: (ListVal i64).view
+} as {
+    task: (thread.TaskVal i64).implement
+    call: function {:this} out i64 is {
+        total: 0.i64
+        for each x: this.xs loop total = total + x
+        return total
+    }
+}
 
-  main: function is {
-      xs: ListVal i64
-      xs.append 1
-      xs.append 2
-      {
-          h: thread.spawnVal task: (Summer :xs)
-          print "summed \{h.join}"
-      }
-      xs.append 3
-      print "the owner writes again: \{xs.length}"
-  }</code></pre>
+main: function is {
+    xs: ListVal i64
+    xs.append 1
+    xs.append 2
+    {
+        h: thread.spawnVal task: (Summer :xs)
+        print "summed \{h.join}"
+    }
+    xs.append 3
+    print "the owner writes again: \{xs.length}"
+}</code></pre>
 <p>Inside the inner block <code>xs.append 3</code> is refused (the handle holds a lock on
 <code>xs</code>); after it, the lock is gone.</p>
 <p><code>spawnDetached</code> is <code>out</code>, not <code>outx</code>: nothing would keep what a detached
@@ -212,23 +212,23 @@ stdlib's: a guard unlocks on
 the thread that locked, and unlocked on another the lock is undefined. Lock on
 the new thread instead -- the task holds a handle to the Mutex (<code>m.share</code>)
 and takes the guard itself:</p>
-<pre><code class="language-zerolang">  # Waiter -- waits on a guard its owner locked
-  Waiter: class {
-      # the guard, locked on the owner's thread
-      g: sync.MutexGuard (ListVal i64)
-  } as {
-      task: (thread.Task null).implement
-      call: function {:this} is {
-          print "\{this.g.value.length}"
-      }
-  }
+<pre><code class="language-zerolang"># Waiter -- waits on a guard its owner locked
+Waiter: class {
+    # the guard, locked on the owner's thread
+    g: sync.MutexGuard (ListVal i64)
+} as {
+    task: (thread.Task null).implement
+    call: function {:this} is {
+        print "\{this.g.value.length}"
+    }
+}
 
-  main: function is {
-      m: (sync.Mutex (ListVal i64)).create value: ListVal i64
-      g: m.lock
-      h: thread.spawn task: (Waiter :g)
-      h.join
-  }</code></pre>
+main: function is {
+    m: (sync.Mutex (ListVal i64)).create value: ListVal i64
+    g: m.lock
+    h: thread.spawn task: (Waiter :g)
+    h.join
+}</code></pre>
 <p>Refused: "Cannot hand 'Waiter' to another thread with <code>thread.spawn</code>: it
 holds 'MutexGuard', and a <code>thread.ThreadBound</code> value never leaves the thread
 that made it".</p>
@@ -241,40 +241,40 @@ guard behind one could not be told where the thread starts: a task holding a
 value typed by a protocol, at any depth and by any marker, is refused, and so
 is a task whose result holds one. Give the task a type parameter the protocol
 bounds instead, which keeps the type in sight:</p>
-<pre><code class="language-zerolang">  # Shape -- something to poke
-  Shape: protocol {
-      # poke it, answering how often it has been poked
-      poke: function {:this} out i64
-  }
+<pre><code class="language-zerolang"># Shape -- something to poke
+Shape: protocol {
+    # poke it, answering how often it has been poked
+    poke: function {:this} out i64
+}
 
-  # Counter -- a Shape that counts its pokes
-  Counter: class {
-      # the pokes so far
-      n: i64
-  } as {
-      shape: Shape.implement
-      poke: function {:this} out i64 is {
-          this.n = this.n + 1
-          return this.n
-      }
-  }
+# Counter -- a Shape that counts its pokes
+Counter: class {
+    # the pokes so far
+    n: i64
+} as {
+    shape: Shape.implement
+    poke: function {:this} out i64 is {
+        this.n = this.n + 1
+        return this.n
+    }
+}
 
-  # Poker -- a task that pokes a Shape of any type
-  Poker: class {
-      # the shape; `s: Shape` here would be refused at the spawn
-      s: T
-  } as {
-      T: Shape.generic
-      task: (thread.TaskVal i64).implement
-      call: function {:this} out i64 is {
-          return this.s.poke
-      }
-  }
+# Poker -- a task that pokes a Shape of any type
+Poker: class {
+    # the shape; `s: Shape` here would be refused at the spawn
+    s: T
+} as {
+    T: Shape.generic
+    task: (thread.TaskVal i64).implement
+    call: function {:this} out i64 is {
+        return this.s.poke
+    }
+}
 
-  main: function is {
-      h: thread.spawnVal task: (Poker s: (Counter n: 0))
-      print "\{h.join}"
-  }</code></pre>
+main: function is {
+    h: thread.spawnVal task: (Poker s: (Counter n: 0))
+    print "\{h.join}"
+}</code></pre>
 <p>What makes a call a crossing is its parameter, not its name: a value moved
 into a parameter typed or bounded by a protocol that implements
 <code>thread.Crossing</code> is handed to another thread, and is checked there.
@@ -282,37 +282,37 @@ into a parameter typed or bounded by a protocol that implements
 <code>spawnDetached</code>, the only ways to start a thread, are crossings. A protocol
 of your own declares it the same way -- the job protocol of a pool whose own
 code starts threads, say -- and its callers are then checked at the call:</p>
-<pre><code class="language-zerolang">  # Job -- work a pool runs on one of its threads
-  Job: protocol {
-      # the work
-      run: function {:this}
-  } as {
-      crossing: thread.Crossing.implement
-  }
+<pre><code class="language-zerolang"># Job -- work a pool runs on one of its threads
+Job: protocol {
+    # the work
+    run: function {:this}
+} as {
+    crossing: thread.Crossing.implement
+}
 
-  # submit -- hand `job` to the pool (here it runs at once)
-  submit: function {job: J.take} is {
-      job.run
-  } as {
-      J: Job.generic
-  }
+# submit -- hand `job` to the pool (here it runs at once)
+submit: function {job: J.take} is {
+    job.run
+} as {
+    J: Job.generic
+}
 
-  # Count -- a job that counts its items
-  Count: class {
-      # the items
-      items: ListVal i64
-  } as {
-      job: Job.implement
-      run: function {:this} is { print "counted \{this.items.length}" }
-  }
+# Count -- a job that counts its items
+Count: class {
+    # the items
+    items: ListVal i64
+} as {
+    job: Job.implement
+    run: function {:this} is { print "counted \{this.items.length}" }
+}
 
-  main: function is {
-      xs: ListVal i64
-      xs.append 1
-      xs.append 2
-      xs.append 3
-      submit job: (Count items: xs.take)
-  }</code></pre>
+main: function is {
+    xs: ListVal i64
+    xs.append 1
+    xs.append 2
+    xs.append 3
+    submit job: (Count items: xs.take)
+}</code></pre>
 <p>Only a protocol declares <code>thread.Crossing</code>; a class that does is refused.</p>
 <p>A type that implements <code>thread.Unshareable</code> is used by one thread at a
 time: it may move to a thread or be borrowed by one, but a view of it never

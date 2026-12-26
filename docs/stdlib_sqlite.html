@@ -151,57 +151,57 @@ library compiled into it and linked statically (see
 build or run it.</p>
 <p>Accessed via qualified names only -- <code>sqlite.openMemory</code>,
 <code>sqlite.Database</code>; there is no unqualified re-export.</p>
-<pre><code class="language-zerolang">  main: function is {
-      db: sqlite.openMemory
-      if db.err then return
-      r: (
-          db.executeBatch
-          sql: "create table person(id integer primary key, name text not null, age integer)"
-      )
-      if r.err then return
-      ins: db.prepare sql: "insert into person(name, age) values (?1, ?2)"
-      if ins.err then return
-      ins.bindText parameter: 1 value: "Ada"
-      ins.bindInteger parameter: 2 value: 36
-      n: ins.execute
-      if n.ok then print "inserted \{n} row, rowid \{db.lastInsertRowid}"
-      ins.bindText parameter: 1 value: "Grace"
-      ins.bindNull parameter: 2
-      n2: ins.execute
-      if n2.err then print "insert failed: \{n2.text}"
-      q: db.prepare sql: "select name, age from person order by id"
-      if q.err then return
-      going: true
-      for going loop {
-          s: q.step
-          match (
-              s
-          ) case row then {
-              name: s.text column: 0
-              age: s.integer column: 1
-              match (
-                  name
-              ) case ok then {
-                  match (
-                      age
-                  ) case ok then {
-                      print "\{name} is \{age}"
-                  } case err then {
-                      print "\{name}, age unknown"
-                  }
-              } case err then print "no name"
-          } case done then {
-              going = false
-          } case err then {
-              print "step failed: \{s.text}"
-              going = false
-          }
-      }
-  }</code></pre>
+<pre><code class="language-zerolang">main: function is {
+    db: sqlite.openMemory
+    if db.err then return
+    r: (
+        db.executeBatch
+        sql: "create table person(id integer primary key, name text not null, age integer)"
+    )
+    if r.err then return
+    ins: db.prepare sql: "insert into person(name, age) values (?1, ?2)"
+    if ins.err then return
+    ins.bindText parameter: 1 value: "Ada"
+    ins.bindInteger parameter: 2 value: 36
+    n: ins.execute
+    if n.ok then print "inserted \{n} row, rowid \{db.lastInsertRowid}"
+    ins.bindText parameter: 1 value: "Grace"
+    ins.bindNull parameter: 2
+    n2: ins.execute
+    if n2.err then print "insert failed: \{n2.text}"
+    q: db.prepare sql: "select name, age from person order by id"
+    if q.err then return
+    going: true
+    for going loop {
+        s: q.step
+        match (
+            s
+        ) case row then {
+            name: s.text column: 0
+            age: s.integer column: 1
+            match (
+                name
+            ) case ok then {
+                match (
+                    age
+                ) case ok then {
+                    print "\{name} is \{age}"
+                } case err then {
+                    print "\{name}, age unknown"
+                }
+            } case err then print "no name"
+        } case done then {
+            going = false
+        } case err then {
+            print "step failed: \{s.text}"
+            going = false
+        }
+    }
+}</code></pre>
 <p>which prints</p>
-<pre><code>  inserted 1 row, rowid 1
-  Ada is 36
-  Grace, age unknown</code></pre>
+<pre><code>inserted 1 row, rowid 1
+Ada is 36
+Grace, age unknown</code></pre>
 <p><strong>Errors are values.</strong> Every call that can fail answers a <code>Result</code> or a
 <code>Step</code> whose error is a <a href="#sqliteerror"><code>SqliteError</code></a>: SQLite's
 result code as an <code>errorcode</code> arm, its extended code, its text, and for
@@ -252,20 +252,20 @@ handle that borrows from another keeps it <strong>pinned</strong> while it lives
 </tbody>
 </table>
 <p>Each of these is refused when it is written, not found at run time:</p>
-<pre><code class="language-zerolang">  db: sqlite.openMemory
-  if db.err then return
-  q: db.prepare sql: "select 1"
-  if q.err then return
-  # refused: close ends db, and q still holds it shared
-  c: db.close
-  print "\{q.columnCount}"</code></pre>
-<pre><code class="language-zerolang">  db: sqlite.openMemory
-  if db.err then return
-  with tx: db.transaction do {
-      if tx.err then return
-      # refused: tx holds db exclusively, so db cannot run a statement itself
-      r: db.executeBatch sql: "select 1"
-  }</code></pre>
+<pre><code class="language-zerolang">db: sqlite.openMemory
+if db.err then return
+q: db.prepare sql: "select 1"
+if q.err then return
+# refused: close ends db, and q still holds it shared
+c: db.close
+print "\{q.columnCount}"</code></pre>
+<pre><code class="language-zerolang">db: sqlite.openMemory
+if db.err then return
+with tx: db.transaction do {
+    if tx.err then return
+    # refused: tx holds db exclusively, so db cannot run a statement itself
+    r: db.executeBatch sql: "select 1"
+}</code></pre>
 <p>A <code>Statement</code> cannot be moved somewhere that outlives its <code>Database</code>,
 nor a <code>Row</code> somewhere that outlives its <code>Statement</code>; a getter on a
 <code>Statement</code> (<code>q.integer</code>) does not exist -- values are read from the row
@@ -280,25 +280,25 @@ reported. A <code>Statement</code> is finalized when it goes out of scope.</p>
 going out of scope -- which <strong>rolls back</strong>. So the natural form is a
 <code>with</code> block, and any <code>return</code> or error that leaves it before
 <code>commit</code> undoes the work:</p>
-<pre><code class="language-zerolang">  # transfer -- move `amount` between two accounts, all or nothing
-  transfer: function {db: sqlite.Database from: i64 to: i64 amount: i64} out bool is {
-      with tx: (db.transaction mode: sqlite.transactionmode.immediate) do {
-          if tx.err then return false
-          q: tx.prepare sql: "update account set balance = balance + ?2 where id = ?1"
-          if q.err then return false
-          q.bindInteger parameter: 1 value: from
-          q.bindInteger parameter: 2 value: 0 - amount
-          a: q.execute
-          if a.err then return false          # rolled back
-          q.bindInteger parameter: 1 value: to
-          q.bindInteger parameter: 2 value: amount
-          b: q.execute
-          if b.err then return false          # rolled back
-          q.drop
-          c: tx.commit
-          return c.ok
-      }
-  }</code></pre>
+<pre><code class="language-zerolang"># transfer -- move `amount` between two accounts, all or nothing
+transfer: function {db: sqlite.Database from: i64 to: i64 amount: i64} out bool is {
+    with tx: (db.transaction mode: sqlite.transactionmode.immediate) do {
+        if tx.err then return false
+        q: tx.prepare sql: "update account set balance = balance + ?2 where id = ?1"
+        if q.err then return false
+        q.bindInteger parameter: 1 value: from
+        q.bindInteger parameter: 2 value: 0 - amount
+        a: q.execute
+        if a.err then return false          # rolled back
+        q.bindInteger parameter: 1 value: to
+        q.bindInteger parameter: 2 value: amount
+        b: q.execute
+        if b.err then return false          # rolled back
+        q.drop
+        c: tx.commit
+        return c.ok
+    }
+}</code></pre>
 <p>The parentheses around a <code>transaction</code> call with arguments are required:
 <code>with</code> reads its value up to <code>do</code>, and a bare
 <code>db.transaction mode: ...</code> would leave <code>mode:</code> to the <code>with</code>. A call
@@ -314,12 +314,12 @@ inside one is SQLite's error, reported as such. The
 <p><strong>Code that runs either way.</strong> <code>Database</code> and <code>Transaction</code> both implement
 to the <a href="#connection"><code>Connection</code></a> protocol, so a function written
 against <code>Connection.view</code> runs on either:</p>
-<pre><code class="language-zerolang">  count: function {c: sqlite.Connection.view} out i64 is {
-      q: c.prepare sql: "select count(*) from account"
-      if q.err then return -1
-      s: q.step
-      match s case row then return ((s.integer column: 0).or d: -1) else return -1
-  }</code></pre>
+<pre><code class="language-zerolang">count: function {c: sqlite.Connection.view} out i64 is {
+    q: c.prepare sql: "select count(*) from account"
+    if q.err then return -1
+    s: q.step
+    match s case row then return ((s.integer column: 0).or d: -1) else return -1
+}</code></pre>
 <h2 id="threads"><a href="#threads">4. Threads</a></h2>
 <p>A connection is used by one thread at a time -- reads included, since SQLite
 keeps state on the connection for every statement -- so <code>Database</code>,
@@ -333,30 +333,30 @@ several threads one database, give each its own connection -- <code>open</code> 
 same file on each -- or share one connection through a <code>sync.Mutex</code>,
 taking the lock for each turn. An <code>RwLock</code> will not do: its readers run at
 once.</p>
-<pre><code class="language-zerolang">  # Adder -- inserts through its handle to the shared connection
-  Adder: class {
-      # a handle to the lock that owns the connection
-      m: sync.Mutex sqlite.Database
-  } as {
-      task: (thread.Task null).implement
-      call: function {:this} is {
-          g: this.m.lock
-          r: g.value.executeBatch sql: "insert into t values (1)"
-          if r.err then print "insert failed"
-      }
-  }
+<pre><code class="language-zerolang"># Adder -- inserts through its handle to the shared connection
+Adder: class {
+    # a handle to the lock that owns the connection
+    m: sync.Mutex sqlite.Database
+} as {
+    task: (thread.Task null).implement
+    call: function {:this} is {
+        g: this.m.lock
+        r: g.value.executeBatch sql: "insert into t values (1)"
+        if r.err then print "insert failed"
+    }
+}
 
-  main: function is {
-      db: sqlite.openMemory
-      if db.err then return
-      c: db.executeBatch sql: "create table t(x)"
-      m: (sync.Mutex sqlite.Database).create value: db.take
-      {
-          a: thread.spawn task: (Adder m: m.share)
-          b: thread.spawn task: (Adder m: m.share)
-      }
-      print "both inserted"
-  }</code></pre>
+main: function is {
+    db: sqlite.openMemory
+    if db.err then return
+    c: db.executeBatch sql: "create table t(x)"
+    m: (sync.Mutex sqlite.Database).create value: db.take
+    {
+        a: thread.spawn task: (Adder m: m.share)
+        b: thread.spawn task: (Adder m: m.share)
+    }
+    print "both inserted"
+}</code></pre>
 <p>A program that starts a thread builds SQLite multi-thread
 (<code>SQLITE_THREADSAFE=2</code>): SQLite's own shared state is locked, and each
 connection is left to the one thread the types allow.</p>
@@ -442,14 +442,14 @@ whose index <code>parameterIndex</code> finds -- and columns 0-based.</p>
     <code>columnOriginName</code>, <code>columnDatabaseName</code> -- each <code>null</code> for an
     expression column; <code>sql</code> is the statement's text</li>
 </ul>
-<pre><code class="language-zerolang">  db: sqlite.openMemory
-  if db.err then return
-  ids: ListVal i64
-  ids.append 1
-  ids.append 2
-  sel: db.prepare sql: "select count(*) from person where id in carray(?1)"
-  if sel.err then return
-  sel.bindIntegerList parameter: 1 values: ids</code></pre>
+<pre><code class="language-zerolang">db: sqlite.openMemory
+if db.err then return
+ids: ListVal i64
+ids.append 1
+ids.append 2
+sel: db.prepare sql: "select count(*) from person where id in carray(?1)"
+if sel.err then return
+sel.bindIntegerList parameter: 1 values: ids</code></pre>
 <h2 id="step"><a href="#step">10. Step</a></h2>
 <p>What <code>step</code> answers: <code>row</code> with the next <a href="#row"><code>Row</code></a>,
 <code>done</code> when the statement has run to completion, or <code>err</code> with the

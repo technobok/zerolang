@@ -1,0 +1,459 @@
+[doc.lang en]
+
+[# Zerolang tutorial]
+
+[doc.title Zerolang Tutorial]
+[doc.content type: main id: content]
+[doc.heading.number level: 4]
+[doc.heading.anchor level: 4]
+[doc.link rel: stylesheet href: style/zerolang.css]
+[doc.link rel: icon type: image/png sizes: 192x192 href: style/favicon-192x192.png]
+[doc.link rel: icon type: image/x-icon href: style/favicon-48x48.ico]
+[doc.link rel: icon type: image/png sizes: 32x32 href: style/favicon-32x32.png]
+[doc.link rel: icon type: image/png sizes: 16x16 href: style/favicon-16x16.png]
+
+[doc.script src: style/tocbot.min.js]
+[doc.script src: style/init.js]
+[doc.script src: style/prism.min.js]
+[doc.script src: style/prism-zerolang.js]
+[doc.author pw <p@zerolang.org>]
+[doc.datecreated 2026-12-26]
+[doc.version v0.1]
+
+[doc.body class: toc-sidebar]
+[nav id: nav [include literal: true style/nav.html]]
+
+[header]:
+  [= Zerolang Tutorial]
+
+[nav id: toc class: toc-sidebar]:
+  [div id: tocfile Table of Contents]
+  [doc.toc]
+
+This page builds one small program, step by step: [~ tally], which prints the
+words a file uses most. It shows a project with two files, who owns a value, how to
+read an error, and tests. You need to have programmed before, in any language.
+
+A term that is new here links to the [> to: ./glossary.html glossary].
+
+
+[== Install]
+
+You need a C compiler, [~ make] and [~ git]. Build the compiler and install it:
+
+[code language: bash """
+  git clone https://github.com/technobok/zerolang.git
+  cd zerolang
+  make install
+  """]
+
+This puts [~ zc], the compiler, in [~ ~/.local/bin]. Check that your shell finds
+it:
+
+[code language: bash """
+  zc version
+  """]
+
+
+[== Hello]
+
+A project is a folder with a [~ project.zd], its settings. Make one:
+
+[code language: bash """
+  mkdir tally
+  cd tally
+  zc init
+  """]
+
+[~ zc init] writes the settings and a first program, [~ main.z]. Replace what is in
+[~ main.z] with this:
+
+[code language: zerolang body: """
+  main: function is {
+      print "Hello, world!"
+  }
+  """ expect: """
+  Hello, world!
+  """]
+
+A program starts at the function [~ main]. Run it:
+
+[code language: bash """
+  zc run
+  """]
+
+[~ zc build] makes the program without running it. It is then the file [~ main] in
+the folder.
+
+
+[== Values and functions]
+
+[code language: zerolang body: """
+  # cost -- the price of `count` tickets, a tenth off from ten on
+  cost: function {count: i64 price: i64} out i64 is {
+      total: count * price
+      if count >= 10 then total = total - (total / 10)
+      return total
+  }
+
+  main: function is {
+      print "five cost \{cost 5 price: 12}"
+      print "ten cost \{cost 10 price: 12}"
+  }
+  """ expect: """
+  five cost 60
+  ten cost 108
+  """]
+
+[ul]:
+  [* [~ "name: value"] makes a new name. [~ name = value] gives a name that exists
+    another value.]
+  [* [~ "{count: i64 price: i64}"] declares the function's
+    [> to: ./glossary.html#parameter-argument parameters], and [~ out i64] the type of
+    its answer.]
+  [* A call has no brackets around its arguments. The first may stand alone; each
+    other one has its label.]
+  [* Operators have no precedence: they go from left to right. Parentheses say
+    otherwise, as in [~ total - (total / 10)].]
+  [* [~ "\\{...}"] puts a value into a text.]
+  [* [~ #] starts a comment.]
+
+A loop runs while its condition holds. [~ for each] walks the elements of
+something:
+
+[code language: zerolang body: """
+  main: function is {
+      n: 3
+      for n > 0 loop {
+          print "\{n}"
+          n = n - 1
+      }
+      for each word: "ready set go".split " " loop print word
+  }
+  """ expect: """
+  3
+  2
+  1
+  ready
+  set
+  go
+  """]
+
+
+[== Counting words]
+
+A map holds a value for each key. This one holds a count for each word:
+
+[code language: zerolang body: """
+  main: function is {
+      seen: MapRV K: String v: i64
+      for each part: "the cat and the dog".split " " loop {
+          before: (seen.get key: part.string).or 0
+          seen.set key: part.string value: before + 1
+      }
+      for each e: seen.iterateItems loop print "\{e.value} \{e.key}"
+  }
+  """ expect: """
+  2 the
+  1 cat
+  1 and
+  1 dog
+  """]
+
+Two things here need a word.
+
+[~ seen.get] may find nothing, so its answer is an [~ optionval]: either [~ some] with
+the count, or [~ none]. [~ .or 0] turns it into a number, [~ 0] when there is none.
+
+[~ part] is a [~ StringView]: it shows a piece of the text and holds nothing itself.
+The map keeps its keys, so it needs a [~ String], which holds its own characters.
+[~ .string] makes one.
+
+
+[== A second file]
+
+The counting is worth a file of its own. Write this to [~ counts.z], beside
+[~ main.z]\:
+
+[code language: zerolang unit: counts """
+  # counts -- how often each word of a text occurs
+
+  # Count -- one word and how often it was seen
+  Count: class {
+      word: String
+      times: i64
+  }
+
+  # mostFirst -- the order of a report: the most frequent word first, and words
+  # seen equally often by the alphabet
+  mostFirst: function {a: Count.view b: Count.view} out ordering is {
+      if a.times == b.times then return (a.word.compare rhs: b.word)
+      return (b.times.compare rhs: a.times)
+  }
+
+  # ofText -- each word of `text` with its count, the most frequent first
+  ofText: function {text: StringView.view} out List Count is {
+      seen: MapRV K: String v: i64
+      for each line: text.lines loop {
+          for each part: line.split " " loop {
+              word: part.toLowerAscii
+              if word.isEmpty.not then {
+                  before: (seen.get key: word).or 0
+                  seen.set key: word.take value: before + 1
+              }
+          }
+      }
+      counts: List Count
+      for each e: seen.iterateItems loop {
+          counts.append (Count word: e.key.copy times: e.value)
+      }
+      counts.sortBy mostFirst.copy
+      return counts
+  }
+
+  tests: unit {
+      countsEachWord: function is {
+          counts: ofText "the cat and the dog"
+          test.equal got: counts.length want: 4
+          first: counts.get i: 0
+          test.equalText got: first.word want: "the"
+          test.equal got: first.times want: 2
+      }
+
+      findsNothingInNothing: function is {
+          test.equal got: (ofText "").length want: 0
+      }
+  }
+  """]
+
+A file is a [> to: ./glossary.html#unit unit], and its name is the unit's name.
+Another file uses it by writing that name. Nothing is imported:
+
+[code language: zerolang body: """
+  main: function is {
+      for each c: counts.ofText "the cat and the dog" loop {
+          print "\{c.times} \{c.word}"
+      }
+  }
+  """ expect: """
+  2 the
+  1 and
+  1 cat
+  1 dog
+  """]
+
+[~ Count] is a [> to: ./glossary.html#record-class class], a type with fields. It is
+built by its name and a value for each field: [~ "Count word: w times: 1"].
+
+[~ sortBy] is given a function that compares two elements. [~ mostFirst] alone would
+call it; [~ mostFirst.copy] is the function itself.
+
+
+[== Who owns a value]
+
+Every [~ String], every list and every value of a class has one
+[> to: ./glossary.html#owner owner]. When the owner goes away the value ends, and its
+memory is free again. You never free anything yourself, and nothing runs later to
+look for what is unused.
+
+Most code needs to know three things.
+
+[b A function borrows.] A function that is given a list may use it. The caller still
+owns it afterwards.
+
+[b [~ .take] gives a value away.] In [~ counts.z], [~ "key: word.take"] moves the word
+into the map, which owns it from then on. The name [~ word] can no longer be
+used:
+
+[code language: zerolang error: E0200 """
+  main: function is {
+      word: "cat".string
+      words: List String
+      words.append word.take
+      print word  # error E0200: the word belongs to the list now
+  }
+  """]
+
+To keep it and give it away, give a copy: [~ word.copy]. That is what [~ e.key.copy]
+does in [~ counts.z]: the map still owns the key.
+
+[b What is being looked at stays as it is.] While one name refers into a list,
+nothing else changes the list:
+
+[code language: zerolang error: E0200 """
+  main: function is {
+      words: List String
+      words.append "cat".string
+      first: words.get i: 0
+      words.append "dog".string  # error E0200: first still refers into words
+      print first
+  }
+  """]
+
+[~ first] is a second name for the element in the list. Adding a word may move the
+elements elsewhere, and [~ first] would then name nothing. The compiler refuses
+the [~ append] for as long as [~ first] exists, so give [~ first] a shorter life, or make
+a copy:
+
+[code language: zerolang body: """
+  main: function is {
+      words: List String
+      words.append "cat".string
+      with first: (words.get i: 0) do print first  # first ends here
+      kept: (words.get i: 0).copy
+      words.append "dog".string
+      print "\{kept} and \{words.length} words"
+  }
+  """ expect: """
+  cat
+  cat and 2 words
+  """]
+
+Numbers, [~ bool] and records are [> to: ./glossary.html#valtype valtypes]: they are
+copied whenever they are given to a new name, and none of this concerns them.
+
+
+[== Reading an error]
+
+Put the example that is refused in [~ main.z] and check it:
+
+[code language: bash """
+  zc check main
+  """]
+
+For each error the compiler prints:
+
+[ol]:
+  [* the code, such as [~ E0200], and what is wrong;]
+  [* the file, the line and the column;]
+  [* the line itself, with [~ ^] under the part that is refused;]
+  [* sometimes a [~ note] that says why, or a [~ hint] that says what to do.]
+
+Start with the first error, since a later one may follow from it. [~ zc explain] says
+more about a code, and [> to: ./errors.html error codes] has an example of each:
+
+[code language: bash """
+  zc explain E0200
+  """]
+
+
+[== Tests]
+
+The functions in the [~ "tests:"] block of [~ counts.z] are its tests. Run them:
+
+[code language: bash """
+  zc test counts
+  """]
+
+[code language: text """
+  ok    counts.countsEachWord
+  ok    counts.findsNothingInNothing
+
+  2 passed, 0 failed
+  """]
+
+A test calls the code and says what the answer has to be. [~ test.equal] compares
+numbers and other plain values, and [~ test.equalText] compares text. A check that fails ends its
+test and prints both values.
+
+Make one fail: change [~ "want: 4"] to [~ "want: 5"] and run them again. A build
+never contains the tests, so they cost the program nothing.
+
+
+[== The whole program]
+
+[~ tally] needs a command line and a file to read. The library has both: [~ cli] reads
+the command line, and [~ io] reads files. This is all of [~ main.z]\:
+
+[code language: zerolang """
+  # tally -- prints the most frequent words of a file
+
+  # usage -- the command line tally understands
+  usage: function out cli.Spec is {
+      spec: cli.Spec.create programName: "tally".string summary: "count the words of a file".string
+      (
+          cli.addOption
+          :spec
+          name: "--top".string
+          shortName: "-n".string
+          help: "how many words to print".string
+          required: false
+      )
+      cli.addPositional :spec name: "file".string help: "the file to read".string required: true
+      return spec
+  }
+
+  # refuse -- says what went wrong and ends the program with status 1
+  refuse: function {why: StringView} is {
+      io.eprintln "tally: \{why}"
+      os.exit code: 1
+  }
+
+  # report -- prints the first `top` words of the file at `path`
+  report: function {path: StringView top: u64} is {
+      text: io.readText :path
+      if text.err then {
+          why: "cannot read \{path}"
+          refuse why: why.stringView
+          return
+      }
+      left: top
+      for each c: counts.ofText text.stringView loop {
+          if left == 0 then return
+          print "\{c.times} \{c.word}"
+          left = left - 1
+      }
+  }
+
+  main: function is {
+      spec: usage
+      line: cli.parse :spec args: os.args
+      if line.err then {
+          refuse why: line.text.stringView
+          return
+      }
+      top: 10.u64
+      asked: line.option name: "--top"
+      if asked.some then {
+          n: u64.parse asked
+          if n.err then {
+              refuse why: "--top takes a number"
+              return
+          }
+          top = n
+      }
+      file: line.positional name: "file"
+      if file.some then report path: file.stringView :top
+  }
+  """]
+
+Two forms are new. [~ :spec] is short for [~ "spec: spec"], a label and a value with the
+same name. A call in parentheses may run over several lines.
+
+[~ io.readText] can fail, so its answer is a [~ Result]: [~ ok] with the text, or
+[~ err] with the reason. After the [~ if] that ends in [~ return], only [~ ok] is left,
+and [~ text] is the text itself. [~ cli.parse] and [~ u64.parse] answer the same way.
+
+Build it and try it:
+
+[code language: bash """
+  printf 'the cat and the dog\nThe end\n' > pets.txt
+  zc build
+  ./main --top 2 pets.txt
+  """]
+
+[code language: text """
+  3 the
+  1 and
+  """]
+
+
+[== Where next]
+
+[ul]:
+  [* [> to: ./stdlib_index.html The standard library]: what there is, unit by unit.]
+  [* [> to: ./ownership.html Ownership]: the rules in full.]
+  [* [> to: ./units.html Units] and [> to: ./zc.html zc]: larger projects, and every
+    command.]
+  [* [> to: ./spec.html The language specification]: everything the language has.]
+  [* The [~ examples/] folder: small programs, each about one thing.]

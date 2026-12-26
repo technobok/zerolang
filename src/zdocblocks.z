@@ -10,6 +10,8 @@
 #   name: x         later blocks on the page may build on it
 #   after: x        the program is block x's code (and its own `after` chain)
 #                   followed by this block's
+#   unit: x         the block is the file x.z, a unit that any other example
+#                   may use
 # A fence writes them as `key=value` words. Pure text in, text out: reading the
 # files and running the compiler are the runner's.
 
@@ -19,6 +21,7 @@ public: unit {
     :checkNames
     :programOf
     :wrapProgram
+    :unitProgram
     :fileText
     :expectText
     :commentProblem
@@ -42,6 +45,8 @@ DocBlock: class {
     name: String
     # `after`: the earlier block on the page whose code comes first, "" for none
     after: String
+    # `unit`: the unit this block is the whole file of, "" for none
+    unitName: String
     # the code, one entry per line
     code: List String
     # `expect`: what the program prints, one entry per line; read only when
@@ -207,6 +212,7 @@ newBlock: function {page: StringView line: u64} out DocBlock is {
         errorCode: "".string
         name: "".string
         after: "".string
+        unitName: "".string
         code: List String
         expect: List String
         hasExpect: false
@@ -246,16 +252,24 @@ takeWordArg: function {b: DocBlock words: zast.Vocab.view k: u64 key: StringView
         b.errorCode = v.string
         isCode: isErrorCode text: v
         if isCode.not then b.problem = "error takes an error code such as E0400, not '\{v}'"
-    } else if k == docWord.slot.aName then {
-        b.name = v.string
-        isName: isLabel text: v
-        if isName.not then b.problem = "name takes a lowercase identifier, not '\{v}'"
-    } else if k == docWord.slot.aAfter then {
-        b.after = v.string
-        isAfter: isLabel text: v
-        if isAfter.not then b.problem = "after takes a lowercase identifier, not '\{v}'"
+    } else if (
+        (k == docWord.slot.aName) or (k == docWord.slot.aAfter) or (k == docWord.slot.kUnit)
+    ) then {
+        takeLabelArg :b :k :v
+        if (isLabel text: v).not then b.problem = "\{key} takes a lowercase identifier, not '\{v}'"
     } else {
         b.problem = "unknown argument '\{key}'"
+    }
+}
+
+# takeLabelArg -- the label `v` into the field that the argument at slot `k` names.
+takeLabelArg: function {b: DocBlock k: u64 v: StringView} is {
+    if k == docWord.slot.aName then {
+        b.name = v.string
+    } else if k == docWord.slot.aAfter then {
+        b.after = v.string
+    } else {
+        b.unitName = v.string
     }
 }
 
@@ -331,6 +345,7 @@ checkNames: function {blocks: (List DocBlock).view} out List String is {
         if p.length == 0 when bi.after.length > 0 when (earlierNamed :blocks before: i).not then {
             p = "after \{bi.after} names no earlier block on this page"
         }
+        if p.length == 0 then p = duplicateUnit :blocks at: i
         problems.append from: p
         i = i + 1
     }
@@ -349,6 +364,20 @@ duplicateName: function {blocks: (List DocBlock).view at: u64} out String is {
             return "name \{b.name} is already the block at line \{bj.line}"
         }
         j = j + 1
+    }
+    return "".string
+}
+
+# duplicateUnit -- the report for a block whose unit an earlier block of any page
+# writes too, "" when none does: the examples share one folder.
+duplicateUnit: function {blocks: (List DocBlock).view at: u64} out String is {
+    b: blocks.get i: at
+    if b.unitName.isEmpty then return "".string
+    for each j: at.times loop {
+        bj: blocks.get i: j
+        if (
+            bj.unitName == b.unitName
+        ) then return "another block is unit \{b.unitName} already, at line \{bj.line} of \{bj.page}"
     }
     return "".string
 }
@@ -401,10 +430,12 @@ expectText: function {b: DocBlock.view} out String is {
 # commentProblem -- what is wrong with the comments of `program` that say a line
 # is refused, given what zc said of it, "" when nothing is. Such a comment is
 # `# error E0300: why`, on the refused line or above it: zc must report that code
-# at that line. The reason is the page's own; the compiler's message is not
-# quoted, since its wording may change.
+# at that line. A program with one such comment marks every line zc refuses. The
+# reason is the page's own; the compiler's message is not quoted, since its
+# wording may change.
 commentProblem: function {program: StringView errors: StringView} out String is {
     refusals: refusalsOf :errors
+    marked: Set String
     # the code of a comment that waits for the line it stands above
     waiting: String
     n: u64
@@ -416,13 +447,26 @@ commentProblem: function {program: StringView errors: StringView} out String is 
         code: commentCode :line
         if code.length > 0 then waiting = code.take
         if waiting.length > 0 when (line.trimStart.startsWith "#").not then {
-            if (refusals.has item: "\{waiting} \{n}").not then {
+            here: "\{waiting} \{n}"
+            if (refusals.has item: here).not then {
                 return "a comment says '\{line.trim}' is refused with \{waiting}, and zc does not say so"
             }
+            marked.add item: here.take
             waiting = String
         }
     }
     if waiting.length > 0 then return "a comment names \{waiting} and stands above no line"
+    if marked.length == 0 then return "".string
+    return (unmarkedRefusal :refusals :marked)
+}
+
+# unmarkedRefusal -- the report for an error of `refusals` that is not among those a
+# comment `marked`, "" when every one is.
+unmarkedRefusal: function {refusals: (Set String).view marked: (Set String).view} out String is {
+    for each r: refusals loop {
+        known: marked.has item: r
+        if known.not then return "zc reports an error no comment names (its code, and its line in the program): \{r}"
+    }
     return "".string
 }
 
@@ -462,6 +506,14 @@ refusalsOf: function {errors: StringView} out Set String is {
 # fileText -- a data block's code as the file it is
 fileText: function {code: (List String).view} out String is {
     return (joinLines lines: code)
+}
+
+# unitProgram -- a block that is a unit's whole file, as a program that can be
+# checked by itself.
+unitProgram: function {code: (List String).view} out String is {
+    text: joinLines lines: code
+    text.append "\nmain: function is {}\n"
+    return text
 }
 
 # wrapProgram -- the program a block's lines compile as. A block that declares
