@@ -1,6 +1,6 @@
 # zl -- the zerolang linter + formatter. A separate binary from the compiler:
 # `zl lint <files>` reports diagnostics, `zl fmt <files>` applies the safe fixes
-# and lays each file out.
+# and lays each file out; without files, either works on the whole project.
 # Both default to the fast tier (lex + parse, no typecheck) for run-on-save
 # speed; `--full` adds the typecheck-tier rules; the parse gate refuses to edit
 # a file that does not parse. See docs/zl.pdoc.
@@ -22,10 +22,12 @@ printVersion: function is {
 printUsage: function is {
     io.eprintln "usage: zl <command> [flags] [files...]"
     io.eprintln "commands:"
-    io.eprintln "  lint <files>   report diagnostics"
-    io.eprintln "  fmt <files>    apply safe fixes, then lay the file out with the printer"
-    io.eprintln "  format <files> the same as fmt"
+    io.eprintln "  lint [files]   report diagnostics"
+    io.eprintln "  fmt [files]    apply safe fixes, then lay the file out with the printer"
+    io.eprintln "  format [files] the same as fmt"
     io.eprintln "  explain <code> describe a lint code"
+    io.eprintln "Without files, lint and fmt work on the whole project: the units of its source"
+    io.eprintln "folders (or of each --src DIR), their subunits, and project.zd."
     io.eprintln "fmt flags:"
     io.eprintln "  --check   exit non-zero if any file needs formatting; write nothing"
     io.eprintln "  --stdout  print the formatted result instead of writing in place"
@@ -218,10 +220,6 @@ runLint: function {
     table: StringView
 } out i32 is {
     rows: List ComplexityRow
-    if paths.length == 0 then {
-        io.eprintln "zl lint: no input files"
-        return 2
-    }
     total: u64
     # every file's project check and its own check read the prelude once, where
     # they find the same files (zparser.Parser.parseShared). Lint writes no
@@ -436,6 +434,10 @@ formatOnePath: function {
         opts: fmtOpts
         prelude: noShare
     )
+    if a.unread then {
+        reportAnalysis :a
+        return 1
+    }
     if a.parseErrorCount > 0 then {
         reportAnalysis :a
         mp: "zl fmt: \{p} has parse errors; not formatting"
@@ -496,10 +498,6 @@ runFormat: function {
     lineLength: u32
     collapse: bool
 } out i32 is {
-    if paths.length == 0 then {
-        io.eprintln "zl fmt: no input files"
-        return 2
-    }
     modes: u32
     if check then modes = modes + 1
     if stdout then modes = modes + 1
@@ -546,6 +544,7 @@ zlWord: list {
 # the command line. A command's spec declares its own, and CliFlags reads them
 # back by the same names.
 opt: list {
+    help: "--help"
     full: "--full"
     casing: "--casing"
     docs: "--docs"
@@ -586,10 +585,17 @@ addValue: function {sp: cli.Spec.borrow name: StringView repeats: bool} is {
     )
 }
 
+# commandSpec -- a spec with what every command takes: -h and --help
+commandSpec: function out cli.Spec is {
+    sp: cli.Spec.create programName: "zl".string summary: "".string
+    cli.addFlag spec: sp name: opt.help.string shortName: "-h".string help: "".string
+    return sp
+}
+
 # projectSpec -- a spec with what `lint` and `fmt` both take: the tier, the
 # project's roots and the width. Their files are the extra arguments.
 projectSpec: function out cli.Spec is {
-    sp: cli.Spec.create programName: "zl".string summary: "".string
+    sp: commandSpec
     addSwitch :sp name: opt.full
     addValue :sp name: opt.src repeats: true
     addValue :sp name: opt.system repeats: false
@@ -624,12 +630,16 @@ formatSpec: function out cli.Spec is {
     return sp
 }
 
-# explainSpec -- the command line of `zl explain`: the one code to describe
+# explainSpec -- the command line of `zl explain`: the one code to describe.
+# explainCommand refuses a line without it, after --help is answered.
 explainSpec: function out cli.Spec is {
-    sp: cli.Spec.create programName: "zl".string summary: "".string
-    cli.addPositional spec: sp name: "code".string help: "".string required: true
+    sp: commandSpec
+    cli.addPositional spec: sp name: codeName.string help: "".string required: false
     return sp
 }
+
+# codeName -- the name of `zl explain`'s one positional
+codeName: "code"
 
 # wrongUsage -- the exit code of a command line zl does not accept
 wrongUsage: 2
@@ -639,6 +649,13 @@ wrongUsage: 2
 refused: function {spec: cli.Spec.view e: cli.CliError.view} out i32 is {
     io.eprintln "\{spec.programName}: \{e.text}"
     return wrongUsage
+}
+
+# answerHelp -- `-h` or `--help` written after a command: the usage, and stop
+answerHelp: function {p: cli.Parsed.view} is {
+    if (p.hasFlag name: opt.help).not then return
+    printUsage
+    os.exit code: 0
 }
 
 # numberOf -- the option `name` read as a number, 0 when it was not written. A
@@ -691,7 +708,8 @@ filesOf: function {p: cli.Parsed.view} out List String is {
 # and --complexity each have a default that applies only when the flag is
 # absent.
 CliFlags: class {
-    # the files named on the command line, in the order given
+    # the files named on the command line, in the order given; none is the whole
+    # project (filesFor)
     paths: List String
     # every --src, in the order given: all are roots and the first that answers
     # a unit name wins, as zc resolves them. Empty when none was given, and
@@ -769,6 +787,52 @@ CliFlags: class {
     }
 }
 
+# filesFor -- the files the command `verb` works on: those the command line
+# names, else the whole project's
+filesFor: function {cf: CliFlags.view verb: StringView} out List String is {
+    if cf.paths.length == 0 then return (wholeProject :cf :verb)
+    files: List String
+    for each p: cf.paths loop files.append p.copy
+    return files
+}
+
+# wholeProject -- the files of the project the working directory is in: those of
+# the units in its source folders, or in every --src when one is given
+# (zsource.projectUnitFiles), then its project.zd. With neither a project nor a
+# --src, with a project that cannot be read, or with no unit in the folders, it
+# says so and stops.
+wholeProject: function {cf: CliFlags.view verb: StringView} out List String is {
+    systemdir: zcheck.resolveSystemDir flagVal: cf.systemdir.stringView
+    pf: (
+        zproject.discoverProject
+        start: "."
+        systemdir: systemdir.stringView
+        prelude: zparser.PreludeStore.create
+    )
+    dirs: List String
+    for each d: cf.srcdirs loop dirs.append d.copy
+    if dirs.length == 0 then {
+        if pf.found.not then stopFor :verb why: "no input files, and no project here"
+        if pf.error.length > 0 then {
+            io.eprintln pf.error
+            os.exit code: wrongUsage
+        }
+        dirs = pf.sourceRoots
+    }
+    cause: zcheck.missingRootCause systemdir: systemdir.stringView srcdirs: dirs
+    if cause.length > 0 then stopFor :verb why: cause.stringView
+    files: zsource.projectUnitFiles :dirs
+    if files.length == 0 then stopFor :verb why: "no unit in the source directories"
+    if pf.found then files.append (path.join a: pf.dir.stringView b: zproject.projectFileName)
+    return files
+}
+
+# stopFor -- says why the command `verb` has no file to work on, and stops
+stopFor: function {verb: StringView why: StringView} is {
+    io.eprintln "zl \{verb}: \{why}"
+    os.exit code: wrongUsage
+}
+
 # lintCommand -- `zl lint`; answers the exit code
 lintCommand: function out i32 is {
     sp: lintSpec
@@ -776,11 +840,12 @@ lintCommand: function out i32 is {
     match (
         pr
     ) case ok then {
+        answerHelp p: pr
         cf: CliFlags.read p: pr
         lintOpts: cf.lintOpts
         return (
             runLint
-            paths: cf.paths
+            paths: (filesFor :cf verb: "lint")
             srcdirs: cf.srcdirs
             systemdir: cf.systemdir.stringView
             opts: lintOpts
@@ -799,13 +864,14 @@ formatCommand: function out i32 is {
     match (
         pr
     ) case ok then {
+        answerHelp p: pr
         cf: CliFlags.read p: pr
         lineLength: cf.formatWidth
         # --system stays as given: each file's roots resolve it, after its
         # project's systemDir, by zc's own precedence (rootsFor)
         return (
             runFormat
-            paths: cf.paths
+            paths: (filesFor :cf verb: "fmt")
             check: cf.check
             stdout: cf.stdout
             diff: cf.diff
@@ -827,11 +893,16 @@ explainCommand: function out i32 is {
     match (
         pr
     ) case ok then {
+        answerHelp p: pr
+        if (pr.given name: codeName).not then {
+            e: cli.CliError spec: sp kind: cli.clierrorkind.missingRequired token: codeName
+            return (refused spec: sp :e)
+        }
         if pr.extraArgs.length > 0 then {
             io.eprintln "zl: unexpected argument '\{pr.extraArgs.get i: 0}'"
             return wrongUsage
         }
-        code: textOf v: (pr.positional name: "code")
+        code: textOf v: (pr.positional name: codeName)
         return (zrule.explain code: code.stringView)
     } case err then {
         return (refused spec: sp e: pr)
@@ -876,7 +947,6 @@ main: function is {
     if sw == zlWord.slot.vFormat then os.exit code: formatCommand
     if sw == zlWord.slot.vExplain then os.exit code: explainCommand
 
-    io.eprintln "zl: unknown command"
-    printUsage
+    io.eprintln "zl: unknown command '\{argv.get i: 1}'; `zl help` lists the commands"
     os.exit code: wrongUsage
 }

@@ -20,6 +20,7 @@ public: unit {
     :sourceParses
     :settleFixes
     :relayFixes
+    :projectUnitFiles
     :topUnitPathOf
     :unitAnchorFsno
     :unitNameOf
@@ -163,34 +164,13 @@ sameFile: function {a: StringView b: StringView} out bool is {
     return false
 }
 
-# unitNamesIn -- the unit names of the `.z` files directly under `dir`.
-unitNamesIn: function {dir: StringView} out List String is {
-    names: List String
-    ents: io.listDir path: dir
-    match (
-        ents
-    ) case ok then {
-        for each e: ents loop {
-            ev: e.stringView
-            if (ev.endsWith suffix: ".z") then names.append from: (
-                ev.substring
-                from: 0
-                to: ev.length - 2
-            ).string
-        }
-    } case err then null
-    return names
-}
-
 # sourceFilesUnder -- the `.z` files the source root `dir` holds, as paths:
 # each file directly under it, followed by the files of the folder of its name
 # (its subunits) and theirs. A rule that asks what the project reads asks
 # every one of them: a subunit file is code of its unit.
 sourceFilesUnder: function {dir: StringView} out List String is {
     files: List String
-    names: unitNamesIn :dir
-    names.sort
-    for each nm: names loop {
+    for each nm: (zcheck.unitsInDir :dir) loop {
         f: "\{dir}/\{nm}.z"
         appendFamilyFiles unitFile: f.stringView into: files
     }
@@ -1682,6 +1662,8 @@ Analysis: class {
     # each A008 function's line, name and score, in the order found: what
     # `zl lint --complexity-table` writes
     complexities: List ComplexityFinding
+    # the file could not be read: its one finding says why, and `source` is empty
+    unread: false
 } as {
     # parseErrorCount -- how many collected diagnostics are hard (ERROR) -- i.e.
     # parse errors. The fmt parse gate refuses any file with a non-zero count.
@@ -4627,7 +4609,7 @@ Analysis: class {
             inSrc: false
             if lu.names.length > 1 then return
             for each d: srcdirs loop {
-                du: unitNamesIn dir: d.stringView
+                du: zcheck.unitsInDir dir: d.stringView
                 if (du.contains item: uname.string) then inSrc = true
             }
             if inSrc.not then return
@@ -6454,17 +6436,34 @@ familyFilesOf: function {file: StringView} out List String is {
 # name with that file's own folder, by name
 appendFamilyFiles: function {unitFile: StringView into: List String} is {
     into.append from: unitFile.string
-    dir: (
-        unitFile.substring
-        from: 0
-        to: unitFile.length - (unitFileExt file: unitFile).length
-    ).string
-    names: unitNamesIn dir: dir.stringView
-    names.sort
-    for each nm: names loop {
+    dir: unitFolderOf :unitFile
+    for each nm: (zcheck.unitsInDir dir: dir.stringView) loop {
         sub: "\{dir}/\{nm}.z"
         appendFamilyFiles unitFile: sub.stringView :into
     }
+}
+
+# unitFolderOf -- the folder of the name of the unit in the file `unitFile`,
+# where its subunits and its C rows are
+unitFolderOf: function {unitFile: StringView} out String is {
+    ext: unitFileExt file: unitFile
+    return (unitFile.substring from: 0 to: unitFile.length - ext.length).string
+}
+
+# projectUnitFiles -- the files of the units in the source folders `dirs`, those a
+# check of the project reads: each unit's own file (zcheck.unitFilesIn), its
+# subunits' files, and the C rows beside it (`<unit>/nativec.zd`) when it has them
+projectUnitFiles: function {dirs: (List String).view} out List String is {
+    files: List String
+    for each f: (zcheck.unitFilesIn :dirs) loop {
+        appendFamilyFiles unitFile: f.stringView into: files
+        folder: unitFolderOf unitFile: f.stringView
+        rows: path.join a: folder.stringView b: "nativec.zd"
+        if (zcheck.pathKindIs path: rows.stringView want: io.filekind.file) then {
+            files.append from: rows.take
+        }
+    }
+    return files
 }
 
 # familyIndexOf -- the place of `file` in its family's list, by the file it
@@ -7058,6 +7057,7 @@ analyzeFile: function {path: String.take opts: lintopts} out Analysis is {
             :opts
             lookupWords: (zast.Vocab.create block: lookupFn)
             complexities: List ComplexityFinding
+            unread: true
         )
         d: (
             zdiag.errorDiag
@@ -7164,6 +7164,7 @@ analyzeFileFull: function {
             :opts
             lookupWords: (zast.Vocab.create block: lookupFn)
             complexities: List ComplexityFinding
+            unread: true
         )
         d: (
             zdiag.errorDiag

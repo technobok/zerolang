@@ -648,6 +648,8 @@ kindWord: list {
     fixtures: "fixtures"
     # the drivers' command lines, judged by what they print and how they exit
     usage: "usage"
+    # zc and zl run inside a project (also in `make test`)
+    project: "project"
     # a sanitizer reports the fault it exists to find (`make thread-tsan-guard`)
     probes: "probes"
     # the emitted C has no -Wpedantic diagnostic (`make pedantic-check`)
@@ -4250,13 +4252,15 @@ ownPath: function out String is {
     }
 }
 
-# runProjectCases -- the PROJECT cases kind: zc run inside a project. Each
-# directory under tests/fixtures/project is one case: its files (a project.z,
+# runProjectCases -- the PROJECT cases kind: zc or zl run inside a project. Each
+# directory under tests/fixtures/project is one case: its files (a project.zd,
 # the units) are copied to a scratch directory of their own, zc runs THERE with
-# the arguments `zc.args` gives on its one line, and what it printed is
+# the arguments `zc.args` gives on its one line, or zl with those of `zl.args`,
+# and what it printed is
 # compared with expected.out (stdout) and expected.err (stderr), whichever the
 # case has, and its exit code with expected.exit, 0 when it has none;
-# expected.files lists files the run must leave behind. A copy, because zc writes the project's .zerolang/ beside its
+# expected.files lists files the run must leave behind, and each file under
+# expected.tree must be the one of its path after the run. A copy, because zc writes the project's .zerolang/ beside its
 # project.z, and a case must start from none.
 runProjectCases: function {r: Runner} is {
     pdir: "\{r.root.stringView}/tests/fixtures/project"
@@ -4295,7 +4299,26 @@ runProjectCase: function {r: Runner.view dir: StringView name: StringView} out b
     if (projectOutDiffers want: wantOut.stringView got: outP.stringView) then return false
     if (projectOutDiffers want: wantErr.stringView got: errP.stringView) then return false
     wantFiles: "\{src}/expected.files"
-    return (projectFilesMissing want: wantFiles.stringView work: work.stringView).not
+    if (projectFilesMissing want: wantFiles.stringView work: work.stringView) then return false
+    wantTree: "\{src}/expected.tree"
+    return (projectTreeDiffers want: wantTree.stringView work: work.stringView).not
+}
+
+# projectTreeDiffers -- a file under the case's expected.tree is not, byte for
+# byte, the file at its path in the case's directory after the run; false when the
+# case has no such folder
+projectTreeDiffers: function {want: StringView work: StringView} out bool is {
+    if (io.exists path: want).not then return false
+    for each e: (io.walk path: want) loop {
+        if e.err then panic msg: e.text
+        if e.kind.file then {
+            rel: e.path.stringView.substring from: want.length to: e.path.length
+            w: slurp path: e.path.stringView
+            g: slurp path: "\{work}\{rel}".stringView
+            if w != g then return true
+        }
+    }
+    return false
 }
 
 # projectFilesMissing -- a file the case's expected.files names (one path per
@@ -4338,19 +4361,26 @@ copyUnits: function {from: StringView to: StringView} is {
     }
 }
 
-# projectArgv -- zc and the arguments a PROJECT case's zc.args line gives, with
-# `{SYSTEM}` standing for the stdlib. Every path is absolute, since zc runs in
+# projectArgv -- the driver a PROJECT case runs and its arguments: zc with the
+# line of zc.args, or zl with that of zl.args when the case has one, `{SYSTEM}`
+# standing for the stdlib. Every path is absolute, since the driver runs in
 # the case's own directory. The case builds with zc's own C compiler, not the
 # toolchain under test: what it tests is the driver reading a project, which no
 # backend changes, and a forwarded --cc would need the toolchain's flags too.
 projectArgv: function {r: Runner.view caseDir: StringView} out List String is {
     here: workingDir
     sysAbs: absoluteFrom base: here.stringView p: r.sys.stringView
-    argsPath: "\{caseDir}/zc.args"
+    driver: r.zc.copy
+    argsPath: "\{caseDir}/zl.args"
+    if (io.exists path: argsPath) then {
+        driver = toolPath :r name: "zl"
+    } else {
+        argsPath = "\{caseDir}/zc.args"
+    }
     argsLine: slurp path: argsPath.stringView
     filled: argsLine.stringView.replace needle: "{SYSTEM}" replacement: sysAbs
     argv: List String
-    argv.append from: (absoluteFrom base: here.stringView p: r.zc.stringView)
+    argv.append from: (absoluteFrom base: here.stringView p: driver.stringView)
     for each tok: (filled.stringView.trim.split sep: " ") loop {
         if tok.length > 0 then argv.append from: tok.string
     }
@@ -4915,6 +4945,7 @@ printUsage: function is {
     io.eprintln "                  pins     the counts the compiler's own source is held at"
     io.eprintln "                  fixtures the case lists name every program, and fixtures follow L023"
     io.eprintln "                  usage    the drivers' command lines, judged by output and exit"
+    io.eprintln "                  project  zc and zl run inside a project"
     io.eprintln "                  probes   ThreadSanitizer, with --cc, reports a race made on purpose"
     io.eprintln "                  pedantic the C of the drivers and the run cases, for --target, has no"
     io.eprintln "                           -Wpedantic diagnostic under --cc and --ccflags"
@@ -5102,7 +5133,7 @@ refuseMisuse: function {r: Runner.view p: cli.Parsed.view} is {
     }
     written: textOr :p name: opt.only d: ""
     if written.length > 0 when r.only == kindWord.length then {
-        unknown: "ztestrunner: --only takes run, doccode, agree, arch, emitted, vocab, pins, fixtures, usage, probes, pedantic, ctest, windows, natives, usernative, piece, statictcc, cobj, linemarks or picodoc, not '\{written}'"
+        unknown: "ztestrunner: --only takes run, doccode, agree, arch, emitted, vocab, pins, fixtures, usage, project, probes, pedantic, ctest, windows, natives, usernative, piece, statictcc, cobj, linemarks or picodoc, not '\{written}'"
         refuse unknown.stringView
     }
     runOnly: r.only == kindWord.slot.run
@@ -5440,6 +5471,8 @@ runOneKind: function {r: Runner} is {
         runRunCases :r
     } else if r.only == kindWord.slot.usage then {
         runUsageCases :r
+    } else if r.only == kindWord.slot.project then {
+        runProjectCases :r
     } else runSubunitKind :r
 }
 
