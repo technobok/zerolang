@@ -2734,7 +2734,11 @@ ctorLeadingTypeArg: function {
     tpl: tplId
     og: st.reg.genericOriginOf tid: tplId
     if og.notZero then tpl = og
-    if (instantiate.firstGenericParamId :st templateId: tpl).isZero then return false
+    first: instantiate.firstGenericParamId :st templateId: tpl
+    if first.isZero then return false
+    # a numeric parameter takes a number, a constant's as a literal's
+    tdecl: templateDeclOf reg: st.reg typing: st.typing tid: tpl
+    if (st.reg.genericParamConstraintOf :tdecl paramName: first).numKind.has then return false
     return (typeargs.elidedPrimaryTypeArg :st :unitDecl :ast opId: arg.operation)
 }
 
@@ -3094,7 +3098,7 @@ checkTaggedCtorArg: function {
     # for its own errors and fitted to nothing
     if unknown then return
     # an arm's payload is passed as an argument is: `(return)` has no value
-    if (numerics.refuseNeverArgument :st vt: uvt :arg) then return
+    if (numerics.refuseNeverArgument :st :ast vt: uvt :arg) then return
     # the value built keeps what its payload keeps
     composePayloadRecord :st :ast nid: arg.operation tid: uvt :dtp armId: unionCtorArmId
     (
@@ -3526,6 +3530,16 @@ fieldBoundGenericConstruction: function {
     # diagnosed) never drives field-bound inference; the
     # single-diagnostic template resolution below stands
     gmid: ztypes.tid
+    # a sum's type argument that names no type is the mistake, before the arm
+    # that is not written yet: `(optionval t: LIMIT).some 4`
+    if vok when (st.reg.typetypeOf typeId: tplId).isSum when st.typing.reportCount == errB when (
+        typeargs.refuseCallTypeArgs
+        :st
+        :unitDecl
+        :ast
+        :call
+        :tplId
+    ) then return (callleg handled: true tid: ztypes.tid.zero)
     # the template answers the construction rules for every instance of it, and
     # asked before inference, a sum is refused by its rule rather than by the
     # arms inference would read as fields
@@ -5219,6 +5233,8 @@ reportUnresolvedMemberCall: function {
     baseT: ztypes.tid
 } is {
     if st.typing.errors.length > 0 then return
+    # a certain `error` it is read on is reported once the function is settled
+    if (certainErrorIn :st :ast root: call.callable) then return
     cn: ast.nodes.getView i: call.callable
     mn: zast.nameTextAt :ast ref: (memberaccess.dottedChildNameId :ast n: cn)
     bn: specWrittenName :st :ast tid: baseT
@@ -5975,7 +5991,8 @@ inferGenericCallSubs: function {
         reportUntypedGenericArg :st :unitDecl :ast :arg :avt :errG
         # what the parameter list alone decides is reported as on a concrete call
         bindCallArg :st :ast :call :ca :arg
-        if b.outcome.receiverTwice or b.outcome.givenTwice then continue
+        givenTwice: b.outcome.receiverTwice or b.outcome.givenTwice
+        if givenTwice or (numerics.refuseNeverArgument :st :ast vt: avt :arg) then continue
         slot: nameSlotIn names: pNames name: b.param
         holder: zast.nameid
         if slot < pHolders.length then holder = pHolders.get i: slot

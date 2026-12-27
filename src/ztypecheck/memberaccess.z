@@ -5939,6 +5939,7 @@ checkMemberOn: function {
     cnId: zast.nameid
     coerce: bool
 } out ztypes.tid is {
+    if (numerics.refuseNeverOperand :st :ast vt: bt nid: dp.parent) then return ztypes.tid.zero
     # the path names it by a name a `public:` block gives it
     aliasViaX: cnId != (atomNameId :ast n: (ast.nodes.getView i: dp.child))
     foldReadInstanceConstant :st :ast :bt :cnId
@@ -5973,22 +5974,12 @@ checkMemberOn: function {
     if dn9.some then {
         mo = optionval.some dn9
     }
-    # a native container's `create` is its TEMPLATE's: every family declares the
-    # one `create: function {capacity: 0.u64}`, which no type argument
-    # substitutes, and an instance need not carry a copy of it -- in the
-    # eager tier none does, and `(ListVal t: i64).create` was "no member"
-    if mo.none when cnId == zast.wellKnown.slot.wkCreate when (
-        valuechecks.monoOfNativeTemplate
+    if mo.none when cnId == zast.wellKnown.slot.wkCreate then mo = (
+        nativeContainerCreate
         :st
-        tid: bt
-    ) then {
-        ctpl: st.reg.genericOriginOf tid: bt
-        # resolved by its declaration: the eager tier resolves no native create,
-        # and forceMemberOf defers to it
-        cmd: st.typing.declMemberIdOf parentTypeId: ctpl nameId: cnId
-        if cmd.notZero then conform.forceMemberDecl :st :ast memberDeclId: cmd
-        mo = st.typing.declChildOfId parentTypeId: ctpl nameId: cnId
-    }
+        :ast
+        :bt
+    )
     match (
         mo
     ) case some then {
@@ -5997,6 +5988,23 @@ checkMemberOn: function {
     } case none then {
         return (checkUnresolvedMember :st :ast :unitDecl :dp :bt :cnId)
     }
+}
+
+# nativeContainerCreate -- a native container's `create` is its TEMPLATE's: every
+# family declares the one `create: function {capacity: 0.u64}`, which no type argument
+# substitutes, and an instance `bt` need not carry a copy of it -- in the eager tier
+# none does, and `(ListVal t: i64).create` was "no member". None for any other type.
+nativeContainerCreate: function {
+    st: zenv.ZSymbolTable ast: Ast bt: ztypes.tid
+} out optionval ztypes.tid is {
+    if (valuechecks.monoOfNativeTemplate :st tid: bt).not then return (optionval.none ztypes.tid)
+    tpl: st.reg.genericOriginOf tid: bt
+    # resolved by its declaration: the eager tier resolves no native create, and
+    # forceMemberOf defers to it
+    create: zast.wellKnown.slot.wkCreate
+    md: st.typing.declMemberIdOf parentTypeId: tpl nameId: create
+    if md.notZero then conform.forceMemberDecl :st :ast memberDeclId: md
+    return (st.typing.declChildOfId parentTypeId: tpl nameId: create)
 }
 
 # partialConstantTid -- the type of the constant `cnId` the path `dp` reads off `partial`,

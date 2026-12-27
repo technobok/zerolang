@@ -296,7 +296,7 @@ borrowedPointerField: function {
         parentTypeId: ptid
         nameId: (aliasOrChildId :prog aliasId: n.nodeid childId: n.child)
     ).not then return false
-    ft: stampIdOf :prog nid: (zast.nodeIdOf n: (prog.ast.nodes.getView i: n.nodeid))
+    ft: ownTypeOf :prog nid: (zast.nodeIdOf n: (prog.ast.nodes.getView i: n.nodeid))
     return (argforms.borrowedFieldHeldByPointer :prog :ctx fid: ft)
 }
 
@@ -1430,7 +1430,7 @@ emitArmCtorCall: function {
 } out String is {
     arm: aliasChildNameId :prog n: (prog.ast.nodes.getView i: call.callable)
     if arm.isZero then return "".string
-    stid: stampIdOf :prog nid: call.nodeid
+    stid: ownTypeOf :prog nid: call.nodeid
     if stid.isZero then return "".string
     tt: prog.reg.typetypeOf typeId: stid
     if tt == ztypes.ztypetype.variantType then {
@@ -2597,7 +2597,8 @@ emitWidened: function {
 
 # emitViewedArg -- the value at `n`, of type `of`, as the StringView its
 # `stringView` hands back (ZTyping.viewedArgs): the type's own method called on
-# it, or, for a typedef over a text, the text it is.
+# it, for a protocol's value through its table, or, for a typedef over a text,
+# the text it is.
 emitViewedArg: function {
     prog: Program.view
     ctx: Ctx
@@ -2609,6 +2610,31 @@ emitViewedArg: function {
     vF: exprfacts
     v: emitExprShape :prog :ctx :n facts: vF
     member: zast.wellKnown.slot.wkStringView
+    link: ztypecheck.typedefLinkDeclaring typing: prog.typing reg: prog.reg tid: of name: member
+    if (callorder.isDispatchableTid :prog tid: link) then {
+        through: "."
+        if (pathIsPointer :prog :ctx :n) then through = "->"
+        held: (
+            callorder.receiverOnceAt
+            :prog
+            :ctx
+            baseNid: nid
+            text: v.stringView
+            textF: vF
+            tid: of
+        )
+        return (stating :facts from: callFacts text: (
+            memberreads.vtableAutoCallC
+            :prog
+            :ctx
+            owner: link
+            recv: held.stringView
+            acc: through
+            mnId: member
+            atNid: nid
+        )
+        )
+    }
     base: memberreads.chaseStrTypedef :prog known: ctx.known tid: of
     if (memberreads.memberHasBody :prog owner: of nameId: member).not then {
         if base != ctx.known.strTid then return (stating :facts from: vF text: v)
@@ -2627,7 +2653,6 @@ emitViewedArg: function {
             :facts
         )
     }
-    link: ztypecheck.typedefLinkDeclaring typing: prog.typing reg: prog.reg tid: of name: member
     fn: (
         (prog.typing.declChildOfId parentTypeId: link nameId: member).or
         d: ztypes.tid.zero

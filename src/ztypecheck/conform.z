@@ -1602,14 +1602,10 @@ meetsStringLike: function {
     argTid: ztypes.tid
 } out bool is {
     svT: stdTid :ast :st wk: zast.wellKnown.slot.tyStringView
-    cur: argTid
-    for cur.notZero loop {
-        if cur == svT then return true
-        cur = st.typing.typedefBaseTidOf tid: cur
-    }
+    if (sumMemberAdmits :st :ast member: svT :argTid implementers: true) then return true
     txT: stdTid :ast :st wk: zast.wellKnown.slot.tyStringViewable
     if txT.isZero then return false
-    return (meetsSpec :st :ast impl: argTid spec: txT)
+    return (sumMemberAdmits :st :ast member: txT :argTid implementers: true)
 }
 
 # literalSatisfies -- an untyped literal type meets the bound that admits one: a
@@ -2040,8 +2036,8 @@ sumArmCanBe: function {
 # sumArmTypeNode -- the node an arm's type is written at: a `(Box T)` arm's T,
 # which the arm IS (attachUnionArm collapses it), else the arm's own operation.
 sumArmTypeNode: function {
-    st: zenv.ZSymbolTable
-    ast: Ast
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
     scope: ztypes.declid
     unitDecl: ztypes.declid
     op: zast.nodeid
@@ -2049,11 +2045,12 @@ sumArmTypeNode: function {
     acr: statics.callRefAt :ast nid: op
     if acr.nid.isZero or (acr.nargs != 1) then return op
     cd: sumArmHeadDecl :st :ast :scope :unitDecl op: acr.callable
-    if cd.isZero then return op
-    if (
-        cd !=
-        (st.typing.declIdOfType typeId: (stdtypes.stdTidRo :ast :st wk: zast.wellKnown.slot.tyBox))
-    ) then return op
+    boxDecl: (
+        st.typing.declFindChild
+        parentDeclId: st.typing.systemUnitRoot
+        nameId: zast.wellKnown.slot.tyBox
+    )
+    if cd.isZero or (cd != boxDecl) then return op
     ba: argRefAt :ast nid: (zast.callArgAt :ast nid: acr.nid i: 0)
     if ba.nid.isZero then return op
     return ba.operation
@@ -2300,6 +2297,62 @@ sumBoundAdmits: function {
         }
     }
     return false
+}
+
+# sumArmHoldsValue -- the type written at `te` in the scope of a sum is a value
+# type, read without resolving it: by the kind the definition it names declares.
+# False when the type names no definition readable here.
+sumArmHoldsValue: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    scope: ztypes.declid
+    unitDecl: ztypes.declid
+    te: zast.nodeid
+    hops: 16.u64
+} out bool is {
+    hd: sumArmHeadDecl :st :ast :scope :unitDecl op: te
+    if hd.isZero then hd = statics.typeDeclAtPath :st :ast :scope nid: te
+    if hd.isZero then return false
+    tt: resolve.declDefTypetype :st :ast declId: hd
+    if tt.some then return tt.isValueFamily
+    # a name for a type application: the application's own type decides
+    op: statics.declOperationOf :st :ast declId: hd
+    if (hops == 0) or (statics.callRefAt :ast nid: op).nid.isZero then return false
+    return (
+        sumArmHoldsValue
+        :st
+        :ast
+        scope: (st.typing.declParentOf declId: hd)
+        unitDecl: (unitRootOfDecl typing: st.typing declId: hd)
+        te: op
+        hops: hops - 1
+    )
+}
+
+# unionValueArm -- the first arm of the union `declId` that holds a value type, as
+# its type is written; "" when no arm does. The arms are read off the
+# declaration, and none is resolved for it.
+unionValueArm: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view declId: ztypes.declid
+} out String is {
+    scope: st.typing.declParentOf :declId
+    unitDecl: unitRootOfDecl typing: st.typing :declId
+    opId: statics.declOperationOf :st :ast :declId
+    if opId.isZero then return "".string
+    nis: (declare.objRefAt :ast nid: opId).nis
+    k: u64
+    for k < nis loop {
+        fm: argRefAt :ast nid: (zast.objIsItemAt :ast nid: opId i: k)
+        k = k + 1
+        if fm.nid.isZero then continue
+        te: sumArmTypeNode :st :ast :scope :unitDecl op: fm.operation
+        if (sumArmHoldsValue :st :ast :scope :unitDecl :te) then {
+            text: statics.typeExprText :ast nid: te
+            if text.length > 0 then return text
+            return (zast.nameTextCopy :ast ref: (atomNameId :ast n: (ast.nodes.getView i: te)))
+        }
+    }
+    return "".string
 }
 
 # sumMemberAdmits -- one member of a sum bound: the argument IS its type, or a

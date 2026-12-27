@@ -1411,21 +1411,80 @@ losslessConvTo: function {
     return false
 }
 
-# refuseNeverArgument -- an argument of type `never`: the expression never
-# finishes, so it has no value to pass, as it has none to bind. True when it
+# refuseNeverArgument -- an argument of type `never` (refuseNeverValue). True when it
 # refused.
-refuseNeverArgument: function {st: zenv.ZSymbolTable vt: ztypes.tid arg: argref} out bool is {
-    if (st.reg.typetypeOf typeId: vt) != ztypes.ztypetype.neverType then return false
-    (
-        addError
+refuseNeverArgument: function {
+    st: zenv.ZSymbolTable ast: Ast.view vt: ztypes.tid arg: argref
+} out bool is {
+    return (
+        refuseNeverValue
         :st
-        nodeid: arg.nid
+        :ast
+        :vt
+        nid: arg.operation
+        at: arg.nid
         lineno: arg.lineno
         colno: arg.colno
+    )
+}
+
+# refuseNeverOperand -- a value of type `never` a member or an operator is read on, or an
+# interpolation shows (refuseNeverValue). True when it refused.
+refuseNeverOperand: function {
+    st: zenv.ZSymbolTable ast: Ast.view vt: ztypes.tid nid: zast.nodeid
+} out bool is {
+    n: ast.nodes.getView i: nid
+    return (
+        refuseNeverValue
+        :st
+        :ast
+        :vt
+        :nid
+        at: nid
+        lineno: (nodeLine :n)
+        colno: (nodeCol :n)
+    )
+}
+
+# refuseNeverValue -- a value of type `never`, the expression `nid`, where one is passed:
+# it never finishes, so there is none to pass, as there is none to bind. A
+# certain `error` in it is the mistake, and is what is reported. True when it is
+# refused.
+refuseNeverValue: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    vt: ztypes.tid
+    nid: zast.nodeid
+    # where the refusal points
+    at: zast.nodeid
+    lineno: u32
+    colno: u32
+} out bool is {
+    if (st.reg.typetypeOf typeId: vt) != ztypes.ztypetype.neverType then return false
+    if (callchecks.certainErrorIn :st :ast root: nid) then return true
+    (
+        addErrorWithHint
+        :st
+        nodeid: at
+        :lineno
+        :colno
         e: zast.err.typeError
         msg: "a value of type 'never' cannot be passed -- the expression never finishes".string
+        note: String
+        hint: (neverValueHint :st :nid)
+        width: 1
     )
     return true
+}
+
+# neverValueHint -- how to write an `error` that stands where a value is needed; ""
+# for any other expression that never finishes
+neverValueHint: function {st: zenv.ZSymbolTable.view nid: zast.nodeid} out String is {
+    kind: st.typing.callKind.get key: nid
+    if kind.some when kind.errorCall then {
+        return "write `error` as a statement, or as an arm of an `if` or a `match`".string
+    }
+    return "".string
 }
 
 # checkArgTypeMismatch -- the argument's type must fit the parameter it binds.
@@ -1439,7 +1498,7 @@ checkArgTypeMismatch: function {
     pnId: zast.nameid
     arg: argref
 } is {
-    if ptid.isZero or vt.isZero or (refuseNeverArgument :st :vt :arg) then return
+    if ptid.isZero or vt.isZero or (refuseNeverArgument :st :ast :vt :arg) then return
     # a unit is no declared type: one written as a parameter's or a field's type
     # was refused there, and no value is judged against it
     if (st.reg.typetypeOf typeId: ptid) == ztypes.ztypetype.unitType then return

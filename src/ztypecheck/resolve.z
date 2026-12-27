@@ -578,7 +578,7 @@ namesDeclaredType: function {nameId: zast.nameid} out bool is {
 # monoRefArgTid -- resolve one mono type-reference argument to a tid. An unlabelled
 # argument is a dotted type-ref; a labelled one names a type in the enclosing
 # declaration's scope, its own unit, or a builtin. 0 with okOut false when it
-# names nothing resolvable.
+# names nothing resolvable. A constant is refused, and answers its type.
 monoRefArgTid: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -589,8 +589,12 @@ monoRefArgTid: function {
     arg: argref
     okOut: ListVal bool
 } out ztypes.tid is {
+    constant: typeargs.refusedConstantArg :st :ast :unitDecl :scope :arg
+    if constant.notZero then {
+        okOut.append true
+        return constant
+    }
     aid: ztypes.tid
-    allOk: true
     anId: atomNameId :ast n: (ast.nodes.getView i: arg.operation)
     if anId.isZero then {
         aid = pathTypeArgTid :st :scope :ast :unitDecl :thisName nid: arg.operation
@@ -603,85 +607,21 @@ monoRefArgTid: function {
             :thisName
             nid: arg.operation
         )
-        if aid.isZero then {
-            inner: (
-                resolveMonoRefInline
-                :st
-                :scope
-                :ast
-                :unitDecl
-                :thisName
-                :enclDecl
-                opNid: arg.operation
-                nid: zast.nodeid
-            )
-            if inner.notZero then {
-                aid = inner
-            } else {
-                allOk = false
-            }
-        }
+        if aid.isZero then aid = (
+            resolveMonoRefInline
+            :st
+            :scope
+            :ast
+            :unitDecl
+            :thisName
+            :enclDecl
+            opNid: arg.operation
+            nid: zast.nodeid
+        )
     } else {
-        ancId: monoArgNameId :anId :thisName
-        if ancId.isZero then {
-            allOk = false
-        } else {
-            if enclDecl.notZero when (
-                st.reg.isGenericParamOf
-                tdecl: enclDecl
-                name: ancId
-            ) then {
-                (
-                    declare.recordGenericParamRef
-                    :st
-                    nid: arg.operation
-                    scope: enclDecl
-                    name: ancId
-                )
-                aid = (
-                    ztypes.tid.create
-                    from: (
-                        declare.genericParamTidMint
-                        :st
-                        :ast
-                        tdecl: enclDecl
-                        nameId: ancId
-                    )
-                )
-            }
-            # written in a body, where no enclosing declaration is passed: a
-            # parameter of any template around the scope
-            if aid.isZero when enclDecl.isZero then {
-                aid = (
-                    ztypes.tid.create
-                    from: (
-                        declare.genericParamInScope
-                        :st
-                        :ast
-                        :scope
-                        nameId: anId
-                        nid: arg.operation
-                    )
-                )
-            }
-            # a name the CURRENT unit defines wins even when
-            # not yet declared -- the ladder walk sees only
-            # declared defs and would fall through to a
-            # same-named stdlib type (resolveAtomType's rule)
-            duo: (definingSiteForId :st :ast :unitDecl :scope nameId: ancId).defUnit
-            if aid.isZero when duo == unitDecl then {
-                aid = descendNamedId :st :scope :ast unitDecl: duo nameId: ancId
-            }
-            if aid.isZero then {
-                ao: walkLookupTyperefById :st :scope :ast :unitDecl baseId: ancId
-                aid = ao.or d: ztypes.tid.zero
-            }
-            if aid.isZero when duo.notZero then {
-                aid = descendNamedId :st :scope :ast unitDecl: duo nameId: ancId
-            }
-            if aid.isZero then allOk = false
-        }
+        aid = bareNameArgTid :st :ast :unitDecl :scope :thisName :enclDecl :arg
     }
+    okOut.append aid.notZero
     if aid.notZero then aid = (
         instantiate.namedTypeArg
         :st
@@ -692,7 +632,78 @@ monoRefArgTid: function {
         :aid
         argNid: arg.operation
     )
-    okOut.append allOk
+    return aid
+}
+
+# bareNameArgTid -- the type that `arg`, a type reference's argument written as a bare
+# name, names: a parameter of the enclosing declaration, or a type in the scope, in its
+# unit or built in. 0 when it names none.
+bareNameArgTid: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    thisName: zast.nameid
+    enclDecl: ztypes.declid
+    arg: argref
+} out ztypes.tid is {
+    anId: atomNameId :ast n: (ast.nodes.getView i: arg.operation)
+    ancId: monoArgNameId :anId :thisName
+    aid: ztypes.tid
+    if ancId.isZero then return aid
+    if enclDecl.notZero when (
+        st.reg.isGenericParamOf
+        tdecl: enclDecl
+        name: ancId
+    ) then {
+        (
+            declare.recordGenericParamRef
+            :st
+            nid: arg.operation
+            scope: enclDecl
+            name: ancId
+        )
+        aid = (
+            ztypes.tid.create
+            from: (
+                declare.genericParamTidMint
+                :st
+                :ast
+                tdecl: enclDecl
+                nameId: ancId
+            )
+        )
+    }
+    # written in a body, where no enclosing declaration is passed: a
+    # parameter of any template around the scope
+    if aid.isZero when enclDecl.isZero then {
+        aid = (
+            ztypes.tid.create
+            from: (
+                declare.genericParamInScope
+                :st
+                :ast
+                :scope
+                nameId: anId
+                nid: arg.operation
+            )
+        )
+    }
+    # a name the CURRENT unit defines wins even when
+    # not yet declared -- the ladder walk sees only
+    # declared defs and would fall through to a
+    # same-named stdlib type (resolveAtomType's rule)
+    duo: (definingSiteForId :st :ast :unitDecl :scope nameId: ancId).defUnit
+    if aid.isZero when duo == unitDecl then {
+        aid = descendNamedId :st :scope :ast unitDecl: duo nameId: ancId
+    }
+    if aid.isZero then {
+        ao: walkLookupTyperefById :st :scope :ast :unitDecl baseId: ancId
+        aid = ao.or d: ztypes.tid.zero
+    }
+    if aid.isZero when duo.notZero then {
+        aid = descendNamedId :st :scope :ast unitDecl: duo nameId: ancId
+    }
     return aid
 }
 
@@ -5135,7 +5146,8 @@ boundHasNoGenericText: function {bt: StringView what: StringView} out String is 
 }
 
 # boundFamilyRefusal -- the refusal a bound naming declaration `declId` earns,
-# from the family that declaration declares, or from a union's members.
+# from the family that declaration declares, or from a union's members. A name for
+# another declaration earns that one's.
 boundFamilyRefusal: function {
     ast: Ast.view
     st: zenv.ZSymbolTable.view
@@ -5148,10 +5160,17 @@ boundFamilyRefusal: function {
     ) case some then {
         m: boundTypetypeRefusal :tt :bt
         if (m.length > 0) or (tt != ztypes.ztypetype.unionType) then return m
-        return (unionBoundMemberRefusal :ast :st tid: (st.typing.declTypeOf :declId) :bt)
-    } case none then {
+        return (unionBoundMemberRefusal :ast :st :declId :bt)
+    } case none then null
+    # another name for a declaration is judged as that declaration
+    target: conform.aliasTargetDecl :st :ast aliasDecl: declId
+    if target.isZero or (target == declId) then return "".string
+    named: st.typing.declNameOf declId: target
+    scope: st.typing.declParentOf declId: target
+    if (declare.boundIsFamily :st tdecl: scope nameId: named qualId: zast.nameid) then {
         return "".string
     }
+    return (boundFamilyRefusal :ast :st declId: target :bt)
 }
 
 # boundTypeRefusal -- the same question asked of a resolved type id.
@@ -5164,31 +5183,24 @@ boundTypeRefusal: function {
     tt: st.reg.typetypeOf typeId: tid
     m: boundTypetypeRefusal :tt :bt
     if (m.length > 0) or (tt != ztypes.ztypetype.unionType) then return m
-    return (unionBoundMemberRefusal :ast :st :tid :bt)
+    return (unionBoundMemberRefusal :ast :st declId: (st.typing.declIdOfType typeId: tid) :bt)
 }
 
 # unionBoundMemberRefusal -- a union bound admits reference types only, so a
 # value-type member is one no argument can ever satisfy it through: the bound
-# is refused where it is spelled, naming that member. A union nothing has
-# resolved is not read -- resolving here would reach emission, and every
-# instantiation resolves its bound first.
+# is refused where it is spelled, naming that member. The union `declId` is read
+# off its declaration (conform.unionValueArm): an instance resolves only the
+# arms its argument can be, and a report resolves nothing more.
 unionBoundMemberRefusal: function {
     ast: Ast.view
     st: zenv.ZSymbolTable.view
-    tid: ztypes.tid
+    declId: ztypes.declid
     bt: StringView
 } out String is {
-    if tid.isZero then return "".string
-    parts: ListVal ztypes.tid
-    variantPayloadTids typing: st.typing :tid :parts
-    for each p: parts loop {
-        pt: p
-        if (st.reg.isValtypeOf tid: pt) then {
-            pn: specWrittenName :st :ast tid: pt
-            return "a union bound admits reference types only: '\{bt}' cannot bound a parameter, since its member '\{pn}' is a value type"
-        }
-    }
-    return "".string
+    if declId.isZero then return "".string
+    pn: conform.unionValueArm :st :ast :declId
+    if pn.length == 0 then return pn
+    return "a union bound admits reference types only: '\{bt}' cannot bound a parameter, since its member '\{pn}' is a value type"
 }
 
 # boundTypetypeRefusal -- the families that have no `.generic`.
