@@ -5,7 +5,7 @@
 #   html: markup.html
 #
 #   doc: picodoc.Document.create
-#   root: doc.load name: "page.pdoc"
+#   root: (doc.load name: "page.pdoc").orPanic
 #   doc.check :root
 #   page: doc.expand :root page: html.Page.create
 #   for each p: doc.problems loop print (doc.messageOf :p)
@@ -213,6 +213,7 @@ misuse: variant {
     unusedParameter: namepair
     repeatedProperty: zast.nameid
     unreadableFile: textspan
+    notUtf8: textspan
     includeCycle: textspan
     includeDepth: null
     includedDefinition: null
@@ -400,15 +401,15 @@ Document: class {
     }
 
     # load -- read the file `name` and the files it includes; the root of its
-    # tree, zero when it cannot be read
-    load: function {t: this name: StringView} out nodeid is {
-        source: readFile :name
+    # tree, or why the file cannot be read
+    load: function {t: this name: StringView} out (ResultVR nodeid E: IoError) is {
+        source: io.readText path: name
         match (
             source
-        ) case some then {
-            return (t.loadText source: source.take :name)
-        } case none then {
-            return nodeid.zero
+        ) case ok then {
+            return ((ResultVR nodeid E: IoError).ok (t.loadText source: source.take :name))
+        } case err then {
+            return ((ResultVR nodeid E: IoError).err source.take)
         }
     }
 
@@ -1056,6 +1057,8 @@ describeMisuse: function {doc: Document.view fault: misuse} out String is {
         return "'\{doc.nameOf name: f}' is set more than once"
     } case unreadableFile then {
         return "cannot read the file '\{doc.textOf span: f}'"
+    } case notUtf8 then {
+        return "the file '\{doc.textOf span: f}' is not UTF-8"
     } case includeCycle then {
         return "'\{doc.textOf span: f}' includes itself, directly or through another file"
     } case includeDepth then {
@@ -2476,16 +2479,10 @@ setRow: function {rows: ListVal u64 name: zast.nameid row: u64} is {
 # maxIncludes -- how deep included files may be nested
 maxIncludes: 16
 
-# readFile -- the text of the file at `name`; none when it cannot be read
-readFile: function {name: StringView} out Option String is {
-    r: io.readText path: name
-    match (
-        r
-    ) case ok then {
-        return (Option.some r.take)
-    } case err then {
-        return (Option.none String)
-    }
+# unread -- why the file an `include` call names, `shown`, gave the error `e`
+unread: function {e: IoError.view shown: textspan} out misuse is {
+    if e.kind == ioerrorkind.badencoding then return (misuse.notUtf8 shown)
+    return (misuse.unreadableFile shown)
 }
 
 # Loader -- the files a document includes, read into it
@@ -2555,17 +2552,17 @@ Loader: class {
 
     # literalFile -- the file `target`, to be copied as HTML
     literalFile: function {t: this doc: Document call: callrow target: String shown: textspan} is {
-        source: readFile name: target.stringView
+        source: io.readText path: target
         match (
             source
-        ) case some then {
+        ) case ok then {
             (
                 doc.addInclude
                 :call
                 file: (doc.addFile source: source.take path: target.stringView root: nodeid.zero)
             )
-        } case none then {
-            doc.refuse at: call.at fault: misuse.unreadableFile shown
+        } case err then {
+            doc.refuse at: call.at fault: (unread e: source :shown)
         }
     }
 
@@ -2590,21 +2587,22 @@ Loader: class {
             return
         }
         if row.none then {
-            source: readFile name: target.stringView
+            source: io.readText path: target
             match (
                 source
-            ) case some then {
+            ) case ok then {
                 row = optionval.some (t.add :doc source: source.take name: target.stringView)
-            } case none then null
+            } case err then {
+                doc.refuse at: call.at fault: (unread e: source :shown)
+                return
+            }
         }
         match (
             row
         ) case some then {
             doc.addInclude :call file: row
             doc.raise file: (t.chain.get i: t.chain.length - 1) over: row
-        } case none then {
-            doc.refuse at: call.at fault: misuse.unreadableFile shown
-        }
+        } case none then null
     }
 }
 

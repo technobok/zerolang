@@ -1310,10 +1310,11 @@ implementation: (
             needs: list {
                 "prelude.@String_append" "prelude.@String_create" "prelude.@String_free"
                 "prelude.zwin32" "prelude.@xmalloc" "prelude.@win_open_fd" "prelude.@win_read"
-                "@errno" "@sv_cstr?posix"
+                "@errno" "@sv_cstr?posix" "@error_boxed" "system.utf8"
             }
             fragments: list {
                 """
+                static uint64_t z_utf8_valid_upto(const uint8_t* data, uint64_t len);
                 static z_@Result_String_IoError@_t z_io_readText(z_@StringView@_t path) {
                     /* path is a borrowed view; caller retains ownership */
                     z_@Result_String_IoError@_t result = {0};
@@ -1363,6 +1364,17 @@ implementation: (
                 #else
                     close(fd);
                 #endif
+                    uint64_t valid = z_utf8_valid_upto((const uint8_t*)content.data, content.size);
+                    if (valid < content.size) {
+                        z_@ioerrorkind@_t kind = {0};
+                        kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.badencoding@;
+                        char reason[48];
+                        snprintf(reason, sizeof(reason), "not UTF-8 from byte %llu", (unsigned long long)valid);
+                        z_@String@_free(&content);
+                        result.tag = @ARM_Result_String_IoError.err@;
+                        result.data = z_io_error_boxed(kind, path, (z_@StringView@_t){0}, reason);
+                        return result;
+                    }
                     z_@String@_t* boxed = (z_@String@_t*)z_xmalloc(sizeof(z_@String@_t));
                     *boxed = content;
                     result.tag = @ARM_Result_String_IoError.ok@;

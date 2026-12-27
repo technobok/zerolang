@@ -1,0 +1,44 @@
+# io_read_text_utf8 -- io.readText gives the text of a file that is UTF-8 and refuses
+# any other, saying where the first invalid sequence starts; io.readBytes reads both.
+# The long files are longer than one read of the system, with a sequence across the
+# end of the first.
+public: unit {
+    :main
+}
+
+# place -- the file each case writes
+place: "z_read_text_utf8.txt"
+
+# tried -- what readText says of a file that holds `letters` letters and then the
+# bytes that `tail` spells in hexadecimal
+tried: function {what: StringView letters: u64 tail: StringView} is {
+    held: Bytes
+    for held.length < letters loop held.append 0x61
+    for each b: (encoding.hex.decode tail).orPanic loop held.append b
+    (io.writeBytes path: place content: held.byteView).orPanic
+    r: io.readText path: place
+    match (
+        r
+    ) case ok then print "\{what}: \{r.length} bytes" case err then {
+        print "\{what}: [\{r.path}] \{r.text} \{r.kind == ioerrorkind.badencoding}"
+    }
+    all: (io.readBytes path: place).orPanic
+    if all.length != held.length then print "readBytes: \{all.length}"
+}
+
+main: function is {
+    tried what: "empty" letters: 0 tail: ""
+    tried what: "ascii" letters: 5 tail: ""
+    tried what: "two, three and four bytes" letters: 1 tail: "c3a9e282acf09f9880"
+    tried what: "a NUL byte" letters: 1 tail: "0061"
+    tried what: "a byte order mark" letters: 0 tail: "efbbbf61"
+    tried what: "latin-1" letters: 3 tail: "e90a"
+    tried what: "wrong at the start" letters: 0 tail: "ff"
+    tried what: "cut short at the end" letters: 2 tail: "e282"
+    tried what: "a surrogate" letters: 2 tail: "eda080"
+    tried what: "too long a form" letters: 2 tail: "c0af"
+    tried what: "after a valid sequence" letters: 1 tail: "c3a980"
+    tried what: "across the first read" letters: 4095 tail: "c3a961"
+    tried what: "wrong after the first read" letters: 5000 tail: "c328"
+    io.remove path: place
+}
