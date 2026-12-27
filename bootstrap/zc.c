@@ -43809,16 +43809,18 @@ static int64_t z_time_monotonicNanos(void) {
 #endif
 }
 /* time.sleep -- suspend the calling thread. Restarts after EINTR so the full
-   length always elapses; Windows' Sleep is not interrupted, and counts whole
-   milliseconds. */
+   length always elapses; Windows' Sleep is not interrupted, but counts whole
+   milliseconds and may end up to a tick of its clock early, so it is called
+   again until time.instant's clock says that the length has passed. */
 #include <time.h>
 static void z_time_sleep(z_t7432_t length) {
 #if defined(_WIN32)
     int64_t ms = z_time_wait_millis(length);
-    while (ms > 0) {
-        DWORD part = ms > 0x7fffffff ? 0x7fffffff : (DWORD)ms;
-        Sleep(part);
-        ms -= (int64_t)part;
+    int64_t start = z_time_monotonicNanos();
+    int64_t left = ms;
+    while (left > 0) {
+        Sleep(left > 0x7fffffff ? 0x7fffffff : (DWORD)left);
+        left = ms - (z_time_monotonicNanos() - start) / 1000000;
     }
 #else
     if (length.f0 < 0 || length.f1 < 0) return;
@@ -51457,11 +51459,11 @@ static const z_t66_t _zag2880[] = {{ .data = "/* time.timestamp.now -- the syste
 static const z_t66_t _zag2881[] = {{ .data = "prelude.zwin32", .size = 14 }, { .data = "@moment?posix", .size = 13 }, { .data = "@filetime?win32", .size = 15 }};
 
 static const z_t7768_t _zag2882 = { { .data = "wallClock", .size = 9 }, { .data = "", .size = 0 }, { .length = 1, .data = _zag2880 }, { .length = 0, .data = NULL }, { .length = 3, .data = _zag2881 }, { .length = 0, .data = NULL }, ((bool)Z_T7794_TAG_0), ((bool)Z_T50_TAG_0), ((uint8_t)Z_T7799_TAG_0), { .length = 0, .data = NULL }, { .data = "", .size = 0 }, { .length = 0, .data = NULL }, { .length = 0, .data = NULL }, { .data = "", .size = 0 }, ((bool)Z_T50_TAG_0), ((bool)Z_T50_TAG_0) };
-static const z_t66_t _zag2883[] = {{ .data = "/* time.sleep -- suspend the calling thread. Restarts after EINTR so the full\n   length always elapses; Windows' Sleep is not interrupted, and counts whole\n   milliseconds. */\n#include <time.h>\nstatic void z_time_sleep(z_@duration@_t length) {\n#if defined(_WIN32)\n    int64_t ms = z_time_wait_millis(length);\n    while (ms > 0) {\n        DWORD part = ms > 0x7fffffff ? 0x7fffffff : (DWORD)ms;\n        Sleep(part);\n        ms -= (int64_t)part;\n    }\n#else\n    if (length.@MEMBER_duration.whole@ < 0 || length.@MEMBER_duration.nanos@ < 0) return;\n    struct timespec req;\n    req.tv_sec = (time_t)length.@MEMBER_duration.whole@;\n    req.tv_nsec = (long)length.@MEMBER_duration.nanos@;\n    while (nanosleep(&req, &req) != 0 && errno == EINTR) {\n    }\n#endif\n}", .size = 756 }};
+static const z_t66_t _zag2883[] = {{ .data = "/* time.sleep -- suspend the calling thread. Restarts after EINTR so the full\n   length always elapses; Windows' Sleep is not interrupted, but counts whole\n   milliseconds and may end up to a tick of its clock early, so it is called\n   again until time.instant's clock says that the length has passed. */\n#include <time.h>\nstatic void z_time_sleep(z_@duration@_t length) {\n#if defined(_WIN32)\n    int64_t ms = z_time_wait_millis(length);\n    int64_t start = z_time_monotonicNanos();\n    int64_t left = ms;\n    while (left > 0) {\n        Sleep(left > 0x7fffffff ? 0x7fffffff : (DWORD)left);\n        left = ms - (z_time_monotonicNanos() - start) / 1000000;\n    }\n#else\n    if (length.@MEMBER_duration.whole@ < 0 || length.@MEMBER_duration.nanos@ < 0) return;\n    struct timespec req;\n    req.tv_sec = (time_t)length.@MEMBER_duration.whole@;\n    req.tv_nsec = (long)length.@MEMBER_duration.nanos@;\n    while (nanosleep(&req, &req) != 0 && errno == EINTR) {\n    }\n#endif\n}", .size = 968 }};
 
-static const z_t66_t _zag2884[] = {{ .data = "prelude.zwin32", .size = 14 }, { .data = "@wait_millis?win32", .size = 18 }};
+static const z_t66_t _zag2884[] = {{ .data = "prelude.zwin32", .size = 14 }, { .data = "@wait_millis?win32", .size = 18 }, { .data = "monotonicNanos?win32", .size = 20 }};
 
-static const z_t7768_t _zag2885 = { { .data = "sleep", .size = 5 }, { .data = "", .size = 0 }, { .length = 1, .data = _zag2883 }, { .length = 0, .data = NULL }, { .length = 2, .data = _zag2884 }, { .length = 0, .data = NULL }, ((bool)Z_T7794_TAG_0), ((bool)Z_T50_TAG_0), ((uint8_t)Z_T7799_TAG_0), { .length = 0, .data = NULL }, { .data = "", .size = 0 }, { .length = 0, .data = NULL }, { .length = 0, .data = NULL }, { .data = "", .size = 0 }, ((bool)Z_T50_TAG_0), ((bool)Z_T50_TAG_0) };
+static const z_t7768_t _zag2885 = { { .data = "sleep", .size = 5 }, { .data = "", .size = 0 }, { .length = 1, .data = _zag2883 }, { .length = 0, .data = NULL }, { .length = 3, .data = _zag2884 }, { .length = 0, .data = NULL }, ((bool)Z_T7794_TAG_0), ((bool)Z_T50_TAG_0), ((uint8_t)Z_T7799_TAG_0), { .length = 0, .data = NULL }, { .data = "", .size = 0 }, { .length = 0, .data = NULL }, { .length = 0, .data = NULL }, { .data = "", .size = 0 }, ((bool)Z_T50_TAG_0), ((bool)Z_T50_TAG_0) };
 static const z_t66_t _zag2886[] = {{ .data = "/* time.localOffset -- the local clock's lead on UTC, in seconds, at `seconds`\n   after the start of 1970: the local date and time the OS gives for that moment,\n   read back as if it were UTC, less the moment. 0 when the OS gives none. POSIX\n   reads $TZ, or the system's setting without it; Windows the system's setting,\n   whose rules start in 1601. */\n#include <time.h>\n#if defined(_WIN32) && defined(__TINYC__)\n/* tcc's Windows headers are older than this call; its import list has it */\nWINBASEAPI BOOL WINAPI GetTimeZoneInformationForYear(USHORT year, void* from, LPTIME_ZONE_INFORMATION zone);\n#endif\nstatic int32_t z_time_localOffsetSeconds(int64_t seconds) {\n#if defined(_WIN32)\n    if (seconds < -INT64_C(11644473600)) seconds = -INT64_C(11644473600);\n    uint64_t units = (uint64_t)(seconds + INT64_C(11644473600)) * 10000000;\n    FILETIME utc = { (DWORD)(units & 0xffffffffu), (DWORD)(units >> 32) };\n    SYSTEMTIME su;\n    SYSTEMTIME sl;\n    FILETIME local;\n    if (!FileTimeToSystemTime(&utc, &su)) return 0;\n    /* the zone's rules are those of a local year, which is not UTC's year for\n       some hours at each end of it */\n    USHORT year = su.wYear;\n    for (int i = 0; i < 2; i++) {\n        TIME_ZONE_INFORMATION tz;\n        if (!GetTimeZoneInformationForYear(year, NULL, &tz)) return 0;\n        if (!SystemTimeToTzSpecificLocalTime(&tz, &su, &sl)) return 0;\n        if (sl.wYear == year) break;\n        year = sl.wYear;\n    }\n    if (!SystemTimeToFileTime(&sl, &local)) return 0;\n    uint64_t there = ((uint64_t)local.dwHighDateTime << 32) | local.dwLowDateTime;\n    return (int32_t)((int64_t)(there / 10000000) - (int64_t)(units / 10000000));\n#else\n    time_t t = (time_t)seconds;\n    struct tm tm;\n    tzset();\n    if (localtime_r(&t, &tm) == NULL) return 0;\n    /* the days from 1970-01-01, counted in years that start in March */\n    int64_t y = (int64_t)tm.tm_year + 1900 - (tm.tm_mon < 2);\n    int64_t m = (tm.tm_mon + 10) % 12;\n    int64_t era = (y >= 0 ? y : y - 399) / 400;\n    int64_t yoe = y - era * 400;\n    int64_t days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + (153 * m + 2) / 5 + tm.tm_mday - 1 - 719468;\n    int64_t sec = tm.tm_sec > 59 ? 59 : tm.tm_sec;\n    return (int32_t)(days * 86400 + (int64_t)tm.tm_hour * 3600 + (int64_t)tm.tm_min * 60 + sec - seconds);\n#endif\n}", .size = 2316 }};
 
 static const z_t7768_t _zag2887 = { { .data = "localOffsetSeconds", .size = 18 }, { .data = "", .size = 0 }, { .length = 1, .data = _zag2886 }, { .length = 0, .data = NULL }, { .length = 1, .data = _zag1822 }, { .length = 0, .data = NULL }, ((bool)Z_T7794_TAG_0), ((bool)Z_T50_TAG_0), ((uint8_t)Z_T7799_TAG_0), { .length = 0, .data = NULL }, { .data = "", .size = 0 }, { .length = 0, .data = NULL }, { .length = 0, .data = NULL }, { .data = "", .size = 0 }, ((bool)Z_T50_TAG_0), ((bool)Z_T50_TAG_0) };

@@ -122,20 +122,22 @@ implementation: (
         (
             c.row
             key: "sleep"
-            needs: list { "prelude.zwin32" "@wait_millis?win32" }
+            needs: list { "prelude.zwin32" "@wait_millis?win32" "monotonicNanos?win32" }
             fragments: list {
                 """
                 /* time.sleep -- suspend the calling thread. Restarts after EINTR so the full
-                   length always elapses; Windows' Sleep is not interrupted, and counts whole
-                   milliseconds. */
+                   length always elapses; Windows' Sleep is not interrupted, but counts whole
+                   milliseconds and may end up to a tick of its clock early, so it is called
+                   again until time.instant's clock says that the length has passed. */
                 #include <time.h>
                 static void z_time_sleep(z_@duration@_t length) {
                 #if defined(_WIN32)
                     int64_t ms = z_time_wait_millis(length);
-                    while (ms > 0) {
-                        DWORD part = ms > 0x7fffffff ? 0x7fffffff : (DWORD)ms;
-                        Sleep(part);
-                        ms -= (int64_t)part;
+                    int64_t start = z_time_monotonicNanos();
+                    int64_t left = ms;
+                    while (left > 0) {
+                        Sleep(left > 0x7fffffff ? 0x7fffffff : (DWORD)left);
+                        left = ms - (z_time_monotonicNanos() - start) / 1000000;
                     }
                 #else
                     if (length.@MEMBER_duration.whole@ < 0 || length.@MEMBER_duration.nanos@ < 0) return;
