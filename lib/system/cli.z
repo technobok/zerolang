@@ -54,7 +54,7 @@ OptionDef: class {
     help: String
     # whether omitting it is an error rather than a default
     required: bool
-    # whether every value written is kept, and not only the last
+    # whether it may be written more than once, every value being kept
     # (`Parsed.optionAll`)
     repeats: bool
 }
@@ -76,7 +76,7 @@ CliError: class {
     # what kind of mistake it is
     kind: clierrorkind
     # the word the mistake is about: the token as it was written, or the name of
-    # the member that is missing
+    # the member that is missing or given again
     token: String
     # the mistake in words, on one line: `unknown option '--quiet'`. It does not
     # name the program
@@ -99,6 +99,8 @@ CliError: class {
             eq: token.indexOf needle: "="
             name: token.substring from: 0 to: (eq.or d: token.length)
             t = "\{name} takes no value"
+        } case repeatedOption then {
+            t = "\{token} is given more than once"
         }
         return (meta.create :kind token: token.string text: t)
     }
@@ -118,6 +120,9 @@ clierrorkind: variant {
     missingRequired: null
     # a value given to a flag, which takes none; the token is as given
     unexpectedArg: null
+    # an option written again that does not repeat; the token is its name, long
+    # or short as the second one is written
+    repeatedOption: null
 }
 
 # Spec -- parser registration state. Built incrementally by
@@ -188,7 +193,7 @@ Parsed: class {
         return (t.flagSet.contains item: name.asString)
     }
 
-    # Value of an option, or none.
+    # Value of an option, or none. An option that repeats answers its last.
     option: function {t: this.view name: StringView} out Option String is {
         return (valueOf m: t.optionValues :name)
     }
@@ -199,7 +204,7 @@ Parsed: class {
     }
 
     # Every value kept for an option, in the order written: all of them for
-    # an option declared `repeats:`, the last for any other. Empty when the
+    # an option declared `repeats:`, the one of any other. Empty when the
     # option was not written.
     optionAll: function {t: this.view name: StringView} out List String is {
         all: List String
@@ -264,7 +269,8 @@ addOption: function {
     help: String.take
     # true to make omitting it a missingRequired error
     required: bool
-    # true to keep every value written, for `Parsed.optionAll`
+    # true to let it be written more than once and keep every value, for
+    # `Parsed.optionAll`; otherwise the second one is a repeatedOption error
     repeats: false
 } is {
     spec.options.append (OptionDef :name :shortName :help :required :repeats)
@@ -311,6 +317,8 @@ step: variant {
     noValue: null
     # a flag was written with a value, `--name=value`
     flagValue: null
+    # the option at this index has a value already and does not repeat
+    repeated: u64
 }
 
 # spelled -- whether a declared member answers to `name`: by its short alias
@@ -341,12 +349,20 @@ setFlag: function {spec: Spec.view p: Parsed.borrow i: u64} is {
     p.flagSet.append (spec.flags.get :i).name.copy
 }
 
-# setOption -- records `value` for the option at `i`, under its long name. A
-# value given earlier is replaced; an option that repeats keeps it as well.
-setOption: function {spec: Spec.view p: Parsed.borrow i: u64 value: String.take} is {
+# setOption -- records `value` for the option at `i`, under its long name, and
+# answers `read`, what reading it took. An option that repeats keeps every value
+# and answers its last by name; any other is refused when it has a value.
+setOption: function {
+    spec: Spec.view p: Parsed.borrow i: u64 value: String.take read: step
+} out step is {
     o: spec.options.get :i
-    if o.repeats then p.repeatValues.append (OptionValue name: o.name.copy value: value.copy)
+    if o.repeats then {
+        p.repeatValues.append (OptionValue name: o.name.copy value: value.copy)
+    } else if (p.optionValues.has key: o.name) then {
+        return (step.repeated i)
+    }
     p.optionValues.set key: o.name.copy :value
+    return read
 }
 
 # nextValue -- gives the option at `i` the token after `at` as its value,
@@ -359,8 +375,7 @@ nextValue: function {
     i: u64
 } out step is {
     if (at + 1) >= args.length then return step.noValue
-    setOption :spec :p :i value: (args.get i: at + 1).copy
-    return step.two
+    return (setOption :spec :p :i value: (args.get i: at + 1).copy read: step.two)
 }
 
 # readLong -- the token at `at` is `--name` or `--name=value`
@@ -378,8 +393,8 @@ readLong: function {spec: Spec.view args: (List String).view at: u64 p: Parsed.b
         match (
             eq
         ) case some then {
-            setOption :spec :p i: m value: (tok.substring from: eq + 1 to: tok.length).string
-            return step.one
+            value: (tok.substring from: eq + 1 to: tok.length).string
+            return (setOption :spec :p i: m :value read: step.one)
         } case none then {
             return (nextValue :spec :args :at :p i: m)
         }
@@ -407,8 +422,8 @@ readBundle: function {
             setFlag :spec :p i: m
         } case optionAt then {
             if (k + 1) == tok.length then return (nextValue :spec :args :at :p i: m)
-            setOption :spec :p i: m value: (tok.substring from: k + 1 to: tok.length).string
-            return step.one
+            value: (tok.substring from: k + 1 to: tok.length).string
+            return (setOption :spec :p i: m :value read: step.one)
         } case unknown then {
             return step.unknown
         }
@@ -483,8 +498,17 @@ refusal: function {
     return (CliError :spec :kind token: (args.get i: at).stringView)
 }
 
+# repeatRefusal -- the CliError of the option at `i`, given again by the token
+# `tok`: it carries the option's name in the form that token writes it
+repeatRefusal: function {spec: Spec.view i: u64 tok: StringView} out CliError is {
+    o: spec.options.get :i
+    long: tok.startsWith prefix: "--"
+    token: if long then o.name.stringView else o.shortName.stringView
+    return (CliError :spec kind: clierrorkind.repeatedOption :token)
+}
+
 # walk -- reads every token of `args` from position `first` on into `p`.
-# Answers the error of the first token it refuses, which carries that token.
+# Answers the error of the first token it refuses.
 walk: function {
     spec: Spec.view args: (List String).view first: u64 p: Parsed.borrow
 } out Option CliError is {
@@ -509,6 +533,8 @@ walk: function {
             return (Option.some (refusal :spec kind: clierrorkind.missingValue :args at: i))
         } case flagValue then {
             return (Option.some (refusal :spec kind: clierrorkind.unexpectedArg :args at: i))
+        } case repeated then {
+            return (Option.some (repeatRefusal :spec i: s tok: (args.get :i).stringView))
         }
     }
     return (Option.none CliError)
