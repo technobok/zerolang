@@ -5434,21 +5434,24 @@ typeParamMemberTid: function {
     return bt
 }
 
-# checkStrConversion -- `.str` on a String, a StringView or a str, or on a
-# string literal read as its StringView, is the sized-conversion form: the path
-# resolves to the str TEMPLATE (unstamped -- the call check mints the sized
-# instance and stamps only the Call node). It converts a VALUE: through a type
-# (`String.str s to: 8`) there is no value to convert, and it is refused for
-# that. Unhandled on any other base.
+# checkStrConversion -- `.str` or `.strTruncated` on a str or on a string literal
+# is the sized-conversion form: the path resolves to the str TEMPLATE (unstamped
+# -- callchecks.checkStrFits mints the sized instance and stamps only the Call
+# node), since whether it can fail depends on both sizes. It converts a VALUE:
+# through a type there is no value to convert, and it is refused for that.
+# Unhandled on any other base, whose methods they are.
 checkStrConversion: function {
-    st: zenv.ZSymbolTable ast: Ast unitDecl: ztypes.declid dp: dpref bt: ztypes.tid
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    dp: dpref
+    bt: ztypes.tid
+    cnId: zast.nameid
+    # the path is read, not called, so nothing gives the size
+    read: bool
 } out callleg is {
     miss: callleg handled: false tid: ztypes.tid
-    isStrBase: (
-        (bt == (stdTid :ast :st wk: zast.wellKnown.slot.tyString)) or
-        (bt == (stdTid :ast :st wk: zast.wellKnown.slot.tyStringView)) or
-        (bt == st.reg.literalTextTid)
-    )
+    isStrBase: bt == st.reg.literalTextTid
     if isStrBase.not then {
         bgo: st.reg.genericOriginOf tid: bt
         if bgo.notZero when (
@@ -5473,9 +5476,36 @@ checkStrConversion: function {
         )
         return (callleg handled: true tid: ztypes.tid.zero)
     }
+    if read then {
+        refuseStrWithoutSize :st :ast :dp :cnId
+        return (callleg handled: true tid: ztypes.tid.zero)
+    }
     sto: stdtypes.stdTidOpt :ast :st wk: zast.wellKnown.slot.tyStr
     if sto.some then return (callleg handled: true tid: sto)
     return miss
+}
+
+# isStrConversionName -- `cnId` is a conversion to a str: `str`, `strTruncated`
+isStrConversionName: function {cnId: zast.nameid} out bool is {
+    return (cnId == zast.wellKnown.slot.tyStr) or (cnId == zast.wellKnown.slot.wkStrTruncated)
+}
+
+# refuseStrWithoutSize -- report the conversion to a str `dp`, whose name is `cnId`,
+# for the size it does not give
+refuseStrWithoutSize: function {st: zenv.ZSymbolTable ast: Ast dp: dpref cnId: zast.nameid} is {
+    nm: zast.nameTextAt :ast ref: cnId
+    (
+        addErrorWithHint
+        :st
+        nodeid: dp.nid
+        lineno: dp.lineno
+        colno: dp.colno
+        e: zast.err.callError
+        msg: "missing required argument 'to': '.\{nm}' takes the size of the str"
+        note: String
+        hint: "write the size: `x.\{nm} to: 8`"
+        width: 0
+    )
 }
 
 # checkMarkerMember -- the access and conversion markers a dotted path can name
@@ -5490,6 +5520,8 @@ checkMarkerMember: function {
     dp: dpref
     bt: ztypes.tid
     cnId: zast.nameid
+    # the path is read, not called
+    read: bool
 } out callleg is {
     # `.private` / `.public` access markers: the path carries the base's
     # type (the access view is a dump-filtered shell, not a member).
@@ -5580,7 +5612,9 @@ checkMarkerMember: function {
         )
         return (callleg handled: true tid: ztypes.tid.zero)
     }
-    if cnId == zast.wellKnown.slot.tyStr then return (checkStrConversion :st :ast :unitDecl :dp :bt)
+    if (isStrConversionName :cnId) then {
+        return (checkStrConversion :st :ast :unitDecl :dp :bt :cnId :read)
+    }
     if (moves.isLendMarker :st nid: dp.nid :cnId) then {
         # a `.borrow` VALUE bound by a binding or a `with` is a second name for
         # what it names: the alias may write through itself, so it pins the
@@ -5814,7 +5848,7 @@ checkDottedOn: function {
     if (refuseStaticMarker :st :ast :dp :bt :cnId) then return ztypes.tid.zero
     noStorage: moves.refuseMarkerWithoutStorage :st :ast :dp :bt :cnId
     if noStorage then return ztypes.tid.zero
-    mkm: checkMarkerMember :st :ast :unitDecl :dp :bt :cnId
+    mkm: checkMarkerMember :st :ast :unitDecl :dp :bt :cnId read: coerce
     if mkm.handled then return mkm.tid
     xfm: moves.checkTransferMarker :st :unitDecl :ast :dp :bt :cnId
     if xfm.handled then return xfm.tid

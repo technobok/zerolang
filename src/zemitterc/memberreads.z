@@ -561,7 +561,7 @@ isSvAsStringNode: function {
     }
 }
 
-# emitStrConvCall -- the `.str` sized-conversion method on a String / StringView
+# emitStrConvCall -- the `.str` / `.strTruncated` conversion on a String / StringView
 # / str parent: `<parent>.str to: N` -> z_String_to_<name>(data, len). "" when
 # not a .str-to-str conversion. The capacity rides the result mono type.
 emitStrConvCall: function {
@@ -571,7 +571,8 @@ emitStrConvCall: function {
     facts: exprfacts.borrow
 } out String is {
     mnId: aliasChildNameId :prog n: (prog.ast.nodes.getView i: call.callable)
-    if mnId != zast.wellKnown.slot.tyStr then return "".string
+    isConv: (mnId == zast.wellKnown.slot.tyStr) or (mnId == zast.wellKnown.slot.wkStrTruncated)
+    if isConv.not then return "".string
     callTid: stampIdOf :prog nid: call.nodeid
     rid: chaseAggregateTypedef :prog :ctx tid: callTid
     if (
@@ -607,8 +608,8 @@ emitStrConvCall: function {
             pvF = pathFacts
         }
     }
-    if ptid == ctx.known.svTid when pvF.once then {
-        # a view, bound so the call runs once; there is nothing to free
+    if ptid != ctx.known.strTid when pvF.once then {
+        # a view or a str, bound so the call runs once; there is nothing to free
         pv = (
             argforms.hoistForAddress
             :prog
@@ -618,6 +619,8 @@ emitStrConvCall: function {
             argNid: zast.nodeid
         )
     }
+    # the receiver of a method of its own type is a pointer
+    if (pathIsPointer :prog :ctx n: (prog.ast.nodes.getView i: rn)) then pv = "(*\{pv})"
     lenAcc: "len".string
     if ptid == ctx.known.strTid then lenAcc = "size".string
     if ptid == ctx.known.svTid then lenAcc = "size".string

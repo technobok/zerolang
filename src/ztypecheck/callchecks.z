@@ -3281,11 +3281,102 @@ checkDottedTypeApplication: function {
         if namesType then {
             checkTypeApplicationValue :ast :st :call tid: gres
             stampConstructionKind :st nid: call.nid tid: gres
+            return (callleg handled: true tid: gres)
         }
-        return (callleg handled: true tid: gres)
+        return (callleg handled: true tid: (checkStrFits :st :unitDecl :ast :call made: gres))
     }
     if namesType.not then return (callleg handled: false tid: ztypes.tid.zero)
     return (fieldBoundGenericConstruction :st :unitDecl :ast :call :tplId vok: vokD errB: errD)
+}
+
+# checkStrFits -- the conversion `x.str to: N` of a literal or a str
+# (memberaccess.checkStrConversion), which makes a `made`. One that always fits is
+# a `made`: a literal of at most N bytes, a str that holds at most N, and every
+# `strTruncated`. A longer literal is an error, and any other str is converted as
+# the StringView over it is, whose `str` answers a result.
+checkStrFits: function {
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    ast: Ast
+    call: callref
+    made: ztypes.tid
+} out ztypes.tid is {
+    dp: statics.dpRefAt :ast nid: call.callable
+    cnId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
+    if cnId == zast.wellKnown.slot.wkStrTruncated then return made
+    room: st.reg.sizedLength specId: made
+    from: walkTypeOf :st nid: dp.parent
+    if from == st.reg.literalTextTid then {
+        cv: st.typing.nodeConstAt nid: dp.parent
+        n: (consteval.constStringAt :st id: cv.strId).length
+        if (st.reg.isPartialOf tid: made).not when n > room then (
+            addErrorWithHint
+            :st
+            nodeid: call.nid
+            lineno: call.lineno
+            colno: call.colno
+            e: zast.err.typeError
+            msg: "a text of \{n} bytes does not fit in a str of \{room}"
+            note: "".string
+            hint: "cut it with `.strTruncated to: \{room}`"
+            width: 1
+        )
+        return made
+    }
+    # in a template's walk a size may be the instance's to know
+    if (st.reg.isPartialOf tid: made) or (st.reg.isPartialOf tid: from) then return ztypes.tid
+    if (st.reg.sizedLength specId: from) <= room then return made
+    viewed: (
+        valuechecks.freshPath
+        :ast
+        from: dp.nid
+        parent: dp.parent
+        child: (
+            valuechecks.madeAtom
+            :ast
+            from: dp.child
+            name: zast.wellKnown.slot.wkStringView
+            line: dp.lineno
+            col: dp.colno
+        )
+        line: dp.lineno
+        col: dp.colno
+    )
+    path: (
+        valuechecks.freshPath
+        :ast
+        from: dp.nid
+        parent: viewed
+        child: dp.child
+        line: dp.lineno
+        col: dp.colno
+    )
+    args: ListVal zast.nodeid
+    i: u64
+    for i < call.nargs loop {
+        args.append (zast.callArgAt :ast nid: call.nid :i)
+        i = i + 1
+    }
+    (
+        valuechecks.setCall
+        :ast
+        id: call.nid
+        callable: path
+        arguments: (zast.kidsAdd kids: ast.kids xs: args)
+        line: call.lineno
+        col: call.colno
+    )
+    settled: st.walk.value.walkedReceiver
+    st.walk.value.walkedReceiver = moves.valueUnder :st :ast :unitDecl nid: dp.parent
+    t: (
+        memberaccess.checkCall
+        :st
+        :unitDecl
+        :ast
+        call: (statics.callRefAt :ast nid: call.nid)
+    )
+    st.walk.value.walkedReceiver = settled
+    return t
 }
 
 # checkResolvedValueCall -- the callable resolved through the dotted walk to
@@ -4148,8 +4239,8 @@ takesStrContent: function {
 }
 
 # checkStrContent -- a str constructed from its content (`(str to: 8) from: x`) is
-# the conversion `x.str to: 8`, which cuts the content at the capacity: the
-# call becomes that one, and is checked as it.
+# the conversion `x.str to: 8` of an `x` that always fits: the call becomes that
+# one, and is checked as it.
 checkStrContent: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
@@ -4160,6 +4251,11 @@ checkStrContent: function {
     arg: argRefAt :ast nid: (zast.callArgAt :ast nid: call.nid i: 0)
     line: arg.lineno
     col: arg.colno
+    # a size that a template's walk does not know is its instance's to check
+    if (st.reg.isPartialOf tid: strTid) then {
+        checkValueAt :st :unitDecl :ast nid: arg.operation
+        return strTid
+    }
     capText: "\{st.reg.sizedLength specId: strTid}"
     capName: zast.poolSet pool: ast.names text: capText.stringView
     capId: valuechecks.madeAtom :ast from: arg.nid name: capName :line :col
@@ -4197,13 +4293,32 @@ checkStrContent: function {
         line: call.lineno
         col: call.colno
     )
-    return (
+    got: (
         memberaccess.checkCall
         :st
         :unitDecl
         :ast
         call: (statics.callRefAt :ast nid: call.nid)
     )
+    if got.isZero or (got == strTid) then return got
+    (
+        addErrorWithHint
+        :st
+        nodeid: arg.nid
+        lineno: line
+        colno: col
+        e: zast.err.typeError
+        msg: "the content may be longer than the \{capText} bytes of a '\{(
+            specWrittenName
+            :st
+            :ast
+            tid: strTid
+        )}'"
+        note: "".string
+        hint: "`x.str to: \{capText}` answers a result to check, and `x.strTruncated to: \{capText}` cuts x"
+        width: 1
+    )
+    return strTid
 }
 
 # checkGenericCreate -- a construction whose type writes a `create` with type
@@ -4833,6 +4948,56 @@ callOwningReceiver: function {
     if st.templateWalk or (st.reg.isNativeFunction tid: mid) then {
         zast.tableSet :ast id: nid child: asWritten
     } else ast.writtenAs.set key: callee value: (methodPathOf :st :ast :nid :dp)
+    return t
+}
+
+# checkReadAsCall -- the read `dp` of the method `mid`, where it is checked as a call:
+# of a method that owns its receiver, and of one with type parameters of its own,
+# which the call binds, each to its default
+checkReadAsCall: function {
+    st: zenv.ZSymbolTable unitDecl: ztypes.declid ast: Ast dp: dpref mid: ztypes.tid
+} out callleg is {
+    if (moves.methodOwnsReceiver :st :mid) then {
+        return (
+            callleg
+            handled: true
+            tid: (callOwningReceiver :st :unitDecl :ast nid: dp.nid :dp :mid)
+        )
+    }
+    if (st.reg.genericParamCountOf tdecl: (st.typing.declIdOfType typeId: mid)) == 0 then {
+        return (callleg handled: false tid: ztypes.tid.zero)
+    }
+    return (callleg handled: true tid: (callGenericRead :st :unitDecl :ast :dp))
+}
+
+# callGenericRead -- the read `dp` of a method with type parameters of its own, checked
+# as the call without arguments that it is
+callGenericRead: function {
+    st: zenv.ZSymbolTable unitDecl: ztypes.declid ast: Ast dp: dpref
+} out ztypes.tid is {
+    asWritten: ast.nodes.get i: dp.nid
+    none: ListVal zast.nodeid
+    (
+        valuechecks.setCall
+        :ast
+        id: dp.nid
+        callable: (methodPathOf :st :ast nid: dp.nid :dp)
+        arguments: (zast.kidsAdd kids: ast.kids xs: none)
+        line: dp.lineno
+        col: dp.colno
+    )
+    settled: st.walk.value.walkedReceiver
+    st.walk.value.walkedReceiver = moves.valueUnder :st :ast :unitDecl nid: dp.parent
+    t: (
+        memberaccess.checkCall
+        :st
+        :unitDecl
+        :ast
+        call: (statics.callRefAt :ast nid: dp.nid)
+    )
+    st.walk.value.walkedReceiver = settled
+    # each instance copies a template's rows, and rewrites its own
+    if st.templateWalk then zast.tableSet :ast id: dp.nid child: asWritten
     return t
 }
 
