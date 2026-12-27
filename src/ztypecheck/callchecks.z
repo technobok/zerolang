@@ -3636,7 +3636,7 @@ settleCertainErrors: function {st: zenv.ZSymbolTable ast: Ast.view} is {
     n: st.walk.fn.certainCalls.length
     if n == 0 then return
     whole: st.typing.everything or st.typing.mainUnitAll
-    usedBy: instanceUses :st
+    usedBy: bodies.instanceUses :st
     i: u64
     for i < n loop {
         c: st.walk.fn.certainCalls.get :i
@@ -3649,35 +3649,6 @@ settleCertainErrors: function {st: zenv.ZSymbolTable ast: Ast.view} is {
         }
         st.typing.certainErrors.append from: e.take
     }
-}
-
-# instanceUses -- each instance that code which may run uses -> the first such
-# call, in code that is no instance's or in an instance used so itself. The
-# calls followed outward from an instance so end at code that is no instance's.
-instanceUses: function {st: zenv.ZSymbolTable.view} out (
-    IdMapV
-    ztypes.tid
-    v: ztyping.instancecall
-) is {
-    uses: IdMapV ztypes.tid v: ztyping.instancecall
-    found: true
-    for found loop {
-        found = false
-        for each c: st.walk.fn.instanceCalls loop {
-            if (uses.has key: c.made) then continue
-            # an instance that no call makes is used by what declares it
-            runs: (
-                c.within.isZero or
-                (uses.has key: c.within) or
-                (st.walk.fn.monoSite.has key: c.within).not
-            )
-            if runs then {
-                uses.set key: c.made value: c
-                found = true
-            }
-        }
-    }
-    return uses
 }
 
 # certainErrorData -- what is reported for the certain `error` `c`. In an
@@ -3709,15 +3680,8 @@ certainErrorData: function {
     between: optionval.none ztyping.monosite
     use: usedBy.get key: c.mono
     if use.some then {
-        outer = use.site
-        within: use.within
-        if within.notZero then between = (optionval ztyping.monosite).some use.site
-        for within.notZero loop {
-            next: usedBy.get key: within
-            if next.none then break
-            outer = next.site
-            within = next.within
-        }
+        outer = bodies.programCall :usedBy :use
+        if use.within.notZero then between = (optionval ztyping.monosite).some use.site
     }
     made: bodies.instanceNote :st :ast mono: c.mono site: between
     home: zast.nameTextAt :ast ref: (st.typing.decls.get i: c.home).name

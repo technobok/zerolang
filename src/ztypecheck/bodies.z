@@ -1733,7 +1733,7 @@ stampOneFnMono: function {
         declId: fnTemplateDecl
     )
     st.typing.endInstanceWalk next: (nextRowOf :ast)
-    noteInstanceErrors :st :ast mono: monoId from: errsBefore
+    noteInstanceErrors :st mono: monoId from: errsBefore
     st.walk.fn.synthOwnerUnit = prevOwnerUnit
     st.walk.fn.synthOwnerName = prevOwnerName
     st.walk.fn.currentThisTid = prevT
@@ -2023,7 +2023,7 @@ stampOneClassMono: function {
         mOps = ListVal zast.nodeid
         collectOwedMembers :st :ast :clsOpId :monoId names: mNames ops: mOps
     }
-    noteInstanceErrors :st :ast mono: monoId from: errsBefore
+    noteInstanceErrors :st mono: monoId from: errsBefore
     st.walk.fn.synthOwnerUnit = prevOwnerUnit
     st.walk.fn.synthOwnerName = prevOwnerName
     st.walk.fn.currentThisTid = prevT
@@ -2073,7 +2073,7 @@ stampMemberFnMonos: function {
             declId: methodDecl
         )
         st.typing.endInstanceWalk next: (nextRowOf :ast)
-        noteInstanceErrors :st :ast mono: t from: errsBefore
+        noteInstanceErrors :st mono: t from: errsBefore
         recordMintedBy :st monoId: t :minted
     }
 }
@@ -2461,26 +2461,96 @@ templateRepeatsInMints: function {st: zenv.ZSymbolTable.view monoId: ztypes.tid}
 }
 
 # noteInstanceErrors -- the errors an instance walk raised from `from` on are
-# about the instance, not the template text they point at: each gains a note
-# naming the template, its type arguments and the call that instantiated it.
-# Duck typing puts a type's missing member inside library code, and without
-# this the reader would not know which instantiation to look at. Once per
-# instance: an error the instance's own constant fold raised inside its walk
-# (foldInstanceConstant) already names it.
-noteInstanceErrors: function {st: zenv.ZSymbolTable ast: Ast.view mono: ztypes.tid from: u64} is {
-    n: st.typing.errors.length
-    if n <= from then return
-    ctxt: instanceNote :st :ast :mono site: (st.walk.fn.monoSite.get key: mono)
-    i: from
-    for i < n loop {
-        e: st.typing.errors.getMut :i
-        if e.note.length == 0 then {
-            e.note = ctxt.copy
-        } else if (e.note.startsWith prefix: ctxt).not then {
-            e.note = "\{ctxt.stringView}; \{e.note.stringView}"
+# about the instance, not only the template text they point at: each gets a note
+# that says which instance it is (settleInstanceNotes).
+noteInstanceErrors: function {st: zenv.ZSymbolTable mono: ztypes.tid from: u64} is {
+    to: st.typing.errors.length
+    if to > from then st.walk.fn.instanceErrors.append (zenv.instanceerrors :mono :from :to)
+}
+
+# settleInstanceNotes -- the note of each error an instance walk raised, once every
+# body is walked: it names the template, its arguments and the call that
+# instantiated it, and, where that call is in an instance too, the program's
+# call that led there. Duck typing puts a type's missing member inside library
+# code, and without this the reader would not know which of their lines to look
+# at. Once per instance: an error the instance's own constant fold raised inside
+# its walk (foldInstanceConstant) already names it.
+settleInstanceNotes: function {st: zenv.ZSymbolTable ast: Ast.view} is {
+    if st.walk.fn.instanceErrors.length == 0 then return
+    usedBy: instanceUses :st
+    for each raised: st.walk.fn.instanceErrors loop {
+        ctxt: (
+            instanceNote
+            :st
+            :ast
+            mono: raised.mono
+            site: (st.walk.fn.monoSite.get key: raised.mono)
+        )
+        use: usedBy.get key: raised.mono
+        if use.some when use.within.notZero then {
+            outer: programCall :usedBy :use
+            ctxt.append ", from the call at \{siteText :st :ast site: outer}"
         }
-        i = i + 1
+        i: raised.from
+        for i < raised.to loop {
+            e: st.typing.errors.getMut :i
+            if e.note.length == 0 then {
+                e.note = ctxt.copy
+            } else if (e.note.startsWith prefix: ctxt).not then {
+                e.note = "\{ctxt.stringView}; \{e.note.stringView}"
+            }
+            i = i + 1
+        }
     }
+}
+
+# instanceUses -- each instance that code which may run uses -> the first such
+# call, in code that is no instance's or in an instance used so itself. The
+# calls followed outward from an instance so end at code that is no instance's.
+instanceUses: function {st: zenv.ZSymbolTable.view} out (
+    IdMapV
+    ztypes.tid
+    v: ztyping.instancecall
+) is {
+    uses: IdMapV ztypes.tid v: ztyping.instancecall
+    found: true
+    for found loop {
+        found = false
+        for each c: st.walk.fn.instanceCalls loop {
+            if (uses.has key: c.made) then continue
+            # an instance that no call makes is used by what declares it
+            runs: (
+                c.within.isZero or
+                (uses.has key: c.within) or
+                (st.walk.fn.monoSite.has key: c.within).not
+            )
+            if runs then {
+                uses.set key: c.made value: c
+                found = true
+            }
+        }
+    }
+    return uses
+}
+
+# programCall -- the call in code that is no instance's which leads to `use`:
+# outward from the instance whose body holds each call
+programCall: function {
+    usedBy: (IdMapV ztypes.tid v: ztyping.instancecall).view use: ztyping.instancecall
+} out ztyping.monosite is {
+    at: use
+    for at.within.notZero loop {
+        next: usedBy.get key: at.within
+        if next.none then break
+        at = next
+    }
+    return at.site
+}
+
+# siteText -- where `site` is, as a note names it: "app.z line 14"
+siteText: function {st: zenv.ZSymbolTable.view ast: Ast.view site: ztyping.monosite} out String is {
+    uname: (st.typing.decls.get i: site.unitDecl).name
+    return "\{zast.nameTextAt :ast ref: uname}.z line \{site.lineno}"
 }
 
 # instanceNote -- "in the instance of `edgeOf` with T = Circ, instantiated at
@@ -2516,12 +2586,7 @@ instanceNote: function {
         }
         i = i + 1
     }
-    if site.some then {
-        uname: (st.typing.decls.get i: site.unitDecl).name
-        un: zast.nameTextAt :ast ref: uname
-        at: ", instantiated at \{un}.z line \{site.lineno}"
-        r.append at
-    }
+    if site.some then r.append ", instantiated at \{siteText :st :ast :site}"
     return r
 }
 
@@ -2901,7 +2966,7 @@ walkUnitMonoFns: function {
     st.walk.fn.monoParamSubst = IdMapV ztypes.tid v: ztypes.tid
     st.pop
     recordMintedBy :st :monoId :minted
-    noteInstanceErrors :st :ast mono: monoId from: errsBefore
+    noteInstanceErrors :st mono: monoId from: errsBefore
 }
 
 # stampUnitNestedMethods -- the instance walk of the methods each type a generic
