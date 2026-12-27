@@ -248,11 +248,13 @@ dumpArgv: function {
 }
 
 # Flagged -- a program of a kind's flags file (tests/fixtures/<kind>_flags.zd)
-# and the flags it takes beyond the kind's own: an error fixture's `--cc tcc`,
-# to prove a refusal fires without tcc installed
+# and the flags it takes beyond the kind's own. `cc`, when non-empty, is the C
+# compiler zc is told of in place of the runner's: an error fixture's `tcc`, to
+# prove a refusal fires without tcc installed
 Flagged: class {
     name: String
     args: List String
+    cc: String
 }
 
 # errorFlagLists -- the ERROR kind's flags file under tests/fixtures
@@ -276,7 +278,8 @@ checkedPrograms: function {r: Runner.view} out Set String is {
     return names
 }
 
-# readFlags -- the programs of the flags file at `path`, appended to `into`
+# readFlags -- the programs of the flags file at `path`, appended to `into`; a
+# file whose rows name no compiler (`cc`) leaves it empty
 readFlags: function {path: StringView into: (List Flagged).borrow} is {
     doc: (zd.read :path).orPanic
     for each row: (doc.itemsAt path: "programs").orPanic loop {
@@ -285,7 +288,10 @@ readFlags: function {path: StringView into: (List Flagged).borrow} is {
             a.textAt
             path: ""
         ).orPanic.copy
-        into.append (Flagged name: (row.textAt path: "name").orPanic.copy :args)
+        cc: String
+        own: row.textAt path: "cc"
+        if own.ok then cc = own.copy
+        into.append (Flagged name: (row.textAt path: "name").orPanic.copy :args :cc)
     }
 }
 
@@ -308,6 +314,17 @@ withFlags: function {
         }
     }
     return argv
+}
+
+# compilerFor -- the C compiler zc is told of for the program `name`: the one
+# `flags` names for it, else `given`
+compilerFor: function {
+    flags: (List Flagged).view name: StringView given: StringView
+} out String is {
+    for each f: flags loop {
+        if f.cc.length > 0 when f.name.stringView == name then return f.cc.copy
+    }
+    return given.string
 }
 
 # fixtureNames -- the entries of `dir` that end in `suffix`, without it, in the
@@ -3358,12 +3375,14 @@ runLeakCases: function {r: Runner} is {
 }
 
 # errorArgv -- the command an ERROR case `name` is refused by: `zc emit` of it, as a
-# build reads it, or with `checks` the whole of it, `zc check`
-errorArgv: function {r: Runner.view name: StringView checks: bool} out List String is {
+# build reads it for the C compiler `cc`, or with `checks` the whole of it, `zc check`
+errorArgv: function {
+    r: Runner.view name: StringView cc: StringView checks: bool
+} out List String is {
     if checks.not then return (
         zcArgv
         zc: r.zc.stringView
-        ccFwd: r.ccFwd.stringView
+        ccFwd: cc
         :name
         srcdirs: (oneDir d: r.errors.stringView)
         sys: r.sys.stringView
@@ -3391,7 +3410,8 @@ runErrorCases: function {r: Runner} is {
         enm: enmS.stringView
         epe: "\{r.tmp}/\{enm}.pe"
         steps: List PoolStep
-        eza: errorArgv :r name: enm checks: (checked.has item: enmS)
+        ecc: compilerFor flags: eflags name: enm given: r.ccFwd.stringView
+        eza: errorArgv :r name: enm cc: ecc.stringView checks: (checked.has item: enmS)
         steps.append (
             zjobs.mkStep
             argv: (withFlags argv: eza flags: eflags name: enm)
