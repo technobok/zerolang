@@ -714,7 +714,6 @@ pushLoopLabel: function {
         :postTest
         listMark: tmp.listFrees.length
         contMark: tmp.listFrees.length
-        leftEarly: false
     )
     return id
 }
@@ -728,21 +727,6 @@ loopFrameOf: function {stmt: StatementState.view node: zast.nodeid} out u64 is {
         i = i - 1
     }
     return 0
-}
-
-# noteFrameLeft -- a `break` or `continue` of the frame at `idx` is being emitted.
-noteFrameLeft: function {stmt: StatementState idx: u64} is {
-    lf: stmt.loops.getMut i: idx
-    lf.leftEarly = true
-}
-
-# anyFrameLeft -- an open loop or block has already been left by a `break` or
-# `continue`, so what comes later in it does not run on every path.
-anyFrameLeft: function {stmt: StatementState.view} out bool is {
-    for each lf: stmt.loops loop {
-        if lf.leftEarly then return true
-    }
-    return false
 }
 
 # emitContLabel -- the loop-body continue target: a `continue` in a loop that
@@ -934,30 +918,8 @@ stampIdDeep: function {
     return ztypes.tid.zero
 }
 
-# plainLiteralText -- the text of a single-chunk string literal; "" for
-# interpolated or non-literal expressions.
-plainLiteralText: function {prog: Program.view n: astnode.view} out String is {
-    match (
-        n
-    ) case atomstring then {
-        if n.stringparts.count.u64 == 1 then {
-            p: prog.ast.nodes.getView i: (zast.kidAt kids: prog.ast.kids span: n.stringparts i: 0)
-            if p.stringchunk then {
-                pt: zast.literalTextAt ast: prog.ast ref: p.text
-                pc: pt.string
-                return pc
-            }
-        }
-        return "".string
-    } else {
-        return "".string
-    }
-}
-
-# emitErrorStmt -- an `error` call the fold pass could not eliminate. Behind
-# a runtime guard it panics at the call's place (reachability is not provable); in
-# unconditional position the spec says compilation fails: the message is
-# recorded for the driver and the trap emitted as a placeholder.
+# emitErrorStmt -- an `error` call that the program may reach: it panics at the
+# call's place.
 emitErrorStmt: function {
     prog: Program.view
     ctx: Ctx
@@ -968,7 +930,6 @@ emitErrorStmt: function {
 } is {
     av: String
     avF: exprfacts
-    lit: String
     got: false
     for each aId: (zast.kidsOf ast: prog.ast span: call.arguments) loop {
         a: prog.ast.nodes.getView i: aId
@@ -976,7 +937,6 @@ emitErrorStmt: function {
             got = true
             opn: prog.ast.nodes.getView i: a.operation
             av = emitExprWith :prog :ctx n: opn facts: avF
-            lit = plainLiteralText :prog n: opn
         }
     }
     okArg: false
@@ -988,24 +948,6 @@ emitErrorStmt: function {
     }
     pc: consts.panicCallC :prog :ctx nid: call.callable msg: msg.stringView
     buf.append "\{ind}\{pc};\n"
-    # proved: every path through the function reaches it, assuming each loop
-    # ends. An early exit before it can skip it, so it stays a run-time trap
-    if ctx.stmt.condDepth == 0 when ctx.gen.active.not when ctx.stmt.returnEmitted.not when (
-        anyFrameLeft
-        stmt: ctx.stmt
-    ).not then {
-        em: lit.copy
-        if em.length == 0 then em = "compile-time error".string
-        cn: prog.ast.nodes.getView i: call.callable
-        ctx.emitErrors.append (
-            ztypecheck.reachedErrorData
-            nodeid: call.callable
-            lineno: (ztypecheck.nodeLine n: cn)
-            colno: (zast.posOf n: cn).col
-            width: 5
-            msg: em.stringView
-        )
-    }
 }
 
 # emitPanicStmt -- `panic "msg"` ends the program with the message and a
@@ -1114,7 +1056,6 @@ emitCallStmt: function {
         return
     }
     if (isReturnCall :prog :call) then {
-        ctx.stmt.returnEmitted = true
         outerExit: ctx.stmt.exitNode
         ctx.stmt.exitNode = call.nodeid
         hasArg: false
@@ -1418,7 +1359,6 @@ emitBreakStmt: function {
     emitBreakFrees :prog :ctx :tmp :ind :buf
     fi: loopFrameOf stmt: ctx.stmt node: (prog.typing.controlTargetAt :nid)
     if fi > 0 then {
-        noteFrameLeft stmt: ctx.stmt idx: fi - 1
         bid: (ctx.stmt.loops.get i: fi - 1).id
         lbkg: "\{ind}goto __zbrk_\{bid};\n"
         buf.append lbkg
@@ -1443,8 +1383,6 @@ emitContinueStmt: function {
 } is {
     target: prog.typing.controlTargetAt nid: (zast.nodeIdOf :n)
     if target.notZero then {
-        fi: loopFrameOf stmt: ctx.stmt node: target
-        if fi > 0 then noteFrameLeft stmt: ctx.stmt idx: fi - 1
         postId: u64
         post: false
         from: tmp.listFrees.length
@@ -1576,7 +1514,6 @@ emitReturnStmt: function {
     outerExit: ctx.stmt.exitNode
     ctx.stmt.exitNode = interpPartNodeId :n
     if ck == zenv.divkind.exit then {
-        ctx.stmt.returnEmitted = true
         if ctx.gen.active then {
             emitExitDestroy :prog :ctx :ind :buf
             lgd: "\{ind}goto L_done;\n"
@@ -1611,15 +1548,9 @@ emitForStmt: function {
     # was not walked
     entry: (foldedLoopOf :prog nid: n.nodeid).entry
     if entry == ztyping.loopentry.never then return
-    # a loop no precondition can stop runs its body as surely as a winning
-    # branch does, so an `error` in its first iteration is reached
-    condBump: 1.u64
-    if entry == ztyping.loopentry.always then condBump = 0
-    ctx.stmt.condDepth = ctx.stmt.condDepth + condBump
     # a plain binding is evaluated at every iteration; everything below is an
     # `each` binding's walk or a loop with no binding
     if (emitPlainBindingFor :prog :ctx m: n :ind :tmp :buf) then {
-        ctx.stmt.condDepth = ctx.stmt.condDepth - condBump
         return
     }
     # THE COUNTED RANGE IS ASKED FIRST. An integer range is an ordinary
@@ -1636,17 +1567,14 @@ emitForStmt: function {
     # always breaks has a step no path reaches.
     runsOnce: (foldedLoopOf :prog nid: n.nodeid).end == ztyping.loopend.once
     if runsOnce.not when (localnames.emitIntRangeFor :prog :ctx m: n :ind :tmp :buf) then {
-        ctx.stmt.condDepth = ctx.stmt.condDepth - condBump
         return
     }
     if (localnames.emitObjIterFor :prog :ctx m: n :ind :tmp :buf) then {
-        ctx.stmt.condDepth = ctx.stmt.condDepth - condBump
         return
     }
     # do-while: no pre-conditions, a post-condition (`for loop {...} while C`).
     if n.conditions.count.u64 == 0 when n.postconditions.count.u64 > 0 then {
         emitDoWhileFor :prog :ctx :n :ind :tmp :buf
-        ctx.stmt.condDepth = ctx.stmt.condDepth - condBump
         return
     }
     # a condition that SUSPENDS, or that MOVES an owned local, cannot be
@@ -1695,7 +1623,6 @@ emitForStmt: function {
     # ends, AFTER the break label: both the path that falls out and the path
     # that jumps reach it there
     flushBlockFrees :tmp lL: lLh diverged: false :ind :buf
-    ctx.stmt.condDepth = ctx.stmt.condDepth - condBump
 }
 
 # emitDoWhileFor -- `for loop { .. } while C`: no pre-conditions and at
@@ -1981,7 +1908,13 @@ emitIfStmt: function {
                 :ctx
                 :tmp
                 body: ewb
-                scope: (branchScopeOf :prog clauses: n.clauses elseclause: n.elseclause stmt: ewb)
+                scope: (
+                    ztypecheck.branchScopeOf
+                    ast: prog.ast
+                    clauses: n.clauses
+                    elseclause: n.elseclause
+                    stmt: ewb
+                )
                 ind: indE.stringView
                 :buf
             )
@@ -1990,7 +1923,6 @@ emitIfStmt: function {
         }
         return
     }
-    ctx.stmt.condDepth = ctx.stmt.condDepth + 1
     ifAssign: String
     opened: (
         emitIfClauses
@@ -2010,7 +1942,6 @@ emitIfStmt: function {
         opened = opened - 1
         buf.append le
     }
-    ctx.stmt.condDepth = ctx.stmt.condDepth - 1
 }
 
 # withValueCType -- the C type of a `with` binding's value, as a binding's is:
@@ -2375,7 +2306,13 @@ emitCaseStmt: function {
                 :ctx
                 :tmp
                 body: mwb
-                scope: (branchScopeOf :prog clauses: n.clauses elseclause: n.elseclause stmt: mwb)
+                scope: (
+                    ztypecheck.branchScopeOf
+                    ast: prog.ast
+                    clauses: n.clauses
+                    elseclause: n.elseclause
+                    stmt: mwb
+                )
                 ind: indM.stringView
                 :buf
             )
@@ -2384,9 +2321,7 @@ emitCaseStmt: function {
         }
         return
     }
-    ctx.stmt.condDepth = ctx.stmt.condDepth + 1
     emitMatchStmt :prog :ctx m: n assignTo: "" :ind :tmp :buf
-    ctx.stmt.condDepth = ctx.stmt.condDepth - 1
 }
 
 # emitDoStmt -- a `do` block in statement position: its own C scope, so the locals
@@ -2536,71 +2471,6 @@ emitStmtParts: function {
     }
 }
 
-# emitGenericDissect -- compile-time `match` on a generic parameter. The arm
-# the current instance (ctx.curThisTid) selects is emitted inline and every
-# other arm is dropped (no runtime switch); a value match assigns the arm's
-# value to `assignTo`. No matching arm and no `else` is a compile error.
-emitGenericDissect: function {
-    prog: Program.view
-    ctx: Ctx
-    m: zast.caserow.view
-    ownerTid: ztypes.tid
-    paramName: zast.nameid
-    assignTo: StringView
-    ind: StringView
-    tmp: FnTemps
-    buf: String.borrow
-} is {
-    darg: ztypecheck.dissectedArgOf reg: prog.reg typing: prog.typing :ownerTid :paramName
-    win: (
-        ztypecheck.dissectedArmOf
-        reg: prog.reg
-        typing: prog.typing
-        ast: prog.ast
-        :m
-        :ownerTid
-        :darg
-    )
-    if win.notZero then {
-        buf.append ind
-        buf.append "{\n"
-        if assignTo.length > 0 then {
-            (
-                emitBranchAssign
-                :prog
-                :ctx
-                n: (prog.ast.nodes.getView i: win)
-                target: assignTo
-                scope: win
-                :ind
-                :tmp
-                :buf
-            )
-        } else {
-            # a local the arm declares is freed at the arm's end, where it is
-            # still in C scope
-            emitScopedBody :prog :ctx :tmp body: win scope: win :ind :buf
-        }
-        buf.append ind
-        buf.append "}\n"
-    } else {
-        subjDesc: (
-            ztypecheck.dissectedArgText
-            reg: prog.reg
-            typing: prog.typing
-            names: prog.ast.names
-            :ownerTid
-            :paramName
-            :darg
-        )
-        pnmT: zast.poolTextAt pool: prog.ast.names ref: paramName
-        cnm: "generic match on '\{pnmT}' has no case for '\{subjDesc}' and no else"
-        ctx.emitErrors.append (nativepieces.emitterFailure what: cnm.copy line: 0)
-        pc: consts.panicCallC :prog :ctx nid: m.nodeid msg: "\"(compile-time error)\""
-        buf.append "\{ind}\{pc};\n"
-    }
-}
-
 # matchOrdinalPairRoute -- an ordinal-pair subject (two ordinal variants matched
 # together) has its own emitter. True when it took the match. That emitter
 # writes the subject into every arm's test (`if (s) ... else if (!s)`), so a
@@ -2661,86 +2531,6 @@ matchOrdinalPairRoute: function {
             :buf
         )
         return true
-    }
-    return false
-}
-
-# genericInstOf -- the instance whose generic arguments the body being emitted
-# reads: a method's own instance when it has type parameters of its own, else
-# the receiver type (a function's own instance is that).
-genericInstOf: function {ctx: Ctx.view} out ztypes.tid is {
-    if ctx.known.curInstTid.notZero then return ctx.known.curInstTid
-    return ctx.known.curThisTid
-}
-
-# matchGenericRoute -- a subject whose type is a GENERIC PARAMETER, named either
-# bare or through a dotted path, dissects instead of switching: there is no
-# tag to switch on until the parameter is bound. True when it took the match.
-matchGenericRoute: function {
-    prog: Program.view
-    ctx: Ctx
-    m: zast.caserow.view
-    assignTo: StringView
-    ind: StringView
-    tmp: FnTemps
-    buf: String.borrow
-} out bool is {
-    # the SHARED stamp says the subject is a generic parameter; an instance's
-    # own stamp is the type it was bound to, which is what dissection selects on
-    subjSid: (
-        ztyping.nodeTypeAt
-        tbl: prog.typing.nodeType
-        nid: (interpPartNodeId n: (prog.ast.nodes.getView i: m.subject))
-    )
-    if subjSid.notZero when (prog.reg.isTypeParamOf tid: subjSid) then {
-        # the parameter the subject names, bound by the instance or by the one it
-        # belongs to (ztypecheck.dissectedArgOf), as the checker read it
-        paramName: (
-            ztypecheck.dissectionParamName
-            typing: prog.typing
-            ast: prog.ast
-            subject: m.subject
-        )
-        (
-            emitGenericDissect
-            :prog
-            :ctx
-            :m
-            ownerTid: (genericInstOf :ctx)
-            :paramName
-            :assignTo
-            :ind
-            :tmp
-            :buf
-        )
-        return true
-    }
-    dcore: m.subject
-    dcn: prog.ast.nodes.getView i: dcore
-    if dcn.dottedpath then {
-        dleafId: aliasChildNameId :prog n: (prog.ast.nodes.getView i: dcore)
-        dbnid: dottedBaseNodeId :prog n: (prog.ast.nodes.getView i: dcore)
-        dbst: stampIdOf :prog nid: dbnid
-        downer: genericInstOf :ctx
-        if (prog.reg.genericArgCount specId: dbst) > 0 then downer = dbst
-        if downer.notZero when dleafId.notZero then {
-            dkey: types.genericOwnerKey :prog ownerTid: downer
-            if dkey.notZero when (prog.reg.isGenericParamOf tdecl: dkey name: dleafId) then {
-                (
-                    emitGenericDissect
-                    :prog
-                    :ctx
-                    :m
-                    ownerTid: downer
-                    paramName: dleafId
-                    :assignTo
-                    :ind
-                    :tmp
-                    :buf
-                )
-                return true
-            }
-        }
     }
     return false
 }
@@ -2872,7 +2662,13 @@ emitMatchStmt: function {
     mfb: foldedBranchOf :prog nid: m.nodeid
     if mfb.known then {
         mwn: prog.ast.nodes.getView i: mfb.stmt
-        mscope: branchScopeOf :prog clauses: m.clauses elseclause: m.elseclause stmt: mfb.stmt
+        mscope: (
+            ztypecheck.branchScopeOf
+            ast: prog.ast
+            clauses: m.clauses
+            elseclause: m.elseclause
+            stmt: mfb.stmt
+        )
         buf.append "\{ind}{\n"
         indM: "\{ind}    "
         lLM: tmp.listFrees.length
@@ -2922,7 +2718,6 @@ emitMatchStmt: function {
     ) then return
     subjStamp: stampIdDeep :prog n: (prog.ast.nodes.getView i: m.subject)
     vtid: types.canonTypeId :prog tid: subjStamp
-    if (matchGenericRoute :prog :ctx :m :assignTo :ind :tmp :buf) then return
     # a typedef over a union or variant is matched on its base's tag
     vend: ztypecheck.typedefChaseTid typing: prog.typing tid: vtid
     vett: prog.reg.typetypeOf typeId: vend
@@ -3308,27 +3103,6 @@ emitEnds: function {
 madeAfter: function {owed: OwedFree.view vid: ztypes.vid} out bool is {
     if owed.vid.isZero then return true
     return owed.vid > vid
-}
-
-# branchScopeOf -- the checker scope of the `if` or `match` branch whose body
-# is `stmt`: the clause among `clauses` it belongs to, or the else body itself.
-branchScopeOf: function {
-    prog: Program.view clauses: zast.kidspan elseclause: zast.nodeid stmt: zast.nodeid
-} out zast.nodeid is {
-    if elseclause == stmt then return stmt
-    for each cId: (zast.kidsOf ast: prog.ast span: clauses) loop {
-        c: prog.ast.nodes.getView i: cId
-        body: zast.nodeid
-        match (
-            c
-        ) case ifclause then {
-            body = c.statement
-        } case caseclause then {
-            body = c.statement
-        } else null
-        if body == stmt then return cId
-    }
-    return zast.nodeid
 }
 
 # emitScopeDestroy -- what the checker recorded the end of scope `node` destroys
@@ -3732,9 +3506,7 @@ emitMatchBindValue: function {
         ld: "\{ind}\{ct} \{nm};\n"
         buf.append ld
         # each arm runs only when selected, as a statement match's arms do
-        ctx.stmt.condDepth = ctx.stmt.condDepth + 1
         emitMatchStmt :prog :ctx m: n assignTo: nm :ind :tmp :buf
-        ctx.stmt.condDepth = ctx.stmt.condDepth - 1
         return true
     } else {
         return false
@@ -3807,8 +3579,8 @@ emitIfAssign: function {
             n: (prog.ast.nodes.getView i: bfb.stmt)
             :target
             scope: (
-                branchScopeOf
-                :prog
+                ztypecheck.branchScopeOf
+                ast: prog.ast
                 clauses: n.clauses
                 elseclause: n.elseclause
                 stmt: bfb.stmt
@@ -3822,7 +3594,6 @@ emitIfAssign: function {
         return
     }
     # each branch runs only when selected, as a statement if's branches do
-    ctx.stmt.condDepth = ctx.stmt.condDepth + 1
     opened: (
         emitIfClauses
         :prog
@@ -3840,7 +3611,6 @@ emitIfAssign: function {
         opened = opened - 1
         buf.append le
     }
-    ctx.stmt.condDepth = ctx.stmt.condDepth - 1
 }
 
 # emitObjIterLoop -- the `while (1) { T _iter = C_call(&recv); ... }` an object
@@ -5570,9 +5340,7 @@ emitNestedControlAssign: function {
     match (
         mn
     ) case caseexpr then {
-        ctx.stmt.condDepth = ctx.stmt.condDepth + 1
         emitMatchStmt :prog :ctx m: mn assignTo: target :ind :tmp :buf
-        ctx.stmt.condDepth = ctx.stmt.condDepth - 1
         return true
     } case ifexpr then {
         if (

@@ -22,6 +22,7 @@
 # Public interface -- the definitions other units may reference; all
 # other top-level definitions are private to this unit.
 public: unit {
+    :certaincall
     :ZSymbolTable
     :ValueDraft
     :openpos
@@ -374,6 +375,22 @@ exitrec: record {
     vidMark: ztypes.vid
 }
 
+# certaincall -- an `error` call that every way through its function reaches
+certaincall: record {
+    nid: zast.nodeid
+    lineno: u32
+    colno: u32
+    # its message's argument, 0 without one
+    message: zast.nodeid
+    # the instance whose body holds it, 0 outside any, and the unit that body is
+    # written in
+    mono: ztypes.tid
+    home: ztypes.declid
+    # it is why a value was refused, so it is reported whatever the program
+    # reaches
+    refused: bool
+}
+
 # openscope -- one open scope of the body walk: its Decl row (0 while a lazy
 # scope has declared nothing), the scope it hangs under, the overlay index
 # where its rows begin, and how many locals it has defined (a row's defSeq).
@@ -404,6 +421,14 @@ openscope: record {
     # where it did not, so what it locks for a holder outside it is set aside
     # as it closes (markArm)
     arm: bool
+    # the scope runs on some paths only and no fold says that it runs
+    maySkip: bool
+    # a fold selected another arm: the scope never runs, and is walked only in a
+    # unit checked whole
+    ruledOut: bool
+    # an exit written in it leaves it early (markLeft): what comes later in it
+    # may not run
+    left: bool
     # where the releases it made begin in the table's releasedRows
     relMark: u64
     # where the roots a value carries, noted while it is open, begin in
@@ -607,6 +632,11 @@ FunctionState: class {
     genSpillNext: u64
     # each instance's first instantiating call, which its errors name
     monoSite: (IdMapV ztypes.tid v: ztyping.monosite)
+    # the calls that use an instance and that no fold ruled out, as walked:
+    # with certainCalls, they say at which call an instance's `error` stands
+    instanceCalls: ListVal ztyping.instancecall
+    # the `error` calls that every way through their function reaches
+    certainCalls: ListVal certaincall
     # the return type in scope, which is what a bare `return` is checked against
     currentReturnTypeId: ztypes.tid
     # the per-call INPUT type in scope inside a generator's `call`, which is
@@ -1172,6 +1202,8 @@ newWalkState: function out WalkState is {
             currentGenTid: ztypes.tid
             genSpillNext: 0
             monoSite: (IdMapV ztypes.tid v: ztyping.monosite)
+            instanceCalls: ListVal ztyping.instancecall
+            certainCalls: ListVal certaincall
             currentReturnTypeId: ztypes.tid
             currentYieldInputTid: ztypes.tid
             currentInputName: zast.nameid
@@ -1466,6 +1498,9 @@ ZSymbolTable: class {
             unconditional: false
             path: false
             arm: false
+            maySkip: false
+            ruledOut: false
+            left: false
             relMark: t.releasedRows.length
             carriedMark: t.walk.value.carriedRoots.length
         )
@@ -1492,6 +1527,9 @@ ZSymbolTable: class {
             unconditional: false
             path: false
             arm: false
+            maySkip: false
+            ruledOut: false
+            left: false
             relMark: t.releasedRows.length
             carriedMark: t.walk.value.carriedRoots.length
         )
@@ -1513,7 +1551,65 @@ ZSymbolTable: class {
         if marker >= t.open.length then return
         fr: t.open.getMut i: marker
         fr.path = true
+        fr.maySkip = true
         fr.relMark = since
+    }
+
+    # markFoldedArm -- the open scope at `marker` is the arm whose statement is
+    # `stmt` of an `if` or a `match`: where the fold `fold` selected an arm, that
+    # one runs and the others do not (markFolded)
+    markFoldedArm: function {
+        t: this marker: openpos fold: ztyping.foldedbranch stmt: zast.nodeid
+    } is {
+        if fold.known then t.markFolded :marker runs: fold.stmt == stmt
+    }
+
+    # markFolded -- the open scope at `marker` is an arm or a loop that a fold
+    # decided: it runs wherever the code around it does, or (`runs` false) never
+    markFolded: function {t: this marker: openpos runs: bool} is {
+        if marker >= t.open.length then return
+        fr: t.open.getMut i: marker
+        fr.maySkip = false
+        fr.ruledOut = runs.not
+    }
+
+    # markLeft -- an exit being walked leaves the open scope at `marker`: what
+    # comes later in that scope may not run. One in an arm that never runs
+    # leaves nothing.
+    markLeft: function {t: this marker: openpos} is {
+        if (marker >= t.open.length) or t.inRuledOut then return
+        fr: t.open.getMut i: marker
+        fr.left = true
+    }
+
+    # inRuledOut -- the walk is in an arm that a fold ruled out
+    inRuledOut: function {t: this.view} out bool is {
+        i: t.fnScopeAt.u64
+        for i < t.open.length loop {
+            if (t.open.get :i).ruledOut then return true
+            i = i + 1
+        }
+        return false
+    }
+
+    # certainlyRuns -- every way through the function being walked reaches this
+    # point, if each loop before it ends
+    certainlyRuns: function {t: this.view} out bool is {
+        i: t.fnScopeAt.u64
+        for i < t.open.length loop {
+            f: t.open.get :i
+            if f.maySkip or f.ruledOut or f.left then return false
+            i = i + 1
+        }
+        return true
+    }
+
+    # fnScopeAt -- the position of the scope of the function being walked, the
+    # outermost one's outside any
+    fnScopeAt: function {t: this.view} out openpos is {
+        n: t.fnScopes.length
+        if n == 0 then return openpos
+        return (t.fnScopes.get i: n - 1)
     }
 
     # markArm -- the open scope at `marker` is one arm of an `if` or a
@@ -2388,6 +2484,7 @@ ZSymbolTable: class {
     recordReturnDestroy: function {t: this nid: zast.nodeid except: ztypes.vid} is {
         n: t.fnScopes.length
         if n == 0 then return
+        t.markLeft marker: (t.fnScopes.get i: n - 1)
         t.recordExitDestroy :nid downTo: (t.fnScopes.get i: n - 1) :except
     }
 
@@ -2403,6 +2500,7 @@ ZSymbolTable: class {
         t.loopRuns.set i: n - 1 val: run
         downTo: run.scopeIndex
         if run.postTest then downTo = openpos.create from: run.scopeIndex.u64 + 1
+        t.markLeft marker: downTo
         t.recordExitDestroy :nid :downTo except: ztypes.vid
     }
 
@@ -2441,6 +2539,7 @@ ZSymbolTable: class {
         n: t.breakScopes.length
         if n == 0 then return
         b: t.breakScopes.get i: n - 1
+        t.markLeft marker: b.scope
         t.recordExitDestroy :nid downTo: b.scope except: ztypes.vid
     }
 

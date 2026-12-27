@@ -1092,13 +1092,14 @@ ensureUnitInstanceMono: function {
 # an error in one says where the unit was applied.
 siteUnitInstance: function {st: zenv.ZSymbolTable scope: ztypes.declid mono: ztypes.tid} is {
     if st.walk.bounds.siteNid.isZero then return
-    ms: (
-        ztyping.monosite
+    (
+        siteInstance
+        :st
+        :mono
         lineno: st.walk.bounds.siteLine
         colno: st.walk.bounds.siteCol
         unitDecl: (unitRootOfDecl typing: st.typing declId: scope)
     )
-    st.walk.fn.monoSite.set key: mono value: ms
 }
 
 # enclosingInstanceOf -- the instance an instance of the template `tdecl` belongs
@@ -5657,9 +5658,24 @@ noteMonoSite: function {
     call: callref
     unitDecl: ztypes.declid
 } is {
-    if mono.isZero or (st.walk.fn.monoSite.has key: mono) then return
-    ms: ztyping.monosite lineno: call.lineno colno: call.colno :unitDecl
-    st.walk.fn.monoSite.set key: mono value: ms
+    if mono.isZero then return
+    siteInstance :st :mono lineno: call.lineno colno: call.colno :unitDecl
+}
+
+# siteInstance -- the instance `mono` is used at this place. The first one is
+# where it is made (monoSite); each that no fold ruled out is an instance call.
+siteInstance: function {
+    st: zenv.ZSymbolTable mono: ztypes.tid lineno: u32 colno: u32 unitDecl: ztypes.declid
+} is {
+    site: ztyping.monosite :lineno :colno :unitDecl
+    if (st.walk.fn.monoSite.has key: mono).not then st.walk.fn.monoSite.set key: mono value: site
+    if st.inRuledOut then return
+    st.walk.fn.instanceCalls.append (
+        ztyping.instancecall
+        made: mono
+        within: st.typing.curMonoStamp
+        :site
+    )
 }
 
 # recordMonoRef -- a type application resolved to `mono`: its node `nid` is
@@ -5675,10 +5691,9 @@ recordMonoRef: function {
     unitDecl: ztypes.declid
 } is {
     if nid.notZero then ztyping.nodeTypeSet tbl: st.typing.nodeType :nid tid: mono
-    if mono.isZero or (st.walk.fn.monoSite.has key: mono) then return
+    if mono.isZero then return
     n: ast.nodes.getView i: at
-    ms: ztyping.monosite lineno: (nodeLine :n) colno: (nodeCol :n) :unitDecl
-    st.walk.fn.monoSite.set key: mono value: ms
+    siteInstance :st :mono lineno: (nodeLine :n) colno: (nodeCol :n) :unitDecl
 }
 
 # declMonoType -- give a monomorphisation its own type declaration, cloned

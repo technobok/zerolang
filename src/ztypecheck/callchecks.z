@@ -3598,6 +3598,164 @@ stampEndingCallee: function {
     if kind.regular then return
     stampGate :st nid: (stampNodeId n: (ast.nodes.getView i: call.callable)) tid: funcId
     st.typing.callKind.set key: call.nid value: kind
+    if kind.errorCall then noteCertainError :st :ast :call
+}
+
+# noteCertainError -- `error` at `call`, when every way through the function
+# reaches it: the program does not compile if it reaches the function, and is
+# told the program's own message (settleCertainErrors). An `error` that may not
+# be reached stays in the program, as a panic.
+noteCertainError: function {st: zenv.ZSymbolTable ast: Ast.view call: callref} is {
+    if st.walk.fn.currentGenTid.notZero or st.certainlyRuns.not then return
+    mono: st.typing.curMonoStamp
+    if mono.isZero when st.mode.genericWalk then return
+    message: zast.nodeid
+    if call.nargs > 0 then message = zast.callArgAt :ast nid: call.nid i: 0
+    key: stampNodeId n: (ast.nodes.getView i: call.callable)
+    st.typing.certainErrorAt.set :key value: st.walk.fn.certainCalls.length
+    st.walk.fn.certainCalls.append (
+        zenv.certaincall
+        nid: call.nid
+        lineno: call.lineno
+        colno: call.colno
+        :message
+        :mono
+        home: st.walk.fn.synthOwnerUnit
+        refused: false
+    )
+}
+
+# settleCertainErrors -- what is reported (E0601) for each certain `error`, once
+# every body is walked. The emitter reports one as it writes its function: only it
+# knows what the program reaches.
+#
+# A unit checked whole has no emitter. An `error` in an instance is reported
+# here, where a call that may run uses the instance, and one in a function that is
+# no instance is not: nothing says that the program calls it.
+settleCertainErrors: function {st: zenv.ZSymbolTable ast: Ast.view} is {
+    n: st.walk.fn.certainCalls.length
+    if n == 0 then return
+    whole: st.typing.everything or st.typing.mainUnitAll
+    usedBy: instanceUses :st
+    i: u64
+    for i < n loop {
+        c: st.walk.fn.certainCalls.get :i
+        i = i + 1
+        e: certainErrorData :st :ast :c :usedBy
+        used: (usedBy.has key: c.mono) or (st.walk.fn.monoSite.has key: c.mono).not
+        if c.refused or (whole and c.mono.notZero and used) then {
+            st.typing.noteReport
+            st.typing.errors.append from: e.copy
+        }
+        st.typing.certainErrors.append from: e.take
+    }
+}
+
+# instanceUses -- each instance that code which may run uses -> the first such
+# call, in code that is no instance's or in an instance used so itself. The
+# calls followed outward from an instance so end at code that is no instance's.
+instanceUses: function {st: zenv.ZSymbolTable.view} out (
+    IdMapV
+    ztypes.tid
+    v: ztyping.instancecall
+) is {
+    uses: IdMapV ztypes.tid v: ztyping.instancecall
+    found: true
+    for found loop {
+        found = false
+        for each c: st.walk.fn.instanceCalls loop {
+            if (uses.has key: c.made) then continue
+            # an instance that no call makes is used by what declares it
+            runs: (
+                c.within.isZero or
+                (uses.has key: c.within) or
+                (st.walk.fn.monoSite.has key: c.within).not
+            )
+            if runs then {
+                uses.set key: c.made value: c
+                found = true
+            }
+        }
+    }
+    return uses
+}
+
+# certainErrorData -- what is reported for the certain `error` `c`. In an
+# instance it stands at the call that uses the instance, outward to the one in
+# code that is no instance's: that call chose the arguments the message is about.
+certainErrorData: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    c: zenv.certaincall
+    usedBy: (IdMapV ztypes.tid v: ztyping.instancecall).view
+} out zast.ErrorData is {
+    text: "compile-time error".string
+    if c.message.notZero then {
+        arg: argRefAt :ast nid: c.message
+        written: zast.plainLiteralText :ast n: (ast.nodes.getView i: arg.operation)
+        if written.some then text = written.take
+    }
+    site: st.walk.fn.monoSite.get key: c.mono
+    if site.none then return (
+        consteval.reachedErrorData
+        nodeid: c.nid
+        lineno: c.lineno
+        colno: c.colno
+        width: 5
+        msg: text.stringView
+    )
+    outer: site.copy
+    # where the instance itself is used, when that is not where the error stands
+    between: optionval.none ztyping.monosite
+    use: usedBy.get key: c.mono
+    if use.some then {
+        outer = use.site
+        within: use.within
+        if within.notZero then between = (optionval ztyping.monosite).some use.site
+        for within.notZero loop {
+            next: usedBy.get key: within
+            if next.none then break
+            outer = next.site
+            within = next.within
+        }
+    }
+    made: bodies.instanceNote :st :ast mono: c.mono site: between
+    home: zast.nameTextAt :ast ref: (st.typing.decls.get i: c.home).name
+    return (
+        zast.ErrorData
+        nodeid: zast.nodeid
+        lineno: outer.lineno
+        colno: outer.colno
+        width: 1
+        err: zast.err.userError
+        msg: text
+        fsno: (ast.fsnoForNode nodeid: (st.typing.decls.get i: outer.unitDecl).node)
+        note: "`error` at \{home}.z line \{c.lineno}, \{made}"
+        hint: String
+    )
+}
+
+# certainErrorIn -- the value `root` never finishes because a certain `error`
+# stands in it. That is what is wrong with the value, and is what is reported.
+certainErrorIn: function {st: zenv.ZSymbolTable ast: Ast.view root: zast.nodeid} out bool is {
+    work: ListVal zast.nodeid
+    work.append from: root
+    i: u64
+    for i < work.length loop {
+        nid: work.get :i
+        i = i + 1
+        at: st.typing.certainErrorAt.get key: nid
+        if at.some then {
+            whole: st.typing.everything or st.typing.mainUnitAll
+            if whole.not then {
+                c: st.walk.fn.certainCalls.getMut i: at
+                c.refused = true
+            }
+            return true
+        }
+        zast.childIdsInto :ast n: (ast.nodes.getView i: nid) acc: work
+    }
+    return false
 }
 
 # reportUntypedCallArg -- an argument that did not type and is itself a call,

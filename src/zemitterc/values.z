@@ -2739,24 +2739,8 @@ emitExprShape: function {
         if (controlValueIsReference :prog :ctx n: (prog.ast.nodes.getView i: n.nodeid)) then {
             return (emitControlRef :prog :ctx n: (prog.ast.nodes.getView i: n.nodeid) :facts)
         }
-        # a chain whose every condition folds has ONE live branch: emit its
-        # value alone. spec.pdoc, Conditional Compilation, promises the false
-        # branch is not emitted, and that promise is not limited to statement
-        # position. A branch that is a block of several lines is no value
-        # expression: it takes the control path below, which emits the live
-        # branch alone as well.
-        vfb: stmtblocks.foldedBranchOf :prog nid: n.nodeid
-        if vfb.known when vfb.stmt.notZero when (
-            isSimpleValueNode
-            n: (prog.ast.nodes.getView i: vfb.stmt)
-        ) then {
-            # the arm's value, as the chain's is when its condition is not known: a
-            # copy, whatever place the arm reads
-            armF: exprfacts
-            av: armValueExpr :prog :ctx n: (prog.ast.nodes.getView i: vfb.stmt) facts: armF
-            armF.place = false
-            return (stating :facts from: armF text: av)
-        }
+        fvx: foldedValueExpr :prog :ctx nid: n.nodeid :facts
+        if fvx.length > 0 then return fvx
         if (ifIsTernary :prog n: (prog.ast.nodes.getView i: n.nodeid)).not then {
             icx: emitControlExpr :prog :ctx n: (prog.ast.nodes.getView i: n.nodeid)
             if icx.length > 0 then return (stating :facts from: callFacts text: icx)
@@ -2777,6 +2761,8 @@ emitExprShape: function {
         if (controlValueIsReference :prog :ctx n: (prog.ast.nodes.getView i: n.nodeid)) then {
             return (emitControlRef :prog :ctx n: (prog.ast.nodes.getView i: n.nodeid) :facts)
         }
+        fmx: foldedValueExpr :prog :ctx nid: n.nodeid :facts
+        if fmx.length > 0 then return fmx
         mcx: emitControlExpr :prog :ctx n: (prog.ast.nodes.getView i: n.nodeid)
         if mcx.length > 0 then return (stating :facts from: callFacts text: mcx)
         return (stating :facts from: failedFacts text: (unhandledExpr :ctx line: n.lineno))
@@ -2984,6 +2970,28 @@ armLeafIsPlace: function {
         if (prog.typing.armLeafMoves.has item: (zast.nodeIdOf :n)) then return false
         return (prog.typing.armLeafPlaces.has item: (zast.nodeIdOf :n))
     }
+}
+
+# foldedValueExpr -- the value of the `if` or `match` at `nid` when the fold
+# selected its arm: that arm's alone, for the other is not emitted (spec.pdoc,
+# Conditional Compilation). "" when nothing folds, and for an arm that is a block of
+# several lines, which is no value expression: the control path emits it, alone
+# as well.
+foldedValueExpr: function {
+    prog: Program.view
+    ctx: Ctx
+    nid: zast.nodeid
+    facts: exprfacts.borrow
+} out String is {
+    fb: stmtblocks.foldedBranchOf :prog :nid
+    if fb.known.not or fb.stmt.isZero then return String
+    if (isSimpleValueNode n: (prog.ast.nodes.getView i: fb.stmt)).not then return String
+    # the arm's value, as the chain's is when its condition is not known: a
+    # copy, whatever place the arm reads
+    armF: exprfacts
+    av: armValueExpr :prog :ctx n: (prog.ast.nodes.getView i: fb.stmt) facts: armF
+    armF.place = false
+    return (stating :facts from: armF text: av)
 }
 
 # emitControlRef -- a reference control value (controlValueIsReference): `(*p)`,

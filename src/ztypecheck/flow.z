@@ -137,14 +137,7 @@ recordConstMatchFold: function {
         if named == held then stmt = cl.statement
     }
     if stmt.isZero then return
-    foreign: st.typing.rowIsForeign nid: casenode.nid
-    (
-        ztyping.setAgreed
-        shared: st.typing.foldedBranch
-        :foreign
-        nid: casenode.nid
-        value: (ztyping.foldedbranch known: true :stmt)
-    )
+    selectArm :st :casenode :stmt
     # the subject decided the fold, and run time never reads it
     (
         st.walk.consts.wideConstTaken.set
@@ -698,6 +691,11 @@ checkFor: function {
     # the body runs zero or more times: a lock it releases is released on its
     # path alone
     st.markPath marker: bodyMarker since: st.releaseMark
+    # a loop that no condition can stop runs its body at least once
+    if entry != ztyping.loopentry.runtime then {
+        st.markFolded marker: forMarker runs: entry == ztyping.loopentry.always
+        st.markFolded marker: bodyMarker runs: entry == ztyping.loopentry.always
+    }
     restMark: st.restoreMark
     abPrev: st.walk.appendedBody
     st.walk.appendedBody = zast.nodeid
@@ -1381,6 +1379,7 @@ checkIfClauses: function {
         # before it failed, which makes them the clause's own
         if kC == 1 then bmRel = firstRel
         if skipDead.not then st.markArm marker: bm since: bmRel
+        st.markFoldedArm marker: bm fold: fbr stmt: clause.statement
         bt: checkClauseBody :st :unitDecl :ast :clause
         # a clause the fold rules out, walked for the editor, decides nothing
         foldedOut: fbr.known and (clause.statement != fbr.stmt)
@@ -1679,6 +1678,7 @@ checkIf: function {
         if elseDead.not then {
             ebm: st.pushBlock node: ifnode.elseclause
             if skipDead.not then st.markArm marker: ebm since: st.releaseMark
+            st.markFoldedArm marker: ebm fold: fbr stmt: ifnode.elseclause
             for each ef: accFacts loop applyPredFact :ast :st f: ef holds: false
             brokeBefore: st.breakLeavesInnermost
             walkBodyAt :st :unitDecl :ast bodyId: ifnode.elseclause
@@ -1996,6 +1996,8 @@ checkCaseClause: function {
     dead: bool
     # the match folds to one arm: the one walked is the only path
     folded: bool
+    # the arm the match folds to, if it does, whether or not every arm is walked
+    fold: ztyping.foldedbranch
     # the fold selected another arm, whether or not this one is walked
     ruledOut: bool
 } out casearmfacts is {
@@ -2041,6 +2043,7 @@ checkCaseClause: function {
     # a lock the arm releases is released on its path alone, and one it lays
     # for a name outside it is unseen by the arms after it
     if folded.not then st.markArm marker: armMarker since: st.releaseMark
+    st.markFoldedArm marker: armMarker :fold stmt: clause.statement
     # Every arm of a sum subject must name one of its declared arms.
     armo: optionval.none ztypes.tid
     forceMemberOf :st :ast parentTypeId: (partialTemplateOf :st tid: subjT) nameId: armId
@@ -2321,6 +2324,7 @@ checkCaseElse: function {
         marker: elseMarker
         since: st.releaseMark
     )
+    st.markFoldedArm marker: elseMarker fold: efb stmt: casenode.elseclause
     if targetName.notZero when subjT.notZero then {
         for each en2: covered loop {
             (
@@ -2429,6 +2433,7 @@ walkCaseClauses: function {
                 :takenAcross
                 dead: skipDead and (clause.statement != fb.stmt)
                 folded: skipDead
+                fold: fb
                 ruledOut: fb.known and (clause.statement != fb.stmt)
             )
             if cf.empty then anyEmpty = true
@@ -2534,6 +2539,7 @@ checkCaseArms: function {
     armTypes: ListVal ztypes.tid
     allDiverge: true
     recordConstMatchFold :st :ast :unitDecl :casenode
+    recordPathMatchFold :st :ast :casenode
     cf0: (
         walkCaseClauses
         :st
@@ -2852,6 +2858,86 @@ dissectedArmOf: function {
     return win
 }
 
+# branchScopeOf -- the checker scope of the `if` or `match` branch whose body
+# is `stmt`: the clause among `clauses` it belongs to, or the else body itself.
+branchScopeOf: function {
+    ast: Ast.view clauses: zast.kidspan elseclause: zast.nodeid stmt: zast.nodeid
+} out zast.nodeid is {
+    if elseclause == stmt then return stmt
+    for each cId: (zast.kidsOf :ast span: clauses) loop {
+        c: ast.nodes.getView i: cId
+        body: zast.nodeid
+        match (
+            c
+        ) case ifclause then {
+            body = c.statement
+        } case caseclause then {
+            body = c.statement
+        } else null
+        if body == stmt then return cId
+    }
+    return zast.nodeid
+}
+
+# pathInstanceOf -- the instance through which the match subject `subject` reads
+# a numeric parameter by a path (`match B8.cap`); 0 for any other subject, and
+# for a path through the instance being walked, whose parameters are the walk's
+# own.
+pathInstanceOf: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view subject: zast.nodeid
+} out ztypes.tid is {
+    if (st.typing.numericParamRead.has key: subject).not then return ztypes.tid.zero
+    n: ast.nodes.getView i: subject
+    if n.dottedpath.not then return ztypes.tid.zero
+    inst: walkTypeOf :st nid: n.parent
+    if inst.isZero or (inst == st.typing.curMonoStamp) then return ztypes.tid.zero
+    if (st.reg.genericArgCount specId: inst) == 0 then return ztypes.tid.zero
+    return inst
+}
+
+# recordPathMatchFold -- a match on a numeric parameter read through a named
+# instance (`match B8.cap`) selects the arm of the value that instance gives it,
+# wherever the match is written.
+recordPathMatchFold: function {st: zenv.ZSymbolTable ast: Ast.view casenode: caseref} is {
+    inst: pathInstanceOf :st :ast subject: casenode.subject
+    if inst.isZero then return
+    mn: ast.nodes.getView i: casenode.nid
+    if mn.caseexpr.not then return
+    paramName: dissectionParamName typing: st.typing :ast subject: mn.subject
+    darg: dissectedArgOf reg: st.reg typing: st.typing ownerTid: inst :paramName
+    if (dissectionArgFound :darg).not then return
+    pname: zast.nameTextCopy :ast ref: paramName
+    refuseNonNumeralCases :st :ast m: mn pname: pname.stringView
+    win: dissectedArmOf reg: st.reg typing: st.typing :ast m: mn ownerTid: inst :darg
+    if win.isZero then {
+        (
+            refuseMissingDissectArm
+            :st
+            :ast
+            :casenode
+            :darg
+            pname: pname.stringView
+            :paramName
+            ownerTid: inst
+        )
+        return
+    }
+    selectArm :st :casenode stmt: win
+}
+
+# selectArm -- the match `casenode` runs the arm whose statement is `stmt`: the
+# emitter writes that one alone, as it does for an `if` that folds
+selectArm: function {st: zenv.ZSymbolTable casenode: caseref stmt: zast.nodeid} is {
+    foreign: st.typing.rowIsForeign nid: casenode.nid
+    (
+        ztyping.setAgreed
+        shared: st.typing.foldedBranch
+        :foreign
+        nid: casenode.nid
+        value: (ztyping.foldedbranch known: true :stmt)
+    )
+}
+
 # rebindOuterUses -- the arms an instance walk skips keep the variable ids of
 # the walk that last checked them, while a name declared outside them is bound
 # afresh on every walk. Their uses of such a name are pointed at this walk's
@@ -2897,13 +2983,15 @@ refuseMissingDissectArm: function {
     darg: ztypes.genericarg
     pname: StringView
     paramName: zast.nameid
+    # the instance that binds the parameter
+    ownerTid: ztypes.tid
 } is {
     desc: (
         dissectedArgText
         reg: st.reg
         typing: st.typing
         names: ast.names
-        ownerTid: st.typing.curMonoStamp
+        :ownerTid
         :paramName
         :darg
     )
@@ -2932,6 +3020,8 @@ checkDissectedArm: function {
     darg: ztypes.genericarg.typeArg ztypes.tid.zero
     pname: String
     pnId: zast.nameid
+    # the arm's scope
+    scope: zast.nodeid
     {
         mn: ast.nodes.getView i: casenode.nid
         if mn.caseexpr then {
@@ -2953,16 +3043,27 @@ checkDissectedArm: function {
                 ownerTid: st.typing.curMonoStamp
                 :darg
             )
+            scope = branchScopeOf :ast clauses: mn.clauses elseclause: mn.elseclause stmt: win
             if darg.valueArg then refuseNonNumeralCases :st :ast m: mn pname: pname.stringView
         }
     }
     rebindSkippedArms :st :ast :casenode :win
+    selectArm :st :casenode stmt: win
     if win.isZero then {
-        refuseMissingDissectArm :st :ast :casenode :darg pname: pname.stringView paramName: pnId
+        (
+            refuseMissingDissectArm
+            :st
+            :ast
+            :casenode
+            :darg
+            pname: pname.stringView
+            paramName: pnId
+            ownerTid: st.typing.curMonoStamp
+        )
         return none
     }
     armBlock: win
-    armMarker: st.pushBlock node: armBlock
+    armMarker: st.pushBlock node: scope
     checkStatement :st :unitDecl :ast blockId: armBlock
     at: lastStmtType :st :ast block: (ast.nodes.getView i: win)
     # the one arm that runs: where it leaves, the match does
@@ -2971,37 +3072,14 @@ checkDissectedArm: function {
     if armKind > 0 then st.markUnreachable kind: armKind
     if st.walk.value.stmtExprNid == casenode.nid then return at
     if at.isZero or (at == st.typing.nullTypeId) then return at
-    if (st.reg.typetypeOf typeId: at) == ztypes.ztypetype.neverType then return at
+    if (st.reg.typetypeOf typeId: at) == ztypes.ztypetype.neverType then {
+        stampGate :st nid: casenode.nid tid: at
+        return at
+    }
     av: moves.armValueOf :st :ast blockId: armBlock
     if av.nid.isZero or av.untyped then return at
     stampGate :st nid: casenode.nid tid: av.tid
     return av.tid
-}
-
-# markInstanceDissection -- the subject of a compile-time `match` in an
-# instance's own copy of a body carries the generic parameter it names, as the
-# template's subject does: the emitter dissects on it (matchGenericRoute), and
-# the copy has no template walk to mark it.
-markInstanceDissection: function {st: zenv.ZSymbolTable ast: Ast.view casenode: caseref} is {
-    sn: stampNodeId n: (ast.nodes.getView i: casenode.subject)
-    if sn.isZero then return
-    if (st.typing.rowIsForeign nid: sn) then return
-    pn: dissectionParamName typing: st.typing :ast subject: casenode.subject
-    if pn.isZero then return
-    # the parameter is the template's of the instance that binds it
-    inst: (
-        dissectionOwnerOf
-        reg: st.reg
-        typing: st.typing
-        ownerTid: st.typing.curMonoStamp
-        paramName: pn
-    )
-    if inst.isZero then return
-    tk: templateDeclOf reg: st.reg typing: st.typing tid: inst
-    if tk.isZero then return
-    ptid: (st.reg.genericParamTidOf tdecl: tk paramName: pn).or d: ztypes.tid.zero
-    if ptid.isZero then return
-    ztyping.nodeTypeSet tbl: st.typing.nodeType nid: sn tid: ptid
 }
 
 # monoDissectionHandled -- on a per-mono instance walk, a subject that names a
@@ -3023,6 +3101,8 @@ monoDissectionHandled: function {
     if sn.notZero when (st.lookupVarId nameId: sn).some then return false
     pn: dissectionParamName typing: st.typing :ast subject: casenode.subject
     if pn.isZero then return false
+    # another instance's parameter, whatever this one's of that name is
+    if (pathInstanceOf :st :ast subject: casenode.subject).notZero then return false
     darg: (
         dissectedArgOf
         reg: st.reg
@@ -3037,8 +3117,8 @@ monoDissectionHandled: function {
 }
 
 # instanceDissection -- an instance walk's `match` that is a compile-time
-# dissection (monoDissectionHandled): its subject marked as the parameter it
-# names, and only the arm the instance selects walked (checkDissectedArm); the
+# dissection (monoDissectionHandled): only the arm the instance selects is walked
+# (checkDissectedArm); the
 # match's type then. None when the walk is no instance's or the match is no
 # dissection.
 instanceDissection: function {
@@ -3057,7 +3137,6 @@ instanceDissection: function {
     if (monoDissectionHandled :st :ast :casenode :matchMarker :typeOnly).not then {
         return (optionval.none ztypes.tid)
     }
-    markInstanceDissection :st :ast :casenode
     return (optionval.some (checkDissectedArm :st :unitDecl :ast :casenode))
 }
 
