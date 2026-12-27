@@ -1,0 +1,153 @@
+# native_object_arguments.z -- how C takes an object from a call, the same for a
+# function, a method and a `create`: a lent one by pointer, so what C does to it is
+# seen by the caller, and a given one as its struct, which C then frees. The
+# argument is a variable, a parameter, a field, a value made at the call or an
+# interpolation; a value made for a lending call ends after it.
+public: unit {
+    :main
+}
+
+# more -- s with an "!" added, often enough to move its buffer
+more: function {s: String} is native
+
+# moreMarked -- as `more`
+moreMarked: function {s: String.borrow} is native
+
+# size -- the length of s
+size: function {s: String.view} out u64 is native
+
+# spend -- the length of s, which C frees
+spend: function {s: String.take} out u64 is native
+
+# grow -- xs with a 7 added
+grow: function {xs: ListVal i64} is native
+
+# count -- how many elements xs has
+count: function {xs: (ListVal i64).view} out u64 is native
+
+# drain -- as `count`, and C frees xs
+drain: function {xs: (ListVal i64).take} out u64 is native
+
+# bump -- b's number and one more
+bump: function {b: Box} is native
+
+# peek -- b's number
+peek: function {b: Box.view} out i64 is native
+
+# mark -- r's number and 9 more
+mark: function {r: Either} is native
+
+# numberOf -- r's number
+numberOf: function {r: Either.view} out i64 is native
+
+# total -- p's two numbers added
+total: function {p: Point} out i64 is native
+
+# keep -- what C may keep of a set: how many items it has
+keep: function {xs: (SetVal i64).view} out u64 is native
+
+Point: record { x: i64 y: i64 }
+Either: union { number: i64 word: String none: null }
+
+# Box -- a number, and the methods that take each kind of object
+Box: class { n: i64 } as {
+    # into -- adds this box's number to other's
+    into: function {t: this.view other: Box} is native
+    more: function {t: this.view s: String} is native
+    size: function {t: this.view s: String.view} out u64 is native
+    spend: function {t: this.view s: String.take} out u64 is native
+    grow: function {t: this.view xs: ListVal i64} is native
+    drain: function {t: this.view xs: (ListVal i64).take} out u64 is native
+    mark: function {t: this.view r: Either} is native
+    total: function {t: this.view p: Point} out i64 is native
+    peek: function {t: this.view b: Box.view} out i64 is native
+}
+
+# Held -- made by C from a lent box, a lent text and a given one
+Held: class { n: i64 } as {
+    create: function {from: Box named: String.view word: String.take} out type is native
+}
+
+Pair: class { s: String b: Box xs: ListVal i64 r: Either }
+
+madeText: function {} out String is { return "made".string }
+madeBox: function {} out Box is { return (Box n: 40) }
+madeList: function {} out ListVal i64 is {
+    xs: ListVal i64
+    xs.append 1
+    return xs
+}
+
+# through -- each lent parameter, lent on
+through: function {a: Box s: String b: Box xs: ListVal i64 r: Either} is {
+    more s
+    bump b
+    grow xs
+    mark r
+    b.more s
+    a.into other: b
+    b.grow xs
+    b.mark r
+}
+
+# read -- each read-only parameter, read
+read: function {s: String.view b: Box.view xs: (ListVal i64).view r: Either.view} out i64 is {
+    return (size s).i64.orPanic + (peek b) + (count xs).i64.orPanic + (numberOf r)
+}
+
+main: function is {
+    s: "hi".string
+    more s
+    moreMarked s
+    print "\{size s} \{s.length}"
+    a: Box n: 5
+    b: Box n: 1
+    a.into other: b
+    bump b
+    print "\{b.n} \{peek b} \{a.peek b}"
+    a.more s
+    print "\{a.size s}"
+    xs: ListVal i64
+    grow xs
+    a.grow xs
+    print "\{count xs}"
+    r: Either.number 1
+    mark r
+    print "\{numberOf r}"
+    r2: Either.number 1
+    a.mark r: r2
+    print "\{numberOf r: r2}"
+    print "\{total p: (Point x: 1 y: 2)} \{a.total p: (Point x: 3 y: 4)}"
+    set: SetVal i64
+    set.add 3
+    print "\{keep xs: set}"
+    # through parameters and fields
+    through :a :s :b :xs :r
+    print "\{s.length} \{b.n} \{xs.length} \{numberOf r}"
+    print "\{read :s :b :xs :r}"
+    p: Pair s: "p".string b: (Box n: 2) xs: madeList r: Either.number 3
+    through :a s: p.s b: p.b xs: p.xs r: p.r
+    more p.s
+    bump p.b
+    a.into other: p.b
+    a.grow p.xs
+    print "\{p.s.length} \{p.b.n} \{p.xs.length} \{numberOf p.r}"
+    # values made at the call
+    more madeText
+    more "n \{a.n}"
+    print "\{size madeText} \{size "n \{a.n}"} \{a.size madeText} \{a.size "nn \{a.n}"}"
+    bump madeBox
+    a.into other: madeBox
+    a.into other: (Box n: 1)
+    print "\{peek madeBox} \{a.peek b: (Box n: 6)} \{count madeList}"
+    # given
+    print "\{spend madeText} \{spend "g \{a.n}"} \{spend s: s.take} \{drain xs: xs.take}"
+    t: "given".string
+    ys: madeList
+    print "\{a.spend t.take} \{a.spend madeText} \{a.drain ys.take} \{a.drain madeList}"
+    # a create
+    w: "word".string
+    h: Held from: b named: "x \{a.n}" word: w.take
+    h2: Held.create from: madeBox named: madeText word: madeText
+    print "\{h.n} \{h2.n} \{b.n}"
+}

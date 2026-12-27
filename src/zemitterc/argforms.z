@@ -2058,35 +2058,6 @@ labelArgText: function {
         return (colArgWith :prog :ctx :call :label consumes: false :facts)
     } case labelled then {
         return (ctorArgByLabelWith :prog :ctx :call :label :facts)
-    } case lent then {
-        lF: exprfacts
-        lv: ctorArgByLabelWith :prog :ctx :call :label facts: lF
-        nid: boundArgNode :prog :call param: label
-        if nid.isZero then return (stating :facts from: lF text: lv)
-        return (
-            nativeValueArg
-            :prog
-            :ctx
-            av: lv.stringView
-            avF: lF
-            pid: (stampIdOf :prog :nid)
-            argNid: (interpStorageNid :prog n: (prog.ast.nodes.getView i: nid))
-            :facts
-        )
-    } case addressed then {
-        avF: exprfacts
-        av: ctorArgByLabelWith :prog :ctx :call :label facts: avF
-        if (argIsPointerByLabel :prog :ctx :call :label) then return (
-            stating
-            :facts
-            from: avF
-            text: av
-        )
-        return (stating :facts from: (addrFacts e: avF) text: "&\{av}")
-    } case viewed then {
-        vF: exprfacts
-        v: ctorArgByLabelWith :prog :ctx :call :label facts: vF
-        return (viewArgCoerce :prog :ctx :call :label av: v.stringView avF: vF :facts)
     }
 }
 
@@ -2096,16 +2067,10 @@ labelArgNode: function {
     prog: Program.view call: zast.callrow.view label: zast.nameid form: argform
 } out zast.nodeid is {
     aId: boundArgId :prog :call param: label
-    # these forms pass only a labelled argument
+    # this form passes only a labelled argument
     match (
         form
     ) case labelled then {
-        if (argWrittenLabelled :prog :aId).not then return zast.nodeid
-    } case lent then {
-        if (argWrittenLabelled :prog :aId).not then return zast.nodeid
-    } case addressed then {
-        if (argWrittenLabelled :prog :aId).not then return zast.nodeid
-    } case viewed then {
         if (argWrittenLabelled :prog :aId).not then return zast.nodeid
     } case value then null case moved then null case read then null
     return (argValueNode :prog :aId)
@@ -2725,8 +2690,8 @@ standInText: function {
     return text
 }
 
-# paramTakesPointer -- a parameter of the user function or method fid takes
-# its argument by pointer: the receiver (in both families), a value type marked
+# paramTakesPointer -- a parameter of the function or method fid, native or not,
+# takes its argument by pointer: the receiver (in both families), a value type marked
 # `.view` or `.borrow`, an unowned class or union (Option, Result), a borrowed
 # String, a List. Every other parameter takes its argument by value -- a
 # protocol or a view union as the handle it is (passesByValue), a Set or a Map
@@ -3760,7 +3725,7 @@ unionBorrowsByPtr: function {
     return (types.isViewUnionOriginOf :prog :ctx :tid).not
 }
 
-# isBorrowStringParam -- a non-owned String param (BORROW/LOCK or VIEW), passed
+# isBorrowStringParam -- a String param that does not own its argument, passed
 # BY REFERENCE: String is 24 bytes with a heap interior, so a copy is never a
 # borrow -- `.borrow` needs the pointer for mutation (append/reserve), `.view`
 # for cost and so a view-projected String (StringView.asString) can alias one.
@@ -3775,19 +3740,7 @@ isBorrowStringParam: function {
     pid: ztypes.tid
 } out bool is {
     if pid != known.strTid then return false
-    if (
-        prog.typing.declOwnershipIs
-        parentTypeId: fid
-        nameId: pnameId
-        own: ztypes.zparamownership.borrowMode
-    ) then return true
-    if (
-        prog.typing.declOwnershipIs
-        parentTypeId: fid
-        nameId: pnameId
-        own: ztypes.zparamownership.viewMode
-    ) then return true
-    return false
+    return (paramTakesArg :prog :fid :pnameId).not
 }
 
 # isListPtrParam -- a non-TAKE List param (a value-struct collection) passes BY
@@ -4020,147 +3973,6 @@ demandSvMember: function {prog: Program.view ctx: Ctx nameId: zast.nameid} is {
     if row > 0 then nativepieces.demandRowKeys :ctx :row
 }
 
-# viewArgCoerce -- the emitted value-view argument bound by `label`, projected
-# to a by-value view when the arg is an owned String (TextWriter's StringLike
-# param; ByteView args pass through unchanged). A non-lvalue
-# String temp hoists for scope-exit free.
-viewArgCoerce: function {
-    prog: Program.view
-    ctx: Ctx
-    call: zast.callrow.view
-    label: zast.nameid
-    av: StringView
-    avF: exprfacts
-    facts: exprfacts.borrow
-} out String is {
-    boundId: boundArgId :prog :call param: label
-    for each argId: (zast.kidsOf ast: prog.ast span: call.arguments) loop {
-        fa: prog.ast.nodes.getView i: argId
-        if fa.namedoperation then {
-            faOpNode: prog.ast.nodes.getView i: fa.operation
-            if argId == boundId then {
-                stampTid: (
-                    stampIdOf
-                    :prog
-                    nid: (interpPartNodeId n: (prog.ast.nodes.getView i: fa.operation))
-                )
-                if stampTid == ctx.known.strTid then {
-                    fh: (
-                        hoistBorrowValArgWith
-                        :prog
-                        :ctx
-                        argNid: (zast.nodeIdOf n: faOpNode)
-                        :av
-                        :avF
-                        pid: ctx.known.strTid
-                        paramTake: false
-                    )
-                    fb: av.string
-                    stateFacts :facts from: avF
-                    if fh.length > 0 then {
-                        fb = fh.take
-                        stateFacts :facts from: pathFacts
-                    }
-                    fbq: atomVidIfPlain :prog :ctx n: faOpNode text: fb.stringView
-                    return (
-                        svValueForm
-                        :prog
-                        :ctx
-                        expr: fb.stringView
-                        isStr: true
-                        vid: fbq
-                        :facts
-                    )
-                }
-            }
-        }
-    }
-    return (stating :facts from: avF text: av.string)
-}
-
-# nativeCreateArg -- one argument of a native create, by its parameter's type: a
-# protocol parameter takes the argument boxed as that protocol; a borrowed
-# class parameter takes the argument's address; any other takes it as written
-# (a `.take` String by value).
-nativeCreateArg: function {
-    prog: Program.view
-    ctx: Ctx
-    call: zast.callrow.view
-    # the create function, whose parameter `label` is
-    create: ztypes.tid
-    label: zast.nameid
-    # the call argument that binds the parameter, by its position in the call
-    # (argBoundTo): its label's, or an unlabelled one's by its place
-    argAt: u64
-    ptid: ztypes.tid
-    facts: exprfacts.borrow
-} out String is {
-    prtid: types.canonTypeId :prog tid: ptid
-    i: u64
-    for i < call.arguments.count loop {
-        aId: zast.kidAt kids: prog.ast.kids span: call.arguments :i
-        i = i + 1
-        a: prog.ast.nodes.getView i: aId
-        if a.namedoperation when (i - 1) == argAt then {
-            if (prog.reg.typetypeOf typeId: prtid) == ztypes.ztypetype.protocolType then {
-                # an implementer is boxed as the protocol it stands in for, as at
-                # any other slot (standInText); a value that already is the
-                # protocol passes as it stands, a header by value
-                aF: exprfacts
-                sit: (
-                    standInText
-                    :prog
-                    :ctx
-                    n: (prog.ast.nodes.getView i: a.operation)
-                    text: (
-                        emitExprWith
-                        :prog
-                        :ctx
-                        n: (prog.ast.nodes.getView i: a.operation)
-                        facts: aF
-                    )
-                    facts: aF
-                )
-                return (stating :facts from: aF text: sit)
-            }
-            if (prog.reg.typetypeOf typeId: prtid) == ztypes.ztypetype.classType when (
-                prog.typing.declIsBorrowedFieldId
-                parentTypeId: create
-                nameId: label
-            ) then {
-                a2op: prog.ast.nodes.getView i: a.operation
-                ab2: callorder.argBaseAtom :prog n: a2op
-                argBaseNode: stmtblocks.argBaseNodeId :prog n: a2op
-                argBaseVid: atomVid :prog nid: argBaseNode
-                argBaseC: (
-                    narrowfacts.aliasResolveAt
-                    :prog
-                    :ctx
-                    nid: argBaseNode
-                    name: ab2
-                    vid: argBaseVid
-                )
-                ab2v: ztypes.vid
-                if argBaseC.stringView == ab2 then ab2v = argBaseVid
-                abr2F: exprfacts
-                abr2C: (
-                    narrowfacts.emitLocalAtomNameAt
-                    :prog
-                    :ctx
-                    nid: argBaseNode
-                    name: ab2
-                    vid: argBaseVid
-                    facts: abr2F
-                )
-                if (isPtrVid :ctx vid: ab2v) then return (stating :facts from: abr2F text: abr2C)
-                return (stating :facts from: (addrFacts e: abr2F) text: "&\{abr2C}")
-            }
-            return (ctorArgTextAt :prog :ctx aid: a.operation :facts)
-        }
-    }
-    return (stating :facts from: constFacts text: "0".string)
-}
-
 # lowerNativeViewArg -- lowerNativeArg for a parameter that is a view of a text,
 # passed by value.
 lowerNativeViewArg: function {
@@ -4220,11 +4032,10 @@ lowerNativeViewArg: function {
     return (stating :facts from: av0F text: av0)
 }
 
-# lowerNativeArg -- lower one native-call argument from the DECLARED
-# parameter: StringView / StringLike-generic params take a by-value view
-# (String args project, interpolations hoist to a view); class and
-# borrowed-List params pass by pointer; take params pass the owned value;
-# scalars pass verbatim.
+# lowerNativeArg -- one argument of a native function or method, lowered from its
+# DECLARED parameter as any function's is (paramTakesPointer): an object it is lent
+# by pointer, one it is given as the struct, a value as it stands. A text parameter
+# takes a view by value, which a String and an interpolation are read as.
 lowerNativeArg: function {
     prog: Program.view
     ctx: Ctx
@@ -4239,25 +4050,39 @@ lowerNativeArg: function {
         ((prog.reg.typetypeOf typeId: pid) == ztypes.ztypetype.genericParam)
     )
     if isViewP then return (lowerNativeViewArg :prog :ctx :op :facts)
+    if (prog.typing.standInOf.has key: (zast.nodeIdOf n: op)) then {
+        return (standInText :prog :ctx n: op text: (emitExprWith :prog :ctx n: op :facts) :facts)
+    }
     iv: emitInterpArgExpr :prog :ctx n: op
     isTake: paramTakesArg :prog :fid :pnameId
     # an interpolation built where it is evaluated, as a call's result is
     if iv.length > 0 when isTake then return (stating :facts from: callFacts text: iv)
-    if iv.length > 0 then return (
-        nativeValueArg
-        :prog
-        :ctx
-        av: iv.stringView
-        avF: callFacts
-        :pid
-        argNid: (interpStorageNid :prog n: op)
-        :facts
+    needAmp: (
+        isTake.not and
+        (
+            paramTakesPointer
+            :prog
+            :ctx
+            :fid
+            :pnameId
+            :pid
+            takesArg: isTake
+        )
     )
-    needAmp: false
-    if isTake.not then {
-        if (isReftypeParam :prog :ctx tid: pid) then needAmp = true
-        if (isListPtrParam :prog :ctx :fid :pnameId tid: pid) then needAmp = true
-        if (markedValtypeRefParam :prog :fid :pnameId :pid) then needAmp = true
+    if iv.length > 0 then {
+        ivF: exprfacts
+        held: (
+            nativeValueArg
+            :prog
+            :ctx
+            av: iv.stringView
+            avF: callFacts
+            :pid
+            argNid: (interpStorageNid :prog n: op)
+            facts: ivF
+        )
+        if needAmp then return (stating :facts from: (addrFacts e: ivF) text: "&\{held}")
+        return (stating :facts from: ivF text: held)
     }
     av1F: exprfacts
     av1: emitExprWith :prog :ctx n: op facts: av1F

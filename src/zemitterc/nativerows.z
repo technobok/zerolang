@@ -3877,7 +3877,8 @@ ownSignatureTid: function {prog: Program.view tid: ztypes.tid} out ztypes.tid is
 # in a class template: the C name of the type the instance's method answers
 # (tmplAnswerOf) or takes as that parameter (tmplArgOf), which a template needs
 # to build an answer of another templated class or a mono, or to read an
-# argument of one; `@@SOME.<method>@@` / `@@NONE.<method>@@` name a function
+# argument of one; `@@PARAM.<method>.<param>@@` is the C type that parameter has
+# (paramHole); `@@SOME.<method>@@` / `@@NONE.<method>@@` name a function
 # building the option the method answers (optionHelper). A hole whose type the program does not have is left in
 # place, and the function spelling it is dropped (dropUnmadeFns): nothing
 # calls it.
@@ -3924,9 +3925,38 @@ holeText: function {
     if oh.length > 0 then return oh
     sl: slotHole :prog :ctx :inst :hole
     if sl.length > 0 then return sl
+    pt: paramHole :prog :ctx :inst :hole
+    if pt.length > 0 then return pt
     ht: tmplHoleType :prog pieces: ctx.pieces :inst :hole
     if ht.isZero then return "".string
     return (cbaseNoPrefix :ctx tid: ht)
+}
+
+# paramHole -- a `PARAM.<method>.<param>` hole: the C type of the parameter
+# `<param>` of the instance's method `<method>`, as a call passes it
+# (argforms.paramCType); "" for any other hole
+paramHole: function {
+    prog: Program.view
+    ctx: Ctx
+    inst: ztypes.tid
+    hole: StringView
+} out String is {
+    po: hole.stripPrefix p: "PARAM."
+    match (
+        po
+    ) case some then {
+        d: (po.indexOf needle: ".").or d: po.length
+        if d == po.length then return "".string
+        mid: tmplHoleNameId :prog text: (po.substring from: 0 to: d)
+        pid: tmplHoleNameId :prog text: (po.substring from: d + 1 to: po.length)
+        if mid.isZero or pid.isZero then return "".string
+        pt: tmplArgOf :prog :inst mnId: mid :pid
+        if (tmplTypeMade :prog pieces: ctx.pieces tid: pt).not then return "".string
+        fid: (prog.typing.declChildOfId parentTypeId: inst nameId: mid).or d: ztypes.tid.zero
+        return (argforms.paramCType :prog :ctx :fid pnameId: pid pid: pt)
+    } case none then {
+        return "".string
+    }
 }
 
 # slotHole -- a `SLOT.<method>.<param>.<member>` hole: the vtable slot through

@@ -4203,25 +4203,6 @@ nativeCallRecvExpr: function {
     return "&\{recvC}"
 }
 
-# classNativeArgForm -- how the native method `mtid` is passed the argument of its
-# parameter `pnameId`, of type `pid` (nativeMethodArgForm). A template's function
-# takes every argument by value, as a slot holds it (@@T@@), a collection
-# included. A value made at the call, which the method does not own, ends after it.
-classNativeArgForm: function {
-    prog: Program.view
-    ctx: Ctx
-    mtid: ztypes.tid
-    pnameId: zast.nameid
-    pid: ztypes.tid
-    tmplInst: bool
-} out argform is {
-    fm: types.nativeMethodArgForm :prog :ctx :pid
-    if tmplInst when fm == argform.addressed then fm = argform.labelled
-    if fm != argform.labelled then return fm
-    if (argforms.paramTakesArg :prog fid: mtid :pnameId) then return fm
-    return argform.lent
-}
-
 # firstNativeArg -- which parameter of the native method `mfid` its first argument
 # is: 1, after the receiver, or 0 for a method that has none and is called through
 # its type
@@ -4270,7 +4251,7 @@ nativeReceiverC: function {
 
 # emitClassNativeCall -- a call of a class's NATIVE method that a
 # fragment row implements: `<class>_<method>(&recv, args...)`, the receiver by
-# pointer and each argument as its parameter's type says (nativeMethodArgForm),
+# pointer and each argument as its parameter says (argforms.lowerNativeArg),
 # built in the order the arguments are written. The row decides, not the
 # member's name: a unit gaining a native method is a declaration, a row and a
 # fragment. "" for any other callee.
@@ -4340,58 +4321,19 @@ emitClassNativeCall: function {
         best: orderNextParam order: ctx.order base: wbase
         pnb: argNameIds.get i: best
         lnid: argforms.boundArgNode :prog :call param: pnb
-        if lnid.isZero when (
-            prog.typing.declHasDefaultId
-            parentTypeId: mtid
-            nameId: pnb
-        ) then {
-            # an argument the call leaves out is its declared default
-            dmk: pendingHoistMark stmt: ctx.stmt
-            dF: exprfacts
-            dt: (
-                paramDefaultText
-                :prog
-                :ctx
-                cco: mtid
-                nameId: pnb
-                pid: (fieldAt :prog :sp i: best + first).tid
-                atNid: call.callable
-                facts: dF
-            )
-            (
-                orderArgAtWith
-                :prog
-                :ctx
-                st: ord
-                mark: dmk
-                text: dt
-                tf: dF
-                nid: zast.nodeid
-                byPtr: false
-                slot: best
-            )
-        } else {
-            fm: (
-                classNativeArgForm
-                :prog
-                :ctx
-                :mtid
-                pnameId: pnb
-                pid: (fieldAt :prog :sp i: best + first).tid
-                :tmplInst
-            )
-            (
-                argforms.orderLabelArg
-                :prog
-                :ctx
-                :call
-                label: pnb
-                form: fm
-                nid: lnid
-                slot: best
-                :ord
-            )
-        }
+        mk: pendingHoistMark stmt: ctx.stmt
+        aF: exprfacts
+        av: (
+            argforms.emitNativeArg
+            :prog
+            :ctx
+            :call
+            fid: mtid
+            pnameId: pnb
+            pid: (fieldAt :prog :sp i: best + first).tid
+            facts: aF
+        )
+        orderArgAtWith :prog :ctx st: ord mark: mk text: av tf: aF nid: lnid byPtr: false slot: best
         done = done + 1
     }
     orderDropPositions order: ctx.order base: wbase
@@ -4556,14 +4498,13 @@ emitNativeCreate: function {
         astrF: exprfacts
         argAt: argBoundTo :slots slot: pi
         astr: (
-            argforms.nativeCreateArg
+            argforms.emitNativeArg
             :prog
             :ctx
             :call
-            create: crid
-            label: (pidsNm.get i: pi)
-            :argAt
-            ptid: (pids.get i: pi)
+            fid: crid
+            pnameId: (pidsNm.get i: pi)
+            pid: (pids.get i: pi)
             facts: astrF
         )
         anid: callArgOperationAt :prog :call i: argAt
