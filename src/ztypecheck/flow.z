@@ -92,8 +92,36 @@ constSumValueOf: function {
     held: st.walk.consts.fail
     v: statics.constValueOfMemberId :st scope: st.curScope :ast :unitDecl :nameId
     st.walk.consts.fail = held
-    if v.kind.armKind then return v
-    if v.kind.aggKind when (st.typing.constAggs.get i: v.aggId.u64).kind.staticChoice then return v
+    if (isSumConst :st :v) then return v
+    return ztypes.noConst
+}
+
+# isSumConst -- whether the constant `v` is a sum's: an arm, a choice value or an
+# option
+isSumConst: function {st: zenv.ZSymbolTable.view v: ztypes.cval} out bool is {
+    if v.kind.armKind then return true
+    if v.kind.aggKind.not then return false
+    return (st.typing.constAggs.get i: v.aggId.u64).kind.staticChoice
+}
+
+# constSubjectValue -- the value of the constant the match subject `subject` names,
+# by itself or by a path (`Paint.FIRST`, `kind.red`), when it is a sum's; noConst for
+# any other subject. A path that starts at a local names no constant and is not
+# evaluated.
+constSubjectValue: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    subject: zast.nodeid
+} out ztypes.cval is {
+    sn: atomNameId :ast n: (ast.nodes.getView i: subject)
+    if sn.notZero then return (constSumValueOf :st :ast :unitDecl nameId: sn)
+    root: rootNameIdOf :ast n: (ast.nodes.getView i: subject)
+    if root.isZero or (st.isLocalName nameId: root) then return ztypes.noConst
+    held: st.walk.consts.fail
+    v: statics.evalConstNode :st scope: st.curScope :ast :unitDecl nid: subject
+    st.walk.consts.fail = held
+    if (isSumConst :st :v) then return v
     return ztypes.noConst
 }
 
@@ -112,7 +140,7 @@ heldArmOfConst: function {st: zenv.ZSymbolTable.view subject: zast.nodeid} out z
     return (constHeldArm :st :v)
 }
 
-# recordConstMatchFold -- a match whose subject is a unit constant's name selects
+# recordConstMatchFold -- a match whose subject names a constant selects
 # the arm the constant holds, as an `if` on a constant condition selects its
 # branch (foldIfBranch): only that arm's body is emitted.
 recordConstMatchFold: function {
@@ -121,9 +149,7 @@ recordConstMatchFold: function {
     unitDecl: ztypes.declid
     casenode: caseref
 } is {
-    sn: atomNameId :ast n: (ast.nodes.getView i: casenode.subject)
-    if sn.isZero then return
-    v: constSumValueOf :st :ast :unitDecl nameId: sn
+    v: constSubjectValue :st :ast :unitDecl subject: casenode.subject
     if v.kind.none then return
     held: constHeldArm :st :v
     tid: v.armTid
