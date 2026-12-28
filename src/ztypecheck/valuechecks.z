@@ -5861,7 +5861,9 @@ checkValueRowAt: function {
     ast: Ast
     nid: zast.nodeid
 } out ztypes.tid is {
-    t: staticListAsValue :st :ast vt: (checkValueArmAt :st :unitDecl :ast :nid) :nid
+    vt: checkValueArmAt :st :unitDecl :ast :nid
+    if st.armTypes.length > 0 when vt.notZero then vt = valueTypeInArm :st :unitDecl :ast :nid :vt
+    t: staticListAsValue :st :ast :vt :nid
     if t.isZero then return t
     memberaccess.refuseCompileTimeSumValue :st :ast :nid :t
     consteval.stampConstAt :st :unitDecl :ast :nid
@@ -5877,6 +5879,42 @@ checkValueRowAt: function {
         stampGate :st :nid tid: ft
         return ft
     }
+    return t
+}
+
+# valueTypeInArm -- the type `vt` of the value at `nid` as the arm being walked has
+# it: in `match t case i64` a value of type `t` is an i64. The parameter's own
+# name is no value, and stays the parameter.
+valueTypeInArm: function {
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    ast: Ast
+    nid: zast.nodeid
+    vt: ztypes.tid
+} out ztypes.tid is {
+    arm: st.typeArmOf param: vt
+    if arm.isZero then return vt
+    if (ast.nodes.getView i: nid).atomid when (st.typing.atomVariableId.get key: nid).none then {
+        return vt
+    }
+    held: typeOfTypeArm :st :unitDecl :ast :arm
+    if held.isZero then return vt
+    stampGate :st :nid tid: held
+    return held
+}
+
+# typeOfTypeArm -- the type the arm `arm` of a match on a type parameter is for,
+# resolved where the arm is written. 0 for a name that is no type or only a
+# template, which no instance is.
+typeOfTypeArm: function {
+    st: zenv.ZSymbolTable unitDecl: ztypes.declid ast: Ast arm: zast.nameid
+} out ztypes.tid is {
+    none: ztypes.tid.zero
+    t: (
+        (walkLookupTyperefById :st scope: st.curScope :ast :unitDecl baseId: arm).or
+        d: none
+    )
+    if t.notZero when (st.reg.isGenericOf tid: t) then return none
     return t
 }
 

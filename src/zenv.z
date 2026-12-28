@@ -1447,6 +1447,9 @@ ZSymbolTable: class {
     # refuses every one still in scope, and each leaves with the scope that
     # bound it
     genBorrows: ListVal genborrow
+    # the arms being walked of matches on a type parameter, innermost last: in
+    # each the parameter is the arm's type
+    armTypes: ListVal armtype
     # how many dry runs are open: nothing a dry run walks is recorded
     dryRunDepth: u64
     # the place in `open` of each function body open, innermost last: a
@@ -1844,7 +1847,7 @@ ZSymbolTable: class {
         }
         t.dropTail :start
         t.open.pop
-        if t.genBorrows.length > 0 then t.dropGenBorrows
+        t.dropScopeMarks
         t.curScope = t.innermostScope
         for mLocks.length > 0 loop t.relayHeldRow row: mLocks.pop arm: fr.arm
         mc: mDecls.length
@@ -1994,7 +1997,7 @@ ZSymbolTable: class {
         for t.releasedRows.length > rm loop t.unhideLockRow i: t.releasedRows.pop
         t.dropTail start: (t.open.get i: n - 1).start
         t.open.pop
-        if t.genBorrows.length > 0 then t.dropGenBorrows
+        t.dropScopeMarks
         t.curScope = t.innermostScope
         if t.dryRunDepth > 0 then t.dryRunDepth = t.dryRunDepth - 1
         t.discardDryRunPins
@@ -2274,6 +2277,40 @@ ZSymbolTable: class {
         for t.genBorrows.length > 0 loop {
             if (t.genBorrows.get i: t.genBorrows.length - 1).scope < n then return
             t.genBorrows.pop
+        }
+    }
+
+    # enterTypeArm -- the innermost open scope is the arm `arm` of a match on the
+    # type parameter `param`.
+    enterTypeArm: function {t: this param: ztypes.tid arm: zast.nameid} is {
+        t.armTypes.append (armtype :param :arm scope: (openpos.create from: t.open.length - 1))
+    }
+
+    # typeArmOf -- the name of the innermost arm being walked of a match on the
+    # type parameter `param`; 0 for any other type, and outside such an arm.
+    typeArmOf: function {t: this.view param: ztypes.tid} out zast.nameid is {
+        k: t.armTypes.length
+        for k > 0 loop {
+            k = k - 1
+            a: t.armTypes.get i: k
+            if a.param == param then return a.arm
+        }
+        return zast.nameid
+    }
+
+    # dropScopeMarks -- forget the generators' borrows and the arms of matches on a
+    # type parameter that belong to a scope just closed.
+    dropScopeMarks: function {t: this} is {
+        if t.genBorrows.length > 0 then t.dropGenBorrows
+        if t.armTypes.length > 0 then t.dropArmTypes
+    }
+
+    # dropArmTypes -- forget the arms whose scopes have closed.
+    dropArmTypes: function {t: this} is {
+        n: t.open.length
+        for t.armTypes.length > 0 loop {
+            if (t.armTypes.get i: t.armTypes.length - 1).scope < n then return
+            t.armTypes.pop
         }
     }
 
@@ -4481,6 +4518,14 @@ genborrow: record {
     scope: openpos
 }
 
+# armtype -- an arm of a match on the type parameter `param`: the type its case
+# names, and the position in `open` of the arm's scope.
+armtype: record {
+    param: ztypes.tid
+    arm: zast.nameid
+    scope: openpos
+}
+
 # breakscope -- a scope a `break` leaves: its position in `open`, and whether
 # a `break` that leaves it was walked.
 breakscope: record {
@@ -4574,6 +4619,7 @@ newSymbolTable: function {reg: ztypes.ZTypeRegistry.take typing: ZTyping.take} o
         movePlaces: (IdMapV ztypes.declid v: ztypes.zsrcpos)
         armNarrowingEnds: ListVal ztypes.declid
         genBorrows: ListVal genborrow
+        armTypes: ListVal armtype
         dryRunDepth: 0
         fnScopes: ListVal openpos
         breakScopes: ListVal breakscope

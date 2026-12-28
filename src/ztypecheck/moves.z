@@ -4046,11 +4046,15 @@ valueArmsTid: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid} out zty
     blocks: ListVal zast.nodeid
     valuechecks.controlArmBlocks :ast :nid into: blocks
     arms: ListVal armvalue
+    # what a match on a type parameter says it is in each of `arms`
+    param: matchedParam :st :ast :nid
+    helds: ListVal ztypes.tid
     valueless: false
     for each blk: blocks loop {
         av: armValueOf :st :ast blockId: blk
         if av.nid.notZero then {
             arms.append from: av
+            if param.notZero then helds.append (typeOfArmBlock :st :ast :nid :blk)
         } else if av.tid == st.typing.nullTypeId then {
             valueless = true
         } else if (
@@ -4060,6 +4064,11 @@ valueArmsTid: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid} out zty
         }
     }
     if valueless then return st.typing.nullTypeId
+    if param.notZero when (armsYieldParam :st :ast :param :arms :helds) then {
+        stampGate :st :nid tid: param
+        recordControlPlaceLeaves :st :ast :nid
+        return param
+    }
     governing: numerics.typedArmsAgree :st :ast :nid :arms
     if governing.untyped then return governing.tid
     if governing.nid.isZero then {
@@ -4080,6 +4089,86 @@ valueArmsTid: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid} out zty
     stampGate :st :nid tid: governing.tid
     recordControlPlaceLeaves :st :ast :nid
     return governing.tid
+}
+
+# matchedParam -- the type parameter the `match` at `nid` is on, on its template's
+# walk. 0 for any other node.
+matchedParam: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid
+} out ztypes.tid is {
+    none: ztypes.tid.zero
+    n: ast.nodes.getView i: nid
+    if n.caseexpr.not then return none
+    subjT: walkTypeOf :st nid: n.subject
+    if subjT.isZero or (st.reg.isTypeParamOf tid: subjT).not then return none
+    return subjT
+}
+
+# typeOfArmBlock -- the type the arm whose body is `blk` is for, in the match on a
+# type parameter at `nid`. 0 for the else.
+typeOfArmBlock: function {
+    st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid blk: zast.nodeid
+} out ztypes.tid is {
+    arm: zast.nameid
+    {
+        m: ast.nodes.getView i: nid
+        if m.caseexpr then {
+            for each cId: (zast.kidsOf :ast span: m.clauses) loop {
+                c: ast.nodes.getView i: cId
+                if c.caseclause when c.statement == blk then arm = c.name
+            }
+        }
+    }
+    if arm.isZero then return ztypes.tid.zero
+    unitDecl: unitRootOfDecl typing: st.typing declId: st.curScope
+    return (valuechecks.typeOfTypeArm :st :unitDecl :ast :arm)
+}
+
+# armsYieldParam -- the arms of a match on the type parameter `param` yield a value
+# of that type: they agree on no other, and each yields a `param`, or the type
+# the arm says `param` is (`helds`, 0 for the else). So
+# `match t case i64 then x + 1 else x` is a `t`.
+armsYieldParam: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    param: ztypes.tid
+    arms: (ListVal armvalue).view
+    helds: (ListVal ztypes.tid).view
+} out bool is {
+    if (armsAgreeTyped :st :ast :arms) then return false
+    k: u64
+    for k < arms.length loop {
+        av: arms.get i: k
+        held: helds.get i: k
+        k = k + 1
+        if av.tid == param then continue
+        if held.isZero then {
+            if av.untyped then continue
+            return false
+        }
+        if (numerics.typesCompatible :ast :st a: av.tid b: held).not then return false
+    }
+    return true
+}
+
+# armsAgreeTyped -- the typed arms yield one type, which each literal one can be.
+armsAgreeTyped: function {
+    st: zenv.ZSymbolTable ast: Ast arms: (ListVal armvalue).view
+} out bool is {
+    first: ztypes.tid.zero
+    for each av: arms loop {
+        if av.untyped.not then {
+            if first.isZero then first = av.tid
+            if (numerics.armTypesAgree :st :ast a: first b: av.tid).not then return false
+        }
+    }
+    if first.isZero then return true
+    for each av: arms loop {
+        if av.untyped when (numerics.typesCompatible :ast :st a: av.tid b: first).not then {
+            return false
+        }
+    }
+    return true
 }
 
 # recordControlPlaceLeaves -- the arms of a control value (an `if`, a `match`, a

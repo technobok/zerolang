@@ -1,0 +1,106 @@
+# In the arm of a match on a type parameter the parameter is the arm's type: a
+# value of it is passed, stored, returned and matched as one.
+Box: class { n: i64 }
+Pair: class { left: t right: t } as {
+    t: anyval.generic
+    # a class's own parameter, read from its fields
+    sum: function {p: this.view} out i64 is {
+        return (match t case i64 then add a: p.left b: p.right case bool then 1)
+    }
+}
+
+shape: variant { side: i64 flat: bool }
+number: i64
+celsius: typedef i64
+
+add: function {a: i64 b: i64} out i64 is { return a + b }
+twice: function {n: i64} out i64 is { return n * 2 }
+read: function {b: Box.view} out i64 is { return b.n }
+eat: function {b: Box.take} out i64 is { return b.n }
+warm: function {d: celsius} out bool is { return d > 30 }
+count: function {l: (ListVal i64).view} out u64 is { return l.length }
+
+# every use of the value
+uses: function {x: t} out i64 is {
+    match (
+        t
+    ) case i64 then {
+        a: x
+        b: Box n: x
+        l: ListVal i64
+        l.append x
+        a = x
+        o: x
+        o = 1 + x
+        if 21 == x then return (twice n: x) + a + b.n + (l.get i: 0) + o
+        return x
+    } case bool then return 0
+} as { t: anyval.generic }
+
+# the parameter's name is still the type
+names: function {x: t} out u64 is {
+    match (
+        t
+    ) case i64 then {
+        l: ListVal t
+        l.append x
+        l.append 5
+        y: x
+        y = 7
+        o: optionval.some x
+        if o.some when y == 7 then return (count l)
+        return 0
+    } else return 1
+} as { t: anyval.generic }
+
+# references, lent and given away
+lent: function {x: T.view} out i64 is {
+    return (match T case Box then read x case String then x.length.i64.orPanic)
+} as { T: AnyRef.generic }
+
+given: function {x: T.take} out i64 is {
+    return (match T case Box then eat x.take case String then 0)
+} as { T: AnyRef.generic }
+
+# a match inside an arm, on the other parameter, on the same one and on the value
+nested: function {x: t y: u} out i64 is {
+    match (
+        t
+    ) case i64 then {
+        match (
+            u
+        ) case i64 then return (add a: x b: y) case bool then {
+            match t case i64 then return (twice x) else return 9
+        }
+    } case bool then return (match u case i64 then twice y else 3)
+} as { t: anyval.generic u: anyval.generic }
+
+sides: function {x: t} out i64 is {
+    match (
+        t
+    ) case shape then { match x case side then return x case flat then return 1 } else return 2
+} as { t: anyval.generic }
+
+# the arms yield the parameter's type
+next: function {x: t} out t is {
+    y: match t case i64 then x + 1 case bool then x.not else x
+    return y
+} as { t: anyval.generic }
+
+# an arm for an alias, and one for a typedef
+degrees: function {x: t} out i64 is {
+    return (match t case number then twice x case celsius then (if warm x then 1 else 2))
+} as { t: anyval.generic }
+
+main: function is {
+    print "\{uses 21} \{uses 4} \{uses true}"
+    print "\{names 3} \{names true}"
+    print "\{lent (Box n: 7)} \{lent "abc".string} \{given (Box n: 8)} \{given "x".string}"
+    print "\{nested 1 y: 2} \{nested 3 y: true} \{nested true y: 5} \{nested true y: true}"
+    print "\{sides (shape.side 21)} \{sides (shape.flat true)} \{sides 9}"
+    print "\{next 4} \{next true} \{next 2.5}"
+    print "\{degrees 21} \{degrees (celsius 31)} \{degrees (celsius 4)}"
+    p: Pair left: 3 right: 4
+    q: Pair left: true right: false
+    print "\{p.sum} \{q.sum}"
+}
