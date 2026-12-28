@@ -3,10 +3,10 @@
 # subunit of ztypecheck.
 #
 # An unnamed local stands for the field (zenv.ArmPlace) and carries the
-# narrowing, so every rule for a narrowed name holds for the path. While it is
-# narrowed, what the field is part of is not changed (zenv.armPlaceUnder): from
-# the test to the last line of the arm that reads the payload. An arm that never
-# reads it narrows nothing and refuses nothing.
+# narrowing, so every rule for a narrowed name holds for the path. An arm that
+# reads the payload holds the field as a borrow of it at the arm's top would:
+# what the field is part of is not changed until the arm ends (zenv.armPlaceUnder).
+# An arm that never reads it narrows nothing and refuses nothing.
 
 # armreads -- the part of the tree an arm's narrowing is for: an `if` from its
 # clause `from` on, with its `else`; an `if` clause from its condition `from` on,
@@ -22,13 +22,6 @@ armreads: record {
 casetarget: record {
     name: zast.nameid
     place: zast.nodeid
-}
-
-# payloadread -- whether something reads a field's payload, and the last line that
-# does, where what was asked about is a block.
-payloadread: record {
-    found: bool
-    line: zast.nodeid
 }
 
 # fielduse -- a use of a stored field to look for (usesPath): a write of it, or a
@@ -121,7 +114,7 @@ subjectName: function {
         st.typing.setArmPlaceTest nid: place :vid
         return live
     }
-    if (payloadReadIn :st :ast :reads :path sum: fullTid).found.not then return none
+    if (payloadReadIn :st :ast :reads :path sum: fullTid).not then return none
     if (heldByWriter :st :ast :path) then return none
     # each arm of the statement makes a local of its own over the one variable
     v: st.typing.armPlaceTestOf nid: place
@@ -131,7 +124,14 @@ subjectName: function {
         ownership: ztypes.zownership.borrowed
     )
     st.typing.setArmPlaceTest nid: place vid: v
-    return (st.enterArmPlace pool: ast.names :path vid: v)
+    return (
+        st.enterArmPlace
+        pool: ast.names
+        :path
+        vid: v
+        testLine: (nodeLine n: (ast.nodes.getView i: place))
+        afterGuard: (reads.from > 0) and (ast.nodes.getView i: reads.nid).statement
+    )
 }
 
 # liveName -- the local that already stands for the stored field at `place` in an
@@ -183,12 +183,11 @@ heldByWriter: function {
 
 # keepReadFields -- the conditions of the arm the innermost open scope is are
 # walked, and `body` runs: a field stays narrowed where the body reads the
-# payload the tests found, and is free to change where it does not. A body that
-# is an `if` or a `match` leaves that to its own arms: in an `else if` chain each
-# arm answers for itself.
+# payload the tests found, and is free to change where it does not. An `else if`
+# or `else match` leaves that to its own arms, which are arms of the one chain.
 keepReadFields: function {st: zenv.ZSymbolTable ast: Ast.view body: zast.nodeid} is {
     if st.armPlaces.length == 0 then return
-    if (isBranch :ast nid: body) then {
+    if (isChained :ast nid: body) then {
         k: st.armPlaces.length
         for k > 0 loop {
             k = k - 1
@@ -210,7 +209,7 @@ keepFieldsReadIn: function {st: zenv.ZSymbolTable ast: Ast.view reads: armreads}
         if (st.armPlaceIsHere at: k).not then continue
         name: st.armPlaceName at: k
         path: st.armPlacePath at: k
-        read: payloadread found: false line: zast.nodeid
+        read: false
         if (holdsPayload :st :name) then read = (
             payloadReadIn
             :st
@@ -219,11 +218,7 @@ keepFieldsReadIn: function {st: zenv.ZSymbolTable ast: Ast.view reads: armreads}
             :path
             sum: ((st.declaredTypeOf nameId: name).or d: ztypes.tid)
         )
-        if read.found then {
-            st.keepArmPlace at: k lastLine: read.line
-        } else {
-            st.resetNarrowing nameId: name
-        }
+        if read then st.keepArmPlace at: k else st.resetNarrowing nameId: name
     }
 }
 
@@ -239,21 +234,17 @@ afterGuard: function {st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid}
     return (armreads nid: at.block from: at.next)
 }
 
-# isBranch -- the body `nid` is an `if` or a `match`, alone in its block or
-# without one.
-isBranch: function {ast: Ast.view nid: zast.nodeid} out bool is {
-    if nid.isZero then return false
-    n: ast.nodes.getView i: nid
-    match (
-        n
-    ) case statement then {
-        if n.statements.count != 1 then return false
-        return (isBranch :ast nid: (zast.kidAt kids: ast.kids span: n.statements i: 0))
-    } case statementline then {
-        return (isBranch :ast nid: n.statementline)
-    } else {
-        return n.ifexpr or n.caseexpr
-    }
+# isChained -- the body `nid` is an `if` or a `match` without braces, which only
+# an `else` takes: the parser puts it in a block of one line, at its own place.
+isChained: function {ast: Ast.view nid: zast.nodeid} out bool is {
+    if (zast.stmtLineCount :ast :nid) != 1 then return false
+    line: ast.nodes.getView i: (zast.stmtLineAt :ast :nid i: 0)
+    if line.statementline.not then return false
+    inner: ast.nodes.getView i: line.statementline
+    if (inner.ifexpr or inner.caseexpr).not then return false
+    block: ast.nodes.getView i: nid
+    at: zast.posOf n: inner
+    return ((nodeLine n: block) == at.line) and ((nodeCol n: block) == at.col)
 }
 
 # holdsPayload -- the local `name` that stands for a field is narrowed to an arm
@@ -306,32 +297,149 @@ endByWrite: function {st: zenv.ZSymbolTable ast: Ast.view nid: zast.nodeid} is {
     path: ListVal zast.nameid
     if (storedPath :st :ast :nid dst: path).not then return
     name: st.armPlaceAt path: path.listView
-    if name.notZero then st.endNarrowingByWrite nameId: name
+    line: nodeLine n: (ast.nodes.getView i: nid)
+    if name.notZero then st.endNarrowingByWrite nameId: name :line
 }
 
 # endLoopWrites -- a field the loop `nid` writes holds on each iteration what the
 # one before may have written: its narrowing ends at the loop's entry.
 endLoopWrites: function {st: zenv.ZSymbolTable ast: Ast.view nid: zast.nodeid} is {
     k: st.armPlaces.length
+    if k == 0 then return
+    by: (
+        zenv.narrowend
+        how: zenv.endkind.loops
+        line: (nodeLine n: (ast.nodes.getView i: nid))
+    )
     for k > 0 loop {
         k = k - 1
         name: st.armPlaceName at: k
         path: st.armPlacePath at: k
         use: fielduse writes: true yields: (callerMayWrite :st :path) sum: ztypes.tid
-        if (usesPath :st :ast :nid :path :use) then st.endNarrowingIfNarrowed nameId: name
+        if (usesPath :st :ast :nid :path :use) then st.endNarrowingIfNarrowed nameId: name :by
     }
 }
 
 # endAtYield -- the generator waits here until its caller resumes it: what a test
-# found in a field the caller may write no longer holds.
-endAtYield: function {st: zenv.ZSymbolTable} is {
+# found in a field the caller may write no longer holds. `line` is the `yield`'s.
+endAtYield: function {st: zenv.ZSymbolTable line: u32} is {
     k: st.armPlaces.length
+    by: zenv.narrowend how: zenv.endkind.waits :line
     for k > 0 loop {
         k = k - 1
         name: st.armPlaceName at: k
         path: st.armPlacePath at: k
-        if (callerMayWrite :st :path) then st.endNarrowingIfNarrowed nameId: name
+        if (callerMayWrite :st :path) then st.endNarrowingIfNarrowed nameId: name :by
     }
+}
+
+# narrowingNote -- the note of a report that finds the value at `nid`, of type
+# `got`, unfit for what is asked of it, where a test decides that: the name holds
+# only what the tested arm carries, and the whole is asked for (`wants`, or the
+# member `member`, an arm of it); or what the test found no longer holds. ""
+# otherwise.
+narrowingNote: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    nid: zast.nodeid
+    got: ztypes.tid
+    wants: ztypes.tid
+    member: zast.nameid
+} out String is {
+    name: carrierOf :st :ast :nid
+    if name.isZero then return String
+    whole: (st.declaredTypeOf nameId: name).or d: ztypes.tid
+    shown: String
+    moves.exprTextOf :ast n: (ast.nodes.getView i: nid) dst: shown
+    if (st.readsPayload nameId: name) then {
+        asksWhole: wants == whole
+        if member.notZero then {
+            asksWhole = zenv.isSumArm ty: st.typing reg: st.reg tid: whole nameId: member
+        }
+        arm: st.getSubtypeName nameId: name
+        if arm.isZero or asksWhole.not then return String
+        armText: zast.nameTextAt :ast ref: arm
+        return "here '\{shown}' is the value its '\{armText}' arm carries: a test found that arm"
+    }
+    ended: st.narrowingEndOf nameId: name
+    if ended.none then return String
+    if got != whole then return String
+    after: "so what the test found no longer holds"
+    match (
+        ended.how
+    ) case write then {
+        return "'\{shown}' was given a new value on line \{ended.line}, \{after}"
+    } case loops then {
+        return "the loop on line \{ended.line} gives '\{shown}' a new value, \{after}"
+    } case waits then {
+        return "the caller may change '\{shown}' at the `yield` on line \{ended.line}, \{after}"
+    }
+}
+
+# explainValue -- fill the empty note and hint of a report that finds the value at
+# `nid`, of type `got`, where one of type `wants` is needed, with what a test says
+# of it (narrowingNote) or could (untestedHint).
+explainValue: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    nid: zast.nodeid
+    got: ztypes.tid
+    wants: ztypes.tid
+    note: String
+    hint: String
+} is {
+    if note.length > 0 then return
+    note.append (narrowingNote :st :ast :nid :got :wants member: zast.nameid)
+    if note.length > 0 then return
+    if hint.length == 0 then hint.append (untestedHint :st :ast :nid :got :wants)
+}
+
+# untestedHint -- the hint of a report that finds the value at `nid`, of the sum
+# type `got`, where the payload of an arm of it is wanted: test for the arm first,
+# and by a name, since what a call answers is not narrowed. "" where no arm
+# carries the type `wants`, or more than one does.
+untestedHint: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    nid: zast.nodeid
+    got: ztypes.tid
+    wants: ztypes.tid
+} out String is {
+    if (st.reg.typetypeOf typeId: got).isSum.not then return String
+    arm: zast.nameid
+    arms: ListVal zast.nameid
+    zenv.sumArmNameIds ty: st.typing reg: st.reg tid: got ids: arms
+    for each a: arms loop {
+        carried: (flow.sumArmTid :st sumTid: got armId: a).or d: ztypes.tid
+        if carried != wants then continue
+        if arm.notZero then return String
+        arm = a
+    }
+    if arm.isZero then return String
+    armText: zast.nameTextAt :ast ref: arm
+    where: "the '\{specWrittenName :st :ast tid: wants}' is in its '\{armText}' arm"
+    name: String
+    path: ListVal zast.nameid
+    n: ast.nodes.getView i: nid
+    if n.labelvalue or (storedPath :st :ast :nid dst: path) then {
+        moves.exprTextOf :ast :n dst: name
+        name.append "."
+        name.append armText
+        return "\{where}: test that first, as in `if \{name} then ...`"
+    }
+    return "\{where}: give the value a name, `r: ...`, and test that, `if r.\{armText} then ...`"
+}
+
+# carrierOf -- the local that carries the narrowing of the name or the stored field
+# `nid` spells, which a test narrows here or did; 0 for any other value.
+carrierOf: function {st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid} out zast.nameid is {
+    n: ast.nodes.getView i: nid
+    if n.labelvalue then return n.name
+    if n.atomid then return n.name
+    path: ListVal zast.nameid
+    if n.dottedpath.not or (st.armPlaces.length == 0) then return zast.nameid
+    if (storedPath :st :ast :nid dst: path).not then return zast.nameid
+    return (st.armPlaceAt path: path.listView ended: true)
 }
 
 # callerMayWrite -- the field at `path` is read off a generator's own: its caller
@@ -347,36 +455,24 @@ callerMayWrite: function {st: zenv.ZSymbolTable.view path: (ListVal zast.nameid)
 }
 
 # payloadReadIn -- whether `reads` reads the payload of the field at `path`, of type
-# `sum`, and the last line of a block that does. A binding that takes the root's
-# name hides the path from the lines after it.
+# `sum`. A binding that takes the root's name hides the path from the lines after
+# it.
 payloadReadIn: function {
     st: zenv.ZSymbolTable.view
     ast: Ast.view
     reads: armreads
     path: (ListVal zast.nameid).view
     sum: ztypes.tid
-} out payloadread is {
-    none: payloadread found: false line: zast.nodeid
-    if reads.nid.isZero then return none
+} out bool is {
+    if reads.nid.isZero then return false
     use: fielduse writes: false :sum
     parts: ListVal zast.nodeid
     partsOf :ast :reads into: parts
-    if (ast.nodes.getView i: reads.nid).statement.not then {
-        for each p: parts loop {
-            if (usesPath :st :ast nid: p :path :use) then return (
-                payloadread
-                found: true
-                line: zast.nodeid
-            )
-        }
-        return none
-    }
-    last: none
     for each p: parts loop {
-        if (usesPath :st :ast nid: p :path :use) then last = payloadread found: true line: p
-        if (flow.bindingNameOfLine :ast nid: p) == (path.get i: 0) then return last
+        if (usesPath :st :ast nid: p :path :use) then return true
+        if (flow.bindingNameOfLine :ast nid: p) == (path.get i: 0) then return false
     }
-    return last
+    return false
 }
 
 # partsOf -- the nodes `reads` covers.

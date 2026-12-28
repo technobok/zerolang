@@ -4496,7 +4496,7 @@ lockCallArg: function {
         :colno
         e: zast.err.ownerError
         :msg
-        note: String
+        note: (refusedLockNote :st :pool)
         hint: (enclosingCallHint :st :ast :callId)
         width: 1
     )
@@ -4577,7 +4577,8 @@ argTextAt: function {ast: Ast.view nid: zast.nodeid dst: String} is {
 enclosingCallHint: function {
     st: zenv.ZSymbolTable.view ast: Ast.view callId: zast.nodeid
 } out String is {
-    if st.conflictInArm then return armChangeHint
+    arm: st.conflictArm
+    if arm.some then return (armChangeHint :st pool: ast.names at: arm)
     ec: st.conflictCall
     if ec.isZero or (ec == callId) then return "".string
     callee: String
@@ -6976,18 +6977,38 @@ refuseWriteOverArm: function {
         lineno: (nodeLine :n)
         colno: (nodeCol :n)
         e: zast.err.ownerError
-        msg: "Cannot \{verb} '\{pp}': \{st.armPlacePhrase pool: ast.names :at}"
-        note: String
-        hint: armChangeHint
+        msg: "Cannot \{verb} '\{pp}' here: \{st.armPlaceUse pool: ast.names :at}"
+        note: (st.armPlaceSpan pool: ast.names :at)
+        hint: (armChangeHint :st pool: ast.names :at)
         width: pp.length
     )
     return true
 }
 
-# armChangeHint -- the way out where a field a test narrowed is read, and what it
-# is part of is changed before the last read.
-armChangeHint: function out String is {
-    return "make the change after the last line that reads the field, or test a name that holds a copy of it".string
+# armChangeHint -- the way out where an arm uses the field at `at`, which a test
+# narrowed, and changes what it is part of: a name of its own holds what the test
+# is about, a copy of a valtype, and of a reftype the value itself.
+armChangeHint: function {
+    st: zenv.ZSymbolTable.view
+    pool: zast.StringPool.view
+    at: u64
+} out String is {
+    field: st.armPlaceText :pool :at
+    whole: (st.declaredTypeOf nameId: (st.armPlaceName :at)).or d: ztypes.tid
+    way: "swap the field's value into a name (`n swap \{field}`)"
+    if (
+        st.reg.typetypeOf
+        typeId: whole
+    ).isValueFamily then way = "give a copy a name (`n: \{field}.copy`)"
+    return "make the change after that, or \{way} and test `n`"
+}
+
+# refusedLockNote -- the note of a lock that a field an arm uses refused
+# (zenv.conflictArm); "" for any other.
+refusedLockNote: function {st: zenv.ZSymbolTable.view pool: zast.StringPool.view} out String is {
+    at: st.conflictArm
+    if at.none then return "".string
+    return (st.armPlaceSpan :pool :at)
 }
 
 # hoistArg -- hoist a non-trivial call argument into a fresh synth temp:

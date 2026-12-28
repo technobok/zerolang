@@ -1,6 +1,6 @@
 # A stored field is narrowed in an arm as a variable is: `u.nick` reads the payload.
-# While it is read the object it is part of keeps its value, and everything else
-# about the object stays free.
+# In an arm that reads it the object it is part of keeps its value to the end of the
+# arm, and everything else about the object stays free.
 Leaf: class { tag: Option String n: optionval i64 }
 Mid: class { leaf: Option Leaf name: String }
 Top: class { mid: Mid k: tri }
@@ -12,8 +12,9 @@ User: class { name: String nick: Option String age: optionval i64 } as {
     clear: function {t: this} is { t.nick = Option.none String }
     size: function {t: this.view} out u64 is { return t.name.length }
 }
+
 user: function {nick: StringView} out User is {
-    return (User name: "ann".string nick: (Option.some nick.string) age: (optionval.some 7))
+    return (User name: "ann".string nick: Option.some nick.string age: optionval.some 7)
 }
 
 arms: function is {
@@ -36,9 +37,11 @@ arms: function is {
 }
 
 shapes: function is {
-    k: Ink shape: (Shape.text "tt".string) spot: (optionval.some (pt a: 1))
-    match k.shape case empty then print "e" case text then print k.shape case at then print "at" case deep then print "deep"
-    k.shape = Shape.at (Leaf tag: (Option.some "leaf".string) n: (optionval.none i64))
+    k: Ink shape: Shape.text "tt".string spot: optionval.some (pt a: 1)
+    match (
+        k.shape
+    ) case empty then print "e" case text then print k.shape case at then print "at" case deep then print "deep"
+    k.shape = Shape.at (Leaf tag: Option.some "leaf".string n: optionval.none i64)
     if k.shape.at when k.shape.tag.some then print "\{k.shape.tag} \{k.shape.n.none}"
     k.shape = Shape.deep (Option.some "x".string)
     if k.shape.deep then { if k.shape.some then print "deep \{k.shape}" }
@@ -50,9 +53,9 @@ shapes: function is {
 
 # a path through other fields, each narrowed on the way
 paths: function is {
-    leaf: Leaf tag: (Option.some "deep".string) n: (optionval.some 4)
-    m: Mid leaf: (Option.some leaf.take) name: "m".string
-    t: Top mid: m.take k: (tri.b 6)
+    leaf: Leaf tag: Option.some "deep".string n: optionval.some 4
+    m: Mid leaf: Option.some leaf.take name: "m".string
+    t: Top mid: m.take k: tri.b 6
     if t.mid.leaf.some when t.mid.leaf.tag.some then print "\{t.mid.leaf.tag} \{t.mid.leaf.n.some}"
     i: 0
     for i < 2 loop {
@@ -69,8 +72,8 @@ chain: function {t: Top} is {
 }
 
 chains: function is {
-    m: Mid leaf: (Option.none Leaf) name: "m".string
-    t: Top mid: m.take k: (tri.a 1)
+    m: Mid leaf: Option.none Leaf name: "m".string
+    t: Top mid: m.take k: tri.a 1
     chain :t
     t.k = tri.b 2
     chain :t
@@ -80,14 +83,21 @@ chains: function is {
     chain :t
 }
 
-# an arm that does not read the field, or no longer does, is free to change it
+# an arm that does not read the field is free to change it, though it asks which arm
+# the field holds, and so is each arm of an `else if` chain; the code after the arm
+# is free again
 changes: function is {
     u: user nick: "cat"
     if u.nick.none then u.clear else print u.nick
+    if u.nick.some then print u.nick
+    u.clear
+    if u.nick.none then print "cleared"
+    if u.nick.some then print u.nick else if u.size > 2 then u.clear else print "short"
+    u.nick = Option.some "owl".string
+    if u.nick.none then print "none" else if u.size > 9 then u.clear else print u.nick
     if u.nick.some then {
-        print u.nick
         u.clear
-        if u.nick.none then print "cleared"
+        if u.nick.none then print "cleared in the arm"
     }
     u.nick = Option.some "dog".string
     # a write of the field ends the narrowing: it is an option again

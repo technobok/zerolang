@@ -1,24 +1,35 @@
-# After a guard whose arm leaves, a stored field is narrowed up to the last line of
-# the block that reads what the guard found. From there on the object may change.
+# After a guard whose arm leaves, a stored field is narrowed to the end of the block,
+# as a variable is, and the object it is part of keeps its value for as long. A
+# block of its own ends that sooner, and a name that takes the value out of the
+# field has no part in it.
 User: class { name: String nick: Option String age: optionval i64 } as {
     clear: function {t: this} is { t.nick = Option.none String }
     size: function {t: this.view} out u64 is { return t.name.length }
 }
+
 user: function {nick: StringView} out User is {
-    return (User name: "ann".string nick: (Option.some nick.string) age: (optionval.some 7))
+    return (User name: "ann".string nick: Option.some nick.string age: optionval.some 7)
 }
+
 Group: class { first: User } as {
     go: function {t: this} out u64 is {
-        if t.first.nick.none then return 0
-        n: t.first.nick.length
+        n: 0.u64
+        {
+            if t.first.nick.none then return 0
+            n = t.first.nick.length
+        }
         t.first.clear
         return n + (if t.first.nick.none then 100 else 0)
     }
 }
+
 # a generator's caller may change its fields while it waits, unless they are readonly
 Peek: generator { of: User.view } as {
     call: function out i64 is {
-        if this.of.age.some then { yield this.of.age; yield this.of.age + 1 }
+        if this.of.age.some then {
+            yield this.of.age
+            yield this.of.age + 1
+        }
         if this.of.nick.none then return
         yield 5
         print this.of.nick
@@ -36,13 +47,14 @@ Count: generator { left: optionval i64 } as {
 }
 
 last: function {u: User} out u64 is {
-    if u.nick.none then return 0
-    u.nick.append "!"
-    print u.nick
-    n: u.nick.length
+    nick: Option.none String
+    nick swap u.nick
+    if nick.none then return 0
+    nick.append "!"
+    print nick
     u.clear
     if u.nick.none then print "cleared"
-    return n
+    return nick.length
 }
 
 byMatch: function {u: User} out i64 is {
@@ -63,7 +75,7 @@ two: function {u: User} out i64 is {
 }
 
 none: function out User is {
-    return (User name: "no".string nick: (Option.none String) age: (optionval.none i64))
+    return (User name: "no".string nick: Option.none String age: optionval.none i64)
 }
 
 main: function is {
@@ -89,8 +101,14 @@ main: function is {
     print "\{g.go} \{g.go}"
     p: user nick: "gen"
     for each x: (Peek of: p) loop print "\{x}"
-    c: Count left: (optionval.some 1)
-    for x: c.call loop { print "\{x}"; c.left = optionval.some 5 }
-    d: Count left: (optionval.some 2)
-    for x: d.call loop { print "\{x}"; d.left = optionval.none i64 }
+    c: Count left: optionval.some 1
+    for x: c.call loop {
+        print "\{x}"
+        c.left = optionval.some 5
+    }
+    d: Count left: optionval.some 2
+    for x: d.call loop {
+        print "\{x}"
+        d.left = optionval.none i64
+    }
 }

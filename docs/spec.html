@@ -1123,9 +1123,11 @@ nothing</code></pre>
 <li>Each <code>case</code> has the plain name of one arm and its own <code>then</code>. No arm is named twice (E0100).</li>
 <li>Every arm that the subject can hold has a <code>case</code>, or there is an <code>else</code> at the end (E0036). This holds also if the value is not
     used, so that no <code>err</code> or <code>none</code> is forgotten.</li>
-<li>If the subject is a variable, its name means the content of the arm inside <code>then</code>. If an arm leaves, that arm is ruled out for the lines after
+<li>Inside <code>then</code> the subject means the content of the arm. If an arm leaves, that arm is ruled out for the lines after
     the <code>match</code>. See <a href="#type-narrowing">type narrowing</a>.</li>
-<li>The subject isn't locked, so <code>.take</code> may move it in an arm.</li>
+<li>A variable isn't locked, so <code>.take</code> may move it in an arm. For a field, the object it is part of
+    <a href="#a-stored-field-is-narrowed-in-the-arm-that-reads-it">is locked</a>. A constant that a path names keeps its own type inside
+    the arm: to read its content, give it a name first.</li>
 </ul>
 <p><em><strong>Matching on a generic parameter.</strong></em> The subject can be a generic parameter. The compiler then picks the arm for each instance, and the
 program contains only that one. For a type the cases are types, and for a number they are numbers. In the arm of a type, the parameter is that
@@ -1512,7 +1514,7 @@ nothing</code></pre>
 <li>In a condition that is the sum itself: <code>if x</code> narrows as <code>if x.some</code> does.</li>
 <li>In the body of a <code>for</code> that binds a name: it is what the iterator's option carries.</li>
 <li>A stored field is narrowed in all these places too: see
-    <a href="#a-stored-field-is-narrowed-while-it-is-read">below</a>.</li>
+    <a href="#a-stored-field-is-narrowed-in-the-arm-that-reads-it">below</a>.</li>
 <li>In the arm of a <code>match</code> on a generic parameter it is the type that is narrowed, and with it every value of the type, a field too: see
     <a href="#match">match</a>.</li>
 </ul>
@@ -1531,7 +1533,7 @@ can't be passed where the whole sum is expected (E0300). A test that is given a 
 <code>x</code> needs only that case.</p>
 <p>A <code>match</code> has to cover only the arms that are still possible at that point. Everything after an <code>if</code> or a <code>match</code> whose arms all leave
 is never run. The compiler leaves it out, and <code>zl lint</code> reports it (L026).</p>
-<h6 id="a-stored-field-is-narrowed-while-it-is-read">A stored field is narrowed while it is read</h6>
+<h6 id="a-stored-field-is-narrowed-in-the-arm-that-reads-it">A stored field is narrowed in the arm that reads it</h6>
 <p>A test of a field narrows its path, here <code>u.nick</code>. The path may lead through several fields, as <code>t.mid.leaf</code> does.</p>
 <pre><code class="language-zerolang">User: class { nick: Option String age: optionval i64 } as {
     clear: function {t: this} is { t.nick = Option.none String }
@@ -1543,15 +1545,15 @@ main: function is {
         u.nick.append "!"  # u.nick is a String here
         u.age = optionval.some 8  # another field is free
         print "\{u.nick} \{u.nick.length}"
-        u.clear  # nothing after this line reads u.nick
     }
+    u.clear  # the arm has ended
     if u.nick.none then print "cleared"
 }</code></pre>
 <pre class="expect"><code>bee! 4
 cleared</code></pre>
-<p>What the field is part of could lose the payload while it is still needed. So from the test to the last line that reads the payload, the object is
-locked, as it is for a call that is given the field. A method of <code>u</code> that may write, a new value for <code>u</code> and a call that
-may change <code>u</code> are refused until then. Reading <code>u</code> and changing its other fields are allowed.</p>
+<p>What the field is part of could lose the payload while the arm still needs it. So an arm that reads the payload locks the object until the arm
+ends, as <code>n: u.nick</code> at its top would. After a guard, as below, it is the rest of the block. A method of <code>u</code> that may write, a new
+value for <code>u</code> and a call that may change <code>u</code> are refused for as long. Reading <code>u</code> and changing its other fields are allowed.</p>
 <pre><code class="language-zerolang">User: class { nick: Option String } as {
     clear: function {t: this} is { t.nick = Option.none String }
 }
@@ -1559,11 +1561,27 @@ may change <code>u</code> are refused until then. Reading <code>u</code> and cha
 main: function is {
     u: User nick: Option.some "bee".string
     if u.nick.none then return
-    u.clear  # error E0200: the next line reads what the test found
     print u.nick
+    u.clear  # error E0200: the rest of the block uses u.nick
 }</code></pre>
-<p>To change the object earlier, test a name that holds a copy: <code>n: u.nick.copy</code>, then <code>if n.some</code>.</p>
-<p>An arm that only asks which arm the field holds locks nothing. A field that another name may write at the time, as after <code>n: u.nick</code>, isn't
+<p>To change the object earlier, test a name of its own. For a valtype such as <code>optionval i64</code> it can hold a copy: <code>n: u.age.copy</code>, then
+<code>if n.some</code>. The value of a reftype such as <code>Option String</code> can be taken out of the field:</p>
+<pre><code class="language-zerolang">User: class { nick: Option String } as {
+    clear: function {t: this} is { t.nick = Option.none String }
+}
+
+main: function is {
+    u: User nick: Option.some "bee".string
+    n: Option.none String
+    n swap u.nick
+    if n.some then {
+        u.clear
+        print n
+    }
+}</code></pre>
+<pre class="expect"><code>bee</code></pre>
+<p>An arm that doesn't read the payload locks nothing, also if it asks again which arm the field holds. The arms of an <code>else if</code> chain
+answer for themselves. A field that another name may write at the time, as after <code>n: u.nick</code>, isn't
 narrowed. In a generator a <code>yield</code> ends the narrowing of the generator's own fields, unless they are <code>.view</code> or <code>.hold</code>: its caller may
 change them before it resumes. Test the field again after the <code>yield</code>.</p>
 <h6 id="a-write-ends-narrowing-wherever-it-can-reach">A write ends narrowing wherever it can reach</h6>

@@ -30,6 +30,8 @@ public: unit {
     :restoremark
     :divkind
     :blockline
+    :endkind
+    :narrowend
     :walkjob
     :LateInstance
     :nativepin
@@ -1458,6 +1460,9 @@ ZSymbolTable: class {
     # refuses every one still in scope, and each leaves with the scope that
     # bound it
     genBorrows: ListVal genborrow
+    # what ended the narrowing of each local whose narrowing ended, for the report
+    # of a read that expects it (armplaces.narrowingNote)
+    narrowEnds: (IdMapV ztypes.declid v: narrowend)
     # the arms being walked of matches on a type parameter, innermost last: in
     # each the parameter is the arm's type
     armTypes: ListVal armtype
@@ -1492,9 +1497,9 @@ ZSymbolTable: class {
     # when it is not the call asking, an enclosing call, which the report names
     # (moves.enclosingCallHint)
     conflictCall: zast.nodeid
-    # what the last refused tryLock met is a field an arm reads (ArmPlace), not a
-    # lock
-    conflictInArm: bool
+    # where in armPlaces the stored field is that refused the last tryLock; none
+    # when a lock did
+    conflictArm: optionval u64
     # the walk's modes, saved and restored as one value
     mode: walkmode
     # what the walk records and reads back itself
@@ -2336,9 +2341,15 @@ ZSymbolTable: class {
     # enterArmPlace -- the arm the innermost open scope is reads the stored field
     # at `path`, root first, by what a test found in it. An unnamed local `vid` of
     # the field's whole type stands for the field: what narrows it is laid over
-    # that local (`narrow`, `exclude`), and answers its name.
+    # that local (`narrow`, `exclude`), and answers its name. `testLine` is the line
+    # of the test, and `afterGuard` says that the arm is the lines after it.
     enterArmPlace: function {
-        t: this pool: zast.StringPool path: (ListVal zast.nameid).view vid: ztypes.vid
+        t: this
+        pool: zast.StringPool
+        path: (ListVal zast.nameid).view
+        vid: ztypes.vid
+        testLine: u32
+        afterGuard: bool
     } out zast.nameid is {
         name: t.newTempName :pool
         t.defineTemp nameId: name :vid
@@ -2350,15 +2361,18 @@ ZSymbolTable: class {
             :tail
             :name
             scope: (openpos.create from: t.open.length - 1)
-            lastLine: zast.nodeid
+            :testLine
+            :afterGuard
         )
         return name
     }
 
     # armPlaceAt -- the local that stands for the stored field at `path`, root
     # first, in the arm being walked; 0 where no arm narrows it, or a write ended
-    # the narrowing.
-    armPlaceAt: function {t: this.view path: ListViewVal zast.nameid} out zast.nameid is {
+    # the narrowing. With `ended` the one whose narrowing ended is answered too.
+    armPlaceAt: function {
+        t: this.view path: ListViewVal zast.nameid ended: false
+    } out zast.nameid is {
         if (t.armPlaces.length == 0) or (path.length < 2) then return zast.nameid
         d: t.findLocal nameId: (path.get i: 0)
         if d.isZero then return zast.nameid
@@ -2370,7 +2384,10 @@ ZSymbolTable: class {
                 pathsEqual
                 a: a.tail.listView
                 b: (path.slice from: 1 to: path.length)
-            ) when (t.isNarrowedDecl declId: (t.findLocal nameId: a.name)) then return a.name
+            ) then {
+                if (t.isNarrowedDecl declId: (t.findLocal nameId: a.name)) then return a.name
+                if ended when (t.readsEndedNarrowing nameId: a.name) then return a.name
+            }
         }
         return zast.nameid
     }
@@ -2398,14 +2415,33 @@ ZSymbolTable: class {
         return (optionval.none u64)
     }
 
-    # armPlacePhrase -- the stored field `t.armPlaces` holds at `at`, as a report
-    # that refuses a change of what it is part of explains it.
-    armPlacePhrase: function {t: this.view pool: zast.StringPool.view at: u64} out String is {
+    # armPlaceText -- the stored field at `at`, as a program writes it.
+    armPlaceText: function {t: this.view pool: zast.StringPool.view at: u64} out String is {
         path: t.armPlacePath :at
-        field: formatPath :pool path: path.listView
+        return (formatPath :pool path: path.listView)
+    }
+
+    # armPlaceUse -- why what the stored field at `at` is part of can't change, as
+    # the report that refuses the change says it.
+    armPlaceUse: function {t: this.view pool: zast.StringPool.view at: u64} out String is {
+        field: t.armPlaceText :pool :at
         held: t.getSubtypeName nameId: (t.armPlaceName :at)
-        if held.isZero then return "'\{field}' was tested, and is read after"
-        return "'\{field}' is read here as its '\{zast.poolTextAt :pool ref: held}' arm"
+        as9: "what its test found".string
+        if held.notZero then as9 = "its '\{zast.poolTextAt :pool ref: held}' value"
+        if (t.armPlaces.get i: at).afterGuard then {
+            return "the code after the test uses '\{field}' as \{as9}"
+        }
+        return "this arm uses '\{field}' as \{as9}"
+    }
+
+    # armPlaceSpan -- the note of the same report: where the test is, and how long
+    # the lock lasts.
+    armPlaceSpan: function {t: this.view pool: zast.StringPool.view at: u64} out String is {
+        field: t.armPlaceText :pool :at
+        a: t.armPlaces.get i: at
+        scope9: "arm"
+        if a.afterGuard then scope9 = "block"
+        return "'\{field}' is tested on line \{a.testLine}; what it is part of is locked to the end of the \{scope9}"
     }
 
     # armPlaceIsHere -- the arm the innermost open scope is decides whether the
@@ -2431,36 +2467,24 @@ ZSymbolTable: class {
     }
 
     # keepArmPlace -- the arm the innermost open scope is reads the stored field at
-    # `at`, its own or one an arm around it passed on, up to the line `lastLine`.
-    keepArmPlace: function {t: this at: u64 lastLine: zast.nodeid} is {
+    # `at`: its own, or one an arm around it passed on.
+    keepArmPlace: function {t: this at: u64} is {
         here: openpos.create from: t.open.length - 1
+        testLine: u32
+        afterGuard: false
         root: ztypes.declid
         name: zast.nameid
         tail: ListVal zast.nameid
         {
             a: t.armPlaces.getMut i: at
-            if a.scope == here then {
-                a.lastLine = lastLine
-                return
-            }
+            if a.scope == here then return
             root = a.root
             name = a.name
+            testLine = a.testLine
+            afterGuard = a.afterGuard
             tail.extendView from: a.tail.listView
         }
-        t.armPlaces.append (ArmPlace :root :tail :name scope: here :lastLine)
-    }
-
-    # endArmPlacesAt -- the line `line` is walked: a stored field no later line of
-    # its arm reads is not narrowed any more, and what it is part of may change.
-    endArmPlacesAt: function {t: this line: zast.nodeid} is {
-        k: t.armPlaces.length
-        for k > 0 loop {
-            k = k - 1
-            if (t.armPlaces.get i: k).lastLine == line then (
-                t.resetNarrowing
-                nameId: (t.armPlaceName at: k)
-            )
-        }
+        t.armPlaces.append (ArmPlace :root :tail :name scope: here :testLine :afterGuard)
     }
 
     # armPlaceName -- the local that stands for the stored field at `at`.
@@ -3453,7 +3477,7 @@ ZSymbolTable: class {
         cHolder: ce.lockHolder
         for each cseg: ce.lockTail loop cPath.append cseg
         t.conflictCall = conflictCallOf holder: cHolder
-        t.conflictInArm = false
+        t.conflictArm = optionval.none u64
         if cHolder.call then {
             return (
                 formatAliasConflict
@@ -3487,13 +3511,14 @@ ZSymbolTable: class {
         none: String
         at: t.armPlaceUnder root: rootDecl :tail
         if at.none then return none
+        whichArm: at
         t.conflictCall = zast.nodeid
-        t.conflictInArm = true
+        t.conflictArm = optionval.some whichArm
         whole: ListVal zast.nameid
         whole.append root
         whole.extendView from: tail
         rp: formatPath :pool path: whole.listView
-        return "Cannot take exclusive lock on '\{rp}': \{t.armPlacePhrase :pool :at}"
+        return "Cannot change '\{rp}' here: \{t.armPlaceUse :pool :at}"
     }
 
     # tryLockLocal -- tryLock on the local `root` as a whole, through no field. It
@@ -4234,23 +4259,39 @@ ZSymbolTable: class {
     # WAS narrowed the row is marked, and the scopes carry it outward -- a
     # narrowing an enclosing scope established described the value the write
     # replaced, in every scope the write can reach. When its value had moved
-    # out the row is a refill (`refills`), which the scopes carry out too.
-    endNarrowingByWrite: function {t: this nameId: zast.nameid} is {
+    # out the row is a refill (`refills`), which the scopes carry out too. `line`
+    # is the write's.
+    endNarrowingByWrite: function {t: this nameId: zast.nameid line: u32} is {
         d: t.findLocal :nameId
         if d.isZero then return
         re: t.reg.newEntry ztypeId: (t.typing.declTypeOf declId: d)
         re.endsNarrowing = t.isNarrowedDecl declId: d
+        if re.endsNarrowing then (
+            t.narrowEnds.set
+            key: d
+            value: (narrowend how: endkind.write :line)
+        )
         re.refills = t.isTakenDecl declId: d
         t.appendRow row: re declId: d
     }
 
     # endNarrowingIfNarrowed -- a marked end over `nameId` when, and only when,
     # the local is narrowed: a loop ends the narrowing of the names it writes
-    # at its entry, and a name that is not narrowed needs no row.
-    endNarrowingIfNarrowed: function {t: this nameId: zast.nameid} is {
+    # at its entry, and a name that is not narrowed needs no row. `by` is what
+    # ends it.
+    endNarrowingIfNarrowed: function {t: this nameId: zast.nameid by: narrowend} is {
         d: t.findLocal :nameId
         if d.isZero then return
-        if (t.isNarrowedDecl declId: d) then t.layNarrowingEnd declId: d
+        if (t.isNarrowedDecl declId: d).not then return
+        t.layNarrowingEnd declId: d
+        t.narrowEnds.set key: d value: by
+    }
+
+    # narrowingEndOf -- what ended the narrowing of the local `nameId`, whose newest
+    # row says that something did (readsEndedNarrowing).
+    narrowingEndOf: function {t: this.view nameId: zast.nameid} out optionval narrowend is {
+        if (t.readsEndedNarrowing :nameId).not then return (optionval.none narrowend)
+        return (t.narrowEnds.get key: (t.findLocal :nameId))
     }
 
     # layNarrowingEnd -- the marked row itself: the declared type, and no
@@ -4752,9 +4793,24 @@ ArmPlace: class {
     # the arm is an `if` or a `match` and nothing else: each of its own arms
     # keeps the narrowing or drops it (armplaces.keepReadFields)
     passedOn: false
-    # the last line of the arm's block that reads the payload: the narrowing ends
-    # with it. 0 when it lasts as long as the scope
-    lastLine: zast.nodeid
+    # where a refusal in the arm says the field was tested
+    testLine: u32
+    # the arm is what follows a guard in its block, not an arm of the test
+    afterGuard: bool
+}
+
+# narrowend -- what ended a name's narrowing, and on which line.
+narrowend: record {
+    how: endkind
+    line: u32
+}
+
+# endkind -- how a narrowing ended: a write of the name, a loop that writes it
+# somewhere, or a `yield` where the generator's caller may write it.
+endkind: variant {
+    write: null
+    loops: null
+    waits: null
 }
 
 # armtype -- an arm of a match on the type parameter `param`: the type its case
@@ -4858,6 +4914,7 @@ newSymbolTable: function {reg: ztypes.ZTypeRegistry.take typing: ZTyping.take} o
         movePlaces: (IdMapV ztypes.declid v: ztypes.zsrcpos)
         armNarrowingEnds: ListVal ztypes.declid
         genBorrows: ListVal genborrow
+        narrowEnds: (IdMapV ztypes.declid v: narrowend)
         armTypes: ListVal armtype
         armPlaces: List ArmPlace
         dryRunDepth: 0
@@ -4870,7 +4927,7 @@ newSymbolTable: function {reg: ztypes.ZTypeRegistry.take typing: ZTyping.take} o
         argLocks: ListVal queuedarglock
         argLockSegs: ListVal zast.nameid
         conflictCall: zast.nodeid
-        conflictInArm: false
+        conflictArm: optionval.none u64
         mode: walkmode
         walk: newWalkState
         :reg

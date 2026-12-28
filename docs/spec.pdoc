@@ -986,9 +986,11 @@ another type: [~ return (if c then 2 else 3)] is fine for a [~ u8] result. In [~
   [* Each [~ case] has the plain name of one arm and its own [~ then]. No arm is named twice (E0100).]
   [* Every arm that the subject can hold has a [~ case], or there is an [~ else] at the end (E0036). This holds also if the value is not
     used, so that no [~ err] or [~ none] is forgotten.]
-  [* If the subject is a variable, its name means the content of the arm inside [~ then]. If an arm leaves, that arm is ruled out for the lines after
+  [* Inside [~ then] the subject means the content of the arm. If an arm leaves, that arm is ruled out for the lines after
     the [~ match]. See [> to: type-narrowing type narrowing].]
-  [* The subject isn't locked, so [~ .take] may move it in an arm.]
+  [* A variable isn't locked, so [~ .take] may move it in an arm. For a field, the object it is part of
+    [> to: a-stored-field-is-narrowed-in-the-arm-that-reads-it is locked]. A constant that a path names keeps its own type inside
+    the arm: to read its content, give it a name first.]
 
 [_* Matching on a generic parameter.] The subject can be a generic parameter. The compiler then picks the arm for each instance, and the
 program contains only that one. For a type the cases are types, and for a number they are numbers. In the arm of a type, the parameter is that
@@ -1387,7 +1389,7 @@ Where the compiler knows which arm a variable or a field holds, its name stands 
   [* In a condition that is the sum itself: [~ if x] narrows as [~ if x.some] does.]
   [* In the body of a [~ for] that binds a name: it is what the iterator's option carries.]
   [* A stored field is narrowed in all these places too: see
-    [> to: a-stored-field-is-narrowed-while-it-is-read below].]
+    [> to: a-stored-field-is-narrowed-in-the-arm-that-reads-it below].]
   [* In the arm of a [~ match] on a generic parameter it is the type that is narrowed, and with it every value of the type, a field too: see
     [> match].]
 
@@ -1410,7 +1412,7 @@ A variable made with one arm, as in [~ "x: kind.a 5"], keeps its whole type. The
 A [~ match] has to cover only the arms that are still possible at that point. Everything after an [~ if] or a [~ match] whose arms all leave
 is never run. The compiler leaves it out, and [~ zl lint] reports it (L026).
 
-[====== A stored field is narrowed while it is read]
+[====== A stored field is narrowed in the arm that reads it]
 
 A test of a field narrows its path, here [~ u.nick]. The path may lead through several fields, as [~ t.mid.leaf] does.
 
@@ -1425,8 +1427,8 @@ A test of a field narrows its path, here [~ u.nick]. The path may lead through s
           u.nick.append "!"  # u.nick is a String here
           u.age = optionval.some 8  # another field is free
           print "\{u.nick} \{u.nick.length}"
-          u.clear  # nothing after this line reads u.nick
       }
+      u.clear  # the arm has ended
       if u.nick.none then print "cleared"
   }
   """ expect: """
@@ -1434,9 +1436,9 @@ A test of a field narrows its path, here [~ u.nick]. The path may lead through s
   cleared
   """]
 
-What the field is part of could lose the payload while it is still needed. So from the test to the last line that reads the payload, the object is
-locked, as it is for a call that is given the field. A method of [~ u] that may write, a new value for [~ u] and a call that
-may change [~ u] are refused until then. Reading [~ u] and changing its other fields are allowed.
+What the field is part of could lose the payload while the arm still needs it. So an arm that reads the payload locks the object until the arm
+ends, as [~ "n: u.nick"] at its top would. After a guard, as below, it is the rest of the block. A method of [~ u] that may write, a new
+value for [~ u] and a call that may change [~ u] are refused for as long. Reading [~ u] and changing its other fields are allowed.
 
 [code language: zerolang error: E0200 """
   User: class { nick: Option String } as {
@@ -1446,14 +1448,32 @@ may change [~ u] are refused until then. Reading [~ u] and changing its other fi
   main: function is {
       u: User nick: Option.some "bee".string
       if u.nick.none then return
-      u.clear  # error E0200: the next line reads what the test found
       print u.nick
+      u.clear  # error E0200: the rest of the block uses u.nick
   }
   """]
 
-To change the object earlier, test a name that holds a copy: [~ "n: u.nick.copy"], then [~ if n.some].
+To change the object earlier, test a name of its own. For a valtype such as [~ optionval i64] it can hold a copy: [~ "n: u.age.copy"], then
+[~ if n.some]. The value of a reftype such as [~ Option String] can be taken out of the field:
 
-An arm that only asks which arm the field holds locks nothing. A field that another name may write at the time, as after [~ "n: u.nick"], isn't
+[code language: zerolang body: """
+  User: class { nick: Option String } as {
+      clear: function {t: this} is { t.nick = Option.none String }
+  }
+
+  main: function is {
+      u: User nick: Option.some "bee".string
+      n: Option.none String
+      n swap u.nick
+      if n.some then {
+          u.clear
+          print n
+      }
+  }
+  """ expect: "bee"]
+
+An arm that doesn't read the payload locks nothing, also if it asks again which arm the field holds. The arms of an [~ else if] chain
+answer for themselves. A field that another name may write at the time, as after [~ "n: u.nick"], isn't
 narrowed. In a generator a [~ yield] ends the narrowing of the generator's own fields, unless they are [~ .view] or [~ .hold]: its caller may
 change them before it resumes. Test the field again after the [~ yield].
 
