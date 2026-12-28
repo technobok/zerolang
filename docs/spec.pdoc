@@ -1353,7 +1353,7 @@ One union can have arms of each kind. A variant can't have a marked arm (E0100),
 
 [===== Type Narrowing]
 
-Where the compiler knows which arm a variable holds, the variable's name stands for what the arm carries. This is called narrowing:
+Where the compiler knows which arm a variable or a field holds, its name stands for what the arm carries. This is called narrowing:
 
 [code language: zerolang body: """
   show: function {o: optionval i64} is {
@@ -1383,6 +1383,8 @@ Where the compiler knows which arm a variable holds, the variable's name stands 
     chain nothing is known.]
   [* In a condition that is the sum itself: [~ if x] narrows as [~ if x.some] does.]
   [* In the body of a [~ for] that binds a name: it is what the iterator's option carries.]
+  [* A stored field is narrowed in all these places too: see
+    [> to: a-stored-field-is-narrowed-while-it-is-read below].]
   [* In the arm of a [~ match] on a generic parameter it is the type that is narrowed, and with it every value of the type, a field too: see
     [> match].]
 
@@ -1391,11 +1393,13 @@ Where the compiler knows which arm a variable holds, the variable's name stands 
 [ul]:
   [* A test inside a larger expression, such as [~ (x.some) and ready], doesn't narrow. Use [~ when].]
   [* The conditions of a loop don't narrow.]
-  [* Only a variable's name is narrowed. Give a field a name first: [~ "s: h.state"], then [~ if s.ready].]
+  [* Only a variable and a stored field are narrowed, not what a call or a method answers. Give that a name first:
+    [~ "s: h.state"], then [~ if s.ready].]
   [* Nothing is known across a call: the function called starts with the whole type.]
 
 In a narrowed place the name is the payload and nothing else. The arms are no members of it ([~ x.some] is refused, E0100), and it
-can't be passed where the whole sum is expected (E0300).
+can't be passed where the whole sum is expected (E0300). A test that is given a name first narrows nothing: after
+[~ "ready: h.state.ready"], [~ h.state] is still the whole sum in [~ if ready].
 
 A variable made with one arm, as in [~ "x: kind.a 5"], keeps its whole type. The compiler still knows the arm, so a [~ match] on
 [~ x] needs only that case.
@@ -1403,10 +1407,57 @@ A variable made with one arm, as in [~ "x: kind.a 5"], keeps its whole type. The
 A [~ match] has to cover only the arms that are still possible at that point. Everything after an [~ if] or a [~ match] whose arms all leave
 is never run. The compiler leaves it out, and [~ zl lint] reports it (L026).
 
+[====== A stored field is narrowed while it is read]
+
+A test of a field narrows its path, here [~ u.nick]. The path may lead through several fields, as [~ t.mid.leaf] does.
+
+[code language: zerolang body: """
+  User: class { nick: Option String age: optionval i64 } as {
+      clear: function {t: this} is { t.nick = Option.none String }
+  }
+
+  main: function is {
+      u: User nick: Option.some "bee".string age: optionval.some 7
+      if u.nick.some then {
+          u.nick.append "!"  # u.nick is a String here
+          u.age = optionval.some 8  # another field is free
+          print "\{u.nick} \{u.nick.length}"
+          u.clear  # nothing after this line reads u.nick
+      }
+      if u.nick.none then print "cleared"
+  }
+  """ expect: """
+  bee! 4
+  cleared
+  """]
+
+What the field is part of could lose the payload while it is still needed. So from the test to the last line that reads the payload, the object is
+locked, as it is for a call that is given the field. A method of [~ u] that may write, a new value for [~ u] and a call that
+may change [~ u] are refused until then. Reading [~ u] and changing its other fields are allowed.
+
+[code language: zerolang error: E0200 """
+  User: class { nick: Option String } as {
+      clear: function {t: this} is { t.nick = Option.none String }
+  }
+
+  main: function is {
+      u: User nick: Option.some "bee".string
+      if u.nick.none then return
+      u.clear  # error E0200: the next line reads what the test found
+      print u.nick
+  }
+  """]
+
+To change the object earlier, test a name that holds a copy: [~ "n: u.nick.copy"], then [~ if n.some].
+
+An arm that only asks which arm the field holds locks nothing. A field that another name may write at the time, as after [~ "n: u.nick"], isn't
+narrowed. In a generator a [~ yield] ends the narrowing of the generator's own fields, unless they are [~ .view] or [~ .hold]: its caller may
+change them before it resumes. Test the field again after the [~ yield].
+
 [====== A write ends narrowing wherever it can reach]
 
-An assignment or a [~ swap] gives the variable a new value, so what was known about the old one no longer holds. The name has its whole
-type again:
+An assignment or a [~ swap] gives the variable or the field a new value, so what was known about the old one no longer holds. The name has
+its whole type again:
 
 [ul]:
   [* for the rest of the block, and of every block around it;]

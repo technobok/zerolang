@@ -2511,7 +2511,10 @@ checkNarrowedTargetWrite: function {
     rasgn: reasgref
 } is {
     nmId: atomNameId :ast n: (ast.nodes.getView i: rasgn.topath)
-    if nmId.isZero then return
+    if nmId.isZero then {
+        armplaces.endByWrite :st :ast nid: rasgn.topath
+        return
+    }
     markVarRebound :st nameId: nmId
     # a narrowed name is written as its WHOLE declared type, and the emitter
     # spells the write's temporary and the destroy of the old value from the
@@ -2648,6 +2651,7 @@ checkReassignment: function {
         st.mode.inAssignTarget = true
         lvt = checkValueAt :st :unitDecl :ast nid: rasgn.topath
         st.mode.inAssignTarget = false
+        lvt = armplaces.writtenType :st nid: rasgn.topath vt: lvt
     }
     # a target that resolved to nothing and raised nothing: an unresolvable
     # root name is an unknown reference, as at a read -- a local is not in
@@ -2875,6 +2879,17 @@ checkRepoint: function {
         )
         return
     }
+    # the fields read off `x` would be another value's
+    path: ListVal zast.nameid
+    path.append (atomNameId :ast n: (ast.nodes.getView i: rasgn.topath))
+    if (
+        moves.refuseWriteOverArm
+        :st
+        :ast
+        n: (ast.nodes.getView i: rasgn.topath)
+        verb: "re-point"
+        :path
+    ) then return
     rvt: repointedValueTid :st :unitDecl :ast nid: rasgn.value
     if rvt.isZero then return
     numerics.checkReassignedType :st :ast :rasgn :lvt :rvt
@@ -3654,7 +3669,7 @@ walkSwapSide: function {
     st.mode.inAssignTarget = true
     t: checkValueAt :st :unitDecl :ast nid: side
     st.mode.inAssignTarget = false
-    return t
+    return (armplaces.writtenType :st nid: side vt: t)
 }
 
 # checkSwapSide -- the target checks of one walked swap side, in a
@@ -3724,7 +3739,10 @@ checkSwapSide: function {
 # resetSwapNarrowing -- a swap writes a bare name, so narrowing on it ends.
 resetSwapNarrowing: function {st: zenv.ZSymbolTable ast: Ast.view side: zast.nodeid} is {
     nmId: atomNameId :ast n: (ast.nodes.getView i: side)
-    if nmId.isZero then return
+    if nmId.isZero then {
+        armplaces.endByWrite :st :ast nid: side
+        return
+    }
     markVarRebound :st nameId: nmId
     st.endNarrowingByWrite nameId: nmId
 }
@@ -5863,6 +5881,7 @@ checkValueRowAt: function {
 } out ztypes.tid is {
     vt: checkValueArmAt :st :unitDecl :ast :nid
     if st.armTypes.length > 0 when vt.notZero then vt = valueTypeInArm :st :unitDecl :ast :nid :vt
+    if st.armPlaces.length > 0 when vt.notZero then vt = armplaces.readType :st :ast :nid :vt
     t: staticListAsValue :st :ast :vt :nid
     if t.isZero then return t
     memberaccess.refuseCompileTimeSumValue :st :ast :nid :t

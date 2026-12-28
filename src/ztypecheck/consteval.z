@@ -139,10 +139,11 @@ cmpOpOf: function {opnId: zast.nameid} out cmpop is {
 }
 
 # predDottedCore -- an ArmPredFact from an exploded predicate dotted node
-# (`x.a` carrying a dpArmPredicate stamp, with a bare-variable subject), or
-# none. A bool receiver is no exception: bool is an ordinary 2-arm variant, so
-# `b.false` excludes b's `false` arm as `o.no` excludes o's `no`.
+# (`x.a` carrying a dpArmPredicate stamp, whose subject is a bare variable or a
+# stored field), or none. A bool receiver is no exception: bool is an ordinary
+# 2-arm variant, so `b.false` excludes b's `false` arm as `o.no` excludes o's `no`.
 predDottedCore: function {
+    ast: Ast.view
     st: zenv.ZSymbolTable.view
     nid: zast.nodeid
     parent: astnode.view
@@ -152,13 +153,17 @@ predDottedCore: function {
     ptid: (st.typing.dpArmPredicate.get key: nid).or d: ztypes.tid
     if ptid.isZero then return (Option.none ArmPredFact)
     sn: zast.atomNameIdOf n: parent
-    if sn.isZero then return (Option.none ArmPredFact)
     if childName.isZero then return (Option.none ArmPredFact)
+    place: zast.nodeid
+    if sn.isZero then {
+        place = armplaces.testedField :st :ast nid: (zast.nodeIdOf n: parent) sumTid: ptid
+        if place.isZero then return (Option.none ArmPredFact)
+    }
     # a renamed arm is the arm it renames
     arm: childName
     ai: st.typing.aliasInternalIdOf nodeid: nid
     if ai.notZero then arm = ai
-    return (Option.some (ArmPredFact subject: sn armName: arm fullTid: ptid :negated))
+    return (Option.some (ArmPredFact subject: sn :place armName: arm fullTid: ptid :negated))
 }
 
 # predDottedFact -- predDottedCore over an astnode; a bare name of a 2-arm sum,
@@ -175,22 +180,28 @@ predDottedFact: function {
     match (
         n
     ) case dottedpath then {
-        return (
+        core: (
             predDottedCore
+            :ast
             :st
             nid: n.nodeid
             parent: (ast.nodes.getView i: n.parent)
             childName: (zast.atomNameIdOf n: (ast.nodes.getView i: n.child))
             :negated
         )
+        if core.some then return (Option.some core)
     } else null
     sb: zast.atomNameIdOf :n
-    if sb.isZero then return (Option.none ArmPredFact)
     ft: walkTypeOf :st nid: (zast.nodeIdOf :n)
+    place: zast.nodeid
+    if sb.isZero then {
+        place = armplaces.testedField :st :ast nid: (zast.nodeIdOf :n) sumTid: ft
+        if place.isZero then return (Option.none ArmPredFact)
+    }
     if ft.isZero then return (Option.none ArmPredFact)
     ta: ztyping.sumPairTruthyArmOf ty: st.typing reg: st.reg tid: ft
     if ta.isZero then return (Option.none ArmPredFact)
-    return (Option.some (ArmPredFact subject: sb armName: ta fullTid: ft :negated))
+    return (Option.some (ArmPredFact subject: sb :place armName: ta fullTid: ft :negated))
 }
 
 # armSuffixSide -- the `.true` / `.false` / `.not` suffix on a dotted arm
@@ -333,6 +344,7 @@ predFactOf: function {
         }
         return (
             predDottedCore
+            :ast
             :st
             nid: n.nodeid
             parent: (ast.nodes.getView i: n.parent)

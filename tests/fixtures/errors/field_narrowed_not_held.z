@@ -1,0 +1,50 @@
+# Where a stored field is not narrowed it has its whole type: a method's result is no
+# field, a chain that failed says nothing, a write ends what was known, a name that
+# may write the field hides what it does to it, and a generator's caller may change
+# the generator's own fields while it waits at a `yield`.
+User: class { nick: Option String age: optionval i64 in9: Inner } as {
+    clear: function {t: this} is { t.nick = Option.none String }
+}
+Inner: class { nick: Option String }
+inner: function out Inner is { return (Inner nick: (Option.some "in".string)) }
+user: function out User is {
+    return (User nick: (Option.some "bee".string) age: (optionval.some 7) in9: inner)
+}
+change: function {u: User} is { u.clear }
+both: function {text: String.view u: User} is { print text; u.clear }
+asks: function {u: User} out bool is { u.clear; return false }
+look: function {u: User.view} out optionval i64 is { return u.age }
+sum: function {n: i64} out i64 is { return n }
+size: function {text: String.view} out u64 is { return text.length }
+
+Waits: generator { k: optionval i64 u: User.borrow } as {
+    call: function out i64 is {
+        if this.k.some then { yield this.k; yield (sum n: this.k) }
+        if this.u.nick.some then { yield 1; print "\{size text: this.u.nick}" }
+        if this.k.some then {
+            i: 0
+            for i < 2 loop { print "\{sum n: this.k}"; yield i; i = i + 1 }
+        }
+    }
+}
+
+main: function is {
+    u: user
+    if (look :u).some then print "\{sum n: (look :u)}"
+    if u.age.some when u.age > 2 then print "\{u.age}" else print "\{sum n: u.age}"
+    if u.age.some then {
+        u.age = optionval.none i64
+        print "\{sum n: u.age}"
+    }
+    if u.age.none then return
+    print "\{sum n: u.age}"
+    u.age = optionval.none i64
+    print "\{sum n: u.age}"
+    n: u.nick
+    if u.nick.some then {
+        n = Option.none String
+        print "\{size text: u.nick}"
+    }
+    v: user
+    for each x: (Waits k: (optionval.some 1) u: v) loop print "\{x}"
+}

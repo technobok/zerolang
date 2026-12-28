@@ -172,18 +172,35 @@ shadowCollapseIfSingle: function {
 # on the then path, false on else/later-clause paths. A holding positive
 # (or failing negated) fact SHADOW-narrows to the arm (the bare name is
 # the payload); the opposite excludes it, and an exclusion that leaves a
-# single payload arm collapses to the same shadow form.
-applyPredFact: function {ast: Ast.view st: zenv.ZSymbolTable f: ArmPredFact.view holds: bool} is {
+# single payload arm collapses to the same shadow form. `reads` is what runs
+# knowing the fact, which a stored field is narrowed for (armplaces.subjectName).
+applyPredFact: function {
+    ast: Ast
+    st: zenv.ZSymbolTable
+    f: ArmPredFact.view
+    holds: bool
+    reads: armplaces.armreads
+} is {
+    subject: (
+        armplaces.subjectName
+        :st
+        :ast
+        name: f.subject
+        place: f.place
+        fullTid: f.fullTid
+        :reads
+    )
+    if subject.isZero then return
     doNarrow: holds != f.negated
     if doNarrow then {
         po: sumArmTid :st sumTid: f.fullTid armId: f.armName
         if po.some when (st.reg.typetypeOf typeId: po) != ztypes.ztypetype.nullType then {
-            st.narrow nameId: f.subject toTypeId: po subtypeName: f.armName shadow: true
+            st.narrow nameId: subject toTypeId: po subtypeName: f.armName shadow: true
             (
                 armPayloadReadonly
                 :st
                 :ast
-                subject: f.subject
+                :subject
                 parentTid: f.fullTid
                 armName: f.armName
                 payloadTid: po
@@ -193,10 +210,10 @@ applyPredFact: function {ast: Ast.view st: zenv.ZSymbolTable f: ArmPredFact.view
         # an arm that carries nothing has no payload to narrow to: holding it
         # records the arm exactly (`b.true`, `o.none`), as a guard that rules
         # the others out does
-        st.holdArm nameId: f.subject armName: f.armName fullTypeId: f.fullTid
+        st.holdArm nameId: subject armName: f.armName fullTypeId: f.fullTid
     } else {
-        st.exclude nameId: f.subject subtypeName: f.armName fullTypeId: f.fullTid
-        shadowCollapseIfSingle :ast :st name: f.subject fullTid: f.fullTid
+        st.exclude nameId: subject subtypeName: f.armName fullTypeId: f.fullTid
+        shadowCollapseIfSingle :ast :st name: subject fullTid: f.fullTid
     }
 }
 
@@ -209,6 +226,8 @@ postGuardRecord: function {
     stmtNid: zast.nodeid
     subject: zast.nameid
     fullTid: ztypes.tid
+    # the path of the stored field `subject` stands for, 0 for a name
+    field: zast.nodeid
 } is {
     if (st.isShadowNarrowed nameId: subject).not then return
     # the emitter reads these per statement, so each instance walk records its
@@ -221,6 +240,7 @@ postGuardRecord: function {
     if po.some then {
         if (st.reg.typetypeOf typeId: po) == ztypes.ztypetype.nullType then return
         st.typing.postGuardName.set key: stmtNid value: subject
+        if field.notZero then st.typing.postGuardField.set key: stmtNid value: field
         pgv: (st.lookupVarId nameId: subject).or d: ztypes.vid.zero
         st.typing.setPostGuardVar nid: stmtNid vid: pgv
         st.typing.postGuardTid.set key: stmtNid value: fullTid
@@ -260,11 +280,13 @@ checkClauseConditions: function {
             fo: consteval.predFactOf :ast :st n: (ast.nodes.getView i: cond.operation) :boolId
             if fo.some then {
                 pf: fo.take
-                applyPredFact :ast :st f: pf holds: true
+                rest: armplaces.armreads nid: clause.nid from: k
+                applyPredFact :ast :st f: pf holds: true reads: rest
                 factsOut.append pf
             }
         }
     }
+    armplaces.keepReadFields :st :ast body: clause.statement
     return firstRel
 }
 
@@ -790,6 +812,7 @@ checkForConditions: function {
 # type. The walk is skipped when nothing is narrowed, which is almost always.
 endLoopWriteNarrowing: function {st: zenv.ZSymbolTable ast: Ast.view fornode: forref} is {
     if st.anyNarrowed.not then return
+    armplaces.endLoopWrites :st :ast nid: fornode.nid
     if (loopWritesNarrowedName :st :ast :fornode).not then return
     written: ListVal zast.nameid
     bound: IdSet zast.nameid
@@ -1365,7 +1388,9 @@ checkIfClauses: function {
         bm: st.pushBlock node: clause.nid
         bmRel: st.releaseMark
         brokeBefore: st.breakLeavesInnermost
-        for each pf: accFacts loop applyPredFact :ast :st f: pf holds: false
+        # the clauses from this one on run knowing the ones before it failed
+        rest: armplaces.armreads nid: ifnode.nid from: kC - 1
+        for each pf: accFacts loop applyPredFact :ast :st f: pf holds: false reads: rest
         cfacts: List ArmPredFact
         cStart: st.entryMark
         firstRel: checkClauseConditions :st :unitDecl :ast :clause factsOut: cfacts boolId: pBool
@@ -1414,6 +1439,7 @@ checkIfClauses: function {
                 gf: (
                     ArmPredFact
                     subject: mvf.subject
+                    place: mvf.place
                     armName: mvf.armName
                     fullTid: mvf.fullTid
                     negated: mvf.negated
@@ -1453,6 +1479,7 @@ foldedFalseFacts: function {
     if (deadBodyDiverges :st :unitDecl :ast body: clause.statement) then guardFacts.append (
         ArmPredFact
         subject: f.subject
+        place: f.place
         armName: f.armName
         fullTid: f.fullTid
         negated: f.negated
@@ -1679,7 +1706,9 @@ checkIf: function {
             ebm: st.pushBlock node: ifnode.elseclause
             if skipDead.not then st.markArm marker: ebm since: st.releaseMark
             st.markFoldedArm marker: ebm fold: fbr stmt: ifnode.elseclause
-            for each ef: accFacts loop applyPredFact :ast :st f: ef holds: false
+            rest: armplaces.armreads nid: ifnode.elseclause from: 0
+            for each ef: accFacts loop applyPredFact :ast :st f: ef holds: false reads: rest
+            armplaces.keepReadFields :st :ast body: ifnode.elseclause
             brokeBefore: st.breakLeavesInnermost
             walkBodyAt :st :unitDecl :ast bodyId: ifnode.elseclause
             if fbr.known when ifnode.elseclause != fbr.stmt then (
@@ -1705,30 +1734,15 @@ checkIf: function {
     result: ifExpressionType :st :ifnode :branchTypes :allDiverge :hasElse :anyEmpty :nvId :nullId
     result = consumedIfTid :st :ast :ifnode :hasElse :result :anyEmpty
     st.popTo marker: ifMarker
-    # post-guard flow typing: a diverging clause's condition was FALSE for
-    # the remainder of the enclosing scope; a diverging else of a single-
-    # clause if means its condition was TRUE. Apply that knowledge (the
-    # exclusion collapse shadows to the payload where one arm remains) and
-    # record it for the emitter's block aliasing.
-    pgSubj: zast.nameid
-    pgTid: ztypes.tid
-    pgApplied: u64
-    for each gf2: guardFacts loop {
-        applyPredFact :ast :st f: gf2 holds: false
-        pgSubj = gf2.subject
-        pgTid = gf2.fullTid
-        pgApplied = pgApplied + 1
-    }
-    if elseDvg when ifnode.nclauses == 1 when accFacts.length == 1 then {
-        af0: accFacts.get i: 0
-        applyPredFact :ast :st f: af0 holds: true
-        pgSubj = af0.subject
-        pgTid = af0.fullTid
-        pgApplied = pgApplied + 1
-    }
-    if pgApplied == 1 when pgSubj.notZero then {
-        postGuardRecord :st stmtNid: ifnode.nid subject: pgSubj fullTid: pgTid
-    }
+    if (guardFacts.length > 0) or elseDvg then (
+        applyIfGuards
+        :st
+        :ast
+        :ifnode
+        :guardFacts
+        :accFacts
+        :elseDvg
+    )
     invalidateTakenAcross :st decls: takenAcross exhaustive: hasElse
     settleRestoredLocks :st since: restMark
     # after the guard facts: a write in an arm that completes wins over what a
@@ -1736,6 +1750,45 @@ checkIf: function {
     st.closeArmNarrowingEnds marker: armEnds
     if allDiverge then st.markUnreachable kind: kindAcc
     return result
+}
+
+# applyIfGuards -- post-guard flow typing: a diverging clause's condition was FALSE
+# for the remainder of the enclosing scope (`guardFacts`); a diverging else of a
+# single-clause if means its condition (`accFacts`) was TRUE. Applies that
+# knowledge (the exclusion collapse shadows to the payload where one arm remains)
+# and records it for the emitter's block aliasing.
+applyIfGuards: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    ifnode: ifref
+    guardFacts: (List ArmPredFact).view
+    accFacts: (List ArmPredFact).view
+    elseDvg: bool
+} is {
+    after: armplaces.afterGuard :st :ast nid: ifnode.nid
+    subject: zast.nameid
+    field: zast.nodeid
+    fullTid: ztypes.tid
+    applied: u64
+    for each gf: guardFacts loop {
+        applyPredFact :ast :st f: gf holds: false reads: after
+        subject = armplaces.liveName :st :ast name: gf.subject place: gf.place
+        field = gf.place
+        fullTid = gf.fullTid
+        applied = applied + 1
+    }
+    if elseDvg when ifnode.nclauses == 1 when accFacts.length == 1 then {
+        af: accFacts.get i: 0
+        applyPredFact :ast :st f: af holds: true reads: after
+        subject = armplaces.liveName :st :ast name: af.subject place: af.place
+        field = af.place
+        fullTid = af.fullTid
+        applied = applied + 1
+    }
+    armplaces.keepFieldsReadIn :st :ast reads: after
+    if applied == 1 when subject.notZero then {
+        postGuardRecord :st stmtNid: ifnode.nid :subject :fullTid :field
+    }
 }
 
 # armPayloadReadonly -- a narrowed match-arm payload takes the readonly
@@ -1984,7 +2037,7 @@ checkCaseClause: function {
     # whose `public:` block an arm is named; 0 where arms are named as declared
     face: ztypes.tid
     isSum: bool
-    targetName: zast.nameid
+    target: armplaces.casetarget
     neverId: ztypes.tid
     covered: List String
     diverging: List String
@@ -2060,6 +2113,15 @@ checkCaseClause: function {
             armTid: (armo.or d: ztypes.tid.zero)
         )
     }
+    targetName: (
+        armplaces.subjectName
+        :st
+        :ast
+        name: target.name
+        place: target.place
+        fullTid: subjT
+        reads: (armplaces.armreads nid: clause.statement from: 0)
+    )
     if targetName.notZero when subjT.notZero then {
         (
             narrowCaseArmSubject
@@ -2071,6 +2133,7 @@ checkCaseClause: function {
             :subjT
         )
     }
+    armplaces.keepReadFields :st :ast body: clause.statement
     noteTypeArm :st :subjT arm: clause.name
     # an arm the fold rules out is not walked: it neither completes nor is
     # seen to diverge, so it gives the match no type and the code after it no
@@ -2274,30 +2337,37 @@ caseResultTid: function {
 # scope narrows on them.
 applyCaseExclusions: function {
     st: zenv.ZSymbolTable
-    ast: Ast.view
-    targetName: zast.nameid
+    ast: Ast
+    target: armplaces.casetarget
     subjT: ztypes.tid
     diverging: (List String).view
     casenode: caseref
 } is {
+    if diverging.length == 0 then return
+    after: armplaces.afterGuard :st :ast nid: casenode.nid
+    subject: (
+        armplaces.subjectName
+        :st
+        :ast
+        name: target.name
+        place: target.place
+        fullTid: subjT
+        reads: after
+    )
+    if subject.isZero then return
     for each dn2: diverging loop {
         (
             st.exclude
-            nameId: targetName
+            nameId: subject
             subtypeName: (nameIdOf :ast name: dn2.stringView)
             fullTypeId: subjT
         )
     }
-    if diverging.length > 0 then {
-        shadowCollapseIfSingle :ast :st name: targetName fullTid: subjT
-        (
-            postGuardRecord
-            :st
-            stmtNid: casenode.nid
-            subject: targetName
-            fullTid: subjT
-        )
-    }
+    shadowCollapseIfSingle :ast :st name: subject fullTid: subjT
+    armplaces.keepFieldsReadIn :st :ast reads: after
+    field: zast.nodeid
+    if (ast.nodes.getView i: casenode.subject).dottedpath then field = casenode.subject
+    postGuardRecord :st stmtNid: casenode.nid :subject fullTid: subjT :field
 }
 
 # checkCaseElse -- walk a match's `else` arm. It narrows the subject to what no
@@ -2309,7 +2379,7 @@ checkCaseElse: function {
     ast: Ast
     casenode: caseref
     subjT: ztypes.tid
-    targetName: zast.nameid
+    target: armplaces.casetarget
     neverId: ztypes.tid
     covered: List String
     armTypes: ListVal ztypes.tid
@@ -2336,6 +2406,15 @@ checkCaseElse: function {
         since: st.releaseMark
     )
     st.markFoldedArm marker: elseMarker fold: efb stmt: casenode.elseclause
+    targetName: (
+        armplaces.subjectName
+        :st
+        :ast
+        name: target.name
+        place: target.place
+        fullTid: subjT
+        reads: (armplaces.armreads nid: casenode.elseclause from: 0)
+    )
     if targetName.notZero when subjT.notZero then {
         for each en2: covered loop {
             (
@@ -2347,6 +2426,7 @@ checkCaseElse: function {
         }
         shadowCollapseIfSingle :ast :st name: targetName fullTid: subjT
     }
+    armplaces.keepReadFields :st :ast body: casenode.elseclause
     et: walkCaseElseBody :st :unitDecl :ast :casenode :neverId :armTypes
     # the else is an arm: it decides `allDiverge` like any other. Leaving it
     # out stamped `never` on a match whose else completes -- and `never` is
@@ -2401,7 +2481,7 @@ walkCaseClauses: function {
     casenode: caseref
     subjT: ztypes.tid
     isSum: bool
-    targetName: zast.nameid
+    target: armplaces.casetarget
     neverId: ztypes.tid
     covered: List String
     diverging: List String
@@ -2435,7 +2515,7 @@ walkCaseClauses: function {
                 :subjT
                 :face
                 :isSum
-                :targetName
+                :target
                 :neverId
                 :covered
                 :diverging
@@ -2471,11 +2551,11 @@ restartNarrowing: function {st: zenv.ZSymbolTable targetName: zast.nameid} is {
 # and answer the match's own value type.
 finishCaseMatch: function {
     st: zenv.ZSymbolTable
-    ast: Ast.view
+    ast: Ast
     casenode: caseref
     subjT: ztypes.tid
     isSum: bool
-    targetName: zast.nameid
+    target: armplaces.casetarget
     hasElse: bool
     allDiverge: bool
     anyEmpty: bool
@@ -2491,10 +2571,19 @@ finishCaseMatch: function {
     byNumber: isSum.not and (st.typing.foldedBranchAt nid: casenode.nid).known
     exhaustive: hasElse or byNumber
     if exhaustive.not then {
-        exhaustive = caseIsExhaustive :st :ast :casenode :subjT :isSum :targetName :covered
+        exhaustive = (
+            caseIsExhaustive
+            :st
+            :ast
+            :casenode
+            :subjT
+            :isSum
+            targetName: target.name
+            :covered
+        )
     }
-    if targetName.notZero when subjT.notZero then {
-        applyCaseExclusions :st :ast :targetName :subjT :diverging :casenode
+    if target.name.notZero or target.place.notZero when subjT.notZero then {
+        applyCaseExclusions :st :ast :target :subjT :diverging :casenode
     }
     return (
         caseResultTid
@@ -2522,8 +2611,8 @@ checkCaseArms: function {
     matchMarker: zenv.openpos
 } out ztypes.tid is {
     restMark: st.restoreMark
-    targetName: zast.nameid
-    if isSum then targetName = subjectAtomNameId :ast n: (ast.nodes.getView i: casenode.subject)
+    target: armplaces.casetarget name: zast.nameid place: zast.nodeid
+    if isSum then target = armplaces.caseTarget :st :ast subject: casenode.subject sumTid: subjT
     neverId: ztypes.tid
     nvOpt: stdtypes.stdTidOpt :ast :st wk: zast.wellKnown.slot.tyNever
     if nvOpt.some then {
@@ -2546,7 +2635,7 @@ checkCaseArms: function {
         relCounts: ListVal u64
     )
     st.pushBlock node: zast.nodeid
-    restartNarrowing :st :targetName
+    restartNarrowing :st targetName: target.name
     covered: List String
     diverging: List String
     armTypes: ListVal ztypes.tid
@@ -2561,7 +2650,7 @@ checkCaseArms: function {
         :casenode
         :subjT
         :isSum
-        :targetName
+        :target
         :neverId
         :covered
         :diverging
@@ -2581,7 +2670,7 @@ checkCaseArms: function {
             :ast
             :casenode
             :subjT
-            :targetName
+            :target
             :neverId
             :covered
             :armTypes
@@ -2599,7 +2688,7 @@ checkCaseArms: function {
         :casenode
         :subjT
         :isSum
-        :targetName
+        :target
         :hasElse
         :allDiverge
         :anyEmpty
@@ -3469,12 +3558,16 @@ checkStatement: function {
     blockId: zast.nodeid
 } is {
     nLines: zast.stmtLineCount :ast nid: blockId
+    around: st.walk.value.lineAt
     k: u64
     for k < nLines loop {
         slnId: zast.stmtLineAt :ast nid: blockId i: k
         k = k + 1
+        st.walk.value.lineAt = zenv.blockline block: blockId next: k
         checkStmtLine :st :unitDecl :ast :blockId :slnId last: k == nLines
+        st.endArmPlacesAt line: slnId
     }
+    st.walk.value.lineAt = around
 }
 
 # checkStmtLine -- one line `slnId` of the block `blockId`, its `last` line

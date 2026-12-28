@@ -32,6 +32,77 @@ atomTextOf: function {prog: Program.view n: astnode} outx StringView is {
     }
 }
 
+# subjectTextOf -- a tested subject as written: a variable's name, or the path of
+# a stored field an arm reads (testedFieldVid). "" for any other shape, which
+# narrows nothing.
+subjectTextOf: function {prog: Program.view n: astnode.view} out String is {
+    if (testedFieldVid :prog :n).notZero then return (pathText :prog :n)
+    return (atomTextOf :prog :n).string
+}
+
+# testedFieldVid -- the variable that stands for the stored field the path `n`
+# tests, when an arm reads what the test found (ZTyping.armPlaceTest); 0 for any
+# other node.
+testedFieldVid: function {prog: Program.view n: astnode.view} out ztypes.vid is {
+    if prog.typing.armPlaceTest.length == 0 then return ztypes.vid
+    return (prog.typing.armPlaceTestOf nid: (zast.nodeIdOf :n))
+}
+
+# pathText -- a path as written, `u.nick`.
+pathText: function {prog: Program.view n: astnode.view} out String is {
+    match (
+        n
+    ) case dottedpath then {
+        path: pathText :prog n: (prog.ast.nodes.getView i: n.parent)
+        path.append "."
+        path.append (atomTextOf :prog n: (prog.ast.nodes.getView i: n.child))
+        return path
+    } else {
+        return (atomTextOf :prog :n).string
+    }
+}
+
+# subjectVid -- the variable a tested subject's narrowing is keyed on: the one it
+# names, or the one that stands for the stored field its path spells.
+subjectVid: function {prog: Program.view n: astnode.view} out ztypes.vid is {
+    field: testedFieldVid :prog :n
+    if field.notZero then return field
+    return (atomVid :prog nid: (atomNodeId :n))
+}
+
+# subjectIsPointer -- the C of a tested subject is a pointer to its value.
+subjectIsPointer: function {prog: Program.view ctx: Ctx n: astnode.view} out bool is {
+    if (testedFieldVid :prog :n).notZero then return (pathIsPointer :prog :ctx :n)
+    return (isPtrVid :ctx vid: (atomVid :prog nid: (atomNodeId :n)))
+}
+
+# fieldAliasAt -- where in `narrow.box` the payload is that the path `nid` reads, a
+# stored field narrowed in the arm around it (ZTyping.armPlaceRead), counted
+# from 1; 0 for any other node.
+fieldAliasAt: function {prog: Program.view narrow: NarrowState.view nid: zast.nodeid} out u64 is {
+    if prog.typing.armPlaceRead.length == 0 then return 0
+    vid: prog.typing.armPlaceReadOf :nid
+    if vid.isZero then return 0
+    return (vidFind xs: narrow.box :vid)
+}
+
+# emitFieldAlias -- the payload the path `nid` reads, where a test in an arm
+# around it found it; "" for a path that reads its field whole.
+emitFieldAlias: function {
+    prog: Program.view ctx: Ctx nid: zast.nodeid facts: exprfacts.borrow
+} out String is {
+    if prog.typing.armPlaceRead.length == 0 then return "".string
+    vid: prog.typing.armPlaceReadOf :nid
+    if vid.isZero then return "".string
+    at: vidFind xs: ctx.narrow.box :vid
+    if at == 0 then {
+        emitFail :ctx what: "internal: a narrowed field with no payload to read".string line: 0
+        return "".string
+    }
+    noteAliasRead :ctx :vid
+    return (entryText xs: ctx.narrow.box at: at - 1 :facts)
+}
+
 # dottedArmPredicateTid -- the arm-predicate stamp for a dotted node: the
 # variant/union type id when `value.arm` is a tag test; 0 otherwise.
 dottedArmPredicateTid: function {prog: Program.view nid: zast.nodeid} out ztypes.tid is {
@@ -782,16 +853,12 @@ seedPositiveCore: function {
 } is {
     if tid.isZero then return
     if (isOrdinalVariant :prog :tid) then return
-    subj: atomTextOf :prog n: parent
+    subj: subjectTextOf :prog n: parent
     if subj.length == 0 then return
     recvF: exprfacts
     recvText: emitExprWith :prog :ctx n: parent facts: recvF
-    accessOp: ".".string
-    if (
-        isPtrVid
-        :ctx
-        vid: (atomVid :prog nid: (atomNodeId n: parent))
-    ) then accessOp = "->".string
+    accessOp: "."
+    if (subjectIsPointer :prog :ctx n: parent) then accessOp = "->"
     aliasF: exprfacts
     aliasText: (
         stmtblocks.armAliasText
@@ -801,12 +868,12 @@ seedPositiveCore: function {
         arm: childName
         recv: recvText.stringView
         :recvF
-        acc: accessOp.stringView
+        acc: accessOp
         facts: aliasF
     )
     if aliasText.length == 0 then return
-    names.append subj.string
-    svids.append (atomVid :prog nid: (atomNodeId n: parent))
+    names.append subj.take
+    svids.append (subjectVid :prog n: parent)
     vals.append aliasText
     valFs.append aliasF
     pt: (
@@ -835,16 +902,21 @@ seedNegatedFromPredicate: function {
         dap: dottedArmPredicateTid :prog nid: n.nodeid
         if dap.isZero then return
         if (isOrdinalVariant :prog tid: dap) then return
-        subj: atomTextOf :prog n: (prog.ast.nodes.getView i: n.parent)
+        subj: subjectTextOf :prog n: (prog.ast.nodes.getView i: n.parent)
         if subj.length == 0 then return
-        snv: atomVid :prog nid: (atomNodeId n: (prog.ast.nodes.getView i: n.parent))
+        snv: subjectVid :prog n: (prog.ast.nodes.getView i: n.parent)
         ctorArmName: aliasOrChildId :prog aliasId: n.nodeid childId: n.child
         rem: remainingArm :prog narrow: ctx.narrow subjVid: snv tid: dap extra: ctorArmName
         if rem.isZero then return
         recvF: exprfacts
         recvText: emitExprWith :prog :ctx n: (prog.ast.nodes.getView i: n.parent) facts: recvF
-        accessOp: ".".string
-        if (isPtrVid :ctx vid: snv) then accessOp = "->".string
+        accessOp: "."
+        if (
+            subjectIsPointer
+            :prog
+            :ctx
+            n: (prog.ast.nodes.getView i: n.parent)
+        ) then accessOp = "->"
         aliasF: exprfacts
         aliasText: (
             stmtblocks.armAliasText
@@ -854,11 +926,11 @@ seedNegatedFromPredicate: function {
             arm: rem
             recv: recvText.stringView
             :recvF
-            acc: accessOp.stringView
+            acc: accessOp
             facts: aliasF
         )
         if aliasText.length == 0 then return
-        names.append subj.string
+        names.append subj.take
         svids.append snv
         vals.append aliasText
         valFs.append aliasF
@@ -1296,14 +1368,15 @@ classifyFactCore: function {
     if owner.isZero then return noFact
     if (isOrdinalVariant :prog tid: owner) then return noFact
     parent: prog.ast.nodes.getView i: parentNid
-    subj: atomTextOf :prog n: parent
-    if subj.length == 0 then return noFact
+    if (subjectVid :prog n: parent).isZero when (atomTextOf :prog n: parent).length == 0 then {
+        return noFact
+    }
     return (
         condarmfact
         ok: true
         :owner
         :parentNid
-        svid: (atomVid :prog nid: (atomNodeId n: parent))
+        svid: (subjectVid :prog n: parent)
         :armRef
         :neg
     )
@@ -1396,9 +1469,9 @@ classifyCondFact: function {
                 :prog
                 owner: (stampIdOf :prog nid: (interpPartNodeId :n))
                 # the subject here is `n` itself. classifyFactCore answers ok
-                # only when that node is an atomid (atomTextOf names nothing
-                # else), and interpPartNodeId of an atomid IS its own id, so
-                # carrying the id is exactly carrying the node.
+                # only when that node is a name or a path, and interpPartNodeId
+                # of either IS its own id, so carrying the id is exactly
+                # carrying the node.
                 parentNid: (interpPartNodeId :n)
                 armRef: ta1
                 neg: false
@@ -1452,6 +1525,8 @@ ChainFacts: class {
     # emitting again
     recvs: List String
     recvFs: ListVal exprfacts
+    # whether the C reads a member of each through a pointer
+    viaPtrs: ListVal bool
 } as {
     # the facts of a chain none of whose clauses is written yet
     create: function out this is {
@@ -1464,6 +1539,7 @@ ChainFacts: class {
             negs: ListVal bool
             recvs: List String
             recvFs: ListVal exprfacts
+            viaPtrs: ListVal bool
         )
     }
 }
@@ -1476,10 +1552,10 @@ chainCondFact: function {prog: Program.view ctx: Ctx n: astnode.view facts: Chai
     f: classifyCondFact :prog :n
     if f.ok.not then return
     parent: prog.ast.nodes.getView i: f.parentNid
-    subj: atomTextOf :prog n: parent
     rvF: exprfacts
     rv: emitExprWith :prog :ctx n: parent facts: rvF
-    facts.subjects.append subj.string
+    facts.subjects.append (subjectTextOf :prog n: parent)
+    facts.viaPtrs.append (subjectIsPointer :prog :ctx n: parent)
     facts.svids.append f.svid
     facts.arms.append f.armRef
     facts.tids.append f.owner
@@ -1507,17 +1583,15 @@ layerChainExclusions: function {narrow: NarrowState facts: ChainFacts.view} is {
     }
 }
 
-# seedElseSubject -- alias one chain subject to the arm the else side leaves it
-# with: the arm a negated fact named, or the single arm the exclusions leave.
+# seedElseSubject -- alias the chain subject of the fact `at` to the arm the else
+# side leaves it with: the arm a negated fact named, or the single arm the
+# exclusions leave.
 # Seeds nothing when the arm carries no payload to alias.
 seedElseSubject: function {
     prog: Program.view
     ctx: Ctx
-    subj: StringView
-    subjVid: ztypes.vid
-    owner: ztypes.tid
-    recv: StringView
-    recvF: exprfacts
+    facts: ChainFacts.view
+    at: u64
     negArm: zast.nameid
     ind: StringView
     svids: ListVal ztypes.vid
@@ -1526,6 +1600,8 @@ seedElseSubject: function {
     prevT: ListVal ztypes.tid
     buf: String.borrow
 } is {
+    subjVid: facts.svids.get i: at
+    owner: facts.tids.get i: at
     fArm: negArm
     if fArm.isZero then fArm = (
         remainingArm
@@ -1536,8 +1612,9 @@ seedElseSubject: function {
         extra: zast.nameid
     )
     if fArm.isZero then return
-    acc: ".".string
-    if (isPtrVid :ctx vid: subjVid) then acc = "->".string
+    acc: "."
+    if (facts.viaPtrs.get i: at) then acc = "->"
+    recv: facts.recvs.get i: at
     aliasF: exprfacts
     aliasText: (
         stmtblocks.armAliasText
@@ -1545,9 +1622,9 @@ seedElseSubject: function {
         :ctx
         tid: owner
         arm: fArm
-        :recv
-        :recvF
-        acc: acc.stringView
+        recv: recv.stringView
+        recvF: (facts.recvFs.get i: at)
+        :acc
         facts: aliasF
     )
     if aliasText.length == 0 then return
@@ -1563,7 +1640,7 @@ seedElseSubject: function {
         :prevT
     )
     svids.append subjVid
-    cmt: "\{ind}    /* alias: \{subj} => \{aliasText} */\n"
+    cmt: "\{ind}    /* alias: \{facts.subjects.get i: at} => \{aliasText} */\n"
     buf.append cmt
 }
 
@@ -1621,6 +1698,57 @@ GuardSeeds: class {
     }
 }
 
+# GuardedPlace -- the C a guard's narrowed subject is read off, with what that text
+# states, and whether it is a pointer to the value.
+GuardedPlace: class {
+    text: String
+    facts: exprfacts
+    viaPtr: bool
+}
+
+# guardedPlace -- the place the guard statement `guard` narrowed, whose variable is
+# `vid` and whose type is `owner`. A stored field is read by its path, which an
+# enclosing narrowing already reads as the payload it found.
+guardedPlace: function {
+    prog: Program.view
+    ctx: Ctx
+    guard: zast.nodeid
+    vid: ztypes.vid
+    owner: ztypes.tid
+} out GuardedPlace is {
+    facts: exprfacts
+    field: (prog.typing.postGuardField.get key: guard).or d: zast.nodeid
+    if field.notZero then {
+        path: prog.ast.nodes.getView i: field
+        text: emitExprWith :prog :ctx n: path :facts
+        return (GuardedPlace :text :facts viaPtr: (subjectIsPointer :prog :ctx n: path))
+    }
+    # a subject an enclosing narrowing still holds at the guard's type -- an
+    # option narrowed to `some`, then guarded on its payload's arm -- is read
+    # through that narrowing: the arm is the payload's, not the local's. The
+    # narrowed value is the payload itself, read with `.`
+    held: (varTidGet xs: ctx.narrow.tid :vid).or d: ztypes.tid.zero
+    if held == owner then {
+        text: varEntryGet xs: ctx.narrow.box :vid
+        if text.length > 0 then return (
+            GuardedPlace
+            :text
+            facts: (varEntryFactsOf xs: ctx.narrow.box :vid)
+            viaPtr: false
+        )
+    }
+    name: (prog.typing.postGuardName.get key: guard).or d: zast.nameid
+    text: (
+        wholeLocalName
+        :prog
+        :ctx
+        :vid
+        name: (zast.poolTextAt pool: prog.ast.names ref: name).stringView
+        :facts
+    )
+    return (GuardedPlace :text :facts viaPtr: (isPtrVid :ctx :vid))
+}
+
 # seedPostGuardAlias -- a guard statement that returns on the failing arm leaves
 # its subject narrowed for everything after it, so alias the subject to that
 # arm's payload for the rest of the block. The alias text is emitted C, so the
@@ -1648,23 +1776,10 @@ seedPostGuardAlias: function {
     if owner.isZero then return
     armId: (prog.typing.postGuardArm.get key: pgid).or d: zast.nameid
     if armId.isZero then return
-    pgRecvF: exprfacts
-    pgRecv: wholeLocalName :prog :ctx vid: pgrv name: pgRawN.stringView facts: pgRecvF
-    acc: ".".string
-    if (isPtrVid :ctx vid: pgrv) then acc = "->".string
-    # a subject an enclosing narrowing still holds at the guard's type -- an
-    # option narrowed to `some`, then guarded on its payload's arm -- is read
-    # through that narrowing: the arm is the payload's, not the local's. The
-    # narrowed value is the payload itself, read with `.`
-    if ((varTidGet xs: ctx.narrow.tid vid: pgrv).or d: ztypes.tid.zero) == owner then {
-        nb: varEntryGet xs: ctx.narrow.box vid: pgrv
-        if nb.length > 0 then {
-            pgRecv = nb.take
-            pgRecvF = varEntryFactsOf xs: ctx.narrow.box vid: pgrv
-            acc = ".".string
-        }
-    }
-    if pgRecv.length == 0 then return
+    place: guardedPlace :prog :ctx guard: pgid vid: pgrv :owner
+    if place.text.length == 0 then return
+    acc: "."
+    if place.viaPtr then acc = "->"
     aliasF: exprfacts
     aliasText: (
         stmtblocks.armAliasText
@@ -1672,9 +1787,9 @@ seedPostGuardAlias: function {
         :ctx
         tid: owner
         arm: armId
-        recv: pgRecv.stringView
-        recvF: pgRecvF
-        acc: acc.stringView
+        recv: place.text.stringView
+        recvF: place.facts
+        :acc
         facts: aliasF
     )
     if aliasText.length == 0 then return

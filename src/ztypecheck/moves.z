@@ -4562,10 +4562,12 @@ argTextAt: function {ast: Ast.view nid: zast.nodeid dst: String} is {
 # enclosingCallHint -- the hint for a lock the call `callId` could not take
 # because an enclosing call holds it (zenv conflictCall): that call as written,
 # which holds it until it returns, and the way out, computing the argument
-# first. "" for any other conflict.
+# first. A field an arm reads has its own (armChangeHint). "" for any other
+# conflict.
 enclosingCallHint: function {
     st: zenv.ZSymbolTable.view ast: Ast.view callId: zast.nodeid
 } out String is {
+    if st.conflictInArm then return armChangeHint
     ec: st.conflictCall
     if ec.isZero or (ec == callId) then return "".string
     callee: String
@@ -6885,6 +6887,8 @@ checkWriteLock: function {
         lineno: (nodeLine :n)
         colno: (nodeCol :n)
     )
+    # asked of a local whose value moved out too: the write refills it
+    if (refuseWriteOverArm :st :ast :n :verb path: wp) then return
     wrn: wp.get i: 0
     wv: st.lookupVarId nameId: wrn
     if wv.none then return
@@ -6938,6 +6942,42 @@ checkWriteLock: function {
         hint: rht
         width: wr.length
     )
+}
+
+# refuseWriteOverArm -- a write of `path` would replace a field an arm being
+# walked reads as the payload a test found in it (zenv.armPlaceUnder). Reported,
+# and true, when it would.
+refuseWriteOverArm: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    n: astnode.view
+    verb: StringView
+    path: (ListVal zast.nameid).view
+} out bool is {
+    if st.armPlaces.length == 0 then return false
+    root: st.findLocal nameId: (path.get i: 0)
+    at: st.armPlaceUnder :root tail: (path.slice from: 1 to: path.length)
+    if at.none then return false
+    pp: spelledPathText :ast nid: (zast.nodeIdOf :n) :path
+    (
+        addErrorWithHint
+        :st
+        nodeid: (zast.nodeIdOf :n)
+        lineno: (nodeLine :n)
+        colno: (nodeCol :n)
+        e: zast.err.ownerError
+        msg: "Cannot \{verb} '\{pp}': \{st.armPlacePhrase pool: ast.names :at}"
+        note: String
+        hint: armChangeHint
+        width: pp.length
+    )
+    return true
+}
+
+# armChangeHint -- the way out where a field a test narrowed is read, and what it
+# is part of is changed before the last read.
+armChangeHint: function out String is {
+    return "make the change after the last line that reads the field, or test a name that holds a copy of it".string
 }
 
 # hoistArg -- hoist a non-trivial call argument into a fresh synth temp:
