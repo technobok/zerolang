@@ -3241,27 +3241,14 @@ pathReadsNumericParam: function {
 # typeDeclAtPath -- the type the name or the path `nid`, written in `scope`, names,
 # or an instance of which it names (`Cell`, `m.Cell`, `(Cell m: 4)`), read off the
 # declarations, an alias a type has (`Cfg.side`, with `side: shade`) read as what it
-# names; 0 for any other. `hops` bounds a chain of aliases, which may name itself.
+# names; 0 for any other.
 typeDeclAtPath: function {
-    st: zenv.ZSymbolTable.view
-    ast: Ast.view
-    scope: ztypes.declid
-    nid: zast.nodeid
-    hops: 16.u64
+    st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid nid: zast.nodeid
 } out ztypes.declid is {
     uscope: resolve.unitScopeOf typing: st.typing declId: scope
     td: memberaccess.pathTypeDecl :st :ast scope: uscope :nid
     if td.notZero then return td
-    td = (memberaccess.pathTypeReached :st :ast :scope :nid).decl
-    if td.notZero or (hops == 0) then return td
-    dp: dpRefAt :ast :nid
-    if dp.nid.isZero then return td
-    own: typeDeclAtPath :st :ast :scope nid: dp.parent hops: hops - 1
-    leafId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
-    md: st.typing.declMemberNamed ownerDeclId: own nameId: leafId
-    if (memberaccess.typeHoldsConstant :st :ast typeDecl: own nameId: leafId).not then return td
-    aliased: declOperationOf :st :ast declId: md
-    return (typeDeclAtPath :st :ast scope: own nid: aliased hops: hops - 1)
+    return (memberaccess.pathTypeReached :st :ast :scope :nid).decl
 }
 
 # constantAtPath -- the constant the path `nid`, written in `scope`, names in a type or
@@ -5431,6 +5418,13 @@ constantFnMember: function {
         memberaccess.reportUnknownMemberAs :st :ast :dp bt: fnT cnId: methodId shown: fnT
         return none
     }
+    # a parameter has a value in a call alone
+    md: st.typing.declMemberIdOf parentTypeId: fnT nameId: methodId
+    if (st.typing.decls.get i: md).kind.paramDecl then {
+        reportNoConstantMember :st :ast :dp leafId: methodId
+        st.typing.refusedValues.add item: dp.nid
+        return none
+    }
     return (constmember recvTid: fnT memberTid: fm)
 }
 
@@ -7251,10 +7245,10 @@ evalConstDotted: function {
     return (constOfTypedefBase :st :scope :ast :parentId :ncId)
 }
 
-# constOfAliasedType -- the constant, or the arm that carries nothing, `ncId` of the type
-# the path `parentId` names through an alias another type has (`Cfg.side.near`, with
-# `side: shade`). noConst for a path that names no type, and for a generic type,
-# whose instances have values of their own.
+# constOfAliasedType -- the arm that carries nothing, or the constant a typedef has from its
+# base, `ncId` of the type the path `parentId` names through an alias another type has
+# (`Cfg.side.near`, with `side: shade`). noConst for a path that names no type, and for a
+# generic type, whose instances have values of their own.
 constOfAliasedType: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
@@ -7265,11 +7259,6 @@ constOfAliasedType: function {
     td: typeDeclAtPath :st :ast :scope nid: parentId
     if td.isZero or ((st.reg.genericParamCountOf tdecl: td) > 0) then return ztypes.noConst
     resolve.resolveDemandedDecl :st :ast declId: td
-    if (memberaccess.typeHoldsConstant :st :ast typeDecl: td nameId: ncId) then {
-        md: st.typing.declFindChild parentDeclId: td nameId: ncId
-        constFoldDecl :st :ast declId: md
-        return (constValueOfDecl :st declId: md)
-    }
     tid: st.typing.declTypeOf declId: td
     arm: constArmOfType :st :ast ptid: tid armNameId: ncId
     if arm.isConst then return arm
@@ -7672,6 +7661,24 @@ listDeclRow: function {ast: Ast st: zenv.ZSymbolTable declId: ztypes.declid} out
 constructionHint: function {ast: Ast.view defNameId: zast.nameid} out String is {
     dn: zast.nameTextAt :ast ref: defNameId
     return "construct it inside a function, or make '\{dn}' a function that returns the value"
+}
+
+# reportNoConstantMember -- the member `leafId` a definition's path `dp` names is there and
+# has no value when the program is compiled: a field, a method or a parameter.
+reportNoConstantMember: function {
+    st: zenv.ZSymbolTable ast: Ast.view dp: dpref leafId: zast.nameid
+} is {
+    leaf: zast.nameTextAt :ast ref: leafId
+    (
+        reportUnitConstantShape
+        :st
+        nodeid: dp.nid
+        lineno: dp.lineno
+        colno: dp.colno
+        width: 1
+        msg: "a unit-level constant takes a constant value, and '\{leaf}' is none"
+        hint: "read it inside a function".string
+    )
 }
 
 # refuseBuiltValue -- a constant whose dotted value `defn` builds a value, a unit's

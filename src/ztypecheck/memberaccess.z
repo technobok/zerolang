@@ -470,8 +470,13 @@ asPathNamesType: function {
     uscope: resolve.unitScopeOf typing: st.typing declId: tdecl
     if (namesTypeAt :st :ast scope: uscope nid: op) then return true
     pt: pathTypeDecl :st :ast scope: uscope nid: par
+    if pt.isZero then pt = (pathTypeReached :st :ast scope: tdecl nid: par).decl
     if pt.isZero then return false
     pm: st.typing.declFindChild parentDeclId: pt nameId: leaf
+    if pm.isZero then {
+        pm = statics.typedefConstant :st :ast typeDecl: pt nameId: leaf
+        pt = st.typing.declParentOf declId: pm
+    }
     return (asMemberIsAliasAt :st :ast tdecl: pt md: pm depth: depth + 1)
 }
 
@@ -611,13 +616,11 @@ typePathAliasTid: function {
     if isOp then return ztypes.tid.zero
     td: aliasOwnerNamed :st :ast :scope nid: parentNid
     md: st.typing.declMemberNamed ownerDeclId: td nameId: leafId
-    # an INSTANCE of a generic type (`(Box t: i64)`, or a name defined as one)
-    # declares no alias of its own: its template's alias, completed with the
-    # instance's arguments, is the one it has
+    # an INSTANCE of a generic type declares no alias of its own: its template's,
+    # completed with the instance's arguments, is the one it has
     inst: ztypes.tid
     if (asMemberIsAlias :st :ast tdecl: td :md).not then {
-        inst = pathInstanceTid :st :ast :scope :parentNid :leafId
-        if inst.isZero then return ztypes.tid.zero
+        inst = instanceWithAlias :st :ast :scope :parentNid :leafId typeDecl: td
         td = templateDeclOf reg: st.reg typing: st.typing tid: inst
         md = st.typing.declMemberNamed ownerDeclId: td nameId: leafId
         if (asMemberIsAlias :st :ast tdecl: td :md).not then return ztypes.tid.zero
@@ -637,6 +640,44 @@ typePathAliasTid: function {
         if isg.notZero then return isg
     }
     return (instantiate.overUnitArgs :st :ast mono: inst tid: target)
+}
+
+# instanceWithAlias -- the type that has the member `leafId` of the path's parent
+# `parentNid`, which `typeDecl` declares when it is a typedef: an instance of a generic
+# type (`(Box t: i64)`, or a name defined as one), or what a typedef wraps. 0 when
+# the parent names neither.
+instanceWithAlias: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    scope: ztypes.declid
+    parentNid: zast.nodeid
+    leafId: zast.nameid
+    typeDecl: ztypes.declid
+} out ztypes.tid is {
+    inst: pathInstanceTid :st :ast :scope :parentNid :leafId
+    if inst.isZero when (statics.typedefConstant :st :ast :typeDecl nameId: leafId).notZero then {
+        resolve.resolveDemandedDecl :st :ast declId: typeDecl
+        inst = st.typing.declTypeOf declId: typeDecl
+    }
+    td: templateDeclOf reg: st.reg typing: st.typing tid: inst
+    if (st.typing.declMemberNamed ownerDeclId: td nameId: leafId).notZero then return inst
+    md: statics.typedefConstant :st :ast typeDecl: td nameId: leafId
+    if md.isZero then return inst
+    return (typedefLinkOf :st tid: inst decl: (st.typing.declParentOf declId: md))
+}
+
+# typedefLinkOf -- the type in the chain of the typedef `tid` that `decl` declares, or
+# whose template it declares; the chain's end when there is none.
+typedefLinkOf: function {
+    st: zenv.ZSymbolTable.view tid: ztypes.tid decl: ztypes.declid
+} out ztypes.tid is {
+    cur: tid
+    for (templateDeclOf reg: st.reg typing: st.typing tid: cur) != decl loop {
+        b: st.typing.typedefBaseTidOf tid: cur
+        if b.isZero then return cur
+        cur = b
+    }
+    return cur
 }
 
 # aliasOwnerNamed -- the type the parent `nid` of a path written in `scope` names
@@ -761,9 +802,10 @@ pathtype: record {
 # pathTypeReached -- the instance of a generic type `nid`, written in `scope`, names:
 # a type application (`(Box t: i64)`), a type of a generic unit's instance
 # (`ic.Cell`), or a name whose definition is either, through any number of them,
-# an alias of the type `scope` is in (`In: (Box t: i64)`) among them. No
-# declaration for any other path. `hops` bounds a chain of definitions, which
-# may name itself.
+# an alias of the type `scope` is in (`In: (Box t: i64)`) among them; or the type an
+# alias read through another type names (`Cfg.far`, with `far: Other`), generic or
+# not. No declaration for any other path. `hops` bounds a chain of definitions,
+# which may name itself.
 pathTypeReached: function {
     st: zenv.ZSymbolTable.view
     ast: Ast.view
@@ -782,38 +824,53 @@ pathTypeReached: function {
     from: callchecks.enclosingTypeDecl :st :scope
     if from.isZero then from = resolve.unitScopeOf typing: st.typing declId: scope
     d: instantiate.declAtPath :st :ast scope: from :nid
-    if d.isZero then {
-        # no declaration's own path: a type of a unit's instance, an alias of a
-        # type's, or a value
-        dp: statics.dpRefAt :ast :nid
-        memberId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
-        tpl: pathOwnerReached :st :ast :scope parentNid: dp.parent :hops
-        md: st.typing.declMemberNamed ownerDeclId: tpl nameId: memberId
-        named: md
-        if (st.typing.decls.get i: md).kind.typeDecl.not then {
-            mop: statics.declOperationOf :st :ast declId: md
-            named = pathTypeDecl :st :ast scope: tpl nid: mop
-            if named.isZero then {
-                r: pathTypeReached :st :ast scope: tpl nid: mop hops: hops - 1
-                return (pathtype app: nid :scope decl: r.decl open: r.open)
-            }
-        }
-        owns: instantiate.ownsTypeParams :st tid: (st.typing.declTypeOf declId: named)
-        return (pathtype app: nid :scope decl: named open: owns)
-    }
+    if d.isZero then return (memberTypeReached :st :ast :scope :nid :hops)
     if (mayNameAnother :st :ast declId: d).not then return none
-    return (
-        pathTypeReached
-        :st
-        :ast
-        scope: (st.typing.declParentOf declId: d)
-        nid: (statics.declOperationOf :st :ast declId: d)
-        hops: hops - 1
-    )
+    at: st.typing.declParentOf declId: d
+    op: statics.declOperationOf :st :ast declId: d
+    r: pathTypeReached :st :ast scope: at nid: op hops: hops - 1
+    if r.decl.notZero or (st.typing.decls.get i: at).kind.typeDecl.not then return r
+    named: pathTypeDecl :st :ast scope: (resolve.unitScopeOf typing: st.typing declId: at) nid: op
+    owns: instantiate.ownsTypeParams :st tid: (st.typing.declTypeOf declId: named)
+    return (pathtype app: nid :scope decl: named open: owns)
 }
 
-# pathOwnerReached -- what the parent `parentNid` of a path is an instance of: a generic
-# unit, or a type with an alias the path may name.
+# memberTypeReached -- pathTypeReached for a path that is no declaration's own: to a type
+# of a generic unit's instance, to an alias of a type's, or to a value, which
+# reaches none.
+memberTypeReached: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    scope: ztypes.declid
+    nid: zast.nodeid
+    hops: u64
+} out pathtype is {
+    none: pathtype
+    dp: statics.dpRefAt :ast :nid
+    memberId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
+    tpl: pathOwnerReached :st :ast :scope parentNid: dp.parent :hops
+    md: st.typing.declMemberNamed ownerDeclId: tpl nameId: memberId
+    if md.isZero then {
+        # a typedef has the aliases of what it wraps
+        md = statics.typedefConstant :st :ast typeDecl: tpl nameId: memberId
+        tpl = st.typing.declParentOf declId: md
+    }
+    named: md
+    if (st.typing.decls.get i: md).kind.typeDecl.not then {
+        if (mayNameAnother :st :ast declId: md).not then return none
+        op: statics.declOperationOf :st :ast declId: md
+        named = pathTypeDecl :st :ast scope: tpl nid: op
+        if named.isZero then {
+            r: pathTypeReached :st :ast scope: tpl nid: op hops: hops - 1
+            return (pathtype app: nid :scope decl: r.decl open: r.open)
+        }
+    }
+    owns: instantiate.ownsTypeParams :st tid: (st.typing.declTypeOf declId: named)
+    return (pathtype app: nid :scope decl: named open: owns)
+}
+
+# pathOwnerReached -- what the parent `parentNid` of a path names or is an instance of: a
+# generic unit, or a type with an alias the path may name.
 pathOwnerReached: function {
     st: zenv.ZSymbolTable.view
     ast: Ast.view
@@ -823,7 +880,10 @@ pathOwnerReached: function {
 } out ztypes.declid is {
     tpl: instantiate.unitTemplateNamed :st :ast :scope nid: parentNid
     if tpl.notZero then return tpl
-    return (pathTypeReached :st :ast :scope nid: parentNid hops: hops - 1).decl
+    td: (pathTypeReached :st :ast :scope nid: parentNid hops: hops - 1).decl
+    if td.notZero then return td
+    uscope: resolve.unitScopeOf typing: st.typing declId: scope
+    return (pathTypeDecl :st :ast scope: uscope nid: parentNid)
 }
 
 # mayNameAnother -- the definition `declId` may be another name for a type: a unit's
@@ -897,6 +957,13 @@ pathInstanceTid: function {
     leafId: zast.nameid
 } out ztypes.tid is {
     pt: pathTypeReached :st :ast :scope nid: parentNid
+    if pt.decl.isZero then {
+        # an instance's alias of its type parameter (`B.Elem`) names its argument
+        pp: statics.dpRefAt :ast nid: parentNid
+        if pp.nid.isZero then return ztypes.tid
+        ppLeaf: atomNameId :ast n: (ast.nodes.getView i: pp.child)
+        return (typePathAliasTid :st :ast :scope parentNid: pp.parent leafId: ppLeaf nid: parentNid)
+    }
     md: st.typing.declMemberNamed ownerDeclId: pt.decl nameId: leafId
     if md.isZero when (
         statics.typedefConstant
@@ -5974,12 +6041,6 @@ checkMemberOn: function {
     if dn9.some then {
         mo = optionval.some dn9
     }
-    if mo.none when cnId == zast.wellKnown.slot.wkCreate then mo = (
-        nativeContainerCreate
-        :st
-        :ast
-        :bt
-    )
     match (
         mo
     ) case some then {
@@ -5988,23 +6049,6 @@ checkMemberOn: function {
     } case none then {
         return (checkUnresolvedMember :st :ast :unitDecl :dp :bt :cnId)
     }
-}
-
-# nativeContainerCreate -- a native container's `create` is its TEMPLATE's: every
-# family declares the one `create: function {capacity: 0.u64}`, which no type argument
-# substitutes, and an instance `bt` need not carry a copy of it -- in the eager tier
-# none does, and `(ListVal t: i64).create` was "no member". None for any other type.
-nativeContainerCreate: function {
-    st: zenv.ZSymbolTable ast: Ast bt: ztypes.tid
-} out optionval ztypes.tid is {
-    if (valuechecks.monoOfNativeTemplate :st tid: bt).not then return (optionval.none ztypes.tid)
-    tpl: st.reg.genericOriginOf tid: bt
-    # resolved by its declaration: the eager tier resolves no native create, and
-    # forceMemberOf defers to it
-    create: zast.wellKnown.slot.wkCreate
-    md: st.typing.declMemberIdOf parentTypeId: tpl nameId: create
-    if md.notZero then conform.forceMemberDecl :st :ast memberDeclId: md
-    return (st.typing.declChildOfId parentTypeId: tpl nameId: create)
 }
 
 # partialConstantTid -- the type of the constant `cnId` the path `dp` reads off `partial`,

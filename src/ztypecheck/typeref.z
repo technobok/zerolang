@@ -652,7 +652,7 @@ stampTypePathAlias: function {
 
 # stampArmDefault -- a parameter declared by an arm of a type its path names through an
 # alias (`a: Cfg.side.near`) is of that type, stamped where the signature resolves
-# it, for the deferred stamp resolves the path's first name. Any other is left.
+# it, for a default gets no deferred stamp (paramStampsTyperef). Any other is left.
 stampArmDefault: function {
     st: zenv.ZSymbolTable ast: Ast scope: ztypes.declid nid: zast.nodeid
 } is {
@@ -672,7 +672,6 @@ stampArmDefault: function {
     leafId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
     if (zenv.isSumArm ty: st.typing reg: st.reg tid: t nameId: leafId).not then return
     ztyping.nodeTypeSet tbl: st.typing.nodeType :nid tid: t
-    st.walk.noStampNode.set key: nid value: true
 }
 
 # recordReturnType -- record a function's `out T` return type-ref (mirrors
@@ -839,6 +838,7 @@ checkPathNamesType: function {
     what: StringView
 } is {
     if (ztyping.nodeTypeAt tbl: st.typing.nodeType :nid).notZero then return
+    if (st.typing.refusedValues.has item: nid) then return
     parentId: zast.nodeid
     leafId: zast.nameid
     {
@@ -864,7 +864,10 @@ checkPathNamesType: function {
     if (isNumericLiteralNameAt :ast ref: pnId) then return
     if (statics.nameDenotesUnit :st :scope nameId: pnId) then return
     if (statics.qualifierUnitDecl :st :scope :ast nid: parentId).notZero then return
-    owner: declOfUnitDef :st :unitDecl :scope nameId: pnId
+    # a name defined as an application (`Ints: (ListVal i64)`) has the members of
+    # the type applied
+    owner: (memberaccess.pathTypeReached :st :ast :scope nid: parentId).decl
+    if owner.isZero then owner = declOfUnitDef :st :unitDecl :scope nameId: pnId
     reportMemberNamesNoType :st :scope :ast :unitDecl :nid :what :owner
     recordResolvedName :st :scope :ast :unitDecl :thisName nameId: pnId :nid recScope: scope
     recordTyperef :st :scope :ast :unitDecl :thisName nid: parentId
@@ -886,8 +889,8 @@ reportMemberNamesNoType: function {
     memberId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
     if (st.typing.declFindChild parentDeclId: owner nameId: memberId).isZero then {
         if (reportMissingTypeMember :st :scope :ast :unitDecl op: nid) then return
-        # a name that is no path is judged where it is resolved
-        if (ast.nodes.get i: dp.parent).atomid then return
+        # a name that is no type's is judged where it is resolved
+        if (resolve.declDefTypetype :st :ast declId: owner).none then return
         reportNoSuchMember :st :ast :nid :owner
         return
     }
@@ -1189,14 +1192,11 @@ peeledTyperef: function {
     )
     if (ast.nodes.get i: parentId).dottedpath then {
         pathTid: resolveTyperefShell :st :scope :ast :unitDecl nid: parentId :thisName
-        if rootU.isZero then (
-            reportPathLeaf
-            :st
-            :ast
-            :nid
-            :leafId
-            parentTid: pathTid
-        )
+        # what is refused has no member to ask for
+        if rootU.isZero when (st.typing.refusedValues.has item: parentId).not then {
+            reportPathLeaf :st :ast :nid :leafId parentTid: pathTid
+            refuseFieldNamed :st :ast :unitDecl :nid :leafId tid: pathTid
+        }
         return pathTid
     }
     reportMissingTypeMember :st :scope :ast :unitDecl op: nid
@@ -1204,7 +1204,57 @@ peeledTyperef: function {
     reportAppliedLeaf :st :scope :ast :nid :parentId :leafId tid: pt
     fnT: functionMemberType :st :ast parentTid: pt :leafId
     if fnT.notZero then return fnT
+    refuseFieldNamed :st :ast :unitDecl :nid :leafId tid: pt
     return pt
+}
+
+# refuseFieldNamed -- a declaration's path `nid` names the field `leafId` of the type
+# `tid`, a protocol or a facet it implements, or a type parameter of its
+# template: neither a type nor a default, and refused as a read of it in a body
+# is.
+refuseFieldNamed: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    nid: zast.nodeid
+    leafId: zast.nameid
+    tid: ztypes.tid
+} is {
+    if tid.isZero or (leafNamesNoMember :leafId) then return
+    td: templateDeclOf reg: st.reg typing: st.typing :tid
+    md: st.typing.declMemberNamed ownerDeclId: td nameId: leafId
+    if md.isZero then md = resolve.typedefChainMember :st :ast typeDecl: td :leafId
+    if md.isZero then return
+    dp: statics.dpRefAt :ast :nid
+    if (memberaccess.declaresGenericParam :st :ast declId: md) then {
+        # a generic type written bare is refused as that
+        if (st.reg.genericOriginOf :tid).isZero or (st.reg.isPartialOf :tid) then return
+        (
+            memberaccess.reportUnknownMemberAs
+            :st
+            :ast
+            :dp
+            bt: tid
+            cnId: leafId
+            shown: tid
+        )
+        st.typing.refusedValues.add item: nid
+        return
+    }
+    calls: st.typing.declIsFnptrFieldId parentTypeId: tid nameId: leafId
+    if calls.not when (st.typing.decls.get i: md).kind.fieldDecl.not then return
+    if (memberaccess.mayNameAnother :st :ast declId: md) then return
+    (
+        instantiate.reportMemberNamespace
+        :st
+        :ast
+        :unitDecl
+        :dp
+        bt: tid
+        instanceMember: true
+        functionMember: calls
+    )
+    st.typing.refusedValues.add item: nid
 }
 
 # functionMemberType -- the type of the function `leafId` that the type
@@ -1224,10 +1274,9 @@ functionMemberType: function {
     return ((st.typing.declChildOfId parentTypeId: parentTid nameId: leafId).or d: ztypes.tid)
 }
 
-# reportAppliedLeaf -- reportMissingTypeMember for a parent that
-# is an application (`(ListVal i64).zork`): reportMissingTypeMember reads a
-# parent by its name, and an application has none, so the leaf went unasked.
-# `tid` is what the parent resolved to.
+# reportAppliedLeaf -- reportMissingTypeMember for a parent that is an application
+# (`(ListVal i64).zork`), or a name defined as one (`Ints.zork`), which has no
+# declaration of its own to ask. `tid` is what the parent resolved to.
 reportAppliedLeaf: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
@@ -1238,7 +1287,13 @@ reportAppliedLeaf: function {
     tid: ztypes.tid
 } is {
     if tid.isZero or leafId.isZero then return
-    if (ast.nodes.get i: parentId).call.not then return
+    if (ast.nodes.get i: parentId).call.not then {
+        td: (memberaccess.pathTypeReached :st :ast :scope nid: parentId).decl
+        if (
+            td.isZero or (st.typing.declMemberNamed ownerDeclId: td nameId: leafId).notZero
+        ) then return
+        if (resolve.typedefChainMember :st :ast typeDecl: td :leafId).notZero then return
+    }
     # a parent that resolved to no declared type -- an expression written
     # where a type goes -- has its own report
     if (st.reg.genericOriginOf :tid).isZero when (
@@ -1259,6 +1314,7 @@ reportAppliedLeaf: function {
         e: zast.err.typeError
         msg: "type '\{tn}' has no member '\{zast.nameTextAt :ast ref: leafId}'"
     )
+    st.typing.refusedValues.add item: nid
 }
 
 # reportPathLeaf -- reportMissingTypeMember for a dotted type-ref whose parent is

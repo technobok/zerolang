@@ -1816,15 +1816,14 @@ resolveTypeMemberDef: function {
     if dp.nid.isZero or (statics.constValueOfDecl :st :declId).isConst then return false
     if (nodeRefused :st :nid) then return true
     leafId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
-    td: (memberaccess.pathTypeReached :st :ast :scope nid: dp.parent).decl
-    if td.isZero then td = (
-        memberaccess.pathTypeDecl
-        :st
-        :ast
-        scope: (unitScopeOf typing: st.typing declId: scope)
-        nid: dp.parent
-    )
-    if td.isZero or (typeref.leafNamesNoMember :leafId) then return false
+    if (typeref.leafNamesNoMember :leafId) then return false
+    td: typeDeclOfPath :st :ast :scope nid: dp.parent
+    if td.isZero then {
+        if (refuseBrokenPath :st :ast :scope :declId nid: dp.parent).not then return false
+        # what reads the definition says nothing more
+        st.typing.refusedValues.add item: nid
+        return true
+    }
     md: st.typing.declMemberNamed ownerDeclId: td nameId: leafId
     if md.isZero then md = typedefChainMember :st :ast typeDecl: td :leafId
     # a constant a typedef has from its base is the base's
@@ -1865,6 +1864,111 @@ resolveTypeMemberDef: function {
         return true
     }
     return (refuseTypeMemberDef :st :ast :declId :dp typeDecl: td :md)
+}
+
+# refuseBrokenPath -- the path `nid`, which the value of the definition `declId` in
+# `scope` starts with, names nothing a member can be read of: its first name is
+# unknown, or a step of it is no member of the type before it, or is one with no
+# value there, a field or a method. The first such step is refused as the same
+# path alone would be. False for a path whose every step names something, and
+# for one that goes wrong at a unit or a value, which its read reports.
+refuseBrokenPath: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    scope: ztypes.declid
+    declId: ztypes.declid
+    nid: zast.nodeid
+} out bool is {
+    dp: statics.dpRefAt :ast :nid
+    if dp.nid.isZero then return false
+    leafId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
+    if (typeref.leafNamesNoMember :leafId) then return false
+    td: typeDeclOfPath :st :ast :scope nid: dp.parent
+    if td.isZero then {
+        if (refuseBrokenPath :st :ast :scope :declId nid: dp.parent) then return true
+        if (refuseMissingUnitMember :st :ast :scope :declId :dp :leafId) then return true
+        return (refuseUnknownRoot :st :ast :scope :nid)
+    }
+    md: st.typing.declMemberNamed ownerDeclId: td nameId: leafId
+    if md.isZero then md = typedefChainMember :st :ast typeDecl: td :leafId
+    # a constant is a value, whose members the read asks for
+    if (statics.typedefConstant :st :ast typeDecl: td nameId: leafId).notZero then return false
+    declared: st.typing.declNameOf declId: md
+    if (memberaccess.typeHoldsConstant :st :ast typeDecl: td nameId: declared) then return false
+    if (memberaccess.asMemberIsAlias :st :ast tdecl: td :md) then return false
+    if leafId == zast.wellKnown.slot.wkCreate then {
+        # a data value is built when the program is compiled
+        if (st.reg.isStaticOf tid: (st.typing.declTypeOf declId: td)) then return false
+        defName: st.typing.declNameOf :declId
+        statics.refuseBuiltValue :st :ast :scope defNameId: defName defn: dp width: 1
+        return true
+    }
+    return (refuseTypeMemberDef :st :ast :declId :dp typeDecl: td :md)
+}
+
+# typeDeclOfPath -- the declaration of the type the path `nid`, written in `scope`,
+# names: through aliases, and an alias of a type parameter of an instance names
+# its argument. 0 for a path to anything else.
+typeDeclOfPath: function {
+    st: zenv.ZSymbolTable ast: Ast scope: ztypes.declid nid: zast.nodeid
+} out ztypes.declid is {
+    td: statics.typeDeclAtPath :st :ast :scope :nid
+    dp: statics.dpRefAt :ast :nid
+    if td.notZero or dp.nid.isZero then return td
+    leafId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
+    t: memberaccess.typePathAliasTid :st :ast :scope parentNid: dp.parent :leafId :nid
+    return (templateDeclOf reg: st.reg typing: st.typing tid: t)
+}
+
+# refuseMissingUnitMember -- the path `dp`, written in `scope`, names a member `leafId` its
+# unit does not declare. An instance's is refused with the alias that reaches it
+# (resolveInstanceAlias). True when it reported.
+refuseMissingUnitMember: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    scope: ztypes.declid
+    declId: ztypes.declid
+    dp: dpref
+    leafId: zast.nameid
+} out bool is {
+    if (statics.pathThroughInstance :st :ast :scope nid: dp.nid) then return false
+    pu: statics.unitDeclOfPath :st :scope :ast nid: dp.parent
+    if pu.isZero then return false
+    own: statics.qualifiedMemberScope :st unitRoot: pu memberId: leafId
+    if (st.typing.declFindChild parentDeclId: own nameId: leafId).notZero then return false
+    (
+        statics.reportDeepAliasMissing
+        :st
+        :ast
+        :declId
+        what: "unit"
+        ownerId: (st.typing.declNameOf declId: pu)
+        memberId: leafId
+        ownerUnit: pu
+    )
+    return true
+}
+
+# refuseUnknownRoot -- the path `nid`, written in `scope`, starts with a name that names
+# nothing: refused as a read of that name is. True when it reported.
+refuseUnknownRoot: function {
+    st: zenv.ZSymbolTable ast: Ast scope: ztypes.declid nid: zast.nodeid
+} out bool is {
+    origin: unitRootOfDecl typing: st.typing declId: scope
+    at: typeref.unknownPathRoot :st :ast :nid rf: scope :origin
+    if at.isZero then return false
+    n: ast.nodes.getView i: at
+    root: zast.nameTextAt :ast ref: (atomNameId :ast :n)
+    (
+        addError
+        :st
+        nodeid: at
+        lineno: (nodeLine :n)
+        colno: (nodeCol :n)
+        e: zast.err.badReference
+        msg: "Unknown reference '\{root}'"
+    )
+    return true
 }
 
 # refuseTemplateOnlyMember -- the path `dp`, written in `scope`, names the member `md` of
@@ -1955,16 +2059,7 @@ refuseTypeMemberDef: function {
     }
     leaf: zast.nameTextAt :ast ref: leafId
     if md.notZero then {
-        (
-            statics.reportUnitConstantShape
-            :st
-            nodeid: nid
-            lineno: dp.lineno
-            colno: dp.colno
-            width: 1
-            msg: "a unit-level constant takes a constant value, and '\{leaf}' is none"
-            hint: "read it inside a function".string
-        )
+        statics.reportNoConstantMember :st :ast :dp :leafId
         return true
     }
     # one a typedef's base has, which a block leaves out, is refused as that
@@ -5396,15 +5491,14 @@ returnsNullValue: function {
         stampGate :st nid: arg.operation tid: st.typing.nullTypeId
         return true
     }
-    errN: st.typing.reportCount
     # it runs as a statement of its own, so a function's bare name is a call
     outerStmt: st.walk.value.stmtExprNid
     st.walk.value.stmtExprNid = arg.operation
     vt: checkValueAt :st :unitDecl :ast nid: arg.operation
     st.walk.value.stmtExprNid = outerStmt
-    if st.typing.reportCount != errN then return false
     # a call of a function with no `out` has no type; here it gives `null`, as
-    # a call of one declared `out null` does
+    # a call of one declared `out null` does. So does a call that was refused: the
+    # refusal is the one error
     if vt.isZero when (ast.nodes.getView i: arg.operation).call then {
         stampGate :st nid: arg.operation tid: st.typing.nullTypeId
         return true
