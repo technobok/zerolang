@@ -2476,7 +2476,9 @@ finishCaseMatch: function {
     armTypes: (ListVal ztypes.tid).view
 } out ztypes.tid is {
     st.popTo marker: matchMarker
-    exhaustive: hasElse
+    # the number of a named instance selects one arm, which runs
+    byNumber: isSum.not and (st.typing.foldedBranchAt nid: casenode.nid).known
+    exhaustive: hasElse or byNumber
     if exhaustive.not then {
         exhaustive = caseIsExhaustive :st :ast :casenode :subjT :isSum :targetName :covered
     }
@@ -2879,27 +2881,20 @@ branchScopeOf: function {
     return zast.nodeid
 }
 
-# pathInstanceOf -- the instance through which the match subject `subject` reads
-# a numeric parameter by a path (`match B8.cap`); 0 for any other subject, and
-# for a path through the instance being walked, whose parameters are the walk's
-# own.
-pathInstanceOf: function {
-    st: zenv.ZSymbolTable.view ast: Ast.view subject: zast.nodeid
-} out ztypes.tid is {
-    if (st.typing.numericParamRead.has key: subject).not then return ztypes.tid.zero
-    n: ast.nodes.getView i: subject
-    if n.dottedpath.not then return ztypes.tid.zero
-    inst: walkTypeOf :st nid: n.parent
-    if inst.isZero or (inst == st.typing.curMonoStamp) then return ztypes.tid.zero
-    if (st.reg.genericArgCount specId: inst) == 0 then return ztypes.tid.zero
-    return inst
+# numberInstance -- the instance whose numeric parameter the type of the match subject
+# `subject` is: the one a path names (`match B8.cap`), or a typedef of it. 0 for any
+# other subject.
+numberInstance: function {st: zenv.ZSymbolTable.view subject: zast.nodeid} out ztypes.tid is {
+    srow: st.typing.singletons.get key: (walkTypeOf :st nid: subject)
+    if srow.none then return ztypes.tid.zero
+    return srow.instance
 }
 
 # recordPathMatchFold -- a match on a numeric parameter read through a named
 # instance (`match B8.cap`) selects the arm of the value that instance gives it,
 # wherever the match is written.
 recordPathMatchFold: function {st: zenv.ZSymbolTable ast: Ast.view casenode: caseref} is {
-    inst: pathInstanceOf :st :ast subject: casenode.subject
+    inst: numberInstance :st subject: casenode.subject
     if inst.isZero then return
     mn: ast.nodes.getView i: casenode.nid
     if mn.caseexpr.not then return
@@ -3101,8 +3096,6 @@ monoDissectionHandled: function {
     if sn.notZero when (st.lookupVarId nameId: sn).some then return false
     pn: dissectionParamName typing: st.typing :ast subject: casenode.subject
     if pn.isZero then return false
-    # another instance's parameter, whatever this one's of that name is
-    if (pathInstanceOf :st :ast subject: casenode.subject).notZero then return false
     darg: (
         dissectedArgOf
         reg: st.reg
