@@ -1476,8 +1476,9 @@ Builder: class {
             count = n.statements.count
         } else null
         if (t.peekIs tt: zlexer.toktype.braceOpenTok) then return (t.visitBlock :id)
-        # a bare body: the one statement. An `if` or a `match` as an arm's body
-        # is in parentheses: written bare, a following `else` would bind to it
+        # a bare body: the one statement. One that ends in an `if` or a `match` is
+        # in parentheses as an arm's body: written bare, a following `else` or
+        # `case` would bind to it
         match (
             n
         ) case statement then {
@@ -1498,8 +1499,8 @@ Builder: class {
         return 0
     }
 
-    # bareControlValue -- the `if` or `match` statement `id` is, as a value; 0
-    # for any other statement
+    # bareControlValue -- the value the statement `id` is, where it ends in an `if`
+    # or a `match` (endsInBranch); 0 for any other statement
     bareControlValue: function {t: this.view id: zast.nodeid} out zast.nodeid is {
         vid: id
         n: t.node :id
@@ -1508,16 +1509,36 @@ Builder: class {
         ) case statementline then {
             vid = n.statementline
         } else null
-        v: t.node id: vid
+        if (t.endsInBranch id: vid) then return vid
+        return zast.nodeid
+    }
+
+    # endsInBranch -- `id` ends in an `if` or a `match` that no brace closes: one
+    # itself, or a `with` or a `for` whose body is one. A block without braces has
+    # the place of the one line in it
+    endsInBranch: function {t: this.view id: zast.nodeid} out bool is {
+        n: t.node :id
+        at: zast.posOf :n
+        body: zast.nodeid
         match (
-            v
+            n
         ) case ifexpr then {
-            return vid
+            return true
         } case caseexpr then {
-            return vid
-        } else {
-            return zast.nodeid
-        }
+            return true
+        } case withexpr then {
+            body = n.body
+        } case forexpr then {
+            body = n.body
+        } case statementline then {
+            body = n.statementline
+        } case statement then {
+            if n.statements.count != 1 then return false
+            body = t.kid span: n.statements i: 0
+            if at != (zast.posOf n: (t.node id: body)) then return false
+        } else null
+        if body.isZero then return false
+        return (t.endsInBranch id: body)
     }
 
     # ---- control flow ----
