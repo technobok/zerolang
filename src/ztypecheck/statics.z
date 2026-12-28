@@ -3924,6 +3924,10 @@ constantOperandType: function {
             }
         }
     }
+    if kind.atomid or kind.dottedpath then {
+        carried: narrowedConstAt :st :ast :nid
+        if carried.some then return (constValueTid :st :scope :ast v: carried)
+    }
     if kind.atomid then return (constantAtomType :st :scope :ast :unitDecl :nid :nameId)
     if isOperator then return (constantBinopType :st :scope :ast :unitDecl :nid :lhsId :rhsId :opId)
     if kind.ifexpr then return (constantIfType :st :scope :ast :unitDecl :nid)
@@ -4224,8 +4228,25 @@ selectedValueType: function {
     fb: foldIfBranch :st :scope :ast :unitDecl :nid
     if fb.known.not then return ztypes.tid.zero
     if fb.stmt.isZero then return ztypes.tid.zero
-    v: constBlockValue :st :scope :ast :unitDecl nid: fb.stmt
+    v: selectedValue :st :scope :ast :unitDecl :nid stmt: fb.stmt
     return (constValueTid :st :scope :ast :v)
+}
+
+# selectedValue -- the value of the branch `stmt` that the compile-time `if` at `nid`
+# selects. In it, a constant that a condition tested reads what its arm carries.
+selectedValue: function {
+    ast: Ast
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    nid: zast.nodeid
+    stmt: zast.nodeid
+} out ztypes.cval is {
+    before: st.walk.consts.narrows.length
+    armplaces.enterSelectedBranch :st :scope :ast :unitDecl :nid :stmt
+    v: constBlockValue :st :scope :ast :unitDecl nid: stmt
+    st.walk.consts.narrows.truncate to: before
+    return v
 }
 
 # constantIfType -- the constant type of a compile-time `if`: conditions walk
@@ -4250,17 +4271,35 @@ constantIfType: function {
         stmtId: readIfClause :ast :clauseId :condIds
         if stmtId.notZero then {
             walkClauseConditions :ast :st :unitDecl :scope :condIds
-            bt: constantBranchWalk :st :scope :ast :unitDecl nid: stmtId
+            bt: selectedBranchType :st :scope :ast :unitDecl :nid stmt: stmtId
             t = takeBranchType winner: t :bt :stmtId :fb
         }
     }
     if site.elseId.notZero then {
-        et: constantBranchWalk :st :scope :ast :unitDecl nid: site.elseId
+        et: selectedBranchType :st :scope :ast :unitDecl :nid stmt: site.elseId
         t = takeBranchType winner: t bt: et stmtId: site.elseId :fb
     }
     if t.notZero then {
         ztyping.nodeTypeSet tbl: st.typing.nodeType :nid tid: t
     }
+    return t
+}
+
+# selectedBranchType -- the type of the branch `stmt` of the compile-time `if` at `nid`
+# (constantBranchWalk), read as the one that its conditions select: in it, a constant
+# that a condition tested reads what its arm carries.
+selectedBranchType: function {
+    ast: Ast
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    nid: zast.nodeid
+    stmt: zast.nodeid
+} out ztypes.tid is {
+    before: st.walk.consts.narrows.length
+    armplaces.enterSelectedBranch :st :scope :ast :unitDecl :nid :stmt
+    t: constantBranchWalk :st :scope :ast :unitDecl nid: stmt
+    st.walk.consts.narrows.truncate to: before
     return t
 }
 
@@ -4297,9 +4336,9 @@ scalarTidOf: function {
 
 # constOfMatch -- a compile-time `match`: the subject folds to an arm constant
 # or a choice value, and the value is the selected arm's, as an `if`'s is its
-# selected branch's, typed by that arm alone. Inside the arm a choice value's
-# subject, named bare, reads the value the arm carries, as a body's narrowing
-# does. The arms are checked as a body checks them, and only
+# selected branch's, typed by that arm alone. Inside the arm the subject reads the
+# value the arm carries, as a body's narrowing does. The arms are checked as a
+# body checks them, and only
 # the selected arm is evaluated, so a dead one may reach an `error` the program
 # never runs. A refusal is RECORDED for the caller that required the value: a
 # use site never asks.
@@ -4310,24 +4349,33 @@ constOfMatch: function {
     unitDecl: ztypes.declid
     nid: zast.nodeid
 } out ztypes.cval is {
+    before: st.walk.consts.narrows.length
+    stmt: enterMatchArm :st :scope :ast :unitDecl :nid
+    r: ztypes.noConst
+    if stmt.notZero then r = constBlockValue :st :scope :ast :unitDecl nid: stmt
+    st.walk.consts.narrows.truncate to: before
+    return r
+}
+
+# enterMatchArm -- the arm that the compile-time `match` at `nid` selects, 0 when it
+# selects none. It is evaluated next: in it the subject reads the value that the arm
+# carries (st.walk.consts.narrows).
+enterMatchArm: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    nid: zast.nodeid
+} out zast.nodeid is {
+    none: zast.nodeid
     cr: caseRefAt :ast :nid
-    if cr.nid.isZero then return ztypes.noConst
+    if cr.nid.isZero then return none
     sv: evalConstNode :st :scope :ast :unitDecl nid: cr.subject
     if sv.kind.none then {
         constSubjectNamed :st :scope :ast :unitDecl nid: cr.subject
-        return ztypes.noConst
+        return none
     }
-    # a choice value selects its arm as an arm constant does; the value it
-    # carries is what the subject's name reads inside that arm
-    payload: ztypes.noConst
-    if sv.kind.aggKind then {
-        g: st.typing.constAggs.get i: sv.aggId.u64
-        if g.kind.staticChoice then {
-            payload = st.typing.constAggItems.get i: g.itemStart.u64
-            sv = ztypes.makeArmConst armTid: g.tid armName: g.arm
-        }
-    }
-    if sv.kind.armKind.not then {
+    if (flow.isSumConst :st v: sv).not then {
         stn: specWrittenName :st :ast tid: (constValueTid :st :scope :ast v: sv)
         sm: "match subject must be a union, variant, or generic parameter, got '\{stn}'"
         sn: ast.nodes.getView i: cr.subject
@@ -4339,21 +4387,48 @@ constOfMatch: function {
             co: (nodeCol n: sn)
             msg: sm.stringView
         )
-        return ztypes.noConst
+        return none
     }
-    if (constSubjectNamed :st :scope :ast :unitDecl nid: cr.subject).not then return ztypes.noConst
-    stmt: consteval.constMatchArm :st :scope :ast :cr subject: sv
-    if stmt.isZero then return ztypes.noConst
-    sn: atomNameId :ast n: (ast.nodes.getView i: cr.subject)
-    narrows: payload.isConst and sn.notZero
-    if narrows then {
-        st.walk.consts.narrows.append (ztyping.constnarrow name: sn value: payload)
+    if (constSubjectNamed :st :scope :ast :unitDecl nid: cr.subject).not then return none
+    arm: flow.constHeldArm :st v: sv
+    held: ztypes.makeArmConst armTid: (flow.sumConstTid :st v: sv) armName: arm
+    stmt: consteval.constMatchArm :st :scope :ast :cr subject: held
+    if stmt.isZero then return none
+    armplaces.keepTested :st :scope :ast :unitDecl place: cr.subject :arm holds: true
+    return stmt
+}
+
+# narrowedConstAt -- the value that the name or the path `nid` reads, where a test
+# found the arm its constant holds: in the arm of a body being walked
+# (armplaces.constPayload), or of a constant's `match` or `if` being evaluated. none
+# for any other.
+narrowedConstAt: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid
+} out optionval ztypes.cval is {
+    if st.typing.narrowedConstReads.length > 0 then {
+        read: st.typing.narrowedConstReads.get key: nid
+        if read.some then return (optionval.some read)
     }
-    r: constBlockValue :st :scope :ast :unitDecl nid: stmt
-    if narrows then {
-        st.walk.consts.narrows.pop
+    k: st.walk.consts.narrows.length
+    for k > st.walk.consts.narrowsFrom loop {
+        k = k - 1
+        cn: st.walk.consts.narrows.get i: k
+        if (samePath :ast a: cn.place b: nid) then return (optionval.some cn.value)
     }
-    return r
+    return (optionval.none ztypes.cval)
+}
+
+# samePath -- the nodes `a` and `b` are the same name, or paths of the same names.
+samePath: function {ast: Ast.view a: zast.nodeid b: zast.nodeid} out bool is {
+    pa: dpRefAt :ast nid: a
+    pb: dpRefAt :ast nid: b
+    if pa.nid.isZero or pb.nid.isZero then {
+        aName: atomNameId :ast n: (ast.nodes.getView i: a)
+        return aName.notZero and (aName == (atomNameId :ast n: (ast.nodes.getView i: b)))
+    }
+    aChild: atomNameId :ast n: (ast.nodes.getView i: pa.child)
+    if aChild != (atomNameId :ast n: (ast.nodes.getView i: pb.child)) then return false
+    return (samePath :ast a: pa.parent b: pb.parent)
 }
 
 # constSubjectNamed -- whether the subject `nid` of a compile-time match is a name
@@ -4855,13 +4930,16 @@ foldTruth: function {
     opId: zast.nodeid
 } out u32 is {
     cv: evalConstNode :st :scope :ast :unitDecl nid: opId
+    if (flow.isSumConst :st v: cv).not then return 0
+    arm: flow.constHeldArm :st v: cv
+    tid: flow.sumConstTid :st v: cv
     # by the DISCRIMINATOR, not by arm position: a data-sourced tag names its
     # own values.
-    fa: ztyping.sumPairFalsyArmOf ty: st.typing reg: st.reg tid: cv.armTid
-    ta: ztyping.sumPairTruthyArmOf ty: st.typing reg: st.reg tid: cv.armTid
+    fa: ztyping.sumPairFalsyArmOf ty: st.typing reg: st.reg :tid
+    ta: ztyping.sumPairTruthyArmOf ty: st.typing reg: st.reg :tid
     held: u32
-    if fa.notZero when cv.armName == fa then held = 2
-    if ta.notZero when cv.armName == ta then held = 1
+    if fa.notZero when arm == fa then held = 2
+    if ta.notZero when arm == ta then held = 1
     # asked last: almost no condition has a value to doubt
     if held > 0 when (foldReadsLocal :st :ast :scope nid: opId) then return 0
     return held
@@ -4894,6 +4972,31 @@ foldReadsLocal: function {
         }
     }
     return false
+}
+
+# foldClauseConds -- the conditions of one clause of a folding `if`, asked in order up to
+# the first that decides: 1 = all hold, 2 = one doesn't, 0 = one is undecided. What
+# each found of a constant holds for the next (armplaces.narrowCondition), and for
+# what follows the clause where that says which condition it was.
+foldClauseConds: function {
+    ast: Ast
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    condIds: (ListVal zast.nodeid).view
+} out u32 is {
+    before: st.walk.consts.narrows.length
+    verdict: 1.u32
+    for each condId: condIds loop {
+        held: foldIfCond :st :scope :ast :unitDecl :condId
+        armplaces.narrowCondition :st :scope :ast :unitDecl :condId :held
+        if (held == 0) or (held == 2) then {
+            verdict = held
+            break
+        }
+    }
+    if condIds.length > 1 then st.walk.consts.narrows.truncate to: before
+    return verdict
 }
 
 # foldIfBranch -- which clause of an `if` the constant fold selects, stamped on
@@ -4929,42 +5032,18 @@ foldIfBranch: function {
     stmt: zast.nodeid
     if isIf.not then return (ztyping.foldedbranch known: false :stmt)
     decided: false
+    outside: st.walk.consts.narrows.length
     for each clauseId: clauseIds loop {
-        if decided.not then {
-            isClause: false
-            condIds: ListVal zast.nodeid
-            stmtId: zast.nodeid
-            {
-                clause: ast.nodes.getView i: clauseId
-                if clause.ifclause then {
-                    isClause = true
-                    for each c: (zast.kidsOf :ast span: clause.conditions) loop {
-                        condIds.append from: c
-                    }
-                    stmtId = clause.statement
-                }
-            }
-            if isClause then {
-                allTrue: true
-                undecided: false
-                for each condId: condIds loop {
-                    v: foldIfCond :st :scope :ast :unitDecl :condId
-                    if v == 0 then undecided = true
-                    if v == 2 then allTrue = false
-                    if undecided or allTrue.not then break
-                }
-                if undecided then {
-                    known = false
-                    decided = true
-                } else {
-                    if allTrue then {
-                        stmt = stmtId
-                        decided = true
-                    }
-                }
-            }
-        }
+        if decided then break
+        condIds: ListVal zast.nodeid
+        stmtId: readIfClause :ast :clauseId :condIds
+        if stmtId.isZero then continue
+        held: foldClauseConds :st :scope :ast :unitDecl :condIds
+        if held == 2 then continue
+        decided = true
+        if held == 0 then known = false else stmt = stmtId
     }
+    st.walk.consts.narrows.truncate to: outside
     if decided.not then stmt = elseId
     fb: ztyping.foldedbranch :known :stmt
     # the branch is kept the way setNodeConst keeps a value
@@ -5382,7 +5461,11 @@ checkConstantIfBranchShape: function {
         if sl.statementline then lastId = sl.statementline
     }
     if lastId.isZero then return false
-    return (checkConstantMethodShapeAt :st :scope :ast :unitDecl nid: lastId)
+    before: st.walk.consts.narrows.length
+    armplaces.enterSelectedBranch :st :scope :ast :unitDecl :nid stmt: fb.stmt
+    reported: checkConstantMethodShapeAt :st :scope :ast :unitDecl nid: lastId
+    st.walk.consts.narrows.truncate to: before
+    return reported
 }
 
 # constantMemberTid -- the member at `site`, when its receiver has a
@@ -7553,16 +7636,8 @@ evalConstNode: function {
         nv.drop
         if noName then return ztypes.noConst
         if isLit then return litVal
-        ncv: st.typing.narrowedConstReads.get key: nid
-        match (
-            ncv
-        ) case some then return ncv case none then null
-        nk: st.walk.consts.narrows.length
-        for nk > 0 loop {
-            nk = nk - 1
-            cn: st.walk.consts.narrows.get i: nk
-            if cn.name == plan.nameId then return cn.value
-        }
+        ncv: narrowedConstAt :st :ast :nid
+        if ncv.some then return ncv
         if st.walk.consts.mono.notZero or st.typing.curMonoStamp.notZero then {
             gv: memberaccess.monoNumericParamValue :st nameId: plan.nameId
             if gv.isConst then return gv
@@ -7582,6 +7657,8 @@ evalConstNode: function {
         )
     }
     if plan.shape.dottedpath then {
+        ncv: narrowedConstAt :st :ast :nid
+        if ncv.some then return ncv
         vp: (
             memberaccess.numericParamThroughName
             :st
@@ -7612,7 +7689,7 @@ evalConstNode: function {
         fb: foldIfBranch :st :scope :ast :unitDecl :nid
         if fb.known.not then return ztypes.noConst
         if fb.stmt.isZero then return ztypes.noConst
-        return (constBlockValue :st :scope :ast :unitDecl nid: fb.stmt)
+        return (selectedValue :st :scope :ast :unitDecl :nid stmt: fb.stmt)
     }
     if plan.shape.caseexpr then return (constOfMatch :st :scope :ast :unitDecl :nid)
     if plan.shape.listblock then return (
@@ -9112,11 +9189,17 @@ standInConstantType: function {
     eo: st.typing.declChildOfId parentTypeId: cu :nameId
     if eo.some then return
     isIf: false
-    n: ast.nodes.get i: nid
-    if n.ifexpr then isIf = true
+    isMatch: false
+    {
+        n: ast.nodes.getView i: nid
+        isIf = n.ifexpr
+        isMatch = n.caseexpr
+    }
     t: ztypes.tid
     if isIf then {
         t = firstBranchType :st :ast :unitDecl scope: ownerDecl :nid
+    } else if isMatch then {
+        t = selectedArmType :st :ast :unitDecl scope: ownerDecl :nid
     } else {
         t = operandConstantType :st :ast :unitDecl scope: ownerDecl :nid
     }
@@ -9124,8 +9207,28 @@ standInConstantType: function {
     st.typing.setMemberType parentTypeId: cu :nameId childTypeId: t
 }
 
+# selectedArmType -- the type of the arm that a compile-time `match` selects, 0 when it
+# selects none.
+selectedArmType: function {
+    ast: Ast
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    nid: zast.nodeid
+} out ztypes.tid is {
+    failed: st.walk.consts.fail
+    before: st.walk.consts.narrows.length
+    stmt: enterMatchArm :st :scope :ast :unitDecl :nid
+    st.walk.consts.fail = failed
+    t: ztypes.tid
+    if stmt.notZero then t = constantBranchWalk :st :scope :ast :unitDecl nid: stmt
+    st.walk.consts.narrows.truncate to: before
+    return t
+}
+
 # firstBranchType -- the type of the first branch of a compile-time `if` that
-# types, the else branch last. 0 when none does.
+# types, the else branch last. 0 when none does. Each is typed as the branch its
+# conditions select.
 firstBranchType: function {
     ast: Ast
     st: zenv.ZSymbolTable
@@ -9140,11 +9243,19 @@ firstBranchType: function {
         if t.isZero then {
             condIds: ListVal zast.nodeid
             stmtId: readIfClause :ast :clauseId :condIds
-            if stmtId.notZero then t = constantBranchWalk :st :scope :ast :unitDecl nid: stmtId
+            if stmtId.notZero then t = (
+                selectedBranchType
+                :st
+                :scope
+                :ast
+                :unitDecl
+                :nid
+                stmt: stmtId
+            )
         }
     }
     if t.isZero when site.elseId.notZero then {
-        t = constantBranchWalk :st :scope :ast :unitDecl nid: site.elseId
+        t = selectedBranchType :st :scope :ast :unitDecl :nid stmt: site.elseId
     }
     return t
 }
@@ -9634,16 +9745,19 @@ unfoldedIfWhy: function {
     site: readUnitIf :ast :nid :clauseIds
     if site.isIf.not then return false
     verdict: u32
+    outside: st.walk.consts.narrows.length
     for each clauseId: clauseIds loop {
         if verdict == 0 then {
             verdict = unfoldedClauseWhy :st :scope :ast :unitDecl :clauseId :visiting
         }
     }
+    if verdict == 0 when site.elseId.notZero then {
+        found: unfoldedBranchWhy :st :scope :ast :unitDecl nid: site.elseId :visiting
+        verdict = if found then 1 else 2
+    }
+    st.walk.consts.narrows.truncate to: outside
     if verdict == 1 then return true
     if verdict == 2 then return false
-    if site.elseId.notZero then {
-        return (unfoldedBranchWhy :st :scope :ast :unitDecl nid: site.elseId :visiting)
-    }
     (
         reportUnfolded
         :st
@@ -9670,9 +9784,13 @@ unfoldedClauseWhy: function {
     condIds: ListVal zast.nodeid
     stmtId: readIfClause :ast :clauseId :condIds
     if stmtId.isZero then return 0
+    before: st.walk.consts.narrows.length
     held: unfoldedCondsWhy :st :scope :ast :unitDecl :condIds :visiting
     if held == 0 then return 1
-    if held == 2 then return 0
+    if held == 2 then {
+        if condIds.length > 1 then st.walk.consts.narrows.truncate to: before
+        return 0
+    }
     if (unfoldedBranchWhy :st :scope :ast :unitDecl nid: stmtId :visiting) then return 1
     return 2
 }
@@ -9690,6 +9808,7 @@ unfoldedCondsWhy: function {
 } out u32 is {
     for each condId: condIds loop {
         cw: unfoldedCondWhy :st :scope :ast :unitDecl :condId :visiting
+        armplaces.narrowCondition :st :scope :ast :unitDecl :condId held: cw
         if cw == 0 then return 0
         if cw == 2 then return 2
     }
@@ -9752,11 +9871,13 @@ unfoldedMatchWhy: function {
     cr: caseRefAt :ast :nid
     if cr.nid.isZero then return false
     if (unfoldedWhy :st :scope :ast :unitDecl nid: cr.subject :visiting) then return true
-    sv: evalConstNode :st :scope :ast :unitDecl nid: cr.subject
-    stmt: consteval.constMatchArm :st :scope :ast :cr subject: sv
+    before: st.walk.consts.narrows.length
+    stmt: enterMatchArm :st :scope :ast :unitDecl :nid
     constFailClear :st
-    if stmt.isZero then return true
-    return (unfoldedBranchWhy :st :scope :ast :unitDecl nid: stmt :visiting)
+    found: true
+    if stmt.notZero then found = unfoldedBranchWhy :st :scope :ast :unitDecl nid: stmt :visiting
+    st.walk.consts.narrows.truncate to: before
+    return found
 }
 
 # unfoldedBranchWhy -- the selected branch of a compile-time `if` has no value:

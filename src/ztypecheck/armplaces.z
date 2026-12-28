@@ -1,5 +1,6 @@
-# armplaces -- a stored field narrowed in an arm: in `if u.nick.some then ...` the
-# path `u.nick` reads the payload, as a variable's name does. An implementation
+# armplaces -- a stored field or a constant narrowed in an arm: in
+# `if u.nick.some then ...` the path `u.nick` reads the payload, as a variable's
+# name does, and so does `Paint.FOUND` after a test of it. An implementation
 # subunit of ztypecheck.
 #
 # An unnamed local stands for the field (zenv.ArmPlace) and carries the
@@ -7,6 +8,10 @@
 # reads the payload holds the field as a borrow of it at the arm's top would:
 # what the field is part of is not changed until the arm ends (zenv.armPlaceUnder).
 # An arm that never reads it narrows nothing and refuses nothing.
+#
+# A constant has a local of its own too, by the name or the path the program tests
+# it under. It never changes, so there is nothing to hold, and its payload is known
+# here: a read of it is a constant (constPayload).
 
 # armreads -- the part of the tree an arm's narrowing is for: an `if` from its
 # clause `from` on, with its `else`; an `if` clause from its condition `from` on,
@@ -17,8 +22,8 @@ armreads: record {
     from: u64
 }
 
-# casetarget -- what a match narrows in its arms: the name `name`, or the stored
-# field the path `place` spells. Both are 0 for any other subject.
+# casetarget -- what a match narrows in its arms: the local `name`, or the stored
+# field or the constant that `place` spells. Both are 0 for any other subject.
 casetarget: record {
     name: zast.nameid
     place: zast.nodeid
@@ -58,13 +63,47 @@ storedPath: function {
     }
 }
 
-# testedField -- the path `nid`, tested for an arm of the sum `sumTid`, when it
-# spells a stored field with a payload to read; 0 for any other.
-testedField: function {
+# namesConstant -- `nid`, walked, spells a constant, by its name or by a path to it. A
+# path that starts at a local spells none.
+namesConstant: function {st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid} out bool is {
+    d: (st.typing.refDecl.get key: nid).or d: ztypes.declid
+    if d.isZero or (statics.declIsConstant :st :ast declId: d).not then return false
+    root: moves.pathRootName :ast :nid
+    return root.notZero and (st.isLocalName nameId: root).not
+}
+
+# constantPath -- the names of the path to a constant that `nid` spells, root first, are
+# appended to `dst`: false, and nothing appended, where it spells none (namesConstant).
+constantPath: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid dst: ListVal zast.nameid
+} out bool is {
+    if (namesConstant :st :ast :nid).not then return false
+    appendPathNames :ast :nid :dst
+    return true
+}
+
+# appendPathNames -- the names of the path `nid`, root first.
+appendPathNames: function {ast: Ast.view nid: zast.nodeid dst: ListVal zast.nameid} is {
+    dp: statics.dpRefAt :ast :nid
+    if dp.nid.isZero then {
+        dst.append (atomNameId :ast n: (ast.nodes.getView i: nid))
+        return
+    }
+    appendPathNames :ast nid: dp.parent :dst
+    dst.append (atomNameId :ast n: (ast.nodes.getView i: dp.child))
+}
+
+# testedPlace -- the path `nid`, tested for an arm of the sum `sumTid`, when it
+# spells a stored field or a constant with a payload to read; 0 for any other.
+testedPlace: function {
     st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid sumTid: ztypes.tid
 } out zast.nodeid is {
     none: zast.nodeid
     if nid.isZero or sumTid.isZero then return none
+    if (namesConstant :st :ast :nid) then {
+        if (sumHasPayload :st :sumTid).not then return none
+        return nid
+    }
     if (ast.nodes.getView i: nid).dottedpath.not then return none
     if (sumHasPayload :st :sumTid).not then return none
     path: ListVal zast.nameid
@@ -92,10 +131,10 @@ armHasPayload: function {
 }
 
 # subjectName -- the name what a test found is laid over: `name`, or for a test of
-# the stored field at `place`, of type `fullTid`, the local that stands for the
-# field in the arm being walked. The arm's own is made here, when `reads` reads
-# the field. 0 when nothing is narrowed: nothing reads it, or a name that may
-# write holds it.
+# the stored field or the constant at `place`, of type `fullTid`, the local that
+# stands for it in the arm being walked. The arm's own is made here, a field's
+# when `reads` reads the field. 0 when nothing is narrowed: nothing reads it, or
+# a name that may write holds it.
 subjectName: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -107,6 +146,13 @@ subjectName: function {
     none: zast.nameid
     if place.isZero then return name
     path: ListVal zast.nameid
+    if (constantPath :st :ast nid: place dst: path) then {
+        live: st.armPlaceAt path: path.listView
+        if live.notZero then return live
+        vid: st.reg.newVariable ztypeId: fullTid ownership: ztypes.zownership.borrowed
+        return (st.enterConstPlace pool: ast.names :path :vid)
+    }
+    path.clear
     if (storedPath :st :ast nid: place dst: path).not then return none
     live: st.armPlaceAt path: path.listView
     if live.notZero then {
@@ -134,16 +180,25 @@ subjectName: function {
     )
 }
 
-# liveName -- the local that already stands for the stored field at `place` in an
-# arm being walked, or `name` for a test of a name. 0 when no arm narrows the
-# field: the code after a guard narrows a field only inside an arm that does.
+# liveName -- the local that already stands for the stored field or the constant at
+# `place` in an arm being walked, or `name` for a test of a name. 0 when no arm
+# narrows it: the code after a guard narrows a field only inside an arm that does.
 liveName: function {
     st: zenv.ZSymbolTable.view ast: Ast.view name: zast.nameid place: zast.nodeid
 } out zast.nameid is {
     if place.isZero or (st.armPlaces.length == 0) then return name
     path: ListVal zast.nameid
-    if (storedPath :st :ast nid: place dst: path).not then return name
+    if (placePath :st :ast nid: place dst: path).not then return name
     return (st.armPlaceAt path: path.listView)
+}
+
+# placePath -- constantPath, or storedPath for what is no constant.
+placePath: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid dst: ListVal zast.nameid
+} out bool is {
+    if (constantPath :st :ast :nid :dst) then return true
+    dst.clear
+    return (storedPath :st :ast :nid :dst)
 }
 
 # caseTarget -- what a match on `subject`, of the sum `sumTid`, narrows in its
@@ -153,12 +208,14 @@ caseTarget: function {
     st: zenv.ZSymbolTable ast: Ast.view subject: zast.nodeid sumTid: ztypes.tid
 } out casetarget is {
     name: flow.subjectAtomNameId :ast n: (ast.nodes.getView i: subject)
-    if name.notZero then return (casetarget :name place: zast.nodeid)
-    place: testedField :st :ast nid: subject :sumTid
-    live: liveName :st :ast :name :place
-    if live.isZero then return (casetarget :name :place)
-    vid: (st.lookupVarId nameId: live).or d: ztypes.vid
-    st.typing.setArmPlaceTest nid: place :vid
+    if (st.isLocalName nameId: name) then return (casetarget :name place: zast.nodeid)
+    place: testedPlace :st :ast nid: subject :sumTid
+    live: liveName :st :ast name: zast.nameid :place
+    if live.isZero then return (casetarget name: zast.nameid :place)
+    if (st.standsForConst nameId: live).not then {
+        vid: (st.lookupVarId nameId: live).or d: ztypes.vid
+        st.typing.setArmPlaceTest nid: place :vid
+    }
     return (casetarget name: live place: zast.nodeid)
 }
 
@@ -255,12 +312,25 @@ holdsPayload: function {st: zenv.ZSymbolTable.view name: zast.nameid} out bool i
     return (st.reg.typetypeOf typeId: held) != ztypes.ztypetype.nullType
 }
 
-# readType -- the type of the path `nid`, which reads a value of type `vt`: the
-# payload's where an arm being walked narrows the field it spells.
+# readType -- the type of the name or the path `nid`, which reads a value of type
+# `vt`: the payload's where an arm being walked narrows the field or the constant
+# it spells.
 readType: function {
-    st: zenv.ZSymbolTable ast: Ast.view nid: zast.nodeid vt: ztypes.tid
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    ast: Ast
+    nid: zast.nodeid
+    vt: ztypes.tid
 } out ztypes.tid is {
-    if (ast.nodes.getView i: nid).dottedpath.not then return vt
+    isPath: false
+    {
+        n: ast.nodes.getView i: nid
+        isPath = n.dottedpath
+        if isPath.not and n.atomid.not then return vt
+    }
+    carried: constPayload :st :unitDecl :ast :nid
+    if carried.notZero then return carried
+    if isPath.not then return vt
     path: ListVal zast.nameid
     if (storedPath :st :ast :nid dst: path).not then return vt
     name: st.armPlaceAt path: path.listView
@@ -272,11 +342,180 @@ readType: function {
         )
         return vt
     }
-    held: st.currentTypeOf declId: (st.findLocal nameId: name)
     vid: (st.lookupVarId nameId: name).or d: ztypes.vid
     st.typing.setArmPlaceRead :nid :vid
+    held: st.currentTypeOf declId: (st.findLocal nameId: name)
     stampGate :st :nid tid: held
     return held
+}
+
+# constPayload -- the type of the payload that `nid` reads, where an arm being walked
+# narrows the constant it spells; 0 for any other. The value it reads is the one the
+# constant carries. An arm that the constant doesn't hold is never run: a read there
+# has a type and no value.
+constPayload: function {
+    st: zenv.ZSymbolTable unitDecl: ztypes.declid ast: Ast nid: zast.nodeid
+} out ztypes.tid is {
+    none: ztypes.tid
+    path: ListVal zast.nameid
+    if (constantPath :st :ast :nid dst: path).not then return none
+    name: st.armPlaceAt path: path.listView
+    if name.isZero or (st.readsPayload nameId: name).not then return none
+    # an arm that carries nothing leaves the name its own value
+    held: st.currentTypeOf declId: (st.findLocal nameId: name)
+    if held == ((st.declaredTypeOf nameId: name).or d: none) then return none
+    # a second walk of the read finds the value the first one kept
+    if (st.typing.narrowedConstReads.has key: nid).not then {
+        whole: flow.constSubjectValue :st :ast :unitDecl subject: nid
+        value: constArmPayload :st v: whole arm: (st.getSubtypeName nameId: name)
+        st.typing.narrowedConstReads.set key: nid :value
+        if value.isConst then st.typing.setNodeConst :nid :value
+    }
+    stampGate :st :nid tid: held
+    return held
+}
+
+# constArmPayload -- the payload the sum constant `v` holds in its arm `arm`: its value
+# when it holds that arm and the arm carries one, noConst otherwise.
+constArmPayload: function {
+    st: zenv.ZSymbolTable.view v: ztypes.cval arm: zast.nameid
+} out ztypes.cval is {
+    if v.kind.aggKind.not then return ztypes.noConst
+    g: st.typing.constAggs.get i: v.aggId.u64
+    if (g.arm != arm) or (g.itemCount == 0) then return ztypes.noConst
+    return (st.typing.constAggItems.get i: g.itemStart.u64)
+}
+
+# enterSelectedBranch -- the branch `stmt` of the constant `if` at `nid`, whose
+# conditions select it, is evaluated next: what they found of a constant holds in it
+# (st.walk.consts.narrows), as in a body. The branch runs because the conditions of
+# its clause hold, and because the one condition of each clause before it doesn't.
+enterSelectedBranch: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    nid: zast.nodeid
+    stmt: zast.nodeid
+} is {
+    clauses: ListVal zast.nodeid
+    partsOf :ast reads: (armreads :nid from: 0) into: clauses
+    for each c: clauses loop {
+        if c == stmt then return
+        conds: ListVal zast.nodeid
+        partsOf :ast reads: (armreads nid: c from: 0) into: conds
+        selected: conds.pop == stmt
+        if selected.not when conds.length > 1 then continue
+        held: 2.u32
+        if selected then held = 1
+        for each condId: conds loop narrowCondition :st :scope :ast :unitDecl :condId :held
+        if selected then return
+    }
+}
+
+# narrowCondition -- what the condition `condId` of a constant's `if`, answered as `held`
+# (statics.foldIfCond), found of a constant holds for what is evaluated next: the
+# conditions after it, and the branch.
+narrowCondition: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    condId: zast.nodeid
+    held: u32
+} is {
+    if (held != 1) and (held != 2) then return
+    (
+        narrowTested
+        :st
+        :scope
+        :ast
+        :unitDecl
+        nid: (argRefAt :ast nid: condId).operation
+        holds: held == 1
+    )
+}
+
+# narrowTested -- narrow the constant that the condition `nid` of a constant's `if`
+# tests, which is true when `holds`: to the payload of its arm, where the test says
+# which arm it holds.
+narrowTested: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    nid: zast.nodeid
+    holds: bool
+} is {
+    # `x.a == true` and `x.a == false`, with either on the left too
+    br: consteval.binRefAt :ast :nid
+    if br.nid.notZero then {
+        opId: atomNameId :ast n: (ast.nodes.getView i: br.operator)
+        if opId != zast.wellKnown.slot.wkOpEq then return
+        lhs: boolSide :st :ast nid: br.lhs
+        rhs: boolSide :st :ast nid: br.rhs
+        if rhs.none.not then {
+            narrowTested :st :scope :ast :unitDecl nid: br.lhs holds: rhs.truthy == holds
+        } else if lhs.none.not then {
+            narrowTested :st :scope :ast :unitDecl nid: br.rhs holds: lhs.truthy == holds
+        }
+        return
+    }
+    # the constant itself, of a type with two arms
+    keepTested :st :scope :ast :unitDecl place: nid arm: zast.nameid :holds
+    dp: statics.dpRefAt :ast :nid
+    if dp.nid.isZero then return
+    # `x.a.true`, `x.a.false` and `x.a.not`
+    leaf: atomNameId :ast n: (ast.nodes.getView i: dp.child)
+    side: boolSide :st :ast nid: dp.child
+    if side.none.not or (leaf == zast.wellKnown.slot.wkNot) then {
+        narrowTested :st :scope :ast :unitDecl nid: dp.parent holds: side.truthy == holds
+        return
+    }
+    keepTested :st :scope :ast :unitDecl place: dp.parent arm: leaf :holds
+}
+
+# boolSide -- which of bool's two arms the name `nid` is: `true`, `false` or neither.
+boolSide: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid
+} out ztyping.armside is {
+    return (
+        ztyping.armSideOfName
+        ty: st.typing
+        typeId: st.typing.boolTid
+        nameId: (atomNameId :ast n: (ast.nodes.getView i: nid))
+    )
+}
+
+# keepTested -- the constant at `place` was asked for its arm `arm`, 0 for the one that
+# an `if` takes as true, and the answer is `holds`: its name reads the payload of the
+# arm that it holds from here on. Nothing when `place` has no such arm, or none of
+# several is known to be the one it holds.
+keepTested: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    place: zast.nodeid
+    arm: zast.nameid
+    holds: bool
+} is {
+    v: statics.evalConstNode :st :scope :ast :unitDecl nid: place
+    if (flow.isSumConst :st :v).not then return
+    tid: flow.sumConstTid :st :v
+    arms: ListVal zast.nameid
+    zenv.sumArmNameIds ty: st.typing reg: st.reg :tid ids: arms
+    if arm.notZero when (
+        arms.contains
+        item: (memberaccess.declaredArmName :st :tid written: arm)
+    ).not then return
+    if holds.not when arms.length != 2 then return
+    payload: constArmPayload :st :v arm: (flow.constHeldArm :st :v)
+    if payload.isConst then st.walk.consts.narrows.append (
+        ztyping.constnarrow
+        :place
+        value: payload
+    )
 }
 
 # writtenType -- the type a write to `nid` fills, walked as a read of type `vt`: a
@@ -313,6 +552,7 @@ endLoopWrites: function {st: zenv.ZSymbolTable ast: Ast.view nid: zast.nodeid} i
     )
     for k > 0 loop {
         k = k - 1
+        if (st.armPlaceIsConst at: k) then continue
         name: st.armPlaceName at: k
         path: st.armPlacePath at: k
         use: fielduse writes: true yields: (callerMayWrite :st :path) sum: ztypes.tid
@@ -327,6 +567,7 @@ endAtYield: function {st: zenv.ZSymbolTable line: u32} is {
     by: zenv.narrowend how: zenv.endkind.waits :line
     for k > 0 loop {
         k = k - 1
+        if (st.armPlaceIsConst at: k) then continue
         name: st.armPlaceName at: k
         path: st.armPlacePath at: k
         if (callerMayWrite :st :path) then st.endNarrowingIfNarrowed nameId: name :by
@@ -421,7 +662,7 @@ untestedHint: function {
     name: String
     path: ListVal zast.nameid
     n: ast.nodes.getView i: nid
-    if n.labelvalue or (storedPath :st :ast :nid dst: path) then {
+    if n.labelvalue or (placePath :st :ast :nid dst: path) then {
         moves.exprTextOf :ast :n dst: name
         name.append "."
         name.append armText
@@ -430,15 +671,16 @@ untestedHint: function {
     return "\{where}: give the value a name, `r: ...`, and test that, `if r.\{armText} then ...`"
 }
 
-# carrierOf -- the local that carries the narrowing of the name or the stored field
-# `nid` spells, which a test narrows here or did; 0 for any other value.
+# carrierOf -- the local that carries the narrowing of the name, the stored field or
+# the constant `nid` spells, which a test narrows here or did; 0 for any other
+# value.
 carrierOf: function {st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid} out zast.nameid is {
     n: ast.nodes.getView i: nid
     if n.labelvalue then return n.name
-    if n.atomid then return n.name
+    if n.atomid when (st.isLocalName nameId: n.name) then return n.name
     path: ListVal zast.nameid
-    if n.dottedpath.not or (st.armPlaces.length == 0) then return zast.nameid
-    if (storedPath :st :ast :nid dst: path).not then return zast.nameid
+    if (n.atomid or n.dottedpath).not or (st.armPlaces.length == 0) then return zast.nameid
+    if (placePath :st :ast :nid dst: path).not then return zast.nameid
     return (st.armPlaceAt path: path.listView ended: true)
 }
 

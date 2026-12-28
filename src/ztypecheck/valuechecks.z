@@ -1917,8 +1917,6 @@ checkUnboundAtom: function {
         nameId: node.name
         nid: node.nid
     ) then return ztypes.tid
-    ncr: checkNarrowedConstRead :st :unitDecl :ast :node
-    if ncr.notZero then return ncr
     if (refuseStrayControl :st :unitDecl :ast :node) then return ztypes.tid
     # the parameter is the innermost scope's: a unit template declares it as a
     # member, where a type lookup would find it as a name
@@ -1965,53 +1963,6 @@ refuseStrayControl: function {
         width: nm.length
     )
     return true
-}
-
-# checkNarrowedConstRead -- a bare name reading a unit constant that a match arm
-# or an arm predicate narrowed to an arm carrying a payload: the name IS the
-# payload, as a narrowed local's is. Its value is the payload the constant
-# holds; an arm the constant does not hold is never run (its match or `if`
-# folds), so a read there has a type and no value. 0 when the name is no
-# constant narrowed so.
-checkNarrowedConstRead: function {
-    st: zenv.ZSymbolTable
-    unitDecl: ztypes.declid
-    ast: Ast
-    node: atomref
-} out ztypes.tid is {
-    d: st.subjectDecl nameId: node.name
-    if d.isZero or (st.typing.decls.get i: d).kind.constDecl.not then return ztypes.tid.zero
-    if (st.isShadowNarrowed nameId: node.name).not then return ztypes.tid.zero
-    arm: st.getSubtypeName nameId: node.name
-    v: flow.constSumValueOf :st :ast :unitDecl nameId: node.name
-    if v.kind.none or arm.isZero then return ztypes.tid.zero
-    if (
-        memberaccess.armCarriesPayload
-        :st
-        armTid: (statics.constValueTid :st scope: st.curScope :ast :v)
-        armName: arm
-    ).not then return ztypes.tid.zero
-    tid: st.currentTypeOf declId: d
-    pv: constArmPayload :st :v :arm
-    st.typing.narrowedConstReads.set key: node.nid value: pv
-    if pv.isConst then (
-        st.typing.setNodeConst
-        nid: node.nid
-        value: pv
-    )
-    stampGate :st nid: node.nid :tid
-    return tid
-}
-
-# constArmPayload -- the payload sum constant `v` holds in arm `arm`: its value
-# when it holds that arm and the arm carries one, noConst otherwise
-constArmPayload: function {
-    st: zenv.ZSymbolTable.view v: ztypes.cval arm: zast.nameid
-} out ztypes.cval is {
-    if v.kind.aggKind.not then return ztypes.noConst
-    g: st.typing.constAggs.get i: v.aggId.u64
-    if (g.arm != arm) or (g.itemCount == 0) then return ztypes.noConst
-    return (st.typing.constAggItems.get i: g.itemStart.u64)
 }
 
 # stampTruthyCond -- record which arm a bare 2-arm-sum condition HOLDS when it
@@ -5977,7 +5928,14 @@ checkValueRowAt: function {
 } out ztypes.tid is {
     vt: checkValueArmAt :st :unitDecl :ast :nid
     if st.armTypes.length > 0 when vt.notZero then vt = valueTypeInArm :st :unitDecl :ast :nid :vt
-    if st.armPlaces.length > 0 when vt.notZero then vt = armplaces.readType :st :ast :nid :vt
+    if st.armPlaces.length > 0 when vt.notZero then vt = (
+        armplaces.readType
+        :st
+        :unitDecl
+        :ast
+        :nid
+        :vt
+    )
     t: staticListAsValue :st :ast :vt :nid
     if t.isZero then return t
     memberaccess.refuseCompileTimeSumValue :st :ast :nid :t

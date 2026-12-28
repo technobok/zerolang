@@ -2293,6 +2293,8 @@ emitDottedRead: function {
 } out String is {
     payload: narrowfacts.emitFieldAlias :prog :ctx nid: n.nodeid :facts
     if payload.length > 0 then return payload
+    held: consts.narrowedConstText :prog :ctx nid: n.nodeid :facts
+    if held.length > 0 then return held
     dtg: (
         emitDottedTagRead
         :prog
@@ -2847,18 +2849,15 @@ unhandledExpr: function {ctx: Ctx line: u32} out String is {
 }
 
 # ifIsTernary -- an `if` a C ternary spells: every arm is one value that stays
-# inside the expression (ternaryOperand).
+# inside the expression (ternaryOperand), and, unless the fold chose one arm, each may
+# run (clauseIsTernary).
 ifIsTernary: function {prog: Program.view n: astnode.view} out bool is {
     match (
         n
     ) case ifexpr then {
+        folded: (stmtblocks.foldedBranchOf :prog nid: n.nodeid).known
         for each clId: (zast.kidsOf ast: prog.ast span: n.clauses) loop {
-            cl: prog.ast.nodes.getView i: clId
-            if cl.ifclause when (
-                ternaryOperand
-                :prog
-                n: (prog.ast.nodes.getView i: cl.statement)
-            ).not then return false
+            if (clauseIsTernary :prog :clId :folded).not then return false
         }
         if n.elseclause.notZero when (
             ternaryOperand
@@ -2867,6 +2866,16 @@ ifIsTernary: function {prog: Program.view n: astnode.view} out bool is {
         ).not then return false
     } else null
     return (ztypecheck.armLeaves typing: prog.typing ast: prog.ast :n inLoop: false).not
+}
+
+# clauseIsTernary -- a C ternary spells the clause `clId` of an `if`. One whose condition
+# is known to be false isn't written (stmtblocks.falseCondAt), which only statements can
+# do; `folded`, the whole `if` is the one arm that the fold chose.
+clauseIsTernary: function {prog: Program.view clId: zast.nodeid folded: bool} out bool is {
+    cl: prog.ast.nodes.getView i: clId
+    if cl.ifclause.not then return true
+    if folded.not when (stmtblocks.falseCondAt :prog n: cl) > 0 then return false
+    return (ternaryOperand :prog n: (prog.ast.nodes.getView i: cl.statement))
 }
 
 # ternaryOperand -- the arm body `n` is one value a ternary's operand spells: a

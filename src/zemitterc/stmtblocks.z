@@ -4295,7 +4295,8 @@ emitSteppedCond: function {
 openSteppedHead: function {
     prog: Program.view
     ctx: Ctx
-    n: zast.ifclauserow
+    # the clause's conditions
+    conds: zast.kidspan
     # a later clause nests inside `} else {`
     isFirst: bool
     # the clause's own indent
@@ -4319,7 +4320,7 @@ openSteppedHead: function {
         emitSteppedCond
         :prog
         :ctx
-        conds: n.conditions
+        :conds
         gvar: gv.stringView
         inLoop: false
         ind: indH
@@ -4438,6 +4439,29 @@ emitIfClauses: function {
     return opened
 }
 
+# falseCondAt -- the place, from 1, of the first condition of an `if` clause whose value is
+# a constant that reads as false: no condition after it is asked and the body never runs,
+# so neither is written. 0 when the clause has none.
+falseCondAt: function {prog: Program.view n: zast.ifclauserow} out u32 is {
+    k: u32
+    for k < n.conditions.count loop {
+        cId: zast.kidAt kids: prog.ast.kids span: n.conditions i: k
+        k = k + 1
+        if (condIsFalse :prog :cId) then return k
+    }
+    return 0
+}
+
+# condIsFalse -- the value of the condition `cId` is a constant that reads as false: the
+# arm of a type with two arms that an `if` takes as false.
+condIsFalse: function {prog: Program.view cId: zast.nodeid} out bool is {
+    k: prog.ast.nodes.getView i: cId
+    if k.namedoperation.not then return false
+    v: prog.typing.nodeConstAt nid: k.operation
+    if v.kind.armKind.not then return false
+    return v.armName == (ztyping.sumPairFalsyArmOf ty: prog.typing reg: prog.reg tid: v.armTid)
+}
+
 # emit one if or else-if clause: its conditions, then the body they guard. The
 # answer is the number of blocks the clause opened around itself (0 or 1),
 # which the caller closes after the whole chain.
@@ -4458,16 +4482,19 @@ emitIfClause: function {
         # conditions into a guard first and lets the header test that.
         seeds: narrowfacts.openCondSeeds narrow: ctx.narrow
         suspends: whenCondSuspends :prog gen: ctx.gen :n
-        guarded: condsNeedSteps :prog :ctx :suspends conds: n.conditions
+        conds: n.conditions
+        last: falseCondAt :prog :n
+        if last > 0 then conds = zast.kidspan first: conds.first count: last
+        guarded: condsNeedSteps :prog :ctx :suspends :conds
         opened: u64
         cond: String
         if guarded then {
-            opened = openSteppedHead :prog :ctx :n :isFirst :ind :tmp :buf
+            opened = openSteppedHead :prog :ctx :conds :isFirst :ind :tmp :buf
             (
                 narrowfacts.ifPredicateSeeds
                 :prog
                 :ctx
-                conds: n.conditions
+                :conds
                 names: seeds.names
                 svids: seeds.svids
                 vals: seeds.vals
@@ -4476,7 +4503,7 @@ emitIfClause: function {
             )
             narrowfacts.installCondSeeds narrow: ctx.narrow :seeds from: 0
         } else {
-            for each kId: (zast.kidsOf ast: prog.ast span: n.conditions) loop {
+            for each kId: (zast.kidsOf ast: prog.ast span: conds) loop {
                 appendCondText :prog :ctx :kId :cond
                 # the checker's twin of this ordering is checkClauseConditions
                 narrowfacts.seedAndLayerCond :prog :ctx condId: kId :seeds
@@ -4486,43 +4513,38 @@ emitIfClause: function {
             opened = emitPlainIfHead :ctx :isFirst cond: cond.stringView :ind :tmp :buf
         }
         bodyInd: clauseBodyIndent :ind nested: opened
-        si: u64
-        for si < seeds.names.length loop {
-            snm: seeds.names.get i: si
-            svv: seeds.vals.get i: si
-            cmtS: "\{ind}    /* alias: \{snm} => \{svv} */\n"
-            buf.append cmtS
-            si = si + 1
+        if last > 0 then {
+            narrowfacts.closeCondSeeds narrow: ctx.narrow :seeds
+            return opened
         }
-        cst: prog.ast.nodes.getView i: n.statement
-        if assignTo.length > 0 then {
-            (
-                emitBranchAssign
-                :prog
-                :ctx
-                n: cst
-                target: assignTo
-                scope: n.nodeid
-                ind: bodyInd.stringView
-                :tmp
-                :buf
-            )
-        } else {
-            (
-                emitScopedBody
-                :prog
-                :ctx
-                :tmp
-                body: n.statement
-                scope: n.nodeid
-                ind: bodyInd.stringView
-                :buf
-            )
-        }
+        emitAliasComments :seeds :ind :buf
+        (
+            emitBranchAssign
+            :prog
+            :ctx
+            n: (prog.ast.nodes.getView i: n.statement)
+            target: assignTo
+            scope: n.nodeid
+            ind: bodyInd.stringView
+            :tmp
+            :buf
+        )
         narrowfacts.closeCondSeeds narrow: ctx.narrow :seeds
         return opened
     }
     return 0
+}
+
+# emitAliasComments -- what the conditions of an `if` clause narrowed, as comments at the
+# top of its body. `ind` is the clause's own indent.
+emitAliasComments: function {
+    seeds: narrowfacts.CondSeeds.view ind: StringView buf: String.borrow
+} is {
+    si: u64
+    for si < seeds.names.length loop {
+        buf.append "\{ind}    /* alias: \{seeds.names.get i: si} => \{seeds.vals.get i: si} */\n"
+        si = si + 1
+    }
 }
 
 # negatedChainArm -- the arm a negated chain fact names for this subject, "" when
@@ -4603,21 +4625,17 @@ emitElse: function {
     buf.append lh
     bodyInd: "\{ind}    "
     save: layerChainFacts :prog :ctx :facts :ind :buf
-    if assignTo.length > 0 then {
-        (
-            emitBranchAssign
-            :prog
-            :ctx
-            n: o
-            target: assignTo
-            scope: oId
-            ind: bodyInd.stringView
-            :tmp
-            :buf
-        )
-    } else {
-        emitScopedBody :prog :ctx :tmp body: oId scope: oId ind: bodyInd.stringView :buf
-    }
+    (
+        emitBranchAssign
+        :prog
+        :ctx
+        n: o
+        target: assignTo
+        scope: oId
+        ind: bodyInd.stringView
+        :tmp
+        :buf
+    )
     unlayerChainFacts narrow: ctx.narrow :save
 }
 
@@ -5117,7 +5135,8 @@ emitTailStmt: function {
 # to a target: a block emits all but its last statement normally, the
 # last as `target = <value>`; a single node assigns directly. A branch that
 # ends by leaving assigns nothing. A guard among the statements narrows its
-# subject for the rest of the block, as in emitStatementBlock.
+# subject for the rest of the block, as in emitStatementBlock. With no target, the
+# branch of an `if` that is a statement, it is a body like any other (emitScopedBody).
 emitBranchAssign: function {
     prog: Program.view
     ctx: Ctx
@@ -5129,6 +5148,10 @@ emitBranchAssign: function {
     tmp: FnTemps
     buf: String.borrow
 } is {
+    if target.length == 0 then {
+        emitScopedBody :prog :ctx :tmp body: (zast.nodeIdOf :n) :scope :ind :buf
+        return
+    }
     match (
         n
     ) case statement then {

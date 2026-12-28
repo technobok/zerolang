@@ -837,9 +837,13 @@ ConstState: class {
     # through one (`a.BIG` on a unit instance); 0 otherwise. A template's
     # constant over a numeric generic parameter has a value per instantiation
     mono: ztypes.tid
-    # a compile-time `match` arm's narrowing, innermost last: inside the arm a
-    # choice value's subject name reads the value its arm carries
+    # the narrowings of the arms of a constant's `match` and `if` being evaluated,
+    # innermost last: in such an arm the constant that was tested reads the value
+    # its arm carries
     narrows: ListVal ztyping.constnarrow
+    # where the narrowings of the constant being evaluated begin in `narrows`: one
+    # that an arm reads is evaluated outside of that arm
+    narrowsFrom: u64
     # types some site actually constructs, which is what makes construction a
     # DEMAND the emitter must satisfy
     constructedTypes: (IdMapV ztypes.tid v: bool)
@@ -1279,6 +1283,7 @@ newWalkState: function out WalkState is {
             aggsChecked: SetVal aggsource
             mono: ztypes.tid.zero
             narrows: ListVal ztyping.constnarrow
+            narrowsFrom: 0
             constructedTypes: (IdMapV ztypes.tid v: bool)
             evalState: (MapVV ztyping.constslot v: ztyping.constevalstate)
             fail: ztypes.noConstFail
@@ -2231,39 +2236,19 @@ ZSymbolTable: class {
         return (t.typing.declFindLocal scope: t.curScope :nameId)
     }
 
-    # bodyStart -- where the rows of the body being walked begin: the start of
-    # the innermost open scope a body opened (push), whose parent is the
-    # declaration the body belongs to rather than an enclosing scope
-    bodyStart: function {t: this.view} out u64 is {
-        n: t.open.length
-        for n > 0 loop {
-            n = n - 1
-            sc: t.open.get i: n
-            if sc.parent.notZero when (t.typing.decls.get i: sc.parent).kind.scopeDecl.not then {
-                return sc.start
-            }
-        }
-        return 0
-    }
-
     # isLocalName -- does an open scope define `nameId`, taken or not?
     isLocalName: function {t: this.view nameId: zast.nameid} out bool is {
         d: t.findLocal :nameId
         return d.notZero
     }
 
-    # rowOf -- the newest overlay row laid over `declId`, or none. A unit
-    # constant is every body's to narrow, and a body another one demands is
-    # walked while that one's rows are still open: a constant's rows count
-    # only from the body being walked (bodyStart).
+    # rowOf -- the newest overlay row laid over `declId`, or none.
     rowOf: function {t: this.view declId: ztypes.declid} out optionval u64 is {
         if declId.isZero then return (optionval.none u64)
         if (t.typing.declRowsOf :declId) == 0 then return (optionval.none u64)
-        lowest: u64
-        if (t.typing.decls.get i: declId).kind.constDecl then lowest = t.bodyStart
         ne: t.entries.length
         j: ne
-        for j > lowest loop {
+        for j > 0 loop {
             j2: j - 1
             e: t.entries.get i: j2
             # a released lock row is no row of the local's: it says nothing
@@ -2367,15 +2352,70 @@ ZSymbolTable: class {
         return name
     }
 
+    # enterConstPlace -- enterArmPlace for the constant that `path` names. A constant
+    # never changes, so nothing is locked for it.
+    enterConstPlace: function {
+        t: this
+        pool: zast.StringPool
+        path: (ListVal zast.nameid).view
+        vid: ztypes.vid
+    } out zast.nameid is {
+        name: t.newTempName :pool
+        t.defineTemp nameId: name :vid
+        t.armPlaces.append (
+            ArmPlace
+            root: ztypes.declid
+            tail: path.copy
+            :name
+            scope: (openpos.create from: t.open.length - 1)
+            testLine: 0
+            afterGuard: false
+        )
+        return name
+    }
+
+    # constPlaceAt -- armPlaceAt for a constant: the one the function being walked
+    # tests under the same path. A function whose body is walked meanwhile reads
+    # the constant whole.
+    constPlaceAt: function {t: this.view path: ListViewVal zast.nameid} out zast.nameid is {
+        k: t.armPlaces.length
+        n: t.fnScopes.length
+        for k > 0 loop {
+            k = k - 1
+            a: t.armPlaces.get i: k
+            if n > 0 when a.scope < (t.fnScopes.get i: n - 1) then return zast.nameid
+            if a.root.isZero when (
+                pathsEqual
+                a: a.tail.listView
+                b: path
+            ) when (t.isNarrowedDecl declId: (t.findLocal nameId: a.name)) then return a.name
+        }
+        return zast.nameid
+    }
+
+    # standsForConst -- the local `nameId` stands for a constant (enterConstPlace).
+    standsForConst: function {t: this.view nameId: zast.nameid} out bool is {
+        for each a: t.armPlaces loop {
+            if a.name == nameId then return a.root.isZero
+        }
+        return false
+    }
+
+    # armPlaceIsConst -- the place at `at` is a constant's, no stored field's.
+    armPlaceIsConst: function {t: this.view at: u64} out bool is {
+        return (t.armPlaces.get i: at).root.isZero
+    }
+
     # armPlaceAt -- the local that stands for the stored field at `path`, root
     # first, in the arm being walked; 0 where no arm narrows it, or a write ended
-    # the narrowing. With `ended` the one whose narrowing ended is answered too.
+    # the narrowing. With `ended` the one whose narrowing ended is answered too. A
+    # path whose root is no local names a constant (constPlaceAt).
     armPlaceAt: function {
         t: this.view path: ListViewVal zast.nameid ended: false
     } out zast.nameid is {
-        if (t.armPlaces.length == 0) or (path.length < 2) then return zast.nameid
+        if (t.armPlaces.length == 0) or (path.length == 0) then return zast.nameid
         d: t.findLocal nameId: (path.get i: 0)
-        if d.isZero then return zast.nameid
+        if d.isZero then return (t.constPlaceAt :path)
         k: t.armPlaces.length
         for k > 0 loop {
             k = k - 1
@@ -2400,6 +2440,7 @@ ZSymbolTable: class {
     armPlaceUnder: function {
         t: this.view root: ztypes.declid tail: ListViewVal zast.nameid
     } out optionval u64 is {
+        if root.isZero then return (optionval.none u64)
         k: t.armPlaces.length
         for k > 0 loop {
             k = k - 1
@@ -2446,9 +2487,11 @@ ZSymbolTable: class {
 
     # armPlaceIsHere -- the arm the innermost open scope is decides whether the
     # stored field at `at` stays narrowed: the field is that arm's own, or an arm
-    # around it passed it on and none between them has kept it.
+    # around it passed it on and none between them has kept it. A constant stays
+    # narrowed whatever the arm reads.
     armPlaceIsHere: function {t: this.view at: u64} out bool is {
         a: t.armPlaces.get i: at
+        if a.root.isZero then return false
         if (a.scope.u64 + 1) == t.open.length then return true
         if a.passedOn.not then return false
         k: at + 1
@@ -2496,7 +2539,7 @@ ZSymbolTable: class {
     armPlacePath: function {t: this.view at: u64} out ListVal zast.nameid is {
         a: t.armPlaces.get i: at
         path: ListVal zast.nameid
-        path.append (t.typing.declNameOf declId: a.root)
+        if a.root.notZero then path.append (t.typing.declNameOf declId: a.root)
         path.extendView from: a.tail.listView
         return path
     }
@@ -4108,25 +4151,6 @@ ZSymbolTable: class {
 
     # --- narrowing ---
 
-    # subjectDecl -- the declaration a narrowing of `nameId` is laid over: the
-    # local an open scope defines, else the unit-level constant the name reads.
-    # A constant never changes, so it narrows as a local does; a nearer
-    # definition of another kind shadows it, and narrows nothing.
-    subjectDecl: function {t: this.view nameId: zast.nameid} out ztypes.declid is {
-        d: t.findLocal :nameId
-        if d.notZero then return d
-        cur: t.curScope
-        for cur.notZero loop {
-            c: t.typing.declFindChild parentDeclId: cur :nameId
-            if c.notZero then {
-                if (t.typing.decls.get i: c).kind.constDecl then return c
-                return ztypes.declid.zero
-            }
-            cur = t.typing.declParentOf declId: cur
-        }
-        return ztypes.declid.zero
-    }
-
     # Narrow `name` to a subtype. shadow=true (match-arm): the row's type
     # id becomes the narrowed PAYLOAD type (null/missing payload keeps the
     # outer), and the outer is stashed in originalZtypeId for the emitter's
@@ -4135,7 +4159,7 @@ ZSymbolTable: class {
     narrow: function {
         t: this nameId: zast.nameid toTypeId: ztypes.tid subtypeName: zast.nameid shadow: bool
     } is {
-        d: t.subjectDecl :nameId
+        d: t.findLocal :nameId
         if d.isZero then return
         curT: t.currentTypeOf declId: d
         originalTypeId: curT
@@ -4185,7 +4209,7 @@ ZSymbolTable: class {
     exclude: function {
         t: this nameId: zast.nameid subtypeName: zast.nameid fullTypeId: ztypes.tid
     } is {
-        d: t.subjectDecl :nameId
+        d: t.findLocal :nameId
         if d.isZero then return
         allSubs: ListVal zast.nameid
         sumArmNameIds ty: t.typing reg: t.reg tid: fullTypeId ids: allSubs
@@ -4213,7 +4237,7 @@ ZSymbolTable: class {
     # no arm remained before either: that place is in code an earlier guard
     # proved unreachable, and a guard there decides nothing more.
     holdArm: function {t: this nameId: zast.nameid armName: zast.nameid fullTypeId: ztypes.tid} is {
-        d: t.subjectDecl :nameId
+        d: t.findLocal :nameId
         if d.isZero then return
         allSubs: ListVal zast.nameid
         sumArmNameIds ty: t.typing reg: t.reg tid: fullTypeId ids: allSubs
@@ -4236,7 +4260,7 @@ ZSymbolTable: class {
 
     # Copy the current exclusion set for `name` into `into`.
     collectExcluded: function {t: this.view nameId: zast.nameid into: IdSet zast.nameid} is {
-        ro: t.rowOf declId: (t.subjectDecl :nameId)
+        ro: t.rowOf declId: (t.findLocal :nameId)
         if ro.some then {
             e: t.entries.get i: ro
             it: e.excludedSubtypes.iterate
@@ -4438,7 +4462,7 @@ ZSymbolTable: class {
         nameId: zast.nameid
         fullTypeId: ztypes.tid
     } out zast.nameid is {
-        ro: t.rowOf declId: (t.subjectDecl :nameId)
+        ro: t.rowOf declId: (t.findLocal :nameId)
         match (
             ro
         ) case some then {
@@ -4460,7 +4484,7 @@ ZSymbolTable: class {
     # than its declared type: its newest row is that shadow narrowing, or a
     # row a guard laid over it, which keeps the payload's type
     readsPayload: function {t: this.view nameId: zast.nameid} out bool is {
-        d: t.subjectDecl :nameId
+        d: t.findLocal :nameId
         if d.isZero then return false
         if (t.isShadowNarrowed :nameId) then return true
         return (t.currentTypeOf declId: d) != (t.typing.declTypeOf declId: d)
@@ -4470,7 +4494,7 @@ ZSymbolTable: class {
     # (the bare name IS a payload; originalZtypeId records the outer sum
     # type).
     isShadowNarrowed: function {t: this.view nameId: zast.nameid} out bool is {
-        ro: t.rowOf declId: (t.subjectDecl :nameId)
+        ro: t.rowOf declId: (t.findLocal :nameId)
         match (
             ro
         ) case some then {
@@ -4490,7 +4514,7 @@ ZSymbolTable: class {
 
     # the arm a name is currently narrowed to
     getSubtypeName: function {t: this.view nameId: zast.nameid} out zast.nameid is {
-        ro: t.rowOf declId: (t.subjectDecl :nameId)
+        ro: t.rowOf declId: (t.findLocal :nameId)
         match (
             ro
         ) case some then {
@@ -4778,15 +4802,15 @@ genborrow: record {
     scope: openpos
 }
 
-# ArmPlace -- a stored field (`u.nick`) an arm reads as the payload a test found in
-# it. While it does, what the field is part of is not changed: a change of `u`
-# could replace what `u.nick` holds.
+# ArmPlace -- a stored field (`u.nick`) or a constant (`Paint.FOUND`) an arm reads as
+# the payload a test found in it. While it reads a field, what the field is part
+# of is not changed: a change of `u` could replace what `u.nick` holds.
 ArmPlace: class {
-    # the local the path starts at
+    # the local the path starts at; 0 for a constant
     root: ztypes.declid
-    # the fields read off it
+    # the fields read off it; for a constant the whole path
     tail: ListVal zast.nameid
-    # the unnamed local that stands for the field, which carries the narrowing
+    # the unnamed local that stands for the place, which carries the narrowing
     name: zast.nameid
     # the position in `open` of the arm's scope
     scope: openpos

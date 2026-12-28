@@ -1,0 +1,122 @@
+# constant_path_narrows -- a constant is narrowed by any name that a program tests it
+# by, as a variable is: a path to it in a unit, in a nested unit and in a type, one
+# through an alias of the unit, another name for it, and the bare name that a
+# method reads its type's constant by. Each instance of a template reads its own. An
+# arm that the constant doesn't hold is never run and still is valid C, and an arm
+# that carries nothing leaves the name its own value.
+Paint: unit {
+    FOUND: "a#b".indexOf "#"
+    GONE: "ab".indexOf "#"
+    ON: true
+    TEXT: "k=v".splitOnce "="
+    Deep: unit { AT: "abc#".indexOf "#" }
+}
+
+P: Paint
+Same: Paint.FOUND
+OFF: false
+
+shape: choice {
+    circle: i64
+    square: i64
+    dot: null
+}
+
+Shapes: unit { SQ: shape.square 4 }
+
+rec: record { v: u64 } as {
+    AT: "a#b".indexOf "#"
+    bare: function {r: this} out u64 is { if AT.some then return AT + r.v else return 0 }
+}
+
+sized: unit {
+    n: u64.generic
+    AT: (if n > 4 then "a#b".indexOf "#" else "ab".indexOf "#")
+    get: function {} out u64 is { if AT.some then return AT + n else return n * 100 }
+    Kid: record { v: u64 } as {
+        use: function {k: this} out u64 is {
+            match AT case some then return AT + k.v case none then return k.v
+        }
+    }
+}
+
+four: (sized n: 4)
+five: (sized n: 5)
+
+Box: record { v: u64 } as {
+    m: u64.generic
+    AT: (if m > 2 then "ab#".indexOf "#" else "a".indexOf "#")
+    get: function {b: this} out u64 is {
+        if AT.none then return 0
+        return AT + b.v
+    }
+}
+
+B1: (Box m: 1)
+B3: (Box m: 3)
+
+want: function {n: u64} is { print "\{n}" }
+whole: function {o: optionval u64} out bool is { return o.some }
+
+# walked while the arm that calls it is: it reads the constant whole
+other: function {} out bool is { return (whole o: Paint.FOUND) }
+
+arms: function {x: u64} is {
+    match Paint.FOUND case some then want n: Paint.FOUND case none then print "none"
+    match Paint.GONE case some then want n: Paint.GONE case none then print "gone"
+    if Paint.GONE.none then print "gone" else want n: Paint.GONE
+    if Paint.FOUND.some when Paint.FOUND < x then want n: Paint.FOUND + 1
+    # the first condition is decided at run time
+    if x > 3 when Paint.GONE.some then want n: Paint.GONE else print "not there"
+    if x > 3 when Paint.FOUND.some then want n: Paint.FOUND + 2
+    if Paint.FOUND then want n: Paint.FOUND + 3
+    i: 0
+    for i < 1 loop {
+        i = i + 1
+        if Paint.GONE.none then continue
+        want n: Paint.GONE
+    }
+}
+
+guarded: function {} out u64 is {
+    if Paint.Deep.AT.none then return 0
+    return Paint.Deep.AT + 10
+}
+
+shadowed: function {} is {
+    if Paint.FOUND.some then {
+        want n: Paint.FOUND
+        {
+            Paint: rec v: 1
+            print "\{Paint.v}"
+        }
+        want n: Paint.FOUND + 5
+    }
+}
+
+flags: function {} is {
+    if Paint.ON then print "\{Paint.ON} \{Paint.ON.not}"
+    if OFF.not then print "\{OFF} \{OFF or Paint.ON}"
+    match Paint.ON case true then print "\{Paint.ON}" case false then print "never"
+}
+
+main: function is {
+    arms x: 5
+    print "\{guarded}"
+    shadowed
+    flags
+    if P.FOUND.some then want n: P.FOUND
+    if Same.some then want n: Same + 1
+    if rec.AT.some then want n: rec.AT
+    if Paint.FOUND.some then print "\{Paint.FOUND} \{other}"
+    match (
+        Shapes.SQ
+    ) case circle then print "circle" case square then print "side \{Shapes.SQ}" case dot then print "dot"
+    if Shapes.SQ.square then print "\{Shapes.SQ * 2}"
+    if four.AT.some then want n: four.AT else print "four: none"
+    if five.AT.some when four.AT.none then want n: five.AT
+    match B3.AT case some then want n: B3.AT case none then print "none"
+    match B1.AT case some then want n: B1.AT case none then print "none"
+    print "\{four.get} \{five.get} \{(rec v: 7).bare} \{(B3 v: 7).get} \{(B1 v: 7).get}"
+    print "\{(four.Kid v: 1).use} \{(five.Kid v: 1).use}"
+}
