@@ -4869,27 +4869,36 @@ emitProtocolCreateCall: function {
     return "".string
 }
 
-# armTagValueText -- the declared discriminator of the arm named `armNameId`
-# on the tagged type `tid`, as a C enumerator initialiser (" = 10"), or "" when
-# the type's tag names no value for it.
+# numberingTagOf -- the list-sourced tag that numbers the arms of the tagged type
+# `tid` in its enum; 0 when C's own numbering does.
 #
-# A list-sourced tag names its own values and the enum must carry them, or
-# the declaration means nothing past the front end. The tag the compiler
-# synthesizes when the author declares none names no values, so its enum keeps
-# C's own numbering -- which IS the arm ordinals, the thing every other part of
-# the backend already assumes.
-armTagValueText: function {
-    prog: Program.view
-    tid: ztypes.tid
-    armNameId: zast.nameid
-} out String is {
-    if armNameId.isZero then return "".string
+# A list names its own numbers and the enum must carry them, or the declaration
+# means nothing past the front end. The tag the compiler synthesizes when the
+# author declares none names no values, so its enum keeps C's own numbering --
+# which IS the arm ordinals, the thing every other part of the backend already
+# assumes. A list whose numbers do not all fit C's `int` keeps them too: a C
+# compiler cuts such an enumerator to an `int` or gives the tag eight bytes, and
+# no program reads the number.
+numberingTagOf: function {prog: Program.view tid: ztypes.tid} out ztypes.tid is {
     dt: (
         (prog.typing.declChildOfId parentTypeId: tid nameId: zast.wellKnown.slot.wkTag).or
         d: ztypes.tid.zero
     )
-    if dt.isZero then return "".string
-    c: prog.typing.tagArmValue tagTid: dt armName: armNameId
+    if dt.isZero then return dt
+    if (prog.typing.tagNumbersFitInt tagTid: dt) then return dt
+    return ztypes.tid.zero
+}
+
+# armTagValueText -- the number the tag `tagTid` (numberingTagOf) gives the arm
+# named `armNameId`, as a C enumerator initialiser (" = 10"); "" when it names
+# none.
+armTagValueText: function {
+    prog: Program.view
+    tagTid: ztypes.tid
+    armNameId: zast.nameid
+} out String is {
+    if armNameId.isZero or tagTid.isZero then return "".string
+    c: prog.typing.tagArmValue :tagTid armName: armNameId
     if c.kind.ivalKind.not then return "".string
     iv: c.ival
     return " = \{iv}"
@@ -4939,9 +4948,10 @@ emitSumEnum: function {
         if (tagEnumWritten :prog :ctx :tid tsc: tsc.stringView).not then return
     }
     if ctype.length > 0 then buf.append "enum {\n" else buf.append "typedef enum {\n"
+    tagTid: numberingTagOf :prog :tid
     for each aname: aidsNm loop {
         tg: spelledTagConst :prog :ctx :tid armId: aname
-        tv: armTagValueText :prog :tid armNameId: aname
+        tv: armTagValueText :prog :tagTid armNameId: aname
         lt: "    \{tg}\{tv},\n"
         buf.append lt
     }

@@ -269,6 +269,60 @@ forceAllMembers: function {
     }
 }
 
+# readSlotSignatures -- the signatures typedefInheritsImplementation compares: each
+# method the protocol or facet `spec` declares, and the methods of that name `impl` and
+# the types up its typedef chain have. A bound may be asked while declarations are
+# still read, ahead of the pass that stamps their types (stampTyperefs), and a return
+# type nobody has read looks like none.
+readSlotSignatures: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    impl: ztypes.tid
+    spec: ztypes.tid
+} is {
+    sd: st.typing.declIdOfType typeId: spec
+    if sd.isZero then return
+    n: st.typing.declChildSlots declId: sd
+    i: u64
+    for i < n loop {
+        did: st.typing.declChildAt declId: sd index: i
+        i = i + 1
+        if did.isZero then continue
+        readMemberSignature :st :ast owner: spec member: did
+        name: (st.typing.decls.get i: did).name
+        t: impl
+        for t.notZero loop {
+            md: st.typing.declMemberIdOf parentTypeId: t nameId: name
+            if md.notZero then readMemberSignature :st :ast owner: t member: md
+            t = st.typing.typedefBaseTidOf tid: t
+        }
+    }
+}
+
+# readMemberSignature -- the parameter and return types of method `member` of the type
+# `owner`. An instance's method has its types from the start.
+readMemberSignature: function {
+    st: zenv.ZSymbolTable ast: Ast owner: ztypes.tid member: ztypes.declid
+} is {
+    mid: (forceMemberDecl :st :ast memberDeclId: member).or d: ztypes.tid.zero
+    if mid.isZero or (st.reg.genericOriginOf tid: owner).notZero then return
+    fn: valMemberFnNode :ast typing: st.typing memberDecl: member
+    unitDecl: resolve.unitDeclOfTid reg: st.reg typing: st.typing tid: owner
+    if fn.isZero or unitDecl.isZero then return
+    od: st.typing.declIdOfType typeId: owner
+    (
+        resolve.stampMemberSignature
+        :st
+        :ast
+        :unitDecl
+        scope: od
+        thisName: (st.typing.decls.get i: od).name
+        ownerTid: owner
+        fnNodeId: fn
+        :mid
+    )
+}
+
 # forceSpecMembers -- the members of `impl` that the spec `spec` names: what a
 # implementation compares and its vtable wrapper calls, and no more. Forcing every
 # member of the implementer instead made each program resolve all of String's,
@@ -1759,13 +1813,6 @@ checkConstraintSat: function {
         st.walk.bounds.siteFailArg = argTid
     }
     if (unmetBoundReported :st :tdecl :paramName :argTid) then return
-    # an argument that never finishes, for a certain `error` stands in it
-    if at.notZero when (st.reg.typetypeOf typeId: argTid) == ztypes.ztypetype.neverType when (
-        callchecks.certainErrorIn
-        :st
-        :ast
-        root: at
-    ) then return
     m: constraintUnmetText :ast :st :tdecl :paramName :argTid
     declare.reportConstraintUnmet :st :at :lineno :colno msg: m
 }
@@ -2389,10 +2436,7 @@ meetsSpec: function {
     impl: ztypes.tid
     spec: ztypes.tid
 } out bool is {
-    if (st.typing.typedefBaseTidOf tid: impl).notZero then {
-        forceAllMembers :st :ast tid: spec
-        forceSpecMembers :st :ast :impl :spec
-    }
+    if (st.typing.typedefBaseTidOf tid: impl).notZero then readSlotSignatures :st :ast :impl :spec
     return (typeImplements :st :impl :spec)
 }
 
