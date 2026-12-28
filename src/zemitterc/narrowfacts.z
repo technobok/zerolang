@@ -1053,6 +1053,55 @@ seedCondOne: function {
     }
 }
 
+# CondSeeds -- what the conditions of an `if` clause narrow for what runs knowing
+# they held: the conditions after each, and the clause's body. closeCondSeeds
+# takes it all back.
+CondSeeds: class {
+    # each narrowed subject as written, its variable, the payload's C text and
+    # that text's facts, and the payload's type
+    names: List String
+    svids: ListVal ztypes.vid
+    vals: List String
+    valFs: ListVal exprfacts
+    tids: ListVal ztypes.tid
+    # what each variable read as before
+    prevV: List String
+    prevF: ListVal exprfacts
+    prevT: ListVal ztypes.tid
+    # where the arms ruled out before the clause end (NarrowState.exSaves)
+    ruledOut: u64
+}
+
+# openCondSeeds -- the seeds of a clause none of whose conditions is written yet.
+openCondSeeds: function {narrow: NarrowState.view} out CondSeeds is {
+    return (
+        CondSeeds
+        names: List String
+        svids: ListVal ztypes.vid
+        vals: List String
+        valFs: ListVal exprfacts
+        tids: ListVal ztypes.tid
+        prevV: List String
+        prevF: ListVal exprfacts
+        prevT: ListVal ztypes.tid
+        ruledOut: narrow.exSaves.length
+    )
+}
+
+# closeCondSeeds -- the clause is written: what its conditions narrowed reads as
+# it did before.
+closeCondSeeds: function {narrow: NarrowState seeds: CondSeeds.view} is {
+    (
+        stmtblocks.restoreNarrowSeeds
+        :narrow
+        svids: seeds.svids
+        prevV: seeds.prevV
+        prevF: seeds.prevF
+        prevT: seeds.prevT
+    )
+    stmtblocks.restoreCondExclusions :narrow mark: seeds.ruledOut
+}
+
 # seedAndLayerCond -- everything one conjunct owes the conjuncts after it and
 # the clause body: the alias for what it narrowed, and the exclusion for what it
 # ruled out. Both are installed before the next conjunct renders, because `when`
@@ -1061,18 +1110,21 @@ seedAndLayerCond: function {
     prog: Program.view
     ctx: Ctx
     condId: zast.nodeid
-    names: List String
-    svids: ListVal ztypes.vid
-    vals: List String
-    valFs: ListVal exprfacts
-    tids: ListVal ztypes.tid
-    prevV: List String
-    prevF: ListVal exprfacts
-    prevT: ListVal ztypes.tid
+    seeds: CondSeeds
 } is {
-    had: svids.length
-    seedCondOne :prog :ctx :condId :names :svids :vals :valFs :tids
-    installNarrowSeeds narrow: ctx.narrow :svids :vals :valFs :tids :prevV :prevF :prevT from: had
+    had: seeds.svids.length
+    (
+        seedCondOne
+        :prog
+        :ctx
+        :condId
+        names: seeds.names
+        svids: seeds.svids
+        vals: seeds.vals
+        valFs: seeds.valFs
+        tids: seeds.tids
+    )
+    installCondSeeds narrow: ctx.narrow :seeds from: had
     layerCondExclusion :prog narrow: ctx.narrow :condId
 }
 
@@ -1117,6 +1169,22 @@ pushExclusion: function {
     )
     varArmsSet xs: narrow.exclArms :vid arms: nx
     stmtblocks.varTidSet xs: narrow.exclTids :vid tid: owner
+}
+
+# installCondSeeds -- installNarrowSeeds for a clause's seeds.
+installCondSeeds: function {narrow: NarrowState seeds: CondSeeds from: u64} is {
+    (
+        installNarrowSeeds
+        :narrow
+        svids: seeds.svids
+        vals: seeds.vals
+        valFs: seeds.valFs
+        tids: seeds.tids
+        prevV: seeds.prevV
+        prevF: seeds.prevF
+        prevT: seeds.prevT
+        :from
+    )
 }
 
 # installNarrowSeeds -- install the aliases at index `from` and after, recording
@@ -1384,6 +1452,20 @@ ChainFacts: class {
     # emitting again
     recvs: List String
     recvFs: ListVal exprfacts
+} as {
+    # the facts of a chain none of whose clauses is written yet
+    create: function out this is {
+        return (
+            meta.create
+            subjects: List String
+            svids: ListVal ztypes.vid
+            arms: ListVal zast.nameid
+            tids: ListVal ztypes.tid
+            negs: ListVal bool
+            recvs: List String
+            recvFs: ListVal exprfacts
+        )
+    }
 }
 
 # chainCondFact -- one condition operation as a bare arm predicate, recorded

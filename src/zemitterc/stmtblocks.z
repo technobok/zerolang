@@ -4467,16 +4467,7 @@ emitIfClauses: function {
     tmp: FnTemps
     buf: String.borrow
 } out u64 is {
-    facts: (
-        narrowfacts.ChainFacts
-        subjects: List String
-        svids: ListVal ztypes.vid
-        arms: ListVal zast.nameid
-        tids: ListVal ztypes.tid
-        negs: ListVal bool
-        recvs: List String
-        recvFs: ListVal exprfacts
-    )
+    facts: narrowfacts.ChainFacts
     opened: u64
     at: u64
     for each cId: (zast.kidsOf ast: prog.ast span: clauses) loop {
@@ -4523,15 +4514,7 @@ emitIfClause: function {
         # be built into the header text: a suspension has to land on a
         # statement, and a move's zeroing is one. Such a clause computes its
         # conditions into a guard first and lets the header test that.
-        sN: List String
-        sVid: ListVal ztypes.vid
-        sV: List String
-        sVF: ListVal exprfacts
-        sT: ListVal ztypes.tid
-        sPrevV: List String
-        sPrevF: ListVal exprfacts
-        sPrevT: ListVal ztypes.tid
-        xMark: ctx.narrow.exSaves.length
+        seeds: narrowfacts.openCondSeeds narrow: ctx.narrow
         suspends: whenCondSuspends :prog gen: ctx.gen :n
         guarded: condsNeedSteps :prog :ctx :suspends conds: n.conditions
         opened: u64
@@ -4543,42 +4526,18 @@ emitIfClause: function {
                 :prog
                 :ctx
                 conds: n.conditions
-                names: sN
-                svids: sVid
-                vals: sV
-                valFs: sVF
-                tids: sT
+                names: seeds.names
+                svids: seeds.svids
+                vals: seeds.vals
+                valFs: seeds.valFs
+                tids: seeds.tids
             )
-            (
-                narrowfacts.installNarrowSeeds
-                narrow: ctx.narrow
-                svids: sVid
-                vals: sV
-                valFs: sVF
-                tids: sT
-                prevV: sPrevV
-                prevF: sPrevF
-                prevT: sPrevT
-                from: 0
-            )
+            narrowfacts.installCondSeeds narrow: ctx.narrow :seeds from: 0
         } else {
             for each kId: (zast.kidsOf ast: prog.ast span: n.conditions) loop {
                 appendCondText :prog :ctx :kId :cond
                 # the checker's twin of this ordering is checkClauseConditions
-                (
-                    narrowfacts.seedAndLayerCond
-                    :prog
-                    :ctx
-                    condId: kId
-                    names: sN
-                    svids: sVid
-                    vals: sV
-                    valFs: sVF
-                    tids: sT
-                    prevV: sPrevV
-                    prevF: sPrevF
-                    prevT: sPrevT
-                )
+                narrowfacts.seedAndLayerCond :prog :ctx condId: kId :seeds
             }
         }
         if guarded.not then {
@@ -4586,9 +4545,9 @@ emitIfClause: function {
         }
         bodyInd: clauseBodyIndent :ind nested: opened
         si: u64
-        for si < sN.length loop {
-            snm: sN.get i: si
-            svv: sV.get i: si
+        for si < seeds.names.length loop {
+            snm: seeds.names.get i: si
+            svv: seeds.vals.get i: si
             cmtS: "\{ind}    /* alias: \{snm} => \{svv} */\n"
             buf.append cmtS
             si = si + 1
@@ -4618,8 +4577,7 @@ emitIfClause: function {
                 :buf
             )
         }
-        restoreNarrowSeeds narrow: ctx.narrow svids: sVid prevV: sPrevV prevF: sPrevF prevT: sPrevT
-        restoreCondExclusions narrow: ctx.narrow mark: xMark
+        narrowfacts.closeCondSeeds narrow: ctx.narrow :seeds
         return opened
     }
     return 0

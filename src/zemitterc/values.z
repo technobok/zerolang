@@ -20,7 +20,9 @@ litIndexOf: function {literals: LiteralState nid: zast.nodeid} out u64 is {
 }
 
 # ternaryClause / ternaryElse -- if-expression rendering as nested C
-# ternaries: each clause opens "(cond ? value : " and the else closes.
+# ternaries: each clause opens "(cond ? value : " and the else closes. What the
+# conditions narrow is read as it is in the clauses of an `if` statement
+# (stmtblocks.emitIfClause).
 ternaryClause: function {
     prog: Program.view
     ctx: Ctx
@@ -36,8 +38,12 @@ ternaryClause: function {
         c
     ) case ifclause then {
         condF: exprfacts
-        cond: ternaryConds :prog :ctx :c :isFirst facts: condF
-        if cond.length == 0 then return cond
+        seeds: narrowfacts.openCondSeeds narrow: ctx.narrow
+        cond: ternaryConds :prog :ctx :c :isFirst :seeds facts: condF
+        if cond.length == 0 then {
+            narrowfacts.closeCondSeeds narrow: ctx.narrow :seeds
+            return cond
+        }
         vxF: exprfacts
         vx: (
             stmtblocks.armInPlace
@@ -47,6 +53,7 @@ ternaryClause: function {
             :ref
             facts: vxF
         )
+        narrowfacts.closeCondSeeds narrow: ctx.narrow :seeds
         if vx.length == 0 then return vx
         argforms.stateFacts :facts from: (valueFacts a: condF b: vxF)
         return "((\{cond}) ? (\{vx}) : "
@@ -63,6 +70,8 @@ ternaryConds: function {
     ctx: Ctx
     c: zast.ifclauserow
     isFirst: bool
+    # left holding what the conditions narrow
+    seeds: narrowfacts.CondSeeds
     facts: exprfacts.borrow
 } out String is {
     cond: String
@@ -88,6 +97,7 @@ ternaryConds: function {
             if cond.length == 0 then condF = cvF else condF = valueFacts a: condF b: cvF
             if cond.length > 0 then cond.append " && "
             cond.append cv
+            narrowfacts.seedAndLayerCond :prog :ctx condId: kId :seeds
         }
     }
     return (stating :facts from: condF text: cond)
@@ -110,12 +120,19 @@ emitTernaryChain: function {
     # nothing evaluated before the chain is moved into it: a control value in
     # it makes the whole if one (below)
     ctx.stmt.guardDepth = ctx.stmt.guardDepth + 1
+    # what each clause that failed leaves known for the ones after it
+    failed: narrowfacts.ChainFacts
+    # a ternary holds no comment that names an alias
+    unusedCmt: String
     i: u64
     for i < n.clauses.count loop {
         cId: zast.kidAt kids: prog.ast.kids span: n.clauses :i
         clause: prog.ast.nodes.getView i: cId
         cxF: exprfacts
+        save: stmtblocks.layerChainFacts :prog :ctx facts: failed ind: "" buf: unusedCmt
         cx: ternaryClause :prog :ctx c: clause isFirst: i == 0 :ref facts: cxF
+        stmtblocks.unlayerChainFacts narrow: ctx.narrow :save
+        stmtblocks.addClauseFacts :prog :ctx clauseId: cId facts: failed
         i = i + 1
         if cx.length == 0 then ctx.stmt.guardDepth = ctx.stmt.guardDepth - 1
         if cx.length == 0 then return (
@@ -132,7 +149,9 @@ emitTernaryChain: function {
         depth = depth + 1
     }
     exF: exprfacts
+    elseSave: stmtblocks.layerChainFacts :prog :ctx facts: failed ind: "" buf: unusedCmt
     ex: argforms.ternaryElse :prog :ctx oId: n.elseclause :ref facts: exF
+    stmtblocks.unlayerChainFacts narrow: ctx.narrow save: elseSave
     ctx.stmt.guardDepth = ctx.stmt.guardDepth - 1
     # a control value anywhere in the chain runs as statements, which neither
     # a condition nor an arm of a ternary can hold
