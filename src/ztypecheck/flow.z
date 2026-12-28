@@ -3303,6 +3303,7 @@ checkCase: function {
         subjT: ztypes.tid
     )
     if early.some then return early
+    errS: st.typing.reportCount
     # a typedef over a union or variant is matched on its base's arms
     subjT: typedefSumBase :st tid: (valuechecks.caseSubjectTid :st :unitDecl :ast :casenode)
     # per-mono instance walk: a subject that reads as a generic parameter only
@@ -3332,26 +3333,49 @@ checkCase: function {
     if isGenericSubj when (rejectGenericValueMatch :st :ast :casenode :subjT) then {
         return ztypes.tid.zero
     }
-    # A match dissects a union/variant into its arms (a runtime discriminator
-    # test) or a generic parameter into its resolutions (at monomorphisation).
-    # Any other subject -- a numeric, string, class, record, or a constant --
-    # has no child arms to dissect into.
-    if subjT.notZero when isSum.not when isGenericSubj.not then {
-        subjNode: ast.nodes.getView i: casenode.subject
-        subjectName: specWrittenName :st :ast tid: subjT
-        smsg: "match subject must be a union, variant, or generic parameter, got '\{subjectName}'"
-        (
-            addError
-            :st
-            nodeid: (zast.nodeIdOf n: subjNode)
-            lineno: (nodeLine n: subjNode)
-            colno: (nodeCol n: subjNode)
-            e: zast.err.typeError
-            msg: smsg
-        )
-    }
+    if subjT.notZero then (
+        judgeSubject
+        :st
+        :unitDecl
+        :ast
+        nid: casenode.subject
+        :subjT
+        hasArms: isSum or isGenericSubj
+        reported: st.typing.reportCount > errS
+    )
     arms: checkCaseArms :st :unitDecl :ast :casenode :subjT :isSum :matchMarker
     return (consumedCaseTid :st :ast :casenode :arms)
+}
+
+# judgeSubject -- a match dissects a union/variant into its arms (a runtime
+# discriminator test) or a generic parameter into its resolutions (at
+# monomorphisation), and reads them through the subject's name. Any other subject --
+# a numeric, string, class, record, or a constant -- has no child arms to dissect
+# into, and one that is no name is refused too, unless the subject has a report.
+judgeSubject: function {
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    ast: Ast
+    nid: zast.nodeid
+    subjT: ztypes.tid
+    hasArms: bool
+    reported: bool
+} is {
+    if hasArms then {
+        if reported.not then valuechecks.refuseSubject :st :ast :unitDecl :nid
+        return
+    }
+    subjNode: ast.nodes.getView i: nid
+    subjectName: specWrittenName :st :ast tid: subjT
+    (
+        addError
+        :st
+        nodeid: (zast.nodeIdOf n: subjNode)
+        lineno: (nodeLine n: subjNode)
+        colno: (nodeCol n: subjNode)
+        e: zast.err.typeError
+        msg: "match subject must be a union, variant, or generic parameter, got '\{subjectName}'"
+    )
 }
 
 # consumedCaseTid -- a `match` whose value is consumed yields one type from every

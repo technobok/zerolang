@@ -5610,25 +5610,106 @@ caseSubjectTid: function {
     if subjT.isZero when st.typing.reportCount == errS then {
         reportUnresolvedValue :st :unitDecl :ast nid: casenode.subject
     }
-    # a subject no variable holds -- a call's owning result -- is held, and
-    # freed, by a temporary of the checker's, as a value receiver is
-    if subjT.notZero when (moves.receiverIsValue :st :ast :unitDecl nid: casenode.subject) then {
-        moves.ownedReceiverTemp :st :ast recvT: subjT recvNid: casenode.subject
-        genSubjectField :st :ast nid: casenode.subject tid: subjT
-    }
     return subjT
 }
 
-# genSubjectField -- in a generator body a match's arms may suspend, so the
-# temporary holding its subject is kept in the instance, as a local of the body
-# is (bindGenLocal): a field of the subject's type, freed by the instance's
-# destructor if the body never reaches the temporary's own destroy.
-genSubjectField: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid tid: ztypes.tid} is {
-    if st.walk.fn.currentGenTid.isZero then return
-    tv: st.typing.tempOf.get key: nid
-    if tv.none then return
-    fid: mintGenField :st :ast name: "m" :tid
-    st.typing.genLocalFieldOf.set key: tv value: fid
+# subjectkind -- what a match is written on: a name, or what makes it none.
+subjectkind: variant {
+    # a name, or a path of members read off one, each of them stored: a
+    # variable, a field, a constant, a parameter of a type
+    named: null
+    # a call, a function that a name or a path calls among them, or an operator
+    called: null
+    # a member read off a call's result (`(f x).name`)
+    within: null
+    # a move or a borrow of a place (`x.take`, `x.borrow`)
+    marked: null
+    # any other expression
+    built: null
+}
+
+# subjectKindOf -- what the subject `nid`, walked, is written as. What a match finds
+# out is read through its subject, so the subject is what a name can reach again.
+subjectKindOf: function {st: zenv.ZSymbolTable ast: Ast.view nid: zast.nodeid} out subjectkind is {
+    n: ast.nodes.getView i: nid
+    match (
+        n
+    ) case atomid then {
+        if (memberaccess.baseRunsCall :st :ast :nid) then return subjectkind.called
+        return subjectkind.named
+    } case call then {
+        return subjectkind.called
+    } case dottedpath then {
+        if (isStripMarkerId nameId: (atomNameId :ast n: (ast.nodes.getView i: n.child))) then {
+            return subjectkind.marked
+        }
+        read: st.typing.refDecl.get key: nid
+        if read.some when (
+            (st.reg.typetypeOf typeId: (st.typing.declTypeOf declId: read)) ==
+            ztypes.ztypetype.functionType
+        ) then return subjectkind.called
+        base: subjectKindOf :st :ast nid: n.parent
+        if base.called then return subjectkind.within
+        return base
+    } else {
+        return subjectkind.built
+    }
+}
+
+# refuseSubject -- a match on a value that no name reaches: an arm could not read
+# what it matched.
+refuseSubject: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    nid: zast.nodeid
+} is {
+    kind: subjectKindOf :st :ast :nid
+    if kind.named then return
+    if kind.called when (namesTypeApplication :st :ast :unitDecl :nid) then kind = subjectkind.built
+    n: ast.nodes.getView i: nid
+    (
+        addErrorWithHint
+        :st
+        nodeid: nid
+        lineno: (nodeLine :n)
+        colno: (nodeCol :n)
+        e: zast.err.typeError
+        msg: (unnamedMessage :ast :nid :kind)
+        note: unnamedNote
+        hint: unnamedHint
+        width: 1
+    )
+}
+
+# unnamedMessage -- the report of a match on `nid`, which is a value of `kind` and
+# no name. What it calls is spelled where the call does not look like one: a path,
+# or a name alone.
+unnamedMessage: function {ast: Ast.view nid: zast.nodeid kind: subjectkind} out String is {
+    n: ast.nodes.getView i: nid
+    text: String
+    moves.exprTextOf :ast :n dst: text
+    this9: "'\{text}'"
+    if n.call when (text.contains needle: " ") then this9 = "this".string
+    if kind.built then this9 = "this".string
+    what: "a value built here"
+    if kind.marked then what = "a move or a borrow"
+    if kind.within then what = "read off a call's result"
+    if kind.called then {
+        what = "a call"
+        if n.call when n.infix then what = "the result of an operator"
+    }
+    return "match takes a name, as 'x' or 'x.field', and \{this9} is \{what}"
+}
+
+# unnamedNote -- why a match takes a name.
+unnamedNote: function out String is {
+    return "an arm reads what it matched through that name, and this value has none".string
+}
+
+# unnamedHint -- the two ways to give the value a name.
+unnamedHint: function out String is {
+    return "name the value first, `r: ...` and then `match r ...`, or `with r: ... do match r ...`; an `if` needs no name".string
 }
 
 # unitParamSubjectTid -- a bare match subject naming a generic UNIT's parameter:

@@ -4313,7 +4313,10 @@ constOfMatch: function {
     cr: caseRefAt :ast :nid
     if cr.nid.isZero then return ztypes.noConst
     sv: evalConstNode :st :scope :ast :unitDecl nid: cr.subject
-    if sv.kind.none then return ztypes.noConst
+    if sv.kind.none then {
+        constSubjectNamed :st :scope :ast :unitDecl nid: cr.subject
+        return ztypes.noConst
+    }
     # a choice value selects its arm as an arm constant does; the value it
     # carries is what the subject's name reads inside that arm
     payload: ztypes.noConst
@@ -4338,6 +4341,7 @@ constOfMatch: function {
         )
         return ztypes.noConst
     }
+    if (constSubjectNamed :st :scope :ast :unitDecl nid: cr.subject).not then return ztypes.noConst
     stmt: consteval.constMatchArm :st :scope :ast :cr subject: sv
     if stmt.isZero then return ztypes.noConst
     sn: atomNameId :ast n: (ast.nodes.getView i: cr.subject)
@@ -4350,6 +4354,71 @@ constOfMatch: function {
         st.walk.consts.narrows.pop
     }
     return r
+}
+
+# constSubjectNamed -- whether the subject `nid` of a compile-time match is a name
+# or a path of names, as a body's has to be (valuechecks.refuseSubject). One that
+# is neither is recorded as the reason the match has no value.
+constSubjectNamed: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    nid: zast.nodeid
+} out bool is {
+    kind: constSubjectKind :st :scope :ast :unitDecl :nid
+    if kind.named then return true
+    msg: valuechecks.unnamedMessage :ast :nid :kind
+    n: ast.nodes.getView i: nid
+    # what the subject itself failed on is no reason beside this one
+    st.walk.consts.fail = ztypes.noConstFail
+    (
+        consteval.constFailRecord
+        :st
+        kind: ztypes.constfailkind.unnamedSubject
+        nodeid: nid
+        lineno: (nodeLine :n)
+        colno: (nodeCol :n)
+        width: 1
+        strId: (consteval.constInternString :st text: msg.stringView)
+    )
+    return false
+}
+
+# constSubjectKind -- what the subject `nid` of a compile-time match is written as:
+# valuechecks.subjectKindOf, for a node that no walk has stamped.
+constSubjectKind: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    nid: zast.nodeid
+} out valuechecks.subjectkind is {
+    parent: zast.nodeid
+    leaf: zast.nameid
+    {
+        n: ast.nodes.getView i: nid
+        if n.atomid then return valuechecks.subjectkind.named
+        if n.call then return valuechecks.subjectkind.called
+        if n.dottedpath.not then return valuechecks.subjectkind.built
+        parent = n.parent
+        leaf = atomNameId :ast n: (ast.nodes.getView i: n.child)
+    }
+    if (isStripMarkerId nameId: leaf) then return valuechecks.subjectkind.marked
+    base: constSubjectKind :st :scope :ast :unitDecl nid: parent
+    if base.called then return valuechecks.subjectkind.within
+    if base.named.not then return base
+    # a method read off a constant is a call of it (`FLAG.not`)
+    v: evalConstNode :st :scope :ast :unitDecl nid: parent
+    if v.isConst.not then return base
+    owner: constValueTid :st :scope :ast :v
+    forceMemberOf :st :ast parentTypeId: owner nameId: leaf
+    member: st.typing.declChildOfId parentTypeId: owner nameId: leaf
+    if member.none then return base
+    if (st.reg.typetypeOf typeId: member) == ztypes.ztypetype.functionType then {
+        return valuechecks.subjectkind.called
+    }
+    return base
 }
 
 # constOwnerDeclForId -- the DECLARATION a constant named `nameId` is a member

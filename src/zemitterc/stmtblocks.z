@@ -1996,29 +1996,6 @@ emitWithField: function {
     )
 }
 
-# genSubjectFieldC -- the instance field a generator body's match subject is
-# held in when no variable holds it (genSubjectField), with the alias that makes
-# the temporary's destroy free the field; "" for any other subject.
-genSubjectFieldC: function {
-    prog: Program.view
-    ctx: Ctx
-    nid: zast.nodeid
-} out String is {
-    tv: prog.typing.tempOf.get key: nid
-    if tv.none then return "".string
-    gf: prog.typing.genLocalFieldOf.get key: tv
-    if gf.none then return "".string
-    fld: forloops.genFieldC :prog :ctx nameId: gf
-    (
-        varEntrySet
-        xs: ctx.narrow.aliases
-        vid: tv
-        val: fld.stringView
-        facts: (memberreads.memberFacts b: pathFacts)
-    )
-    return fld
-}
-
 # emitGenLocalBind -- a generator body's local, bound. The checker keeps it in a
 # field of the instance (genLocalFieldOf), so the binding stores into that field
 # as a reassignment of it would -- freeing the old value, which a loop body left
@@ -2474,9 +2451,8 @@ emitStmtParts: function {
 # matchOrdinalPairRoute -- an ordinal-pair subject (two ordinal variants matched
 # together) has its own emitter. True when it took the match. That emitter
 # writes the subject into every arm's test (`if (s) ... else if (!s)`), so a
-# subject that reading twice would repeat -- a call, a bare name that calls a
-# function -- is evaluated into a temp first: it runs once, and what a call
-# moved is zeroed once. A subject held through a pointer -- a `this`
+# subject whose C is more than a read of a place is evaluated into a temp first.
+# A subject held through a pointer -- a `this`
 # or `.view` parameter, an element `getMut` lends -- is loaded, as the tag
 # switch loads it: the test is of the value, and a pointer tested is never null.
 matchOrdinalPairRoute: function {
@@ -2497,13 +2473,11 @@ matchOrdinalPairRoute: function {
         # the temps the subject's text reads are declared before it is used,
         # as the tag switch declares them before its `_m` (emitMatchSubjectTemp)
         flushArgHoists :ctx :ind :tmp :buf
-        # the temp's name, built only for a call subject
+        # the temp's name, built only for a subject that needs one
         subjOnce: String
         core: prog.ast.nodes.getView i: m.subject
-        # a call node, or any subject that reading twice would repeat -- a bare
-        # name that calls a function among them -- is read once, into the temp
         loaded: needsValueDeref :prog :ctx n: core tid: sTid
-        if core.call or subjF.once or subjF.stated.not then {
+        if subjF.once or subjF.stated.not then {
             ct: consts.pairSubjectCType :ctx :prog tid: sTid
             mp: values.tmpNext stmt: ctx.stmt :tmp
             if loaded then {
@@ -2511,7 +2485,6 @@ matchOrdinalPairRoute: function {
             } else {
                 buf.append "\{ind}\{ct} _mp\{mp} = \{subj};\n"
             }
-            if core.call then emitCallTakeInvalidations :prog :ctx call: core :ind :buf
             subjOnce = "_mp\{mp}"
         } else if loaded then {
             subjOnce = "(*\{subj})"
@@ -2607,17 +2580,14 @@ matchElseNarrowing: function {
     return (matchelse :meT :meSeed)
 }
 
-# emitMatchSubjectTemp -- the `_mN` temporary a match reads a subject no arm
-# can name through, or an ordinal variant, from. A call's owning result is held
-# in the checker's temporary, which frees it -- in a generator, a field of the
-# instance -- and a borrowed field or a reference-returning call is loaded
-# through its pointer.
+# emitMatchSubjectTemp -- the `_mN` temporary a match reads an ordinal variant
+# from, or a constant or a stored field whose payload no arm reads. One reached
+# through a pointer is loaded.
 emitMatchSubjectTemp: function {
     prog: Program.view
     ctx: Ctx
     m: zast.caserow.view
     sx: StringView
-    sxF: exprfacts
     vtid: ztypes.tid
     isUni: bool
     vc: StringView
@@ -2632,17 +2602,6 @@ emitMatchSubjectTemp: function {
         sxM = "(*\{sx})"
     }
     if isUni when (pathIsPointer :prog :ctx n: subjT) then sxM = "(*\{sx})"
-    gfM: genSubjectFieldC :prog :ctx nid: m.subject
-    if gfM.length > 0 then {
-        mtv: (prog.typing.tempOf.get key: m.subject).or d: ztypes.vid.zero
-        mtid: prog.reg.variableTypeOf id: mtv
-        buf.append (destroyLineC :prog :ctx tid: mtid nm: gfM.stringView :ind)
-        buf.append "\{ind}\{gfM} = \{sxM};\n"
-        sxM = gfM.take
-    } else {
-        hoM: values.ownedReceiverHoist :prog :ctx expr: sx exprF: sxF n: subjT
-        if hoM.length > 0 then sxM = hoM.take
-    }
     flushArgHoists :ctx :ind :tmp :buf
     buf.append "\{ind}\{vc}_t _m\{mN} = \{sxM};\n"
 }
@@ -2774,7 +2733,6 @@ emitMatchStmt: function {
             :ctx
             :m
             sx: sx.stringView
-            :sxF
             :vtid
             :isUni
             vc: vc.stringView
