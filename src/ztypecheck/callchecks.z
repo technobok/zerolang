@@ -5689,7 +5689,8 @@ recordArgType: function {argTypes: ListVal ztypes.tid at: u64 tid: ztypes.tid} i
 # function's generic parameters (`j: (Job R).take`) is checked, once the call's
 # instance `mid` fixes the parameter's type, as a concrete call's argument is:
 # an implementer handed to an owned protocol parameter must be wrapped
-# (checkSpecStandIns), exactly as it must when the type is written out.
+# (checkSpecStandIns), exactly as it must when the type is written out, and one
+# handed to a numeric parameter's type (`size: n`) must be its one value.
 checkPartialParamArgs: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -5715,10 +5716,16 @@ checkPartialParamArgs: function {
         slot: nameSlotIn names: pNames name: pn
         islot: nameSlotIn names: instNames name: pn
         if (slot >= pHolderIds.length) or (islot >= instIds.length) then continue
-        if (st.reg.isPartialOf tid: (pHolderIds.get i: slot)).not then continue
+        hid: pHolderIds.get i: slot
+        isNumber: st.typing.isSingletonType tid: hid
+        if (st.reg.isPartialOf tid: hid).not when isNumber.not then continue
         ptid: instIds.get i: islot
         vt: ztypes.tid.zero
         if k <= argTypes.length then vt = argTypes.get i: k - 1
+        if isNumber then {
+            numerics.checkArgTypeMismatch :st :ast :ptid :vt pnId: pn :arg
+            continue
+        }
         if vt.isZero or (numerics.typesCompatible :ast :st a: vt b: ptid) then continue
         aow: argOwnershipOf :st :funcId isCtor: false pnId: pn :vt
         (
@@ -5938,6 +5945,8 @@ inferGenericCallSubs: function {
     funcId: ztypes.tid
     pHolders: (ListVal zast.nameid).view
     pHolderIds: (ListVal ztypes.tid).view
+    # the numbers the arguments give the numeric parameters
+    found: (IdMapV zast.nameid v: numarg)
     # each argument's walked type, by position (0 for a type argument), kept
     # only when `wantTypes`
     argTypes: ListVal ztypes.tid
@@ -6018,9 +6027,12 @@ inferGenericCallSubs: function {
                 bindValueArg
                 :st
                 :ast
+                :call
                 :arg
+                tdecl: (templateDeclOf reg: st.reg typing: st.typing tid: funcId)
                 :gparams
                 :subs
+                :found
                 :holder
                 ptid: (pHolderIds.get i: slot)
                 pnId: b.param
@@ -6114,20 +6126,32 @@ reportUntypedGenericArg: function {
 # bindValueArg -- what one value argument says about the call's generic
 # parameters, through the parameter `pnId` it binds (declared `ptid`, spelled
 # `holder`): a parameter declared as one of the function's own generic
-# parameters binds it, an instance over them unifies against the argument's
-# own arguments, and any other parameter binds nothing and checks the argument.
+# parameters binds it -- a numeric one takes the argument's number -- an
+# instance over them unifies against the argument's own arguments, and any other
+# parameter binds nothing and checks the argument.
 bindValueArg: function {
     st: zenv.ZSymbolTable
     ast: Ast
+    call: callref
     arg: argref
+    # the function's template
+    tdecl: ztypes.declid
     gparams: (ListVal zast.nameid).view
     subs: (IdMapV zast.nameid v: ztypes.tid)
+    found: (IdMapV zast.nameid v: numarg)
     holder: zast.nameid
     ptid: ztypes.tid
     pnId: zast.nameid
     avt: ztypes.tid
     mat: ztypes.tid
 } is {
+    param: st.reg.genericParamNameOfTid :tdecl :ptid
+    if (st.typing.isSingletonType tid: ptid) when param.notZero then {
+        # a number the call writes is the one the argument is checked against
+        if (typeargs.callHasLabel :ast :call label: param) then return
+        typeargs.findSlotNumber :st :ast :tdecl :param argOp: arg.operation vt: avt :found
+        return
+    }
     # a composite parameter buries the template's parameter name one or more
     # levels down, so there is no holder to read: unify the declared partial
     # against the argument's own arguments instead
@@ -6139,6 +6163,7 @@ bindValueArg: function {
         paramTid: ptid
         argTid: mat
         :subs
+        :found
     )
     if (isGenericParamLabel :gparams label: holder).not then {
         checkConcreteGenericArg :st :ast :arg :ptid :pnId vt: avt

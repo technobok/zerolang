@@ -102,22 +102,22 @@ numericParamTypeOwner: function {
 }
 
 # refuseSingletonDeclType -- a declaration of `ownerDecl` typed by a numeric
-# generic parameter of it or of a definition enclosing it, in a place only a
-# field's or a local's type may name one: a function's parameter (`n: cap`,
-# `x: k`) or a marked type (`n: cap.hold`, `stored: cap.hold`). A field's bare
-# `stored: cap` is a slot of the singleton type (singletonFieldType).
+# generic parameter of it or of a definition enclosing it, in a place no value of
+# that type can stand: a function's result (`out cap`, `bareToo`) or a marked
+# type (`n: cap.hold`, `stored: cap.hold`). A field or a parameter of the bare
+# type, `stored: cap`, is a slot of the singleton type (singletonMemberType).
 refuseSingletonDeclType: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
     ownerDecl: ztypes.declid
-    isFunction: bool
+    bareToo: bool
     typeNid: zast.nodeid
 } is {
     if typeNid.isZero then return
     n: ast.nodes.getView i: typeNid
     an: zast.atomNameIdOf :n
     baseNid: typeNid
-    if an.notZero when isFunction.not then return
+    if an.notZero when bareToo.not then return
     if an.isZero then {
         baseNid = markedTyperefBase :ast nid: typeNid
         if baseNid.isZero then return
@@ -1419,7 +1419,7 @@ foldedDeclType: function {
     dm: argref
 } out ztypes.tid is {
     declare.refuseNumericParamName :st :ast :ownerTid :dm
-    sgT: singletonFieldType :st :ast :ownerTid :dm
+    sgT: singletonMemberType :st :ast :ownerTid :dm
     if sgT.notZero then return sgT
     ownerDecl: st.typing.declIdOfType typeId: ownerTid
     if (numericParamsInScope :st scope: ownerDecl) then {
@@ -1428,7 +1428,7 @@ foldedDeclType: function {
             :st
             :ast
             :ownerDecl
-            isFunction: (st.reg.typetypeOf typeId: ownerTid) == ztypes.ztypetype.functionType
+            bareToo: false
             typeNid: dm.operation
         )
         if (refusePerInstanceDefault :st :ast :ownerTid :dm) then return ztypes.tid
@@ -1544,20 +1544,19 @@ defaultReadsNumericParam: function {
     return (constReadsNumericParam :st :ast owner: ownerDecl opId: node)
 }
 
-# singletonFieldType -- a type's field declared by a numeric generic parameter
-# of the type or of a definition enclosing it (`stored: cap`): a slot of the
-# parameter's singleton type -- the parameter's own type in the template
-# (abstractSingletonOf), its instance's singleton type in each instance
-# (completeIdSubs) -- whose default is that type's one value
-# (recordNumericDefaults). 0 for any other declaration: a function's parameter
-# so declared is a type-ref, which refuseSingletonTypeRef refuses.
-singletonFieldType: function {
+# singletonMemberType -- a type's field, or a function's parameter, declared by a
+# numeric generic parameter of its owner or of a definition enclosing it
+# (`stored: cap`, `size: n`): a slot of the parameter's singleton type -- the
+# parameter's own type in the template (abstractSingletonOf), its instance's
+# singleton type in each instance (completeIdSubs). A field defaults to that
+# type's one value (recordNumericDefaults); a parameter is given it by each call
+# (numerics.checkSlotNumber). 0 for any other declaration.
+singletonMemberType: function {
     st: zenv.ZSymbolTable
     ast: Ast
     ownerTid: ztypes.tid
     dm: argref
 } out ztypes.tid is {
-    if (st.reg.typetypeOf typeId: ownerTid) == ztypes.ztypetype.functionType then return ztypes.tid
     vnId: zast.atomNameIdOf n: (ast.nodes.getView i: dm.operation)
     if vnId.isZero then return ztypes.tid
     # the parameter is the owner's or an enclosing definition's -- a unit's --
@@ -1570,7 +1569,7 @@ singletonFieldType: function {
     if bound.isZero then return ztypes.tid
     fd: st.typing.declMemberIdOf parentTypeId: ownerTid nameId: dm.name
     if fd.isZero then return ztypes.tid
-    (
+    if (st.reg.typetypeOf typeId: ownerTid) != ztypes.ztypetype.functionType then (
         st.typing.declSetDefaultId
         parentTypeId: ownerTid
         nameId: dm.name
@@ -2369,7 +2368,8 @@ unitTemplateKeyOf: function {
 # `monoId` sees it: a partial completed with the instance's arguments, and a
 # parameter, or a type or alias the template declares, replaced by the
 # instance's own (`subs`), or a type an enclosing generic unit declares by its
-# owning instance's copy. The type itself when nothing substitutes.
+# owning instance's copy; a numeric parameter's own type is replaced by the
+# instance's (instanceSingletonOf). The type itself when nothing substitutes.
 unitMonoTypeOf: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -2379,6 +2379,10 @@ unitMonoTypeOf: function {
     subs: (IdMapV zast.nameid v: ztypes.tid).view
     tid: ztypes.tid
 } out ztypes.tid is {
+    # a partial instance (`(T m: n)`) has none: its argument replaces the parameter
+    number: tid
+    if (st.typing.isSingletonType :tid) then number = instanceSingletonOf :st mono: monoId :tid
+    if number != tid then return number
     tdecl: st.typing.declIdOfType typeId: tplId
     r: tid
     if (st.reg.isPartialOf :tid) then {
@@ -2393,6 +2397,27 @@ unitMonoTypeOf: function {
     # that unit's instance's copy
     copy: instanceCopyOf :st mono: monoId tid: r
     return (instantiate.writtenUnderArgs :st :ast mono: monoId tid: copy)
+}
+
+# instanceSingletonOf -- `tid`, the type of a numeric generic parameter of a unit
+# template, as the unit's instance `mono` has it, or the nearest instance owning
+# that one (`size: n` in a unit nested in the one that has `n`); `tid` itself
+# when neither does.
+instanceSingletonOf: function {
+    st: zenv.ZSymbolTable.view mono: ztypes.tid tid: ztypes.tid
+} out ztypes.tid is {
+    own: mono
+    for own.notZero loop {
+        org: st.reg.genericOriginOf tid: own
+        if org.isZero then return tid
+        param: st.reg.genericParamNameOfTid tdecl: (st.typing.declIdOfType typeId: org) ptid: tid
+        if param.notZero then {
+            sg: st.typing.singletonOf instance: own :param
+            if sg.notZero then return sg
+        }
+        own = st.reg.ownerTidOf tid: own
+    }
+    return tid
 }
 
 # instanceCopyOf -- `tid`, a member of a generic unit template, as the instance
@@ -2785,6 +2810,78 @@ numericGenericArgRead: function {
     return (numarg state: numargstate.value bits: (instantiate.constBits64 :st :v))
 }
 
+# valueConst -- the constant that the value at `nid`, of type `vt` and already
+# walked, is: the one value of its type when that is a singleton type, else what
+# the walk folded it to; noConst for a run-time value.
+valueConst: function {
+    st: zenv.ZSymbolTable ast: Ast.view vt: ztypes.tid nid: zast.nodeid
+} out ztypes.cval is {
+    if (st.typing.isSingletonType tid: vt) then {
+        return (singletonAsBound :st v: (st.typing.singletonValueOf tid: vt))
+    }
+    nameId: atomNameId :ast n: (ast.nodes.getView i: nid)
+    if nameId.notZero when (isNumericLiteralNameAt :ast ref: nameId) then {
+        lt: zast.nameTextAt :ast ref: nameId
+        return (consteval.constLiteralValue :st name: lt.stringView)
+    }
+    return (singletonAsBound :st v: (st.typing.nodeConstAt :nid))
+}
+
+# valueWaitsForInstance -- the value at `nid`, of type `vt`, has no constant in
+# this walk and has one in each instance's: it is of a numeric generic
+# parameter's type, or reads such a parameter, of the template being walked.
+valueWaitsForInstance: function {
+    st: zenv.ZSymbolTable ast: Ast vt: ztypes.tid nid: zast.nodeid
+} out bool is {
+    if (valueConst :st :ast :vt :nid).kind.none.not then return false
+    if (st.typing.isSingletonType tid: vt) then return true
+    return st.templateWalk and (constReadsNumericParam :st :ast owner: st.curScope opId: nid)
+}
+
+# numberOfValue -- the number that the argument `argOp`, a value of type `vt`
+# already walked, gives the numeric generic parameter `param` that types its own
+# parameter (`size: n` met by `size: 5`): the one value of its type when that is
+# a singleton type, else its constant. It stands in for the parameter's integer
+# type as a written argument does (numericGenericArgRead), and anything read at
+# run time is refused.
+numberOfValue: function {
+    ast: Ast
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    tdecl: ztypes.declid
+    param: zast.nameid
+    argOp: zast.nodeid
+    vt: ztypes.tid
+} out numarg is {
+    refused: numarg state: numargstate.refused bits: 0
+    if (valueWaitsForInstance :st :ast :vt nid: argOp) then return (
+        numarg
+        state: numargstate.dependent
+        bits: 0
+    )
+    v: valueConst :st :ast :vt nid: argOp
+    if v.kind.ivalKind.not then {
+        nameId: atomNameId :ast n: (ast.nodes.getView i: argOp)
+        why: "is a run-time value"
+        if v.isConst then why = "is not an integer"
+        reportNumericArg :ast :st :tdecl :param :argOp :nameId :why
+        return refused
+    }
+    cd: st.reg.genericParamConstraintOf :tdecl paramName: param
+    if (
+        consteval.numericArgStandsIn
+        :ast
+        :st
+        :scope
+        :tdecl
+        :param
+        :argOp
+        :cd
+        :v
+    ).not then return refused
+    return (numarg state: numargstate.value bits: (instantiate.constBits64 :st :v))
+}
+
 # argfold -- a non-literal numeric generic argument evaluated: its value, or
 # that its refusal is already reported.
 argfold: record {
@@ -3025,9 +3122,9 @@ nameNamesType: function {
 }
 
 # memberRefusedForNumericParam -- member `nameId` of `owner` was refused where it
-# is written for naming a numeric generic parameter: typed by one where only a
-# field may be (refuseSingletonDeclType), or defaulted to a value computed from
-# one (refusePerInstanceDefault), or it is a unit instance's copy of a parameter
+# is written for naming a numeric generic parameter: typed by one with a marker
+# (refuseSingletonDeclType), defaulted to a value computed from one
+# (refusePerInstanceDefault), or it is a unit instance's copy of a parameter
 # so refused (refusedParamCopies). A refusal is always reported, so a program
 # with no errors has none.
 memberRefusedForNumericParam: function {
@@ -3044,20 +3141,12 @@ memberRefusedForNumericParam: function {
     if op.isZero then return false
     ownerDecl: templateDeclOf reg: st.reg typing: st.typing tid: owner
     if (defaultReadsNumericParam :st :ast :ownerDecl node: op) then return true
-    base: op
-    if (zast.atomNameIdOf n: (ast.nodes.getView i: op)).isZero then base = (
-        markedTyperefBase
-        :ast
-        nid: op
-    )
+    # one of the bare type is a slot of the singleton type, and is not refused
+    base: markedTyperefBase :ast nid: op
     if base.isZero then return false
     bn: zast.atomNameIdOf n: (ast.nodes.getView i: base)
     if bn.isZero then return false
-    if (numericParamOwnerFrom :st scope: ownerDecl nameId: bn).isZero then return false
-    # a type's bare field so named is a slot of the singleton type, which the
-    # construction fills (missingCtorFields skips it by its type)
-    if base != op then return true
-    return (st.reg.typetypeOf typeId: owner) == ztypes.ztypetype.functionType
+    return (numericParamOwnerFrom :st scope: ownerDecl nameId: bn).notZero
 }
 
 # markedTyperefBase -- the base of a marked type-ref, `T` in `T.hold`; 0 for any

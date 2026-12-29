@@ -1622,7 +1622,7 @@ These are defaults for types. For defaults of values see [> to: default-values D
 
 A parameter bound by an integer type ([~ "size: u64.generic"]) is filled in with a number that is known at compile time: a literal, a
 constant, or an expression of constants. A value known only at run time is refused (E0600), and so is a number outside the type's range
-(E0100). It always has to be written or have a default; it is never found from other arguments. Each number makes an instance of its own.
+(E0100). The number is written, or found from an argument whose type has it (see below), or the parameter has a default. Each number makes an instance of its own.
 
 [code language: zerolang """
   Box: record {
@@ -1671,7 +1671,7 @@ A generic parameter that is found from [~ cap], or from a variable of its type, 
 
 [p [b Slots.]]
 
-A field or a variable of this type ([~ "stored: cap"], [~ "c: cap"]) is a [_* slot]. It holds the number at run time.
+A field, a variable or a parameter of this type ([~ "stored: cap"], [~ "c: cap"]) is a [_* slot]. It holds the number at run time.
 
 [ul]:
   [* The compiler sets a slot field. It is no argument of the constructor (E0300).]
@@ -1679,26 +1679,58 @@ A field or a variable of this type ([~ "stored: cap"], [~ "c: cap"]) is a [_* sl
   [* Reading it is no constant: it can't size an array (E0600), and an [~ if] on it is decided at run time.]
   [* It is compared by [~ ==] as any field is.]
 
+[p [b A number found from an argument.]]
+
+A parameter whose type is a generic parameter for a number takes the number from the call. The function reads it as an ordinary
+variable:
+
+[code language: zerolang """
+  # the slot after slot i of a ring of `size` slots
+  step: function as { n: u64.generic } in {i: u64 size: n} out u64 is {
+      return (if (i + 1) == size then 0 else i + 1)
+  }
+
+  sum: function as { k: u64.generic } in {a: (array i64 to: k)} out i64 is {
+      total: 0
+      for each x: a.listView loop total = total + x
+      return total
+  }
+
+  main: function is {
+      print "\{step i: 3 size: 5} \{step i: 4 size: 5}" # n is 5: 4, then 0
+      a: array i64 to: 3
+      a.set i: 0 item: 7
+      print "\{sum a}" # k is 3, from the type of a
+  }
+  """]
+
+[ul]:
+  [* The argument is a compile-time integer, as a number that is written is. A value known only at run time is refused (E0600).]
+  [* The first argument that has the number decides it, unless the call writes it ([~ "step n: 5 i: 3 size: 5"]). Every other argument of the
+    type has to be that number (E0100).]
+  [* The parameter is a slot: the function can't write it.]
+  [* A method can take its type's number in the same way: with [~ "grow: function {:this by: cap}"] in [~ Box], [~ b.grow] takes only 5 for a
+    [~ (Box cap: 5)].]
+  [* A [~ create] that the type writes can have such a parameter, and a construction then finds the number from it.]
+
 [p [b Where it is a type.]]
 
-[~ cap] can be the type of a field and of a variable, and the argument of another generic type:
+[~ cap] can be the type of a field, of a parameter and of a variable, and the argument of another generic type:
 [~ "slots: (array t: i64 to: cap)"]. An expression can be the argument only in a body, not in a declared type (E0600).
 
-It can't be the type of a parameter or of a result, have a marker, or be a type argument (E0100). Use its bound there, [~ u32], and
-read [~ cap] for the number:
+It can't be the type of a result, have a marker, or be a type argument (E0100). Use its bound there, [~ u32], and read [~ cap] for the
+number:
 
 [code language: zerolang error: E0100 """
-  Box: class {
-      used: u32
-      # error E0100: a parameter cannot have the type cap
-      grow: function {:this n: cap} is {
-          this.used = this.used + n
-      }
-  } as { cap: u32.generic }
+  Box: class { used: u32 } as {
+      cap: u32.generic
+      # error E0100: a result cannot have the type cap
+      limit: function {:this} out cap is { return cap }
+  }
 
   main: function is {
       b: (Box cap: 5) used: 0
-      b.grow n: 5
+      print "\{b.limit}"
   }
   """]
 

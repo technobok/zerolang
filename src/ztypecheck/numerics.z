@@ -1502,6 +1502,52 @@ neverValueHint: function {st: zenv.ZSymbolTable.view nid: zast.nodeid} out Strin
     return "".string
 }
 
+# checkSlotNumber -- the argument of a parameter whose type `ptid` is a numeric
+# generic parameter's: a value of the parameter's integer type, known where it is
+# compiled and equal to the type's one value. In the template's own walk neither
+# side may have a value, and each instance's walk compares them.
+checkSlotNumber: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    ptid: ztypes.tid
+    vt: ztypes.tid
+    pnId: zast.nameid
+    arg: argref
+} is {
+    errs: st.typing.reportCount
+    bound: st.typing.typedefBaseTidOf tid: ptid
+    checkArgTypeMismatch :st :ast ptid: bound :vt :pnId :arg
+    want: st.typing.singletonValueOf tid: ptid
+    if want.kind.none or (st.typing.reportCount != errs) then return
+    if (statics.valueWaitsForInstance :st :ast :vt nid: arg.operation) then return
+    v: statics.valueConst :st :ast :vt nid: arg.operation
+    if v.kind.ivalKind when (
+        (
+            instantiate.constBits64
+            :st
+            :v
+        ) ==
+        (instantiate.constBits64 :st v: want)
+    ) then return
+    wt: consteval.constIntText :st v: want
+    got: "a value known only at run time".string
+    if v.isConst then got = consteval.constIntText :st :v
+    pn: zast.nameTextAt :ast ref: pnId
+    tn: specWrittenName :st :ast tid: ptid
+    (
+        addErrorWithHint
+        :st
+        nodeid: arg.nid
+        lineno: arg.lineno
+        colno: arg.colno
+        e: zast.err.typeError
+        msg: "argument '\{pn}' takes only \{wt}, the one value of its type '\{tn}', got \{got}"
+        note: String
+        hint: String
+        width: 1
+    )
+}
+
 # checkArgTypeMismatch -- the argument's type must fit the parameter it binds.
 # An unresolved value is reported only when no earlier error already explains
 # it, and a literal only when its parameter's type resolved.
@@ -1514,6 +1560,10 @@ checkArgTypeMismatch: function {
     arg: argref
 } is {
     if ptid.isZero or vt.isZero or (refuseNeverArgument :st :ast :vt :arg) then return
+    if (st.typing.isSingletonType tid: ptid) then {
+        checkSlotNumber :st :ast :ptid :vt :pnId :arg
+        return
+    }
     # a unit is no declared type: one written as a parameter's or a field's type
     # was refused there, and no value is judged against it
     if (st.reg.typetypeOf typeId: ptid) == ztypes.ztypetype.unitType then return

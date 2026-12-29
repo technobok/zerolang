@@ -1594,7 +1594,7 @@ reportSingletonPlacement: function {
         lineno: (nodeLine :n)
         colno: (nodeCol :n)
         e: zast.err.typeError
-        msg: "'\{written}' is a numeric generic parameter: as a type it has one value, so it types only a field or a local"
+        msg: "'\{written}' is a numeric generic parameter: as a type it has one value, so it types only a field, a parameter or a local"
         note: "".string
         hint: "take or return its bound, `\{bound}`, and read `\{written}` for the value"
         :width
@@ -1618,6 +1618,20 @@ refuseSingletonPathType: function {
     bn: st.reg.nameOf tid: bound
     reportSingletonPlacement :st :ast :nid written: tw.stringView bound: bn.stringView width: 1
     return bound
+}
+
+# refuseMarkedSingletonPath -- a parameter's type-ref `nid` that names such a type
+# through a path: `x: B5.cap` is a slot of the type, and one with a marker
+# (`x: B5.cap.hold`) is refused (refuseSingletonPathType). The type it declares.
+refuseMarkedSingletonPath: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    nid: zast.nodeid
+    tid: ztypes.tid
+} out ztypes.tid is {
+    marker: declare.returnMarkerAt :ast oId: nid
+    if marker == ztypes.zparamownership.noneMode then return tid
+    return (refuseSingletonPathType :st :ast :nid :tid)
 }
 
 # shellHeadIsGeneric -- whether a type-reference shell's head names a generic
@@ -2167,9 +2181,9 @@ refuseGenericAmongParams: function {st: zenv.ZSymbolTable ast: Ast.view pm: argr
 }
 
 # genericParamIsType -- whether `name` is a generic parameter of `tdecl` that stands
-# for a type. A numeric one is no type parameter of a signature: a parameter
-# or return it types is refused (refuseSingletonDeclType) and keeps the bound's
-# type.
+# for a type. A numeric one is no type parameter of a signature: a parameter it
+# types is a slot of its singleton type (statics.singletonMemberType), and a
+# return is refused (refuseSingletonDeclType) and keeps the bound's type.
 genericParamIsType: function {
     st: zenv.ZSymbolTable.view
     tdecl: ztypes.declid
@@ -2243,7 +2257,7 @@ recordFunctionReturn: function {
         :st
         :ast
         ownerDecl: fnDecl
-        isFunction: true
+        bareToo: true
         typeNid: frOpt
     )
     if isgen then {
@@ -2766,6 +2780,7 @@ bindValueArgSub: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
     ast: Ast
+    call: callref
     opId: zast.nodeid
     pk: zast.nameid
     fNames: (ListVal zast.nameid).view
@@ -2773,6 +2788,7 @@ bindValueArgSub: function {
     ptNames: (ListVal zast.nameid).view
     ptTids: (ListVal ztypes.tid).view
     subs: (IdMapV zast.nameid v: ztypes.tid)
+    valueSubs: (IdMapV zast.nameid v: u64)
     boundParams: IdSet zast.nameid
     tk: ztypes.declid
 } is {
@@ -2786,7 +2802,21 @@ bindValueArgSub: function {
     }
     if vt0.isZero then return
     if gfound.not then {
-        bindPartialRowArg :st :ast :pk :ptNames :ptTids argTid: vt0 :subs :boundParams :tk
+        (
+            bindPartialRowArg
+            :st
+            :ast
+            :call
+            :pk
+            :ptNames
+            :ptTids
+            :opId
+            argTid: vt0
+            :subs
+            :valueSubs
+            :boundParams
+            :tk
+        )
         return
     }
     mv0: valuechecks.typeFromValue :ast :st t: vt0
@@ -2808,22 +2838,37 @@ bindValueArgSub: function {
 # bindPartialRowArg -- a label naming a row typed OVER the template's params
 # (`v: (ListVal t: t)`, a field `c: (slot t: t)`) infers them from the value's
 # own arguments, as a generic function's parameter of that shape does
-# (bindPartialParamSubs); each newly bound param joins the instance's name.
+# (bindPartialParamSubs), and one naming a `create` parameter of a numeric
+# param's type takes the number from the value (findSlotNumber); each newly
+# bound param joins the instance's name.
 bindPartialRowArg: function {
     st: zenv.ZSymbolTable
     ast: Ast
+    call: callref
     pk: zast.nameid
     ptNames: (ListVal zast.nameid).view
     ptTids: (ListVal ztypes.tid).view
+    opId: zast.nodeid
     argTid: ztypes.tid
     subs: (IdMapV zast.nameid v: ztypes.tid)
+    valueSubs: (IdMapV zast.nameid v: u64)
     boundParams: IdSet zast.nameid
     tk: ztypes.declid
 } is {
     pio: fieldParamIndexOf names: ptNames name: pk
     if pio.none then return
     gparams: st.reg.genericParamNamesOf tdecl: tk
-    bindPartialParamSubs :st :ast :gparams paramTid: (ptTids.get i: pio) :argTid :subs
+    ptid: ptTids.get i: pio
+    found: IdMapV zast.nameid v: numarg
+    if (st.typing.isSingletonType tid: ptid) then {
+        param: st.reg.genericParamNameOfTid tdecl: tk :ptid
+        # a number the construction writes is the one the value is checked against
+        if (callHasLabel :ast :call label: param) or param.isZero then return
+        findSlotNumber :st :ast tdecl: tk :param argOp: opId vt: argTid :found
+    } else {
+        bindPartialParamSubs :st :ast :gparams paramTid: ptid :argTid :subs :found
+    }
+    takeFoundNumbers :st :found valSubs: valueSubs
     for each gp: gparams loop {
         if (boundParams.has item: gp) then continue
         bv: (subs.get key: gp).or d: ztypes.tid.zero
@@ -2839,6 +2884,7 @@ inferConstructionArg: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
     ast: Ast
+    call: callref
     argId: zast.nodeid
     argIdx: u64
     primaryName: zast.nameid
@@ -2889,6 +2935,7 @@ inferConstructionArg: function {
             :st
             :unitDecl
             :ast
+            :call
             :opId
             :pk
             :fNames
@@ -2896,6 +2943,7 @@ inferConstructionArg: function {
             :ptNames
             :ptTids
             :subs
+            :valueSubs
             :boundParams
             :tk
         )
@@ -3552,7 +3600,6 @@ checkGenericTypedefCall: function {
             :ast
             :call
             :tplId
-            :tk
             :missing
             bound: (subs.length + valSubs.length) > 0
         )
@@ -3631,7 +3678,7 @@ typedefInstanceSubs: function {
     }
     tk: st.typing.declIdOfType typeId: tplId
     gparams: st.reg.genericParamNamesOf tdecl: tk
-    if (bindTypedefFromSubs :st :ast :tplId :gparams :vt :subs).not then {
+    if (bindTypedefFromSubs :st :ast :tplId :gparams :vt :subs :valSubs).not then {
         bo: st.reg.genericOriginOf tid: (st.typing.typedefBaseTidOf tid: tplId)
         # a typedef of its own parameter was refused where it is declared
         if bo.isZero then return false
@@ -3676,32 +3723,26 @@ typedefMissingParam: function {
 
 # reportTypedefMissingParam -- a generic typedef construction that leaves a
 # parameter unbound, worded as a generic construction's is: nothing inferred,
-# one parameter not inferred, or a numeric one, which is never inferred.
+# or one parameter not inferred.
 reportTypedefMissingParam: function {
     st: zenv.ZSymbolTable
     ast: Ast
     call: callref
     tplId: ztypes.tid
-    tk: ztypes.declid
     missing: zast.nameid
     bound: bool
 } is {
     tname: specWrittenName :st :ast tid: tplId
     mn: zast.nameTextAt :ast ref: missing
     mm: "cannot infer type arguments for generic type '\{tname}'"
-    me: zast.err.genericError
     if bound then mm = "cannot infer generic parameter '\{mn}' for '\{tname}'"
-    if (st.reg.genericParamConstraintOf tdecl: tk paramName: missing).numKind.has then {
-        mm = "missing required argument '\{mn}': generic parameter '\{mn}' of '\{tname}' takes a compile-time integer, which is never inferred"
-        me = zast.err.callError
-    }
     (
         addErrorWithHint
         :st
         nodeid: call.nid
         lineno: call.lineno
         colno: call.colno
-        e: me
+        e: zast.err.genericError
         msg: mm
         note: String
         hint: String
@@ -3770,6 +3811,7 @@ bindTypedefFromSubs: function {
     gparams: (ListVal zast.nameid).view
     vt: ztypes.tid
     subs: (IdMapV zast.nameid v: ztypes.tid)
+    valSubs: (IdMapV zast.nameid v: u64)
 } out bool is {
     pb: st.typing.typedefBaseTidOf tid: tplId
     if pb.isZero then return false
@@ -3781,11 +3823,13 @@ bindTypedefFromSubs: function {
         depth = depth + 1
         co: st.reg.genericOriginOf tid: cur
         if co == tplId then {
-            bindTypedefOwnArgs :st inst: cur :gparams :subs
+            bindTypedefOwnArgs :st inst: cur :gparams :subs :valSubs
             return true
         }
         if (co == bo) or (cur == bo) then {
-            bindPartialParamSubs :st :ast :gparams paramTid: pb argTid: cur :subs
+            found: IdMapV zast.nameid v: numarg
+            bindPartialParamSubs :st :ast :gparams paramTid: pb argTid: cur :subs :found
+            takeFoundNumbers :st :found :valSubs
             return true
         }
         nxt: st.typing.typedefBaseTidOf tid: cur
@@ -3802,6 +3846,7 @@ bindTypedefOwnArgs: function {
     inst: ztypes.tid
     gparams: (ListVal zast.nameid).view
     subs: (IdMapV zast.nameid v: ztypes.tid)
+    valSubs: (IdMapV zast.nameid v: u64)
 } is {
     n: st.reg.genericArgCount specId: inst
     if gparams.length < n then n = gparams.length
@@ -3809,6 +3854,8 @@ bindTypedefOwnArgs: function {
     for i < n loop {
         ta: st.reg.genericTypeArgAt specId: inst ordinal: i
         if ta.notZero then subs.set key: (gparams.get :i) value: ta
+        va: st.reg.genericValueArgAt specId: inst ordinal: i
+        if va.some then valSubs.set key: (gparams.get :i) value: va
         i = i + 1
     }
 }
@@ -4313,7 +4360,9 @@ checkGenericTypeCall: function {
 # argument that is itself a partial recurses -- that is what makes
 # `(Pair t: (Cell :t))` bind at all. A parameter over a generic PROTOCOL met by
 # a type that implements an instance of it (`(Job R)` met by a `Name` declaring
-# `job: (Job String)`) binds against that instance's arguments.
+# `job: (Job String)`) binds against that instance's arguments. A number binds a
+# numeric parameter in the same way (`(array :t to: k)`), and one that only an
+# instance has is noted as an argument that names it is.
 bindPartialParamSubs: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -4321,13 +4370,23 @@ bindPartialParamSubs: function {
     paramTid: ztypes.tid
     argTid: ztypes.tid
     subs: (IdMapV zast.nameid v: ztypes.tid)
+    found: (IdMapV zast.nameid v: numarg)
 } is {
     if (st.reg.isPartialOf tid: paramTid).not then return
     po9: st.reg.genericOriginOf tid: paramTid
     if po9.isZero then return
     if (st.reg.genericOriginOf tid: argTid) != po9 then {
         conf: conform.implementedInstanceOf :st impl: argTid origin: po9
-        if conf.notZero then bindPartialParamSubs :st :ast :gparams :paramTid argTid: conf :subs
+        if conf.notZero then (
+            bindPartialParamSubs
+            :st
+            :ast
+            :gparams
+            :paramTid
+            argTid: conf
+            :subs
+            :found
+        )
         return
     }
     n9: st.reg.genericArgCount specId: paramTid
@@ -4336,18 +4395,78 @@ bindPartialParamSubs: function {
     for i9 < n9 loop {
         pa9: st.reg.genericTypeArgAt specId: paramTid ordinal: i9
         aa9: st.reg.genericTypeArgAt specId: argTid ordinal: i9
-        # a numeric argument binds no parameter: a numeric parameter is written,
-        # never inferred
-        if (st.reg.genericValueArgAt specId: argTid ordinal: i9).some then {
-            i9 = i9 + 1
-            continue
-        }
         if (st.reg.isPartialOf tid: pa9) then {
-            bindPartialParamSubs :st :ast :gparams paramTid: pa9 argTid: aa9 :subs
+            bindPartialParamSubs :st :ast :gparams paramTid: pa9 argTid: aa9 :subs :found
+        } else if (st.typing.isSingletonType tid: pa9) then {
+            na9: st.reg.genericValueArgAt specId: argTid ordinal: i9
+            bindMetNumber :st :gparams paramTid: pa9 number: na9 :found
         } else {
             bindOneGenericParam :st :ast :gparams paramTid: pa9 argTid: aa9 :subs
         }
         i9 = i9 + 1
+    }
+}
+
+# findSlotNumber -- the argument `argOp`, a value of type `vt`, binds a parameter
+# of the type of `param`, the numeric generic parameter of `tdecl` that it gives
+# the number for (`size: 5` with `size: n`), unless an earlier argument gave it.
+findSlotNumber: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    tdecl: ztypes.declid
+    param: zast.nameid
+    argOp: zast.nodeid
+    vt: ztypes.tid
+    found: (IdMapV zast.nameid v: numarg)
+} is {
+    if vt.isZero or (found.has key: param) then return
+    na: statics.numberOfValue :ast :st scope: st.curScope :tdecl :param :argOp :vt
+    found.set key: param value: na
+}
+
+# callHasLabel -- an argument of the call is labelled `label`.
+callHasLabel: function {ast: Ast.view call: callref label: zast.nameid} out bool is {
+    k: u64
+    for k < call.nargs loop {
+        if (
+            (argRefAt :ast nid: (zast.callArgAt :ast nid: call.nid i: k)).name == label
+        ) then return true
+        k = k + 1
+    }
+    return false
+}
+
+# bindMetNumber -- the numeric generic parameter whose singleton type is
+# `paramTid`, met by `number` in the argument's type: found, unless it is no
+# parameter of the template or an earlier argument gave it. None is a number
+# that only an instance has.
+bindMetNumber: function {
+    st: zenv.ZSymbolTable
+    gparams: (ListVal zast.nameid).view
+    paramTid: ztypes.tid
+    number: optionval u64
+    found: (IdMapV zast.nameid v: numarg)
+} is {
+    row: st.typing.singletons.get key: paramTid
+    if row.none then return
+    if (gparams.contains row.param).not or (found.has key: row.param) then return
+    na: numarg state: numargstate.dependent bits: 0
+    if number.some then na = numarg state: numargstate.value bits: number
+    found.set key: row.param value: na
+}
+
+# takeFoundNumbers -- each number the arguments gave (`found`) bound, unless the
+# construction writes it (`valSubs`).
+takeFoundNumbers: function {
+    st: zenv.ZSymbolTable
+    found: (IdMapV zast.nameid v: numarg).view
+    valSubs: (IdMapV zast.nameid v: u64)
+} is {
+    for each e: found.iterateItems loop {
+        if (valSubs.has key: e.key).not then {
+            if e.value.state.dependent then st.walk.numericArgDependent = true
+            if e.value.state.value then valSubs.set key: e.key value: e.value.bits
+        }
     }
 }
 
@@ -4385,8 +4504,9 @@ bindOneGenericParam: function {
 }
 
 # bindCallNumericParam -- a generic call's numeric parameter bound: the value
-# the call writes, else its default (`dvs`), else refused -- a numeric
-# parameter is never inferred. False when refused.
+# the call writes, else the number an argument gave (`found`), else its default
+# (`dvs`), else refused. False when refused, and when the argument that would
+# give it is missing (reportUninferredCallParam).
 bindCallNumericParam: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
@@ -4394,15 +4514,24 @@ bindCallNumericParam: function {
     call: callref
     tdecl: ztypes.declid
     param: zast.nameid
+    found: (IdMapV zast.nameid v: numarg).view
     dvs: (IdMapV zast.nameid v: u64).view
     vsI: (IdMapV zast.nameid v: u64)
+    pHolderIds: (ListVal ztypes.tid).view
 } out bool is {
+    na: numarg state: numargstate.refused bits: 0
+    written: callWritesLabel :st :ast :call label: param
+    given: found.get key: param
     dnv: dvs.get key: param
-    if (callWritesLabel :st :ast :call label: param).not when dnv.some then {
-        vsI.set key: param value: dnv
-        return true
+    if written.not when given.some then {
+        na = given
+    } else if written.not when dnv.some then {
+        na = numarg state: numargstate.value bits: dnv
+    } else if written.not when (holdersMention :st :tdecl :pHolderIds :param) then {
+        return false
+    } else {
+        na = genericCallNumericArg :st :unitDecl :ast :call :tdecl :param
     }
-    na: genericCallNumericArg :st :unitDecl :ast :call :tdecl :param
     if na.state.dependent then {
         st.walk.numericArgDependent = true
         return true
@@ -4434,8 +4563,7 @@ typeArgumentFor: function {
 }
 
 # genericCallNumericArg -- the value a generic function call writes for its
-# numeric parameter `param`. A numeric parameter is not inferred from the other
-# arguments, so an unwritten one is refused.
+# numeric parameter `param`. One that nothing gives is refused.
 genericCallNumericArg: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
@@ -4468,7 +4596,7 @@ genericCallNumericArg: function {
         lineno: call.lineno
         colno: call.colno
         e: zast.err.callError
-        msg: "missing required argument '\{pn}': generic parameter '\{pn}' of '\{tn}' takes a compile-time integer, which is never inferred"
+        msg: "missing required argument '\{pn}': generic parameter '\{pn}' of '\{tn}' takes a compile-time integer"
         note: String
         hint: String
         width: 0
@@ -4555,7 +4683,8 @@ reportUninferredCallParam: function {
 }
 
 # bindCallParams -- a generic call's parameters bound, in declaration order:
-# a numeric one from what the call writes or its default, any other from the
+# a numeric one from what the call writes, an argument gives (`found`) or its
+# default, any other from the
 # inference (`subs`, defaults filled) with its bound checked; each adds its
 # component to `sfx`. A parameter nothing binds is reported
 # (reportUninferredCallParam). False when any is unbound.
@@ -4567,6 +4696,7 @@ bindCallParams: function {
     tdecl: ztypes.declid
     gparams: (ListVal zast.nameid).view
     subs: (IdMapV zast.nameid v: ztypes.tid).view
+    found: (IdMapV zast.nameid v: numarg).view
     dvs: (IdMapV zast.nameid v: u64).view
     vsI: (IdMapV zast.nameid v: u64)
     fname: StringView
@@ -4586,8 +4716,10 @@ bindCallParams: function {
                 :call
                 :tdecl
                 param: gp3
+                :found
                 :dvs
                 :vsI
+                :pHolderIds
             ).not then allOk = false
             continue
         }

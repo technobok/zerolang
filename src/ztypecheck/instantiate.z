@@ -3997,6 +3997,7 @@ inferConstructionSubs: function {
             :st
             :unitDecl
             :ast
+            :call
             :argId
             argIdx: kAiter
             :primaryName
@@ -4037,12 +4038,15 @@ stageRowsOf: function {
 # classifyInferenceRows -- which of a template's rows infer its params: one
 # typed as a bare param binds it by name (`fNames`/`fParams`), and one typed as
 # a type application over the params (`(ListVal t: t)`, `(slot t: t)`) binds
-# them from the argument's own arguments (`ptNames`/`ptTids`).
+# them from the argument's own arguments (`ptNames`/`ptTids`), as does one of
+# the first `createRows`, those of a `create` the template writes, typed by a
+# numeric param (`size: cap`).
 classifyInferenceRows: function {
     st: zenv.ZSymbolTable.view
     tk: ztypes.declid
     childNames: (ListVal zast.nameid).view
     rowTids: (ListVal ztypes.tid).view
+    createRows: u64
     fNames: ListVal zast.nameid
     fParams: ListVal zast.nameid
     ptNames: ListVal zast.nameid
@@ -4054,7 +4058,11 @@ classifyInferenceRows: function {
         # a row typed by one of the template's own parameters, by id: a type
         # merely spelled like one (`lib.T`) is no parameter
         paramName: st.reg.genericParamNameOfTid tdecl: tk ptid: rowTid
-        if paramName.notZero then {
+        isNumber: st.typing.isSingletonType tid: rowTid
+        if isNumber when ci3 < createRows then {
+            ptNames.append (childNames.get i: ci3)
+            ptTids.append rowTid
+        } else if isNumber then null else if paramName.notZero then {
             fNames.append (childNames.get i: ci3)
             fParams.append paramName
         } else if (st.reg.isPartialOf tid: rowTid) then {
@@ -4097,12 +4105,13 @@ inferGenericConstruction: function {
         names: childNames
         tids: rowTids
     )
+    createRows: rowTids.length
     stageRowsOf :st ownerTid: tplId names: childNames tids: rowTids
     fNames: ListVal zast.nameid
     fParams: ListVal zast.nameid
     ptNames: ListVal zast.nameid
     ptTids: ListVal ztypes.tid
-    classifyInferenceRows :st :tk :childNames :rowTids :fNames :fParams :ptNames :ptTids
+    classifyInferenceRows :st :tk :childNames :rowTids :createRows :fNames :fParams :ptNames :ptTids
     subs: IdMapV zast.nameid v: ztypes.tid
     valueSubs: IdMapV zast.nameid v: u64
     boundParams: IdSet zast.nameid
@@ -5554,6 +5563,7 @@ mintSumArmInstance: function {
     tdecl: st.typing.declIdOfType typeId: dtp
     npar: st.reg.genericParamCountOf :tdecl
     armSubs: IdMapV zast.nameid v: ztypes.tid
+    found: IdMapV zast.nameid v: numarg
     if isNullPay then {
         if npar == 1 then armSubs.set key: (st.reg.genericParamNameAt :tdecl i: 0) value: subT
     } else {
@@ -5570,10 +5580,12 @@ mintSumArmInstance: function {
                 paramTid: payId
                 argTid: subT
                 subs: armSubs
+                :found
             )
         }
     }
     vsH: IdMapV zast.nameid v: u64
+    typeargs.takeFoundNumbers :st :found valSubs: vsH
     if (fillGenericDefaults :st :ast :tdecl subs: armSubs valSubs: vsH).not then {
         return (callleg handled: true tid: ztypes.tid)
     }
