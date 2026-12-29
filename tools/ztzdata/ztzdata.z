@@ -1,0 +1,426 @@
+# ztzdata -- the time zone database that a program for Windows carries: writes it from a
+# release of the IANA database (vendor/tzdata/zones.c), checks it, and says when there is a
+# newer release.
+#
+#   ztzdata vendor RELEASE CLDR SHA256 DIR
+#       download the release (`2026f`) and check its signature, build its zones, read
+#       Windows' names for them from that release of Unicode's CLDR (`49-1`), whose file
+#       must have this SHA-256, and write vendor/tzdata/zones.c. Needs curl, gpg, tar, awk
+#       and zic. DIR is for its own files
+#   ztzdata check DIR
+#       whether zones.c is whole, and the time unit can read each of its zones
+#   ztzdata newest
+#       ask IANA whether there is a newer release; ends with 1 if so
+#   ztzdata note
+#       the same, asked of the database this computer has: says so when that is newer, and
+#       ends with 0 in any case
+#
+# Run it from the root of the repository. lib/system/time/zonecopy.z reads what it writes,
+# and says how the bytes are laid out.
+public: unit {
+    :main
+}
+
+sha256: hash.sha256
+
+zonesFile: "vendor/tzdata/zones.c"
+keyFile: "vendor/tzdata/signer.asc"
+
+# signer -- the fingerprint of the key that signs the releases, that of the database's
+# coordinator, Paul Eggert
+signer: "7E3792A9D8ACF7D633BC1588ED97E90E62AA7E34"
+
+releases: "https://data.iana.org/time-zones"
+names: "https://raw.githubusercontent.com/unicode-org/cldr/release-"
+
+nameSize: 32.u64
+
+main: function is {
+    argv: os.args
+    what: if argv.length > 1 then (argv.get i: 1).copy else String
+    n: argv.length
+    if what == "vendor" when n == 6 then {
+        (
+            vendor
+            release: (argv.get i: 2).stringView
+            cldr: (argv.get i: 3).stringView
+            sum: (argv.get i: 4).stringView
+            dir: (argv.get i: 5).stringView
+        )
+    } else if what == "check" when n == 3 then {
+        check dir: (argv.get i: 2).stringView
+    } else if what == "newest" when n == 2 then {
+        newest
+    } else if what == "note" when n == 2 then {
+        note
+    } else {
+        io.eprintln "usage: ztzdata vendor RELEASE CLDR SHA256 DIR | check DIR | newest | note"
+        os.exit code: 2
+    }
+}
+
+# fail -- end the program with what is wrong
+fail: function as { T: StringLike.generic } in {what: T.view} is {
+    io.eprintln "ztzdata: \{what}"
+    os.exit code: 1
+}
+
+# ---- downloading and building ----
+
+# ran -- what a program writes to its stdout, started in the directory `cwd` with `line`,
+# its name and arguments with a space between each two. A failure of it ends this one
+ran: function as { T: StringLike.generic } in {line: T.view cwd: ""} out String is {
+    argv: List String
+    for each w: (line.stringView.split sep: " ") loop argv.append w.string
+    c: os.Command.fromArgv argv: argv.take :cwd stderr: os.Redirect.inherit
+    o: c.output.orPanic
+    if o.status.shellCode != 0 then fail what: "`\{line}` ended with \{o.status.shellCode}"
+    return o.stdout.byteView.stringView.orPanic.string
+}
+
+# run -- `ran` for a program whose stdout says nothing
+run: function as { T: StringLike.generic } in {line: T.view} is {
+    said: ran line
+    if said.length > 0 then io.eprintln said
+}
+
+# vendor -- write zones.c from the release `release`, and the names Windows has for zones
+# from the CLDR release `cldr`, whose file of them has the SHA-256 `sum`
+vendor: function {
+    release: StringView.view cldr: StringView.view sum: StringView.view dir: StringView.view
+} is {
+    at: "\{dir}/\{release}"
+    (io.mkdirp "\{at}/src").orPanic
+    run "mkdir -p -m 700 \{at}/keys"
+    archive: "tzdata\{release}.tar.gz"
+    fetch url: "\{releases}/releases/\{archive}" to: "\{at}/\{archive}"
+    fetch url: "\{releases}/releases/\{archive}.asc" to: "\{at}/\{archive}.asc"
+    gpg: "gpg --homedir \{at}/keys --batch --quiet"
+    run "\{gpg} --import \{keyFile}"
+    told: ran "\{gpg} --status-fd 1 --verify \{at}/\{archive}.asc \{at}/\{archive}"
+    signed: told.stringView.contains needle: "VALIDSIG \{signer} "
+    if signed.not then fail what: "\{archive} has no signature of \{signer}"
+    run "tar -xzf \{at}/\{archive} -C \{at}/src"
+    # each place of zone.tab with its own rules from the time before 1970 too, as Linux
+    # distributions have it
+    work: "\{at}/src"
+    regions: "africa antarctica asia australasia europe northamerica southamerica"
+    source: (
+        ran
+        "awk -v DATAFORM=main -v PACKRATDATA=backzone -v PACKRATLIST=zone.tab -f ziguard.awk \{regions} etcetera factory backward backzone"
+        cwd: work.stringView
+    )
+    (io.writeText path: "\{at}/main.zi" content: source).orPanic
+    run "zic -b slim -d \{at}/zoneinfo \{at}/main.zi"
+    others: "\{at}/windowsZones.xml"
+    fetch url: "\{names}\{cldr}/common/supplemental/windowsZones.xml" to: others
+    got: (sha256.of (io.readBytes others).orPanic.byteView).string
+    if got != sum then fail what: "\{others} has the SHA-256 \{got}"
+    b: (
+        packed
+        :release
+        zones: (zonesIn dir: "\{at}/zoneinfo")
+        settings: (settingsOf xml: (io.readText others).orPanic)
+    )
+    (io.writeText path: zonesFile content: (sourceOf :release :b)).orPanic
+    print "\{zonesFile}: \{b.length} bytes, SHA-256 \{(sha256.of b.byteView).string}"
+}
+
+# fetch -- download `url` to the file `to`
+fetch: function as { T: StringLike.generic } in {url: T.view to: T.view} is {
+    run "curl -sSfL -o \{to} \{url}"
+}
+
+# ---- the database as bytes ----
+
+# Row -- a name with what its row holds
+Row: class {
+    name: String
+    # a zone's rules, or the zone that a name of Windows stands for
+    rules: Bytes
+    zone: String
+}
+
+# byName -- the order of the rows: that of their names in small letters
+byName: function {a: Row.view b: Row.view} out ordering is {
+    return (
+        (lowered a.name.stringView).stringView.compare
+        rhs: (lowered b.name.stringView).stringView
+    )
+}
+
+# lowered -- `name` in small letters
+lowered: function {name: StringView.view} out String is {
+    r: String
+    for each b: name.byteView loop r.appendByte (ascii.lower :b)
+    return r
+}
+
+# zonesIn -- every zone in the directory `dir`, with the part of its file that has 64-bit
+# times
+zonesIn: function {dir: String.view} out List Row is {
+    r: List Row
+    for each e: (io.walk path: dir) loop {
+        if e.orPanic.kind == io.filekind.file then {
+            path: e.orPanic.path.stringView
+            b: (io.readBytes path).orPanic
+            rules: Bytes
+            rules.extendView from: (b.byteView.slice from: (secondPart b: b.byteView) to: b.length)
+            r.append (
+                Row
+                name: (path.substring from: dir.length + 1 to: path.length).string
+                rules: rules.take
+                zone: String
+            )
+        }
+    }
+    return r
+}
+
+# secondPart -- where the part with 64-bit times starts in a zone's file, after a header and
+# the part with 32-bit times that the header has the sizes of
+secondPart: function {b: ByteView.view} out u64 is {
+    # flags for UTC and for standard time, leap seconds, changes, kinds, bytes of names
+    flags: (word :b i: 20) + (word :b i: 24)
+    leaps: word :b i: 28
+    changes: word :b i: 32
+    kinds: word :b i: 36
+    return 44 + flags + (leaps * 8) + (changes * 5) + (kinds * 6) + (word :b i: 40)
+}
+
+# word -- the 32-bit number at `i`, its highest byte first
+word: function {b: ByteView.view i: u64} out u64 is {
+    n: u64
+    for each k: 4.u64.times loop n = n * 256 + (b.get i: i + k)
+    return n
+}
+
+# settingsOf -- the names that Windows has for zones, from CLDR's list of them. It has a line
+# for each country that uses a name; `001`, the world, is the one for no country
+settingsOf: function {xml: String.view} out List Row is {
+    r: List Row
+    for each line: xml.lines loop {
+        if (line.contains needle: "<mapZone") when (
+            line.contains
+            needle: "territory=\"001\""
+        ) then (
+            r.append
+            (
+                Row
+                name: (quoted :line after: "other=\"").string
+                rules: Bytes
+                zone: (quoted :line after: "type=\"").string
+            )
+        )
+    }
+    if r.length == 0 then fail what: "the list of Windows' names has none"
+    return r
+}
+
+# quoted -- what is in `line` after `after` and before the next quotation mark
+quoted: function {line: StringView.view after: StringView.view} outx StringView is {
+    from: ((line.indexOf needle: after).or d: line.length) + after.length
+    rest: line.substring :from to: line.length
+    return (rest.substring from: 0 to: ((rest.indexOf needle: "\"").or d: 0))
+}
+
+# packed -- the bytes of the database `release`, as lib/system/time/zonecopy.z reads them
+packed: function {release: StringView.view zones: List Row settings: List Row} out Bytes is {
+    zones.sortBy byName.copy
+    settings.sortBy byName.copy
+    r: Bytes
+    addName to: r name: release size: 8
+    addNumber to: r n: zones.length
+    addNumber to: r n: settings.length
+    rules: Bytes
+    at: r.length + (zones.length * (nameSize + 8)) + (settings.length * nameSize * 2)
+    # where rules are that another zone has already
+    known: MapRV String v: u64
+    for each z: zones loop {
+        sum: (sha256.of z.rules.byteView).string
+        place: (known.get sum).or d: at + rules.length
+        if (known.has sum).not then {
+            known.set key: sum.take value: place
+            rules.extendView from: z.rules.byteView
+        }
+        addName to: r name: z.name.stringView size: nameSize
+        addNumber to: r n: place
+        addNumber to: r n: z.rules.length
+    }
+    for each s: settings loop {
+        if (hasZone :zones name: s.zone.stringView).not then (
+            fail
+            what: "no zone \{s.zone}, for \{s.name}"
+        )
+        addName to: r name: s.name.stringView size: nameSize
+        addName to: r name: s.zone.stringView size: nameSize
+    }
+    r.extendView from: rules.byteView
+    return r
+}
+
+# hasZone -- whether one of `zones` has this name
+hasZone: function {zones: (List Row).view name: StringView.view} out bool is {
+    for each z: zones loop if z.name == name then return true
+    return false
+}
+
+# addName -- add `name`, filled up with zero bytes to `size`
+addName: function {to: Bytes name: StringView.view size: u64} is {
+    if name.length > size then fail what: "the name \{name} is too long"
+    end: to.length + size
+    to.extendView from: name.byteView
+    for to.length < end loop to.append 0
+}
+
+# addNumber -- add `n` in 4 bytes, the highest first
+addNumber: function {to: Bytes n: u64} is {
+    for each i: 4.u64.times loop to.append ((n >> (24 - (i * 8))) & 0xff).u8.orPanic
+}
+
+# ---- the C file ----
+
+# sourceOf -- zones.c, which has the bytes `b`
+sourceOf: function {release: StringView.view b: Bytes.view} out String is {
+    r: "/* zones.c -- the time zone database, release \{release} of IANA's, for a program that runs\n"
+    r.append "   on Windows, which has none. tools/ztzdata writes this file: see VERSION.md.\n"
+    r.append "   Windows' names for zones are from Unicode's CLDR: see LICENSE-UNICODE.\n"
+    r.append "   SHA-256 of the bytes: \{(sha256.of b.byteView).string} */\n"
+    r.append "const unsigned int z_tzdata_size = \{b.length};\n"
+    r.append "const unsigned char z_tzdata[\{b.length}] = {\n"
+    line: u64
+    for each x: b loop {
+        text: "\{x},"
+        if (line + text.length) > 100 then {
+            r.append "\n"
+            line = 0
+        }
+        r.append text
+        line = line + text.length
+    }
+    r.append "\n};\n"
+    return r
+}
+
+# bytesIn -- the bytes that zones.c, whose text is `source`, has
+bytesIn: function {source: StringView.view} out Bytes is {
+    r: Bytes
+    from: ((source.indexOf needle: "] = {").or d: 0) + 5
+    n: u64
+    for each b: (source.substring :from to: source.length).byteView loop {
+        if (ascii.isDigit :b) then {
+            n = n * 10 + (b - 0c0)
+        } else if b == ascii.comma then {
+            r.append n.u8.orPanic
+            n = 0
+        }
+    }
+    return r
+}
+
+# releaseOf -- the release that the bytes `b` are
+releaseOf: function {b: ByteView.view} out String is { return (nameAt :b at: 0 size: 8) }
+
+# nameAt -- the name in the `size` bytes at `at`
+nameAt: function {b: ByteView.view at: u64 size: u64} out String is {
+    r: String
+    for each i: size.times while (b.get i: at + i) != 0 loop r.appendByte (b.get i: at + i)
+    return r
+}
+
+# ---- checks ----
+
+# check -- whether zones.c is what this program wrote, and the time unit can read all of it:
+# the zones go to files in `dir`, where it finds them as in a system's database
+check: function {dir: StringView.view} is {
+    source: (io.readText zonesFile).orPanic
+    b: bytesIn source: source.stringView
+    sum: (sha256.of b.byteView).string
+    whole: source.stringView.contains needle: "SHA-256 of the bytes: \{sum} "
+    if whole.not then fail what: "\{zonesFile} was changed: its bytes have the SHA-256 \{sum}"
+    zones: word b: b.byteView i: 8
+    settings: word b: b.byteView i: 12
+    before: String
+    root: "\{dir}/zoneinfo"
+    (os.setEnv key: "TZDIR" value: root.stringView).orPanic
+    for each i: zones.times loop {
+        row: 16 + (i * (nameSize + 8))
+        name: nameAt b: b.byteView at: row size: nameSize
+        inOrder :before :name
+        writeZone root: root.stringView name: name.stringView b: b.byteView :row
+        z: time.zone.named name.stringView
+        if z.err then fail what: "\{name}: \{z.string}"
+        known: z.orPanic.name
+        same: if known.some then known == name else false
+        if same.not then fail what: "\{name} is not found by its name"
+        before = name.take
+    }
+    before = String
+    for each i: settings.times loop {
+        row: 16 + (zones * (nameSize + 8)) + (i * nameSize * 2)
+        name: nameAt b: b.byteView at: row size: nameSize
+        inOrder :before :name
+        zone: nameAt b: b.byteView at: row + nameSize size: nameSize
+        if (time.zone.named zone.stringView).err then (
+            fail
+            what: "\{name} stands for \{zone}, which is no zone"
+        )
+        before = name.take
+    }
+    print "\{zonesFile}: release \{(
+        releaseOf
+        b: b.byteView
+    )}, \{zones} zones, \{settings} names of Windows"
+}
+
+# inOrder -- end the program when the row `name` does not come after the row `before`
+inOrder: function {before: String.view name: String.view} is {
+    o: (lowered before.stringView).stringView.compare rhs: (lowered name.stringView).stringView
+    if o != ordering.less then fail what: "\{name} is not after \{before}"
+}
+
+# writeZone -- write the zone whose row is at `row` as a file of a time zone database. The
+# part with 32-bit times is a header that has nothing after it
+writeZone: function {root: StringView.view name: StringView.view b: ByteView.view row: u64} is {
+    file: "\{root}/\{name}"
+    (io.mkdirp (path.dirname file.stringView)).orPanic
+    r: Bytes
+    r.extendView from: "TZif2".byteView
+    for r.length < 44 loop r.append 0
+    from: word :b i: row + nameSize
+    size: word :b i: row + nameSize + 4
+    r.extendView from: (b.slice :from to: from + size)
+    (io.writeBytes path: file content: r.byteView).orPanic
+}
+
+# newest -- ask IANA for the newest release; 1 when ours is older
+newest: function is {
+    answer: ran "curl -sSfL \{releases}/tzdb/version"
+    theirs: answer.stringView.trim
+    ours: ourRelease
+    if ours < theirs then {
+        print "vendor/tzdata has release \{ours}, and \{theirs} is out: see its VERSION.md"
+        os.exit code: 1
+    }
+    print "vendor/tzdata has release \{ours}, the newest"
+}
+
+# note -- say so when the database of this computer is a newer release
+note: function is {
+    f: io.readText "/usr/share/zoneinfo/tzdata.zi"
+    if f.err then return
+    end: (f.stringView.indexOf needle: "\n").or d: 0
+    line: f.stringView.substring from: 0 to: end
+    if (line.startsWith prefix: "# version ").not then return
+    theirs: line.substring from: 10 to: line.length
+    ours: ourRelease
+    if ours < theirs then {
+        print "NOTE: vendor/tzdata has release \{ours} of the time zone database, and this computer has \{theirs}: see its VERSION.md"
+    }
+}
+
+# ourRelease -- the release that zones.c has
+ourRelease: function out String is {
+    b: bytesIn source: (io.readText zonesFile).orPanic.stringView
+    return (releaseOf b: b.byteView)
+}

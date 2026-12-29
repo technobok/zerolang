@@ -16,4 +16,5 @@ says why.
 |---|---|---|---|
 | [asmgen](asmgen/asmgen.z) | `lib/system/math/nativec/asm.zd`, math's word-vector kernels as GNU inline asm, one text per architecture | `make regen-math-asm` | `make math-asm-guard` |
 | [vendor-sqlite](vendor-sqlite/vendor-sqlite.sh) | `vendor/sqlite/sqlite3.c` and `sqlite3.h`, a SQLite release's amalgamation, checked against its published SHA3-256 | `tools/vendor-sqlite/vendor-sqlite.sh VERSION YEAR SHA3` (vendor/sqlite/VERSION.md) | `make ci` (the sqlite drift guard and programs) |
+| [ztzdata](ztzdata/ztzdata.z) | `vendor/tzdata/zones.c`, the time zone database that a program for Windows carries, from a signed IANA release | `out/ztzdata vendor RELEASE CLDR SHA256 DIR` (vendor/tzdata/VERSION.md) | `make tzdata-guard`: the file is whole and the `time` unit reads it; `make tz-check`: whether IANA has a newer release |
 | [testgen](testgen/README.md) | math's table-driven fixtures under `tests/fixtures/emitc_corpus/math/`, their expected values from Python's exact arithmetic and Go's math/big tests | the script, by hand (testgen/README.md) | the fixtures are the corpus's own run cases |

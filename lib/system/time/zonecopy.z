@@ -1,0 +1,100 @@
+# zonecopy -- the time zone database that a program for Windows carries, as Windows has
+# none. It is one release of the IANA database, written by tools/ztzdata as one row of
+# bytes (vendor/tzdata/zones.c).
+#
+# The first 8 bytes are the release's name, such as `2026f`. The number of the zones and the
+# number of Windows' own names for zones follow, and then:
+#
+#   a row for each zone          its name, the place of its rules and their size
+#   a row for each other name    the name that Windows has, and the name of the zone
+#   the rules                    as a zone's file has them; zones can share theirs
+#
+# A name has 32 bytes, the unused ones 0, and a number has 4 bytes, the highest first. The
+# rows are in the order of their names in small letters.
+
+public: unit {
+    :find
+    :nameOf
+    :rulesOf
+    :localName
+}
+
+# database -- its bytes
+database: function out ByteView is native
+
+# windowsName -- Windows' name for the zone the computer is set to; empty when it has none
+windowsName: function out String is native
+
+# find -- where the row of the zone `name` is; none when there is no such zone
+find: function {name: StringView.view} out optionval u64 is {
+    b: database
+    return (rowOf :b from: 16 rows: (rules.word :b i: 8) size: 40 :name)
+}
+
+# nameOf -- the name of the zone whose row is at `row`
+nameOf: function {row: u64} out String is { return (textAt b: database at: row) }
+
+# rulesOf -- the rules of the zone whose row is at `row`
+rulesOf: function {row: u64} out ByteView is {
+    b: database
+    from: rules.word :b i: row + 32
+    size: rules.word :b i: row + 36
+    return (ByteView (b.slice :from to: from + size))
+}
+
+# localName -- the name of the zone the computer is set to; empty when Windows does not
+# say, or has a name for it that is not known here
+localName: function out String is {
+    b: database
+    own: windowsName
+    zones: rules.word :b i: 8
+    row: (
+        rowOf
+        :b
+        from: 16 + (zones * 40)
+        rows: (rules.word :b i: 12)
+        size: 64
+        name: own.stringView
+    )
+    if row.some then return (textAt :b at: row + 32)
+    return String
+}
+
+# rowOf -- where the row with the name `name` is, among `rows` rows that start at `from` and
+# have `size` bytes each
+rowOf: function {b: ByteView.view from: u64 rows: u64 size: u64 name: StringView.view} out (
+    optionval
+    u64
+) is {
+    low: 0.u64
+    high: rows
+    for low < high loop {
+        middle: low + high / 2
+        row: from + (middle * size)
+        o: compare :name :b :row
+        match (
+            o
+        ) case less then high = middle case greater then low = middle + 1 case equal then {
+            return (optionval.some row)
+        }
+    }
+    return (optionval.none u64)
+}
+
+# compare -- where `name` is as against the name of the row at `row`, capital letters
+# counted as small ones
+compare: function {name: StringView.view b: ByteView.view row: u64} out ordering is {
+    for each i: 32.u64.times loop {
+        x: ascii.lower b: ((name.byteAt :i).or d: 0)
+        o: x.compare rhs: (ascii.lower b: (b.get i: row + i))
+        if o != ordering.equal then return o
+    }
+    return (if name.length > 32 then ordering.greater else ordering.equal)
+}
+
+# textAt -- the name in the 32 bytes at `at`
+textAt: function {b: ByteView.view at: u64} out String is {
+    r: String
+    for each i: 32.u64.times while (b.get i: at + i) != 0 loop r.appendByte (b.get i: at + i)
+    return r
+}

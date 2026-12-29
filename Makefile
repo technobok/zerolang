@@ -114,6 +114,7 @@ NAMES    := $(filter-out $(SKIP),$(basename $(notdir $(EXAMPLES))))
 
 .PHONY: all check complexity-report style-lint-fast style-lint test doc-check arch-check emitted-check ci ci-gates ci-legs gate-guards gate-same-c ci-corpus fuzz fuzz-ci fuzz-known fuzz-recheck fuzz-reduce fuzz-gen fuzz-gen-ci fuzz-gen-known coverage coverage-check coverage-known mutate install-check \
 	test-math-arm64 test-sqlite-arm64 test-mingw test-tcc-mingw test-msvc-wine test-msvc-corpus ci-windows windows-guest windows-due test-math-noasm test-portable-scalars math-asm-guard \
+	tzdata-guard tz-check tzdata-due \
 	bench-math bench-math-kernels test-clang test-tcc test-tcc-heavy readable-check build \
 	tcc zc zl zls regen-goldens regen-fmt-goldens regen-picodoc regen-matrix matrix-guard regen-constparity constparity-guard regen-math-asm \
 	fmt-raw-guard regen-lsp-goldens bump-seed test-bootstrap install docs warn-check pedantic-check perf \
@@ -273,6 +274,7 @@ ci:
 	$(MAKE) --no-print-directory test-bootstrap BOOTSTRAP_CCS="$(CI_BOOTSTRAP_CCS)"
 	@echo "CI GATE GREEN: perf-strict + ci-gates (guards, toolchains, heavy corpus) + bootstrap"
 	@$(MAKE) --no-print-directory windows-due
+	@$(MAKE) --no-print-directory tzdata-due
 
 # GATE_GUARDS -- the legs of ci-gates the per-batch gate runs, in parallel and to
 # the end (`make -k -j gate-guards`). The gate runs check, test, perf-strict and
@@ -280,7 +282,7 @@ ci:
 GATE_GUARDS := style-lint warn-check pedantic-check native-guard view-guard emitted-check \
 	shim-guard thread-tsan-guard sqlite-decls-guard \
 	fmt-raw-guard nativec-agree-guard prelude-share-guard \
-	math-asm-guard matrix-guard constparity-guard test-math-noasm test-portable-scalars \
+	math-asm-guard tzdata-guard matrix-guard constparity-guard test-math-noasm test-portable-scalars \
 	test-msvc-wine
 # GATE_SAME_C -- the legs that only rebuild and run the emitted C of the run
 # corpus: the per-batch gate leaves them out when the C every program emits is the
@@ -1151,6 +1153,29 @@ out/asmgen: bin/zc $(wildcard tools/asmgen/*.z) $(wildcard lib/system/*.z) $(wil
 regen-math-asm: out/asmgen
 	$(BUILDDIR)/asmgen $(MATH_ASM)
 
+# tools/ztzdata -- writes and checks the time zone database that a program for Windows
+# carries, vendor/tzdata/zones.c.
+out/ztzdata: bin/zc $(wildcard tools/ztzdata/*.z) $(wildcard lib/system/*.z lib/system/*.zd) $(wildcard lib/system/system/*.z lib/system/time/*.z lib/system/hash/*.z)
+	@mkdir -p $(BUILDDIR)
+	bin/zc ztzdata --src tools/ztzdata --system lib/system --emit-c $(BUILDDIR)/ztzdata.c
+	$(CC) $(CFLAGS) -o $(BUILDDIR)/ztzdata $(BUILDDIR)/ztzdata.c $(call ZLINKOF,$(BUILDDIR)/ztzdata.c) -lm
+
+# tzdata-guard -- that database is whole, and the time unit reads each of its zones.
+tzdata-guard: out/ztzdata
+	@mkdir -p $(BUILDDIR)/tzdata-check
+	@$(BUILDDIR)/ztzdata check $(BUILDDIR)/tzdata-check || { echo "tzdata-guard FAIL: see vendor/tzdata/VERSION.md"; exit 1; }
+	@echo "tzdata-guard OK"
+
+# tz-check -- asks IANA whether it has a newer release of the database, and fails if so.
+# Run it by hand, and before a release: it needs the network.
+tz-check: out/ztzdata
+	@$(BUILDDIR)/ztzdata newest
+
+# tzdata-due -- one line when the database of this computer, which its updates keep new,
+# is a newer release than ours. Never fails, and asks nobody.
+tzdata-due: out/ztzdata
+	@$(BUILDDIR)/ztzdata note
+
 # fmt-raw-guard -- RAW mode replays every token and its trivia, so the output must
 # equal the input byte for byte; unlike the fmt goldens it survives layout changes.
 fmt-raw-guard: out/zfmt
@@ -1259,6 +1284,7 @@ install: bin/zc bin/zl bin/zls $(BUILDDIR)/tcc
 	cp -r lib/system $(ROOT)/lib/system
 	mkdir -p $(ROOT)/lib/vendor
 	cp -r vendor/sqlite $(ROOT)/lib/vendor/sqlite
+	cp -r vendor/tzdata $(ROOT)/lib/vendor/tzdata
 	cp $(BUILDDIR)/tcc $(ROOT)/bin/tcc
 	cp -r $(TCCLIB) $(ROOT)/lib/tcc
 	cp -r docs $(ROOT)/docs
@@ -1379,7 +1405,7 @@ perf: $(PERFBIN) bin/zgate
 # deletes write-only allocations; perf-elision measures that), a failed run and
 # allocs != frees. Above ALLOC_BASELINE fails; a commit raising it says why in
 # its message, and one lowering the count lowers it here.
-ALLOC_BASELINE := 2712819
+ALLOC_BASELINE := 2713213
 
 ifdef WINDOWS_HOST
 perf-strict:

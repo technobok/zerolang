@@ -184,6 +184,7 @@ file names the source file and commit it came from.
 | [mimalloc](vendor/mimalloc) | MIT | statically, into the driver binaries; `make MIMALLOC=0` builds without it |
 | [Go math/big](lib/system/math/LICENSE-GO), ported to `lib/system/math/` | BSD-3-Clause | compiled into programs that reach `math` |
 | [SQLite](vendor/sqlite) | public domain | statically, into programs that reach `sqlite`; `zc` compiles it on demand into its object cache |
+| [IANA time zone database](vendor/tzdata), with Windows' zone names from Unicode CLDR | public domain; Unicode License v3 | statically, into programs for Windows that use `time.zone` |
 | [tinycc](vendor/tinycc) | LGPL-2.1 | never. `zc` reaches libtcc only at run time, `libtcc.so` through `dlopen` and on Windows `libtcc.dll` through `LoadLibraryW`, so no binary here is a combined work; the test runner's statictcc kind fails `make test` if a libtcc symbol appears in one |
 
 These licenses govern those components, not the rest of the project.

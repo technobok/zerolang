@@ -245,5 +245,65 @@ implementation: (
                 """
             }
         )
+        # -- the time zone database of a program for Windows, of the hidden subunit zonecopy --
+        (
+            c.row
+            key: "database"
+            fragments: list {
+                """
+                extern const unsigned char z_tzdata[];
+                extern const unsigned int z_tzdata_size;
+                static z_@ListViewVal_u8@_t z_time_database(void) {
+                    return (z_@ListViewVal_u8@_t){ .length = z_tzdata_size, .data = (uint8_t*)z_tzdata };
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "windowsName"
+            needs: list { "prelude.zwin32" "prelude.@String_new" "prelude.@win_utf8" }
+            fragments: list {
+                """
+                /* the name of the time zone's key in the registry, which is the same in every
+                   language, unlike the names that Windows shows */
+                #if defined(__TINYC__)
+                /* tcc's Windows headers are older than this call; its import list has it */
+                typedef struct {
+                    LONG Bias;
+                    WCHAR StandardName[32];
+                    SYSTEMTIME StandardDate;
+                    LONG StandardBias;
+                    WCHAR DaylightName[32];
+                    SYSTEMTIME DaylightDate;
+                    LONG DaylightBias;
+                    WCHAR TimeZoneKeyName[128];
+                    BOOLEAN DynamicDaylightTimeDisabled;
+                } DYNAMIC_TIME_ZONE_INFORMATION;
+                WINBASEAPI DWORD WINAPI GetDynamicTimeZoneInformation(DYNAMIC_TIME_ZONE_INFORMATION* info);
+                #endif
+                static z_@String@_t z_time_windowsName(void) {
+                    DYNAMIC_TIME_ZONE_INFORMATION info;
+                    memset(&info, 0, sizeof info);
+                    char* name = NULL;
+                    if (GetDynamicTimeZoneInformation(&info) != TIME_ZONE_ID_INVALID) {
+                        name = z_win_utf8(info.TimeZoneKeyName, -1, NULL);
+                    }
+                    z_@String@_t r = z_@String@_new(name != NULL ? name : "");
+                    free(name);
+                    return r;
+                }
+                """
+            }
+        )
+    }
+    sources: list {
+        # the database, a release of IANA's (vendor/tzdata/VERSION.md)
+        (
+            c.source
+            path: "tzdata/zones.c"
+            subunit: "zonecopy"
+            os: list { c.os.windows }
+        )
     }
 )
