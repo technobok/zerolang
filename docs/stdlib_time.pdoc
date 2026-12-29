@@ -184,6 +184,7 @@ Compare an instant only with others from the same run of the program. To store o
   [~ t.string]                       |the moment as a text in UTC
   [~ "t.stringAt offset: o"]         |the moment as a text with another offset
   [~ "time.timestamp.parse text"]    |the moment that a text names, or an error
+  [~ "t.stringAs pattern"], [~ "time.timestamp.parseAs text pattern: p"]  |the same in another form, given by a [> to: patterns pattern]
 
 A timestamp can be in the years -9999 to 9999. A result beyond this panics. Leap seconds are not counted.
 
@@ -244,7 +245,7 @@ is never set forward or back. If the clocks of a place matter, use a [> to: zone
 
 A date that doesn't exist, such as February 30, panics. That is right for a date in the program's source. If the date comes from outside, read it with
 [~ "time.datetime.parse text"], which returns an error instead. It accepts [~ "2026-12-18T14:05:06.25"]. The
-seconds can be left out, as web browsers do, or the whole time of day, for midnight.
+seconds can be left out, as web browsers do, or the whole time of day, for midnight. For any other form there are [> to: patterns patterns].
 
 All dates follow the Gregorian calendar, also those before it was introduced.
 
@@ -409,6 +410,7 @@ A [~ zoned] has the fields [~ timestamp] and [~ zone]. Make one with [~ "z.at d"
   [~ m.startOfDay]       |the first moment of its day in the zone
   [~ m.string]           |the date, the time, the offset and the zone as a text
   [~ "time.zoned.parse text"]  |the moment that such a text names, or an error
+  [~ "m.stringAs pattern"], [~ "time.zoned.parseAs text pattern: p"]  |the same in another form, given by a [> to: patterns pattern]
   [~ "m + d"]            |the moment that is the [~ duration] [~ d] later
   [~ "m + s"]            |the moment that is the [~ span] [~ s] later
   [~ "b - a"]            |the time from [~ a] to [~ b], a [~ duration]
@@ -490,9 +492,104 @@ Not every day starts at midnight. Some countries set their clocks forward at tha
 length of the day that [~ m] is in is [~ "(m.startOfDay + (time.span days: 1)).startOfDay - m.startOfDay"].
 
 
+[== Patterns]
+
+[~ stringAs] writes a [~ datetime], a [~ timestamp] or a [~ zoned] in the form that a pattern gives. [~ parseAs] reads a text of that form:
+
+[code language: zerolang body: """
+  main: function is {
+      m: (time.zoned.parse "2027-10-03T09:05:00[Australia/Sydney]").orPanic
+      print (m.stringAs "%A, %d %B %Y, %-I:%M %p %Z")
+      print (m.timestamp.stringAs "%a, %d %b %Y %T %z")
+      d: time.datetime.parseAs "15 July 2024" pattern: "%d %B %Y"
+      print d.orPanic.string
+      z: time.zoned.parseAs "Apr 1, 2022 20:46 Europe/Paris" pattern: "%b %d, %Y %R %Q"
+      print z.orPanic.string
+      bad: time.datetime.parseAs "15 Juli 2024" pattern: "%d %B %Y"
+      if bad.err then print bad.string
+  }
+  """ expect: """
+  Sunday, 03 October 2027, 9:05 AM AEDT
+  Sat, 02 Oct 2027 22:05:00 +0000
+  2024-07-15T00:00:00
+  2022-04-01T20:46:00+02:00[Europe/Paris]
+  byte 3: this is not the name of a month
+  """]
+
+A [~ %] and a letter, a [_* specifier], stands for a part of the date and time. All other text stands for itself. The specifiers are those of the function
+[~ strftime] of C, with the rules and the additions of the library jiff for Rust. Names are always in English.
+
+[table cols: "2 2 5"]:
+  Specifier            |Example                    |Meaning
+  [~ %Y], [~ %y]       |[~ 2027], [~ 27]          |the year, and its last two digits. [~ %y] reads the years 1969 to 2068.
+  [~ %C], [~ %q]       |[~ 20], [~ 4]             |the first digits of the year, and the quarter of the year
+  [~ %m], [~ %B], [~ %b], [~ %h]  |[~ 10], [~ October], [~ Oct], [~ Oct]  |the month
+  [~ %d], [~ %e]       |[~ 03], [~ " 3"]          |the day of the month, filled up with a zero or a space
+  [~ %j]               |[~ 276]                   |the day of the year
+  [~ %A], [~ %a]       |[~ Sunday], [~ Sun]       |the day of the week
+  [~ %u], [~ %w]       |[~ 7], [~ 0]              |the day of the week from 1 for Monday to 7, and from 0 for Sunday to 6
+  [~ %G], [~ %g], [~ %V]  |[~ 2027], [~ 27], [~ 39]  |the week of ISO 8601, and the year that it belongs to
+  [~ %U], [~ %W]       |[~ 40], [~ 39]            |the week of the year. Week 1 starts with the first Sunday, or the first Monday. The days before that are in week 0.
+  [~ %H], [~ %k]       |[~ 09], [~ " 9"]          |the hour from 0 to 23
+  [~ %I], [~ %l]       |[~ 09], [~ " 9"]          |the hour from 1 to 12
+  [~ %p], [~ %P]       |[~ AM], [~ am]            |the half of the day
+  [~ %M], [~ %S]       |[~ 05], [~ 00]            |the minute and the second
+  [~ %f], [~ %.f]      |[~ 25], [~ .25]           |the fraction of the second. [~ %.f] has the point, and is nothing if the fraction is 0.
+  [~ %N]               |[~ 250000000]             |the fraction in nanoseconds
+  [~ %z], [~ "%:z"]      |[~ +1100], [~ "+11:00"]     |the offset. If it has seconds, they follow. [~ "%::z"] always has them, and [~ "%:::z"] has only as much as is needed: [~ +11].
+  [~ %Q], [~ "%:Q"]      |[~ Australia/Sydney]      |the name of the time zone, or the offset if it has none
+  [~ %Z]               |[~ AEDT]                  |the short name of the zone's time
+  [~ %s]               |[~ 1822514700]            |the seconds since the start of 1970 in UTC
+  [~ %F], [~ %D]       |[~ 2027-10-03], [~ 10/03/27]  |[~ "%Y-%m-%d"] and [~ "%m/%d/%y"]
+  [~ %T], [~ %R]       |[~ "09:05:00"], [~ "09:05"]   |[~ "%H:%M:%S"] and [~ "%H:%M"]
+  [~ %c], [~ %x], [~ %X], [~ %r]  |[~ "2027 M10 3, Sun 09:05:00"]  |the date and time, the date, the time, and the time from 1 to 12, in a form that is the same in every language
+  [~ %n], [~ %t], [~ %%]  |                       |a new line, a tab and [~ %]
+
+Between the [~ %] and the letter there can be a flag, and then a width of at most 20:
+
+[ul]:
+  [* [~ -] doesn't fill up a number: [~ %-d] is [~ 3]. [~ _] fills it up with spaces, and [~ 0] with zeros. A width says up to where: [~ %5d] is [~ 00003].]
+  [* [~ ^] writes capital letters: [~ %^a] is [~ SUN]. [~ "%#p"] and [~ "%#Z"] write small ones.]
+  [* The width of a fraction is the number of its digits: [~ %3f] is [~ 250], and [~ %.3f] is [~ .250]. The other digits are cut off, not rounded.]
+  [* A flag or a width that has no meaning for a specifier is ignored.]
+
+[=== Reading by a Pattern]
+
+[ul]:
+  [* A number is read up to its usual digits, or up to its width: [~ %Y%m%d] reads [~ 20271003]. Zeros in front can be missing, and spaces can be there instead.]
+  [* Capital and small letters are the same in a name. A space in the pattern stands for any white space, or for none.]
+  [* A [~ datetime] needs a whole date: a year with a month and a day, with [~ %j], or with the number of a week and a day of the week. Without a time of day, it is midnight.]
+  [* A [~ timestamp] needs the offset as well, or [~ %s].]
+  [* A [~ zoned] needs the name of its zone, the offset, or both. The rules for these are those of [~ time.zoned.parse]. With only an offset, the clocks of its zone are never set.]
+  [* A day of the week must fit the date.]
+  [* [~ %Z], [~ %q], [~ %c], [~ %x], [~ %X] and [~ %r] are only for writing. A short name such as [~ CST] can stand for several times.]
+
+[=== A Wrong Pattern]
+
+[~ stringAs] panics if the pattern has a mistake, or asks for something that the value doesn't have. A [~ datetime], for example, has no offset. That is right for a
+pattern in the program's source. If the pattern comes from outside, use [~ tryStringAs], which returns the text or a [~ time.patternerror]. [~ parseAs] returns
+a wrong pattern as an error with the problem [~ badPattern].
+
+[code language: zerolang body: """
+  main: function is {
+      d: time.datetime year: 2027 month: 10 day: 3
+      for each p: ("%Y week %V|%Y %E|%F %z".split sep: "|") loop {
+          t: d.tryStringAs p
+          match (
+              t
+          ) case ok then print t case err then print t.string
+      }
+  }
+  """ expect: """
+  2027 week 39
+  byte 3 of the pattern: there is no such specifier
+  byte 3 of the pattern: a datetime has no offset, time zone or timestamp
+  """]
+
+
 [== Errors in a Text]
 
-The functions [~ parse] return a [~ resultval]. Its error is a [~ time.parseerror] with two fields: [~ at] is the position of the wrong byte, and
+The functions [~ parse] and [~ parseAs] return a [~ resultval]. Its error is a [~ time.parseerror] with two fields: [~ at] is the position of the wrong byte, and
 [~ problem] is a [~ time.parseproblem], such as [~ badMonth], [~ missingOffset] or [~ otherOffset]. For a time zone without rules, that is [~ noZone] with the
 [~ time.zoneproblem]. [~ string] gives both as a text:
 [~ "byte 5: the month is not 01 to 12"].

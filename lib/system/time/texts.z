@@ -1,0 +1,91 @@
+# texts -- what the readers and the writers of times share: a place in a text, and the digits
+# there.
+
+public: unit {
+    :pad
+    :fractionDigits
+    :cursor
+    :takes
+    :takesLetter
+    :digits
+    :number
+    :part
+}
+
+# pad -- append `n`, 0 or above, in at least `width` digits
+pad: function {r: String.borrow n: i64 width: u64} is {
+    t: "\{n}"
+    short: width.subSaturating rhs: t.length
+    for short > 0 loop {
+        r.append "0"
+        short = short - 1
+    }
+    r.append t
+}
+
+# fractionDigits -- the digits of the fraction `nanos` of a second: `count` of them, or with
+# -1 as many as are needed, which are none for 0
+fractionDigits: function {nanos: u32 count: i64} out String is {
+    all: String
+    pad r: all n: nanos width: 9
+    keep: count.u64.or d: 9
+    if count < 0 then for keep > 0 while (
+        ((all.stringView.byteAt i: keep - 1).or d: 0) == 0c0
+    ) loop keep = keep - 1
+    return (all.stringView.substring from: 0 to: keep).string
+}
+
+# cursor -- how far a text has been read
+cursor: record {
+    at: 0.u64
+}
+
+# takes -- whether the byte `b` is next in `text`, read past when it is
+takes: function {text: StringView.view p: cursor.borrow b: u8} out bool is {
+    if p.at >= text.length then return false
+    if ((text.byteAt i: p.at).or d: 0) != b then return false
+    p.at = p.at + 1
+    return true
+}
+
+# takesLetter -- whether the letter `b`, capital or small, is next in `text`, read past when it is
+takesLetter: function {text: StringView.view p: cursor.borrow b: u8} out bool is {
+    if (ascii.upper b: ((text.byteAt i: p.at).or d: 0)) != b then return false
+    p.at = p.at + 1
+    return true
+}
+
+# digits -- the number next in `text`, however many digits it has, read past; the largest i64
+# when it is larger, none when there is no digit
+digits: function {text: StringView.view p: cursor.borrow} out optionval i64 is {
+    from: p.at
+    v: 0
+    for (ascii.isDigit b: ((text.byteAt i: p.at).or d: 0)) loop {
+        v = (v.mulSaturating rhs: 10).addSaturating rhs: ((number :text :p count: 1).or d: 0)
+    }
+    return (if p.at == from then optionval.none i64 else optionval.some v)
+}
+
+# number -- the `count` digits next in `text`, read past; none when they are not
+# all there
+number: function {text: StringView.view p: cursor.borrow count: u64} out optionval i64 is {
+    v: 0
+    for each i: count.times loop {
+        b: (text.byteAt i: p.at + i).or d: 0
+        if (ascii.isDigit :b).not then return (optionval.none i64)
+        v = v * 10 + (b - 0c0)
+    }
+    p.at = p.at + count
+    return (optionval.some v)
+}
+
+# part -- the two digits next in `text`, from `least` to `most`, after the byte
+# `lead` when it is not 0; -1 when they are not there, `p` then at what is not
+part: function {text: StringView.view p: cursor.borrow lead: u8 least: i64 most: i64} out i64 is {
+    if lead != 0 when (takes :text :p b: lead).not then return -1
+    start: p.at
+    n: (number :text :p count: 2).or d: -1
+    if (n >= least) and (n <= most) then return n
+    p.at = start
+    return -1
+}

@@ -35,6 +35,8 @@ public: unit {
     :zoned
     :parseerror
     :parseproblem
+    :patternerror
+    :patternproblem
 }
 
 # ---- amounts of time ----
@@ -679,6 +681,9 @@ timestamp: record {
         :string
         :stringAt
         :parse
+        :stringAs
+        :tryStringAs
+        :parseAs
     }
 
     # the moment `seconds` and `nanoseconds` after the start of 1970 in UTC, or
@@ -816,6 +821,75 @@ timestamp: record {
             }
         }
     }
+
+    # the moment in the form that `pattern` gives, in UTC: `%F %T` is `2026-12-18 04:05:06`.
+    # Panics when the pattern is wrong. A `zoned` has the time of another zone
+    stringAs: function {
+        t: this.view pattern: StringView.view at: system.callerPlace
+    } out String is {
+        return (inPattern :pattern m: (shownIn z: (zoned timestamp: t zone: zone.utc)) :at)
+    }
+
+    # the moment as `stringAs` gives it, or what is wrong with the pattern
+    tryStringAs: function {t: this.view pattern: StringView.view} out (
+        ResultRV
+        String
+        e: patternerror
+    ) is {
+        return (tryPattern :pattern m: (shownIn z: (zoned timestamp: t zone: zone.utc)))
+    }
+
+    # the moment that a text in the form that `pattern` gives names. The pattern must read the
+    # offset, with `%z`, or the seconds from the start of 1970, with `%s`
+    parseAs: function {text: StringView.view pattern: StringView.view} out (
+        resultval
+        type
+        e: parseerror
+    ) is {
+        w: patterns.parts
+        bad: patterns.read :text :pattern :w
+        if bad.some then return ((resultval type e: parseerror).err bad)
+        return (momentOf :w offset: w.offset length: pattern.length)
+    }
+}
+
+# shownIn -- what a pattern writes of `z`
+shownIn: function {z: zoned} out patterns.moment is {
+    return (patterns.moment clock: z.datetime zoned: optionval.some z)
+}
+
+# momentOf -- the moment that the parts `w` say, which a pattern of `length` bytes read, when
+# clocks are at `offset`
+momentOf: function {w: patterns.parts offset: optionval time.offset length: u64} out (
+    resultval
+    timestamp
+    e: parseerror
+) is {
+    since: duration seconds: 0
+    if w.timestamp.some then since = duration seconds: w.timestamp else {
+        d: patterns.datetimeOf :w :length
+        match (
+            d
+        ) case err then return ((resultval timestamp e: parseerror).err d) case ok then {
+            if offset.none then return (
+                (resultval timestamp e: parseerror).err
+                (lacks problem: patternproblem.noOffset :length)
+            )
+            since = sinceEpoch :d :offset
+        }
+    }
+    if (inRange :since).not then return (
+        (resultval timestamp e: parseerror).err
+        (failed at: 0 problem: parseproblem.outOfRange)
+    )
+    t: timestamp seconds: since.seconds nanoseconds: since.subsecond.i64
+    return ((resultval timestamp e: parseerror).ok t)
+}
+
+# lacks -- the parseerror for a pattern of `length` bytes that reads too little
+lacks: function {problem: patternproblem length: u64} out parseerror is {
+    e: patternerror at: (length.u32.or d: 0xffffffff) :problem
+    return (failed at: 0 problem: parseproblem.badPattern e)
 }
 
 # floorSeconds -- the whole seconds from the start of 1970 to `t`, rounded down
@@ -970,6 +1044,9 @@ datetime: record {
         :>=
         :string
         :parse
+        :stringAs
+        :tryStringAs
+        :parseAs
     }
 
     # a date, at midnight unless the time of day is given. Panics when there is
@@ -1118,6 +1195,38 @@ datetime: record {
             )
             return ((resultval type e: parseerror).ok d)
         }
+    }
+
+    # the date and time in the form that `pattern` gives: `%d %B %Y` is `15 July 2024`. Panics
+    # when the pattern is wrong, or asks for what a datetime does not have, an offset or a zone
+    stringAs: function {
+        d: this.view pattern: StringView.view at: system.callerPlace
+    } out String is {
+        checkDatetime :d :at
+        return (inPattern :pattern m: (patterns.moment clock: d zoned: optionval.none zoned) :at)
+    }
+
+    # the date and time as `stringAs` gives it, or what is wrong with the pattern
+    tryStringAs: function {d: this.view pattern: StringView.view at: system.callerPlace} out (
+        ResultRV
+        String
+        e: patternerror
+    ) is {
+        checkDatetime :d :at
+        return (tryPattern :pattern m: (patterns.moment clock: d zoned: optionval.none zoned))
+    }
+
+    # the date and time that a text in the form that `pattern` gives names. It is midnight
+    # when the pattern has no time of day
+    parseAs: function {text: StringView.view pattern: StringView.view} out (
+        resultval
+        type
+        e: parseerror
+    ) is {
+        w: patterns.parts
+        bad: patterns.read :text :pattern :w
+        if bad.some then return ((resultval type e: parseerror).err bad)
+        return (patterns.datetimeOf :w length: pattern.length)
     }
 }
 
@@ -1521,6 +1630,9 @@ zoned: record {
         :startOfDay
         :string
         :parse
+        :stringAs
+        :tryStringAs
+        :parseAs
         :+
         :-
         :since
@@ -1643,6 +1755,39 @@ zoned: record {
                 return ((resultval type e: parseerror).ok (meta.create timestamp: t zone: w.zone))
             }
         }
+    }
+
+    # the moment in the form that `pattern` gives, with the date, the time of day, the offset and
+    # the name of the zone: `%a %d %b %Y %R %Z` is `Sun 03 Oct 2027 09:00 AEDT`. Panics when
+    # the pattern is wrong
+    stringAs: function {
+        m: this.view pattern: StringView.view at: system.callerPlace
+    } out String is {
+        return (inPattern :pattern m: (shownIn z: m) :at)
+    }
+
+    # the moment as `stringAs` gives it, or what is wrong with the pattern
+    tryStringAs: function {m: this.view pattern: StringView.view} out (
+        ResultRV
+        String
+        e: patternerror
+    ) is {
+        return (tryPattern :pattern m: (shownIn z: m))
+    }
+
+    # the moment that a text in the form that `pattern` gives names, in the zone it names with
+    # `%Q`. With only an offset, `%z`, the clocks of the zone are never set. With both, the zone
+    # must have the offset then, as `parse` has it. `%s` tells the moment on its own, and
+    # its zone is `Etc/Unknown` when the text has none
+    parseAs: function {text: StringView.view pattern: StringView.view} out (
+        resultval
+        type
+        e: parseerror
+    ) is {
+        w: patterns.parts
+        bad: patterns.read :text :pattern :w
+        if bad.some then return ((resultval type e: parseerror).err bad)
+        return (zonedOf :w :text length: pattern.length)
     }
 
     # the moment that is the duration or the span `rhs` later, or earlier when it is negative, in
@@ -1768,18 +1913,104 @@ zoned: record {
     }
 }
 
+# ---- text by a pattern ----
+
+# patternerror, patternproblem -- why a pattern can't be used
+patternerror: patterns.patternerror
+patternproblem: patterns.patternproblem
+
+# tryPattern -- `m` as `pattern` has it, or what is wrong with the pattern
+tryPattern: function {pattern: StringView.view m: patterns.moment} out (
+    ResultRV
+    String
+    e: patternerror
+) is {
+    r: String
+    bad: patterns.write :r :pattern :m
+    if bad.some then return ((ResultRV String e: patternerror).err bad)
+    return ((ResultRV String e: patternerror).ok r)
+}
+
+# inPattern -- `m` as `pattern` has it. Panics at `at` when the pattern is wrong
+inPattern: function {
+    pattern: StringView.view m: patterns.moment at: system.callerPlace
+} out String is {
+    r: String
+    bad: patterns.write :r :pattern :m
+    if bad.some then {
+        why: patterns.problemText p: bad.problem
+        panic msg: "byte \{bad.at} of the pattern \"\{pattern}\": \{why}" :at
+    }
+    return r
+}
+
+# zonedOf -- the moment and the zone that the parts `w` of `text` say, which a pattern of
+# `length` bytes read
+zonedOf: function {w: patterns.parts text: StringView.view length: u64} out (
+    resultval
+    zoned
+    e: parseerror
+) is {
+    kind: zonekind.unknown
+    zone: (time.zone.named "Etc/Unknown").orPanic
+    if w.zoneEnd > 0 then {
+        name: text.substring from: w.zoneAt to: w.zoneEnd
+        k: zonefiles.named name
+        match (
+            k
+        ) case err then return (
+            (resultval zoned e: parseerror).err
+            (failed at: w.zoneAt problem: parseproblem.noZone k.problem)
+        ) case ok then {
+            kind = k
+            zone = (time.zone.named name).orPanic
+        }
+    } else if w.offset.some then {
+        kind = zonekind.fixed w.offset
+        zone = time.zone.fixed offset: w.offset
+    } else if w.timestamp.none then return (
+        (resultval zoned e: parseerror).err
+        (lacks problem: patternproblem.noZone :length)
+    )
+    offset: w.offset
+    if w.timestamp.none then {
+        d: patterns.datetimeOf :w :length
+        match (
+            d
+        ) case err then return ((resultval zoned e: parseerror).err d) case ok then {
+            o: offsetFor w: (writtenzone clock: d :offset exact: true :zone :kind)
+            match (
+                o
+            ) case err then return (
+                (resultval zoned e: parseerror).err
+                (failed at: w.offsetAt problem: o)
+            ) case ok then offset = optionval.some o
+        }
+    }
+    t: momentOf :w :offset :length
+    match (
+        t
+    ) case err then return ((resultval zoned e: parseerror).err t) case ok then {
+        m: zoned timestamp: t :zone
+        # the seconds from the start of 1970 tell the moment, and an offset with them is checked
+        if w.timestamp.some when w.offset.some when w.offset != m.offset then return (
+            (resultval zoned e: parseerror).err
+            (failed at: w.offsetAt problem: parseproblem.otherOffset)
+        )
+        return ((resultval zoned e: parseerror).ok m)
+    }
+}
+
 # ---- text ----
 
-# pad -- append `n`, 0 or above, in at least `width` digits
-pad: function {r: String.borrow n: i64 width: u64} is {
-    t: "\{n}"
-    short: width.subSaturating rhs: t.length
-    for short > 0 loop {
-        r.append "0"
-        short = short - 1
-    }
-    r.append t
-}
+# what reading and writing a text needs, in patterns too
+pad: texts.pad
+cursor: texts.cursor
+takes: texts.takes
+takesLetter: texts.takesLetter
+digits: texts.digits
+number: texts.number
+part: texts.part
 
 # dateText -- `2026-12-18`. A year below 0 has a sign and six digits, as ISO 8601
 # writes one outside 0 to 9999
@@ -1800,15 +2031,8 @@ dateText: function {d: datetime} out String is {
 # fraction -- append the point and the fraction digits of `nanos`: `precision`
 # of them, or with -1 as many as are needed, and nothing for none
 fraction: function {r: String.borrow nanos: u32 precision: i64} is {
-    digits: String
-    pad r: digits n: nanos width: 9
-    keep: precision.u64.or d: 9
-    if precision < 0 then for keep > 0 while (
-        ((digits.stringView.byteAt i: keep - 1).or d: 0) == 0c0
-    ) loop keep = keep - 1
-    if keep == 0 then return
-    r.append "."
-    r.append (digits.stringView.substring from: 0 to: keep)
+    digits: texts.fractionDigits :nanos count: precision
+    if digits.length > 0 then r.append ".\{digits}"
 }
 
 # parseproblem -- what a text has wrong that names no date, time or offset. Each
@@ -1849,6 +2073,16 @@ parseproblem: variant {
     badUnit: null
     # a part of a span is longer than all the years of a datetime
     tooLong: null
+    # there is not what the specifier with this letter reads, by a pattern
+    badPart: u8
+    # there is other text than the pattern has
+    otherText: null
+    # the month, the year or the week has no such day
+    noSuchDate: null
+    # the date is on another day of the week
+    otherWeekday: null
+    # the text could not be read, for the pattern is wrong
+    badPattern: patternerror
     # more text follows
     trailing: null
     # the moment is past what a timestamp reaches
@@ -1864,11 +2098,15 @@ parseerror: record {
     inText: stringable.implement
     # where and why: `byte 5: the month is not 01 to 12`
     string: function {e: this.view} out String is {
-        return "byte \{e.at}: \{problemText p: e.problem}"
+        match (
+            e.problem
+        ) case badPattern then return e.problem.string case badPart then {
+            return "byte \{e.at}: this is not \{patterns.partText letter: e.problem}"
+        } else return "byte \{e.at}: \{problemText p: e.problem}"
     }
 }
 
-# problemText -- what `p` says
+# problemText -- what is wrong with a text
 problemText: function {p: parseproblem} out StringView is {
     match (
         p
@@ -1910,6 +2148,16 @@ problemText: function {p: parseproblem} out StringView is {
         return "the letter of a unit is missing or in the wrong place"
     } case tooLong then {
         return "this is longer than all the years of a datetime"
+    } case badPart then {
+        return "this is not what the pattern reads"
+    } case otherText then {
+        return "the pattern has other text"
+    } case noSuchDate then {
+        return "there is no such date"
+    } case otherWeekday then {
+        return "the date is on another day of the week"
+    } case badPattern then {
+        return "the pattern is wrong"
     } case trailing then {
         return "more text follows"
     } case outOfRange then {
@@ -1927,64 +2175,9 @@ failed: function {at: u64 problem: parseproblem} out parseerror is {
     return (parseerror at: (at.u32.or d: 0xffffffff) :problem)
 }
 
-# cursor -- how far a text has been read
-cursor: record {
-    at: 0.u64
-}
-
-# takes -- whether the byte `b` is next in `text`, read past when it is
-takes: function {text: StringView.view p: cursor.borrow b: u8} out bool is {
-    if p.at >= text.length then return false
-    if ((text.byteAt i: p.at).or d: 0) != b then return false
-    p.at = p.at + 1
-    return true
-}
-
 # atEnd -- whether the text is read to its end, or to a time zone in brackets
 atEnd: function {text: StringView.view p: cursor} out bool is {
     return ((text.byteAt i: p.at).or d: ascii.bracketOpen) == ascii.bracketOpen
-}
-
-# takesLetter -- whether the letter `b`, capital or small, is next in `text`, read past when it is
-takesLetter: function {text: StringView.view p: cursor.borrow b: u8} out bool is {
-    if (ascii.upper b: ((text.byteAt i: p.at).or d: 0)) != b then return false
-    p.at = p.at + 1
-    return true
-}
-
-# digits -- the number next in `text`, however many digits it has, read past; the largest i64
-# when it is larger, none when there is no digit
-digits: function {text: StringView.view p: cursor.borrow} out optionval i64 is {
-    from: p.at
-    v: 0
-    for (ascii.isDigit b: ((text.byteAt i: p.at).or d: 0)) loop {
-        v = (v.mulSaturating rhs: 10).addSaturating rhs: ((number :text :p count: 1).or d: 0)
-    }
-    return (if p.at == from then optionval.none i64 else optionval.some v)
-}
-
-# number -- the `count` digits next in `text`, read past; none when they are not
-# all there
-number: function {text: StringView.view p: cursor.borrow count: u64} out optionval i64 is {
-    v: 0
-    for each i: count.times loop {
-        b: (text.byteAt i: p.at + i).or d: 0
-        if (ascii.isDigit :b).not then return (optionval.none i64)
-        v = v * 10 + (b - 0c0)
-    }
-    p.at = p.at + count
-    return (optionval.some v)
-}
-
-# part -- the two digits next in `text`, from `least` to `most`, after the byte
-# `lead` when it is not 0; -1 when they are not there, `p` then at what is not
-part: function {text: StringView.view p: cursor.borrow lead: u8 least: i64 most: i64} out i64 is {
-    if lead != 0 when (takes :text :p b: lead).not then return -1
-    start: p.at
-    n: (number :text :p count: 2).or d: -1
-    if (n >= least) and (n <= most) then return n
-    p.at = start
-    return -1
 }
 
 # readDatetime -- the date and time of day next in `text`. Unless they are `complete`, the
@@ -2194,7 +2387,7 @@ readZoneName: function {
     text: StringView.view p: cursor.borrow w: writtenzone.borrow
 } out optionval parseerror is {
     start: p.at
-    for (isZoneByte b: ((text.byteAt i: p.at).or d: 0)) loop p.at = p.at + 1
+    for (zonefiles.isNameByte b: ((text.byteAt i: p.at).or d: 0)) loop p.at = p.at + 1
     closed: ((text.byteAt i: p.at).or d: 0) == ascii.bracketClose
     if closed.not or (p.at == start) then return (
         wrong
@@ -2210,12 +2403,6 @@ readZoneName: function {
         w.zone = (time.zone.named name).orPanic
     }
     return (optionval.none parseerror)
-}
-
-# isZoneByte -- whether the name of a time zone can have the byte `b`
-isZoneByte: function {b: u8} out bool is {
-    if (ascii.isLetter :b) or (ascii.isDigit :b) then return true
-    return (b == 0c/) or (b == 0c_) or (b == 0c-) or (b == 0c+) or (b == ascii.dot)
 }
 
 # takesNote -- whether a note in brackets, `[u-ca=gregory]`, is next in `text`, read past when

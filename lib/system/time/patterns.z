@@ -1,0 +1,989 @@
+# patterns -- the text of a date and time in the form that a pattern gives: `%d %B %Y` is
+# `15 July 2024`. A `%` and a letter are a specifier, which stands for a part of the date and
+# time; all other text stands for itself.
+#
+# The specifiers and their rules are those of C's `strftime` and `strptime` as Rust's jiff has
+# them, always in English.
+
+public: unit {
+    :patternproblem
+    :patternerror
+    :problemText
+    :moment
+    :write
+    :parts
+    :read
+    :datetimeOf
+    :partText
+}
+
+# patternproblem -- what a pattern has wrong
+patternproblem: variant {
+    # it ends within a specifier
+    unfinished: null
+    # no specifier has this letter
+    unknown: null
+    # a width past 20, or a fraction of more than 9 digits or none
+    badWidth: null
+    # more colons than the specifier takes
+    badColons: null
+    # the specifier only writes, and a text is read
+    onlyWrites: null
+    # a datetime is written, which has no offset, no time zone and no timestamp
+    noMoment: null
+    # it does not read a whole date
+    noDate: null
+    # it reads a part of the time of day without the longer ones
+    noHour: null
+    # it does not read the offset that a timestamp needs
+    noOffset: null
+    # it reads neither the offset nor the time zone that a zoned needs
+    noZone: null
+}
+
+# patternerror -- why a pattern can't be used, and where
+patternerror: record {
+    # the byte of the pattern where the specifier with the problem starts, or the length of the
+    # pattern when a specifier is missing
+    at: u32
+    problem: patternproblem
+} as {
+    inText: stringable.implement
+    # where and why: `byte 3 of the pattern: there is no such specifier`
+    string: function {e: this.view} out String is {
+        return "byte \{e.at} of the pattern: \{problemText p: e.problem}"
+    }
+}
+
+# problemText -- what is wrong with a pattern
+problemText: function {p: patternproblem} out StringView is {
+    match (
+        p
+    ) case unfinished then return "a specifier has no letter" case unknown then {
+        return "there is no such specifier"
+    } case badWidth then {
+        return "a width is at most 20, and a fraction has 1 to 9 digits"
+    } case badColons then {
+        return "only %z and %Q take colons, up to three and one"
+    } case onlyWrites then {
+        return "this specifier only writes"
+    } case noMoment then {
+        return "a datetime has no offset, time zone or timestamp"
+    } case noDate then {
+        return "it reads no whole date, such as %Y, %m and %d"
+    } case noHour then {
+        return "it reads a part of the time of day without the longer ones"
+    } case noOffset then {
+        return "it reads no offset, %z, and no %s"
+    } case noZone then {
+        return "it reads no time zone, %Q, and no offset, %z"
+    }
+}
+
+# failed -- the patternerror for `problem` at the byte `at`
+failed: function {at: u64 problem: patternproblem} out patternerror is {
+    return (patternerror at: (at.u32.or d: 0xffffffff) :problem)
+}
+
+# ---- the specifiers ----
+
+# datepart -- what a specifier stands for
+datepart: variant {
+    year: null
+    # its last two digits
+    shortYear: null
+    century: null
+    quarter: null
+    month: null
+    monthName: null
+    day: null
+    dayOfYear: null
+    # from 1 for Monday
+    weekday: null
+    # from 0 for Sunday
+    sundayWeekday: null
+    weekdayName: null
+    # the weeks that start on a Sunday, or on a Monday. The days before the first are in week 0
+    sundayWeek: null
+    mondayWeek: null
+    # the year that the week of ISO 8601 belongs to, its last two digits, and the week
+    isoYear: null
+    shortIsoYear: null
+    isoWeek: null
+    hour: null
+    # from 1 to 12
+    halfHour: null
+    # AM or PM
+    half: null
+    minute: null
+    second: null
+    fraction: null
+    # the seconds from the start of 1970
+    timestamp: null
+    offset: null
+    zone: null
+    abbreviation: null
+    # `%` itself
+    percent: null
+    # what another pattern stands for
+    pattern: null
+}
+
+# specifier -- a letter after a `%`
+specifier: data {
+    letter: 0.u8
+    part: datepart.pattern
+    # what a text that is read has here, for a message
+    name: ""
+    # the digits of a number: it is filled up to so many, and no more are read; 0 for what is no
+    # number
+    digits: 0
+    # it is filled up with spaces, not with zeros; or not at all
+    spaced: false
+    bare: false
+    # the range that is read
+    least: 0
+    most: 0
+    signed: false
+    # a name is cut to its first three letters
+    short: false
+    # the most colons it takes
+    colons: 0
+    onlyWrites: false
+    # the pattern that it is short for
+    pattern: ""
+}
+
+# specifiers -- all of them, those that most patterns have first
+specifiers: list {
+    (specifier letter: 0cY part: datepart.year name: "the year" digits: 4 most: 9999 signed: true)
+    (specifier letter: 0cm part: datepart.month name: "the month" digits: 2 least: 1 most: 12)
+    (specifier letter: 0cd part: datepart.day name: "the day" digits: 2 least: 1 most: 31)
+    (specifier letter: 0cH part: datepart.hour name: "the hour" digits: 2 most: 23)
+    (specifier letter: 0cM part: datepart.minute name: "the minute" digits: 2 most: 59)
+    (specifier letter: 0cS part: datepart.second name: "the second" digits: 2 most: 60)
+    (specifier letter: 0cf part: datepart.fraction name: "the digits of a fraction")
+    (
+        specifier
+        letter: 0cz
+        part: datepart.offset
+        name: "an offset in the form of the pattern"
+        colons: 3
+    )
+    (specifier letter: 0cF pattern: "%Y-%m-%d")
+    (specifier letter: 0cT pattern: "%H:%M:%S")
+    (specifier letter: 0cR pattern: "%H:%M")
+    (specifier letter: 0cB part: datepart.monthName name: "the name of a month")
+    (specifier letter: 0cb part: datepart.monthName name: "three letters of a month" short: true)
+    (specifier letter: 0ch part: datepart.monthName name: "three letters of a month" short: true)
+    (specifier letter: 0cA part: datepart.weekdayName name: "the name of a weekday")
+    (
+        specifier
+        letter: 0ca
+        part: datepart.weekdayName
+        name: "three letters of a weekday"
+        short: true
+    )
+    (
+        specifier
+        letter: 0ce
+        part: datepart.day
+        name: "the day"
+        spaced: true
+        digits: 2
+        least: 1
+        most: 31
+    )
+    (specifier letter: 0ck part: datepart.hour name: "the hour" spaced: true digits: 2 most: 23)
+    (specifier letter: 0cI part: datepart.halfHour name: "the hour" digits: 2 least: 1 most: 12)
+    (
+        specifier
+        letter: 0cl
+        part: datepart.halfHour
+        name: "the hour"
+        spaced: true
+        digits: 2
+        least: 1
+        most: 12
+    )
+    (specifier letter: 0cp part: datepart.half name: "AM or PM")
+    (specifier letter: 0cP part: datepart.half name: "am or pm" short: true)
+    (specifier letter: 0cy part: datepart.shortYear name: "the year" digits: 2 most: 99)
+    (
+        specifier
+        letter: 0cC
+        part: datepart.century
+        name: "the century"
+        bare: true
+        digits: 2
+        most: 99
+        signed: true
+    )
+    (specifier letter: 0cq part: datepart.quarter digits: 1 onlyWrites: true)
+    (
+        specifier
+        letter: 0cj
+        part: datepart.dayOfYear
+        name: "the day of the year"
+        digits: 3
+        least: 1
+        most: 366
+    )
+    (specifier letter: 0cu part: datepart.weekday name: "the weekday" digits: 1 least: 1 most: 7)
+    (specifier letter: 0cw part: datepart.sundayWeekday name: "the weekday" digits: 1 most: 6)
+    (specifier letter: 0cU part: datepart.sundayWeek name: "the week" digits: 2 most: 53)
+    (specifier letter: 0cW part: datepart.mondayWeek name: "the week" digits: 2 most: 53)
+    (
+        specifier
+        letter: 0cG
+        part: datepart.isoYear
+        name: "the year"
+        digits: 4
+        most: 9999
+        signed: true
+    )
+    (specifier letter: 0cg part: datepart.shortIsoYear name: "the year" digits: 2 most: 99)
+    (specifier letter: 0cV part: datepart.isoWeek name: "the week" digits: 2 least: 1 most: 53)
+    (specifier letter: 0cN part: datepart.fraction name: "the digits of a fraction")
+    (
+        specifier
+        letter: 0cs
+        part: datepart.timestamp
+        name: "the seconds since 1970"
+        bare: true
+        digits: 19
+        most: 9223372036854775807
+        signed: true
+    )
+    (
+        specifier
+        letter: 0cQ
+        part: datepart.zone
+        name: "the name of a time zone, or an offset"
+        colons: 1
+    )
+    (specifier letter: 0cZ part: datepart.abbreviation onlyWrites: true)
+    (specifier letter: 0c% part: datepart.percent name: "`%`")
+    (specifier letter: 0cn pattern: "\n")
+    (specifier letter: 0ct pattern: "\t")
+    (specifier letter: 0cD pattern: "%m/%d/%y")
+    (specifier letter: 0cc pattern: "%Y M%m %-d, %a %H:%M:%S" onlyWrites: true)
+    (specifier letter: 0cr pattern: "%-I:%M:%S %p" onlyWrites: true)
+    (specifier letter: 0cX pattern: "%H:%M:%S" onlyWrites: true)
+    (specifier letter: 0cx pattern: "%Y M%m %-d" onlyWrites: true)
+}
+
+# partText -- what a text that is read lacks, where the specifier `letter` stands
+partText: function {letter: u8} out String is {
+    for each s: specifiers loop {
+        if s.letter == letter then {
+            if (s.digits == 0) or (s.part == datepart.timestamp) then return s.name.string
+            return "\{s.name}, \{leastOf :s} to \{s.most}"
+        }
+    }
+    return "".string
+}
+
+# leastOf -- the smallest number that is read
+leastOf: function {s: specifier} out i64 is {
+    return (if s.signed then 0 - s.most else s.least)
+}
+
+# asked -- a specifier as a pattern has it
+asked: record {
+    # where it starts
+    at: u64
+    # its place in `specifiers`
+    row: 0.u64
+    # `_`, `0`, `-`, `^` or `#`; 0 for none
+    mark: 0.u8
+    # the width of a number, or the digits of a fraction; -1 for none
+    width: -1
+    colons: 0
+    # the point of a fraction belongs to it
+    point: false
+}
+
+# byteAt -- the byte at `i`; 0 past the end
+byteAt: function {text: StringView.view i: u64} out u8 is { return ((text.byteAt :i).or d: 0) }
+
+# nextAsked -- the specifier next in `pattern`, read past
+nextAsked: function {pattern: StringView.view p: texts.cursor.borrow} out (
+    resultval
+    asked
+    e: patternerror
+) is {
+    a: asked at: p.at
+    p.at = p.at + 1
+    mark: byteAt text: pattern i: p.at
+    if (
+        (mark == 0c_) or (mark == 0c0) or (mark == 0c-) or (mark == 0c^) or (mark == ascii.hash)
+    ) then {
+        a.mark = mark
+        p.at = p.at + 1
+    }
+    a.width = (texts.digits text: pattern :p).or d: -1
+    for (texts.takes text: pattern :p b: ascii.colon) loop a.colons = a.colons + 1
+    if a.width < 0 when (texts.takes text: pattern :p b: ascii.dot) then {
+        a.point = true
+        a.width = (texts.digits text: pattern :p).or d: -1
+    }
+    if p.at >= pattern.length then return (refused :a problem: patternproblem.unfinished)
+    a.row = rowOf letter: (byteAt text: pattern i: p.at)
+    p.at = p.at + 1
+    if a.row == specifiers.length then return (refused :a problem: patternproblem.unknown)
+    s: specifiers.get i: a.row
+    isFraction: s.part == datepart.fraction
+    if a.point and isFraction.not then return (refused :a problem: patternproblem.unknown)
+    most: if isFraction then 9.i64 else 20.i64
+    if (a.width > most) or (isFraction and a.point.not and (a.width == 0)) then {
+        return (refused :a problem: patternproblem.badWidth)
+    }
+    if a.colons > s.colons then return (refused :a problem: patternproblem.badColons)
+    return ((resultval asked e: patternerror).ok a)
+}
+
+# refused -- nextAsked's answer when `a` is no specifier
+refused: function {a: asked problem: patternproblem} out (resultval asked e: patternerror) is {
+    return ((resultval asked e: patternerror).err (failed at: a.at :problem))
+}
+
+# rowOf -- the place of a letter in `specifiers`; their number when it is none of them
+rowOf: function {letter: u8} out u64 is {
+    for each i: specifiers.length.u64.times loop {
+        if (specifiers.get :i).letter == letter then return i
+    }
+    return specifiers.length
+}
+
+# ---- writing ----
+
+# moment -- what is written: a date and time of day, and the moment that it is from, when it is
+# known
+moment: record {
+    clock: time.datetime
+    zoned: optionval time.zoned
+}
+
+# write -- append `m` as `pattern` has it; what is wrong with the pattern, or none
+write: function {
+    r: String.borrow pattern: StringView.view m: moment
+} out optionval patternerror is {
+    p: texts.cursor
+    for p.at < pattern.length loop {
+        from: p.at
+        for p.at < pattern.length while (byteAt text: pattern i: p.at) != 0c% loop {
+            p.at = p.at + 1
+        }
+        r.append (pattern.substring :from to: p.at)
+        if p.at < pattern.length then {
+            a: nextAsked :pattern :p
+            match (
+                a
+            ) case err then return (optionval.some a) case ok then {
+                bad: writePart :r :a :m
+                if bad.some then return (optionval.some bad)
+            }
+        }
+    }
+    return (optionval.none patternerror)
+}
+
+# writePart -- append what the specifier `a` stands for
+writePart: function {r: String.borrow a: asked m: moment} out optionval patternerror is {
+    s: specifiers.get i: a.row
+    if s.digits > 0 then {
+        n: numberOf part: s.part :m
+        match (
+            n
+        ) case none then return (noMoment :a) case some then {
+            writeNumber :r :n :a :s
+        }
+        return (optionval.none patternerror)
+    }
+    match (
+        s.part
+    ) case monthName then {
+        name: calendar.monthNames.get i: m.clock.month.u64 - 1
+        writeName :r :name short: s.short :a
+    } case weekdayName then {
+        name: calendar.weekdayNames.get i: (weekdayOf d: m.clock).u64.orPanic
+        writeName :r :name short: s.short :a
+    } case half then {
+        name: if m.clock.hour < 12 then "AM" else "PM"
+        if s.short then {
+            writeText :r text: name small: a.mark != 0c^
+        } else writeText :r text: name small: a.mark == ascii.hash
+    } case fraction then {
+        writeFraction :r nanos: m.clock.nanosecond :a digits: (if s.letter == 0cN then 9 else -1)
+    } case percent then r.append "%" case pattern then {
+        if a.mark != 0c^ then return (write :r pattern: s.pattern.stringView :m)
+        text: String
+        bad: write r: text pattern: s.pattern.stringView :m
+        writeText :r text: text.stringView small: false
+        return bad
+    } else {
+        z: m.zoned
+        if z.none then return (noMoment :a)
+        writeZone :r part: s.part :z :a
+    }
+    return (optionval.none patternerror)
+}
+
+# noMoment -- the answer when the specifier `a` asks for what a datetime does not have
+noMoment: function {a: asked} out optionval patternerror is {
+    return (optionval.some (failed at: a.at problem: patternproblem.noMoment))
+}
+
+# numberOf -- the number that a specifier for `part` writes; none when `m` has none
+numberOf: function {part: datepart m: moment} out optionval i64 is {
+    d: m.clock
+    days: calendar.daysTo year: d.year month: d.month day: d.day
+    n: 0
+    match (
+        part
+    ) case year then n = d.year case shortYear then n = d.year.i64 % 100 case century then {
+        n = d.year.i64 / 100
+    } case quarter then n = d.month.i64 + 2 / 3 case month then n = d.month case day then {
+        n = d.day
+    } case dayOfYear then n = dayOfYear :d case weekday then n = (
+        (weekdayOf :d) + 1
+    ) case sundayWeekday then {
+        n = (weekdayOf :d) + 1 % 7
+    } case sundayWeek then {
+        n = (dayOfYear :d) + 6 - ((weekdayOf :d) + 1 % 7) / 7
+    } case mondayWeek then {
+        n = (dayOfYear :d) + 6 - (weekdayOf :d) / 7
+    } case isoYear then n = (calendar.isoWeekOf :days).year case shortIsoYear then {
+        n = (calendar.isoWeekOf :days).year % 100
+    } case isoWeek then n = (calendar.isoWeekOf :days).week case hour then {
+        n = d.hour
+    } case halfHour then {
+        n = d.hour.i64 + 11 % 12 + 1
+    } case minute then n = d.minute case second then n = d.second else {
+        z: m.zoned
+        if z.none then return (optionval.none i64)
+        n = z.timestamp.seconds
+    }
+    return (optionval.some n)
+}
+
+# weekdayOf -- the day of the week of `d`, 0 for Monday
+weekdayOf: function {d: time.datetime} out i64 is {
+    return (calendar.weekdayOf days: (calendar.daysTo year: d.year month: d.month day: d.day))
+}
+
+# dayOfYear -- the day of the year of `d`, 1 for January 1
+dayOfYear: function {d: time.datetime} out i64 is {
+    days: calendar.daysTo year: d.year month: d.month day: d.day
+    return days - (calendar.yearStart year: d.year) + 1
+}
+
+# writeNumber -- append `n`, filled up to the width that `a` asks for, or else as `s` has it
+writeNumber: function {r: String.borrow n: i64 a: asked s: specifier} is {
+    digits: "\{if n < 0 then 0 - n else n}"
+    fill: if a.width >= 0 then a.width else s.digits
+    if (a.mark == 0c-) or (s.bare and (a.width < 0)) then fill = 0
+    fill = fill - digits.length.i64.orPanic
+    if n < 0 then fill = fill - 1
+    spaces: (a.mark == 0c_) or (s.spaced and (a.mark != 0c0))
+    if n < 0 when spaces.not then r.append "-"
+    for fill > 0 loop {
+        r.append (if spaces then " " else "0")
+        fill = fill - 1
+    }
+    if n < 0 when spaces then r.append "-"
+    r.append digits
+}
+
+# writeName -- append a name, or its first three letters, in capitals for the flag `^`
+writeName: function {r: String.borrow name: StringView.view short: bool a: asked} is {
+    text: if short then name.substring from: 0 to: 3 else name
+    if a.mark == 0c^ then writeText :r :text small: false else r.append text
+}
+
+# writeText -- append `text` in small letters or in capitals
+writeText: function {r: String.borrow text: StringView.view small: bool} is {
+    for each i: text.length.times loop {
+        b: byteAt :text :i
+        r.appendByte b: (if small then ascii.lower :b else ascii.upper :b)
+    }
+}
+
+# writeFraction -- append the digits of a fraction: as many as `a` asks for, or else `digits`,
+# or with -1 as many as are needed. With the point, a fraction of 0 can be left out
+writeFraction: function {r: String.borrow nanos: u32 a: asked digits: i64} is {
+    text: texts.fractionDigits :nanos count: (if a.width < 0 then digits else a.width)
+    if text.length == 0 then {
+        if a.point.not then r.append "0"
+        return
+    }
+    if a.point then r.append "."
+    r.append text
+}
+
+# writeZone -- append the offset of `z`, or the name or the short name of its zone
+writeZone: function {r: String.borrow part: datepart z: time.zoned a: asked} is {
+    match (
+        part
+    ) case abbreviation then {
+        name: z.zone.abbreviation at: z.timestamp
+        writeText :r text: name.stringView small: a.mark == ascii.hash
+        return
+    } case zone then {
+        name: z.zone.name
+        if name.some then {
+            r.append name
+            return
+        }
+    } else {}
+    writeOffset :r seconds: z.offset.seconds colons: a.colons
+}
+
+# writeOffset -- append the offset of `seconds`: `+1030`, with a colon `+10:30`, with two
+# `+10:30:00`, and with three only as much as it needs, `+10`. It has its seconds when there are any
+writeOffset: function {r: String.borrow seconds: i64 colons: i64} is {
+    n: if seconds < 0 then 0 - seconds else seconds
+    r.append (if seconds < 0 then "-" else "+")
+    texts.pad :r n: n / 3600 width: 2
+    if colons == 3 when (n % 3600) == 0 then return
+    if colons > 0 then r.append ":"
+    texts.pad :r n: n / 60 % 60 width: 2
+    if colons != 2 when (n % 60) == 0 then return
+    if colons > 0 then r.append ":"
+    texts.pad :r n: n % 60 width: 2
+}
+
+# ---- reading ----
+
+# parts -- what a pattern has read
+parts: record {
+    year: optionval i64
+    shortYear: optionval i64
+    century: optionval i64
+    month: optionval i64
+    day: optionval i64
+    dayOfYear: optionval i64
+    # 0 for Monday
+    weekday: optionval i64
+    sundayWeek: optionval i64
+    mondayWeek: optionval i64
+    isoYear: optionval i64
+    isoWeek: optionval i64
+    hour: optionval i64
+    # whether it is PM
+    afternoon: optionval bool
+    minute: optionval i64
+    second: optionval i64
+    nanosecond: optionval i64
+    # the seconds from the start of 1970
+    timestamp: optionval i64
+    offset: optionval time.offset
+    offsetAt: u64
+    # where the name of a time zone starts and ends in the text; both 0 for none
+    zoneAt: u64
+    zoneEnd: u64
+    # where the last part of the date starts
+    dateAt: u64
+} as {
+    # nothing read yet
+    create: function out this is {
+        return (
+            meta.create
+            year: optionval.none i64
+            shortYear: optionval.none i64
+            century: optionval.none i64
+            month: optionval.none i64
+            day: optionval.none i64
+            dayOfYear: optionval.none i64
+            weekday: optionval.none i64
+            sundayWeek: optionval.none i64
+            mondayWeek: optionval.none i64
+            isoYear: optionval.none i64
+            isoWeek: optionval.none i64
+            hour: optionval.none i64
+            afternoon: optionval.none bool
+            minute: optionval.none i64
+            second: optionval.none i64
+            nanosecond: optionval.none i64
+            timestamp: optionval.none i64
+            offset: optionval.none time.offset
+            offsetAt: 0
+            zoneAt: 0
+            zoneEnd: 0
+            dateAt: 0
+        )
+    }
+}
+
+# read -- what the whole of `text` says, read by `pattern`, into `w`; what is wrong, or none
+read: function {
+    text: StringView.view pattern: StringView.view w: parts.borrow
+} out optionval time.parseerror is {
+    p: texts.cursor
+    bad: readBy :text :p :pattern :w
+    if bad.some then return (optionval.some bad)
+    if p.at < text.length then return (wrong at: p.at problem: time.parseproblem.trailing)
+    return (optionval.none time.parseerror)
+}
+
+# wrong -- the answer for `problem` at the byte `at` of the text
+wrong: function {at: u64 problem: time.parseproblem} out optionval time.parseerror is {
+    return (optionval.some (time.parseerror at: (at.u32.or d: 0xffffffff) :problem))
+}
+
+# readBy -- what is next in `text`, read by `pattern`, into `w`; what is wrong, or none
+readBy: function {
+    text: StringView.view p: texts.cursor.borrow pattern: StringView.view w: parts.borrow
+} out optionval time.parseerror is {
+    q: texts.cursor
+    for q.at < pattern.length loop {
+        b: byteAt text: pattern i: q.at
+        if b == 0c% then {
+            a: nextAsked :pattern p: q
+            match (
+                a
+            ) case err then return (
+                wrong
+                at: p.at
+                problem: time.parseproblem.badPattern a
+            ) case ok then {
+                bad: readPart :text :p :a :w
+                if bad.some then return (optionval.some bad)
+            }
+        } else {
+            q.at = q.at + 1
+            # white space stands for any amount of it, also none
+            if (ascii.isSpace :b) then skipSpace :text :p else if (
+                texts.takes
+                :text
+                :p
+                :b
+            ).not then return (wrong at: p.at problem: time.parseproblem.otherText)
+        }
+    }
+    return (optionval.none time.parseerror)
+}
+
+# skipSpace -- read past the white space next in `text`
+skipSpace: function {text: StringView.view p: texts.cursor.borrow} is {
+    for (ascii.isSpace b: (byteAt :text i: p.at)) loop p.at = p.at + 1
+}
+
+# readPart -- what the specifier `a` stands for, next in `text`, into `w`; what is wrong, or none
+readPart: function {
+    text: StringView.view p: texts.cursor.borrow a: asked w: parts.borrow
+} out optionval time.parseerror is {
+    s: specifiers.get i: a.row
+    if s.onlyWrites then {
+        e: failed at: a.at problem: patternproblem.onlyWrites
+        return (wrong at: p.at problem: time.parseproblem.badPattern e)
+    }
+    if s.part == datepart.pattern then return (readBy :text :p pattern: s.pattern.stringView :w)
+    # a number can have spaces before it
+    if s.digits > 0 then skipSpace :text :p
+    start: p.at
+    ok: false
+    if s.digits > 0 then {
+        most: if (
+            (a.mark == 0c_) or (a.mark == 0c-) or (a.width < s.digits)
+        ) then s.digits else a.width
+        n: readNumber :text :p :most signed: s.signed
+        if n.some when (n >= (leastOf :s)) and (n <= s.most) then {
+            keep part: s.part :n :w
+            ok = true
+        }
+    } else ok = readWords :text :p :a :w
+    if ok.not then return (wrong at: start problem: time.parseproblem.badPart s.letter)
+    if (isDate part: s.part) then w.dateAt = start
+    return (optionval.none time.parseerror)
+}
+
+# isDate -- whether `part` helps to tell the date
+isDate: function {part: datepart} out bool is {
+    match (
+        part
+    ) case hour then return false case halfHour then return false case half then {
+        return false
+    } case minute then return false case second then return false case fraction then {
+        return false
+    } case timestamp then return false case offset then return false case zone then {
+        return false
+    } case percent then return false else return true
+}
+
+# readNumber -- the number next in `text`, of at most `most` digits, after its sign when it is
+# `signed`; none when there is no digit
+readNumber: function {
+    text: StringView.view p: texts.cursor.borrow most: i64 signed: bool
+} out optionval i64 is {
+    behind: if signed then texts.takes :text :p b: 0c- else false
+    if signed when behind.not when (byteAt :text i: p.at) == 0c+ then p.at = p.at + 1
+    from: p.at
+    n: 0
+    for (p.at - from) < most.u64.orPanic while (ascii.isDigit b: (byteAt :text i: p.at)) loop {
+        n = (n.mulSaturating rhs: 10).addSaturating rhs: (byteAt :text i: p.at) - 0c0
+        p.at = p.at + 1
+    }
+    if p.at == from then return (optionval.none i64)
+    return (optionval.some (if behind then 0 - n else n))
+}
+
+# keep -- note that the number read for `part` is `n`
+keep: function {part: datepart n: i64 w: parts.borrow} is {
+    match (
+        part
+    ) case year then w.year = optionval.some n case shortYear then {
+        w.shortYear = optionval.some n
+    } case century then w.century = optionval.some n case month then {
+        w.month = optionval.some n
+    } case day then w.day = optionval.some n case dayOfYear then {
+        w.dayOfYear = optionval.some n
+    } case weekday then w.weekday = optionval.some n - 1 case sundayWeekday then {
+        w.weekday = optionval.some n + 6 % 7
+    } case sundayWeek then w.sundayWeek = optionval.some n case mondayWeek then {
+        w.mondayWeek = optionval.some n
+    } case isoYear then w.isoYear = optionval.some n case shortIsoYear then {
+        w.isoYear = optionval.some (inCentury :n)
+    } case isoWeek then w.isoWeek = optionval.some n case hour then {
+        w.hour = optionval.some n
+    } case halfHour then w.hour = optionval.some n case minute then {
+        w.minute = optionval.some n
+    } case second then {
+        # a leap second is read as the one before it
+        w.second = optionval.some (if n == 60 then 59 else n)
+    } case timestamp then w.timestamp = optionval.some n else {}
+}
+
+# inCentury -- the year from 1969 to 2068 with these two last digits
+inCentury: function {n: i64} out i64 is { return (if n < 69 then n + 2000 else n + 1900) }
+
+# readWords -- what the specifier `a` stands for that is no number, next in `text`, into `w`;
+# whether it is there
+readWords: function {
+    text: StringView.view p: texts.cursor.borrow a: asked w: parts.borrow
+} out bool is {
+    s: specifiers.get i: a.row
+    match (
+        s.part
+    ) case monthName then {
+        n: readName :text :p names: calendar.monthNames short: s.short
+        if n.none then return false
+        w.month = optionval.some n + 1
+        return true
+    } case weekdayName then {
+        n: readName :text :p names: calendar.weekdayNames short: s.short
+        if n.none then return false
+        w.weekday = optionval.some n
+        return true
+    } case half then {
+        after: hasLetters :text at: p.at word: "pm"
+        if after.not when (hasLetters :text at: p.at word: "am").not then return false
+        p.at = p.at + 2
+        w.afternoon = optionval.some after
+        return true
+    } case fraction then {
+        if a.point when (texts.takes :text :p b: ascii.dot).not then return true
+        from: p.at
+        n: readNumber :text :p most: 9 signed: false
+        if n.none then return false
+        nanos: n
+        left: 9.u64 - (p.at - from)
+        for left > 0 loop {
+            nanos = nanos * 10
+            left = left - 1
+        }
+        w.nanosecond = optionval.some nanos
+        return true
+    } case percent then return (texts.takes :text :p b: 0c%) else {
+        first: byteAt :text i: p.at
+        named: (s.part == datepart.zone) and (first != 0c+) and (first != 0c-)
+        if named then return (readZoneName :text :p :w)
+        w.offsetAt = p.at
+        o: readOffset :text :p colons: a.colons
+        if o.none then return false
+        w.offset = optionval.some o
+        return true
+    }
+}
+
+# readName -- which of `names` is next in `text`, whole or its first three letters; none when
+# there is none
+readName: function {
+    text: StringView.view p: texts.cursor.borrow names: staticlist StringView short: bool
+} out optionval i64 is {
+    for each i: names.length.times loop {
+        name: names.get :i
+        word: if short then name.substring from: 0 to: 3 else name
+        if (hasLetters :text at: p.at :word) then {
+            p.at = p.at + word.length
+            return (optionval.some i.i64.orPanic)
+        }
+    }
+    return (optionval.none i64)
+}
+
+# hasLetters -- whether `text` has `word` at the byte `at`, in capital letters or small ones
+hasLetters: function {text: StringView.view at: u64 word: StringView.view} out bool is {
+    for each i: word.length.times loop {
+        if (
+            (ascii.lower b: (byteAt :text i: at + i)) != (ascii.lower b: (byteAt text: word :i))
+        ) then return false
+    }
+    return true
+}
+
+# readZoneName -- note where the name of a time zone is that is next in `text`; whether one is
+readZoneName: function {text: StringView.view p: texts.cursor.borrow w: parts.borrow} out bool is {
+    if (ascii.isLetter b: (byteAt :text i: p.at)).not then return false
+    w.zoneAt = p.at
+    for (zonefiles.isNameByte b: (byteAt :text i: p.at)) loop p.at = p.at + 1
+    w.zoneEnd = p.at
+    return true
+}
+
+# readOffset -- the offset next in `text`, as writeOffset writes it for as many colons; none
+# when there is none
+readOffset: function {
+    text: StringView.view p: texts.cursor.borrow colons: i64
+} out optionval time.offset is {
+    behind: texts.takes :text :p b: 0c-
+    if behind.not when (texts.takes :text :p b: 0c+).not then return (optionval.none time.offset)
+    lead: if colons > 0 then ascii.colon else 0.u8
+    h: texts.part :text :p lead: 0 least: 0 most: 25
+    m: 0
+    s: 0
+    if h < 0 then return (optionval.none time.offset)
+    if (colons < 3) or (hasMore :text :p :lead) then {
+        m = texts.part :text :p :lead least: 0 most: 59
+        if m < 0 then return (optionval.none time.offset)
+        if (colons == 2) or (hasMore :text :p :lead) then s = (
+            texts.part
+            :text
+            :p
+            :lead
+            least: 0
+            most: 59
+        )
+        if s < 0 then return (optionval.none time.offset)
+    }
+    n: h * 3600 + (m * 60) + s
+    return (optionval.some (time.offset seconds: (if behind then 0 - n else n).i32.orPanic))
+}
+
+# hasMore -- whether a digit is next in `text`, after the byte `lead` when it is not 0
+hasMore: function {text: StringView.view p: texts.cursor lead: u8} out bool is {
+    if lead == 0 then return (ascii.isDigit b: (byteAt :text i: p.at))
+    if (byteAt :text i: p.at) != lead then return false
+    return (ascii.isDigit b: (byteAt :text i: p.at + 1))
+}
+
+# ---- what was read ----
+
+# datetimeOf -- the date and time that the parts `w` say, which a pattern of `length` bytes read
+datetimeOf: function {w: parts length: u64} out (resultval time.datetime e: time.parseerror) is {
+    days: daysOf :w
+    if days.none then return (noDatetime :length problem: patternproblem.noDate)
+    d: calendar.dateOf :days
+    exists: calendar.dateExists year: d.year month: d.month day: d.day
+    if exists.not or (days == noDay) then {
+        return (badDate at: w.dateAt problem: time.parseproblem.noSuchDate)
+    }
+    if w.weekday.some when w.weekday != (calendar.weekdayOf :days) then {
+        return (badDate at: w.dateAt problem: time.parseproblem.otherWeekday)
+    }
+    # a part of the time of day needs those before it
+    gap: w.nanosecond.some and w.second.none or (w.second.some and w.minute.none)
+    if gap or (w.minute.some and w.hour.none) then {
+        return (noDatetime :length problem: patternproblem.noHour)
+    }
+    hour: w.hour.or d: 0
+    if w.afternoon.some then hour = hour % 12 + (if w.afternoon then 12 else 0)
+    return (
+        (resultval time.datetime e: time.parseerror).ok
+        (
+            time.datetime
+            year: d.year
+            month: d.month
+            day: d.day
+            hour: hour.u8.orPanic
+            minute: (w.minute.or d: 0).u8.orPanic
+            second: (w.second.or d: 0).u8.orPanic
+            nanosecond: (w.nanosecond.or d: 0).u32.orPanic
+        )
+    )
+}
+
+# badDate -- datetimeOf's answer for `problem` at the byte `at` of the text
+badDate: function {at: u64 problem: time.parseproblem} out (
+    resultval
+    time.datetime
+    e: time.parseerror
+) is {
+    return (
+        (resultval time.datetime e: time.parseerror).err
+        (time.parseerror at: (at.u32.or d: 0xffffffff) :problem)
+    )
+}
+
+# noDatetime -- datetimeOf's answer when the pattern reads too little
+noDatetime: function {length: u64 problem: patternproblem} out (
+    resultval
+    time.datetime
+    e: time.parseerror
+) is {
+    return (badDate at: 0 problem: time.parseproblem.badPattern (failed at: length :problem))
+}
+
+# noDay -- what daysOf answers for a day that its month, year or week does not have
+noDay: -100000000
+
+# daysOf -- the days from 1970-01-01 to the date that `w` says; none when it does not say one
+daysOf: function {w: parts} out optionval i64 is {
+    y: yearOf :w
+    if y.some when w.month.some when w.day.some then {
+        exists: (
+            calendar.dateExists
+            year: y.i32.orPanic
+            month: w.month.u8.orPanic
+            day: w.day.u8.orPanic
+        )
+        if exists.not then return (optionval.some noDay)
+        return (optionval.some (calendar.daysTo year: y month: w.month day: w.day))
+    }
+    if w.isoYear.some when w.isoWeek.some when w.weekday.some then {
+        first: calendar.isoYearStart year: w.isoYear
+        days: first + (w.isoWeek - 1 * 7) + w.weekday
+        return (optionval.some (
+            if days < (calendar.isoYearStart year: w.isoYear + 1) then days else noDay
+        )
+        )
+    }
+    if y.none then return y
+    first: calendar.yearStart year: y
+    days: noDay
+    if w.dayOfYear.some then days = first + w.dayOfYear - 1 else if w.weekday.none then {
+        return (optionval.none i64)
+    } else if w.sundayWeek.some then {
+        # the first Sunday of the year starts week 1
+        sunday: first + (6 - (calendar.weekdayOf days: first))
+        days = sunday + (w.sundayWeek - 1 * 7) + (w.weekday + 1 % 7)
+    } else if w.mondayWeek.some then {
+        monday: first + (7 - (calendar.weekdayOf days: first) % 7)
+        days = monday + (w.mondayWeek - 1 * 7) + w.weekday
+    } else return (optionval.none i64)
+    inYear: (days >= first) and (days < (calendar.yearStart year: y + 1))
+    return (optionval.some (if inYear then days else noDay))
+}
+
+# yearOf -- the year that `w` says, by its own number or by its century and its two last digits;
+# none when it does not say one
+yearOf: function {w: parts} out optionval i64 is {
+    if w.year.some then return (optionval.some w.year)
+    if w.century.none then {
+        if w.shortYear.none then return (optionval.none i64)
+        return (optionval.some (inCentury n: w.shortYear))
+    }
+    n: w.shortYear.or d: 0
+    return (optionval.some w.century * 100 + (if w.century < 0 then 0 - n else n))
+}
