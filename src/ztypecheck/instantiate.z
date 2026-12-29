@@ -4272,7 +4272,7 @@ genericTypeConstruction: function {
     dependent: st.walk.numericArgDependent
     st.walk.numericArgDependent = prevDep
     if anyMiss then return ztypes.tid.zero
-    if dependent then return (valuePartialConstruction :st :ast :call :tplId)
+    if dependent then return (valuePartialConstruction :st :ast :call :tplId :subs :valueSubs)
     firstA: firstOut.get i: 0
     if (subs.length + valueSubs.length) == 0 then return ztypes.tid.zero
     if (
@@ -4350,12 +4350,15 @@ genericTypeConstruction: function {
 # valuePartialConstruction -- a construction whose numeric generic argument
 # reads a parameter of the template being walked, in the walk with no instance:
 # a partial of the template, one per construction, which its members are read
-# through. Each instance's walk has the value and mints the concrete type.
+# through. It records the arguments that are known, and no type for the number.
+# Each instance's walk has the value and mints the concrete type.
 valuePartialConstruction: function {
     st: zenv.ZSymbolTable
     ast: Ast
     call: callref
     tplId: ztypes.tid
+    subs: (IdMapV zast.nameid v: ztypes.tid).view
+    valueSubs: (IdMapV zast.nameid v: u64).view
 } out ztypes.tid is {
     mid: (st.walk.valuePartialAt.get key: call.nid).or d: ztypes.tid
     if mid.isZero then {
@@ -4365,6 +4368,17 @@ valuePartialConstruction: function {
         mid = st.reg.newType name: tplNm.stringView typetype: ztypes.ztypetype.genericParam
         st.reg.setGenericOrigin typeId: mid value: tplId
         st.reg.setPartial typeId: mid value: true
+        for each pn: (
+            st.reg.genericParamNamesOf
+            tdecl: (st.typing.declIdOfType typeId: tplId)
+        ) loop {
+            v: valueSubs.get key: pn
+            arg: if v.some then ztypes.genericarg.valueArg v else ztypes.genericarg.typeArg (
+                (subs.get key: pn).or
+                d: ztypes.tid
+            )
+            st.reg.appendGenericArg specId: mid :arg
+        }
         setPartialTypedefBase :st :ast partial: mid
         st.walk.valuePartialAt.set key: call.nid value: mid
     }
@@ -4373,6 +4387,23 @@ valuePartialConstruction: function {
     stampGate :st nid: call.nid tid: mid
     st.typing.callKind.set key: call.nid value: zast.callkind.classCreate
     return mid
+}
+
+# lacksNumber -- `tid` is what a construction over a number only an instance has
+# builds in the template's walk (valuePartialConstruction).
+lacksNumber: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} out bool is {
+    if (st.reg.isPartialOf :tid).not then return false
+    i: u64
+    for i < (st.reg.genericArgCount specId: tid) loop {
+        a: st.reg.genericArgAt specId: tid ordinal: i
+        match (
+            a
+        ) case typeArg then {
+            if a.isZero then return true
+        } case valueArg then null
+        i = i + 1
+    }
+    return false
 }
 
 # dottedBaseIsValue -- whether the base of the dotted path `n` is a VALUE rather
@@ -5221,7 +5252,7 @@ checkBoxedValue: function {
     if avt.isZero then return ztypes.tid.zero
     et: elemT
     if et.isZero then {
-        et = valuechecks.materialiseLiteral :ast :st t: avt
+        et = valuechecks.typeFromValue :ast :st t: avt
     } else if typed then {
         numerics.checkArgTypeMismatch :st :ast ptid: et vt: avt pnId: value.name arg: value
     }
