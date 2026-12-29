@@ -13,6 +13,8 @@ public: unit {
     :blockOfLine
     :phaseAt
     :changeAfter
+    :settingAfter
+    :settingBefore
     :shortName
     :localoffsets
     :localAt
@@ -194,6 +196,37 @@ isBlockOfLine: function {b: ByteView.view} out bool is {
 
 # ---- lookups ----
 
+# settingAfter -- the first change later than `seconds` that sets the clocks, or gives their
+# time another name; none when there is no more. A few zones also have changes that change
+# nothing
+settingAfter: function {b: ByteView.view seconds: i64} out optionval change is {
+    now: phaseAt :b :seconds
+    from: seconds
+    for true loop {
+        c: changeAfter :b seconds: from
+        if c.none then return c
+        if (isSame :b p: c.to q: now).not then return (optionval.some c)
+        from = c.at
+    }
+}
+
+# settingBefore -- the last such change earlier than `seconds`; none when there is none
+settingBefore: function {b: ByteView.view seconds: i64} out optionval change is {
+    to: seconds
+    for true loop {
+        c: changeBefore :b seconds: to
+        if c.none then return c
+        if (isSame :b p: c.to q: (phaseAt :b seconds: c.at - 1)).not then return (optionval.some c)
+        to = c.at
+    }
+}
+
+# isSame -- whether two times are the same, their short names too
+isSame: function {b: ByteView.view p: phase q: phase} out bool is {
+    if (p.ahead != q.ahead) or (p.dst != q.dst) then return false
+    return (nameOf :b :p) == (nameOf :b p: q)
+}
+
 # phaseAt -- the time the clocks keep `seconds` after the start of 1970
 phaseAt: function {b: ByteView.view seconds: i64} out phase is {
     l: layout.of :b from: 0 width: 8
@@ -210,22 +243,47 @@ phaseAt: function {b: ByteView.view seconds: i64} out phase is {
 changeAfter: function {b: ByteView.view seconds: i64} out optionval change is {
     l: layout.of :b from: 0 width: 8
     n: changesUpTo :b :l :seconds
-    if n < l.changes then return (
-        optionval.some
-        (
-            change
-            at: (momentOf :b i: headerSize + (n * 8))
-            to: (kindOf :b :l kind: (byteOf :b i: l.kindOfAt + n))
-        )
-    )
+    if n < l.changes then return (optionval.some (changeAt :b :l i: n))
     y: yearlyOf :b :l
     if y.some then return (y.changeAfter :seconds)
     return (optionval.none change)
 }
 
+# changeBefore -- the last change earlier than `seconds`; none when there is none
+changeBefore: function {b: ByteView.view seconds: i64} out optionval change is {
+    l: layout.of :b from: 0 width: 8
+    n: changesUpTo :b :l seconds: seconds - 1
+    if n < l.changes then {
+        if n == 0 then return (optionval.none change)
+        return (optionval.some (changeAt :b :l i: n - 1))
+    }
+    # the yearly rule goes on after the last of the changes
+    y: yearlyOf :b :l
+    if y.some then {
+        c: y.changeBefore :seconds
+        if c.some when n == 0 then return (optionval.some c)
+        if c.some when c.at > (changeAt :b :l i: n - 1).at then return (optionval.some c)
+    }
+    if n == 0 then return (optionval.none change)
+    return (optionval.some (changeAt :b :l i: n - 1))
+}
+
+# changeAt -- the change numbered `i`
+changeAt: function {b: ByteView.view l: layout i: u64} out change is {
+    return (
+        change
+        at: (momentOf :b i: headerSize + (i * 8))
+        to: (kindOf :b :l kind: (byteOf :b i: l.kindOfAt + i))
+    )
+}
+
 # shortName -- the name of the time the clocks keep `seconds` after the start of 1970
 shortName: function {b: ByteView.view seconds: i64} out String is {
-    p: phaseAt :b :seconds
+    return (nameOf :b p: (phaseAt :b :seconds))
+}
+
+# nameOf -- the short name of the time `p`
+nameOf: function {b: ByteView.view p: phase} out String is {
     r: String
     name: ByteView (b.slice from: p.nameAt to: p.nameEnd)
     t: name.stringView
@@ -381,7 +439,14 @@ yearly: record {
         end: readYearday :b :r
         if end.none then return bad
         if r.at != to then return bad
-        return (optionval.some (meta.create :standard :dst turns: true :start :end))
+        y: meta.create :standard :dst turns: true :start :end
+        # daylight saving time that ends when the next year's starts goes on all the time
+        next: (y.changesIn year: 2002).first
+        if (y.changesIn year: 2001).second.at == next.at then {
+            y.standard = next.to
+            y.turns = false
+        }
+        return (optionval.some y)
     }
 
     # the time kept `seconds` after the start of 1970: what the latest change up to then
@@ -398,8 +463,7 @@ yearly: record {
         return last
     }
 
-    # the first change later than `seconds`; of two at one moment, as where daylight saving time ends
-    # when the next year's starts, the later one
+    # the first change later than `seconds`; of two at one moment the later one
     changeAfter: function {y: this.view seconds: i64} out optionval change is {
         if y.turns.not then return (optionval.none change)
         next: optionval.none change
@@ -411,6 +475,19 @@ yearly: record {
             next = sooner :next c: c.first :seconds
         }
         return next
+    }
+
+    # the last change earlier than `seconds`; of two at one moment the later one
+    changeBefore: function {y: this.view seconds: i64} out optionval change is {
+        if y.turns.not then return (optionval.none change)
+        last: optionval.none change
+        year: yearOf :seconds
+        for each at: ((year - 1).upto to: year + 1) loop {
+            c: y.changesIn year: at
+            if c.first.at < seconds then last = optionval.some c.first
+            if c.second.at < seconds then last = optionval.some c.second
+        }
+        return last
     }
 
     # changesIn -- the two changes of `year`

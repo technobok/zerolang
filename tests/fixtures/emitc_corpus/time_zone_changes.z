@@ -1,0 +1,82 @@
+# When the clocks of a zone are set: the next change and the one before, and the start of a day,
+# which such a change can move.
+
+named: function {name: StringView} out time.zone is { return (time.zone.named name).orPanic }
+
+shown: function {z: time.zone c: optionval time.zonechange} out String is {
+    match (
+        c
+    ) case none then return "none".string case some then {
+        dst: if c.isDst then "dst" else "standard"
+        return "\{c.timestamp.string} \{c.offset.string} \{z.abbreviation at: c.timestamp} \{dst}"
+    }
+}
+
+# around -- the changes next to a moment
+around: function {zone: StringView t: StringView} is {
+    z: named name: zone
+    at: (time.timestamp.parse t).orPanic
+    print "\{zone} \{t}"
+    print "  after \{shown :z c: z.changeAfter at}"
+    print "  before \{shown :z c: z.changeBefore at}"
+}
+
+# all -- every change from `t` on, up to `most`, and whether going back finds the same ones
+all: function {zone: StringView t: StringView most: i64} is {
+    z: named name: zone
+    at: (time.timestamp.parse t).orPanic
+    n: 0
+    same: true
+    for n < most loop {
+        c: z.changeAfter at
+        if c.none then break
+        n = n + 1
+        next: c.timestamp + (time.nanoseconds 1)
+        back: z.changeBefore next
+        same = same and back.some
+        if back.some then same = same and (back.timestamp == c.timestamp)
+        at = c.timestamp
+    }
+    print "\{zone}: \{n} changes from \{t}, the last \{at.string}, \{same}"
+}
+
+day: function {text: StringView} is {
+    m: (time.zoned.parse text).orPanic
+    s: m.startOfDay
+    next: (m + (time.span days: 1)).startOfDay
+    print "\{text} starts \{s.string}, \{(next - s).seconds / 3600} hours"
+}
+
+main: function is {
+    around zone: "Australia/Sydney" t: "2026-12-29T00:00:00Z"
+    # at a change, a nanosecond before it and after it
+    around zone: "Australia/Sydney" t: "2026-10-03T16:00:00Z"
+    around zone: "Australia/Sydney" t: "2026-10-03T15:59:59.999999999Z"
+    around zone: "Australia/Sydney" t: "2026-10-03T16:00:00.000000001Z"
+    around zone: "Australia/Brisbane" t: "2026-12-29T00:00:00Z"
+    around zone: "Asia/Kolkata" t: "1800-01-01T00:00:00Z"
+    around zone: "UTC" t: "2026-12-29T00:00:00Z"
+    # Ireland's winter time is the one it counts as dst
+    around zone: "Europe/Dublin" t: "2026-07-01T00:00:00Z"
+    # after the last change that the database lists, and at the last moment of all
+    around zone: "America/New_York" t: "2500-07-01T00:00:00Z"
+    around zone: "America/New_York" t: "9999-12-30T22:00:00Z"
+    fixed: time.zone.fixed offset: (time.offset seconds: 3600)
+    print (shown z: fixed c: fixed.changeAfter (time.timestamp seconds: 0))
+    print (shown z: fixed c: fixed.changeBefore (time.timestamp seconds: 0))
+
+    all zone: "America/New_York" t: "1800-01-01T00:00:00Z" most: 1000
+    all zone: "Australia/Sydney" t: "2030-01-01T00:00:00Z" most: 100
+    all zone: "Asia/Tokyo" t: "1900-01-01T00:00:00Z" most: 1000
+
+    day text: "2026-12-29T15:30[Australia/Sydney]"
+    day text: "2026-10-04T15:30[Australia/Sydney]"
+    day text: "2026-04-05T15:30[Australia/Sydney]"
+    # clocks that are set forward at midnight, or before it, and back over midnight
+    day text: "2018-11-04T12:00[America/Sao_Paulo]"
+    day text: "1919-03-31T12:00[America/Toronto]"
+    day text: "2024-11-03T12:00[America/Havana]"
+    # Samoa left out December 30, 2011
+    day text: "2011-12-29T12:00[Pacific/Apia]"
+    day text: "2011-12-31T12:00[Pacific/Apia]"
+}

@@ -29,6 +29,7 @@ public: unit {
     :zone
     :localtime
     :twotimes
+    :zonechange
     :zoneerror
     :zoneproblem
     :zoned
@@ -1276,6 +1277,8 @@ zone: record {
         :timestamp
         :find
         :at
+        :changeAfter
+        :changeBefore
         :==
         :hash
     }
@@ -1410,6 +1413,59 @@ zone: record {
     at: function {z: this.view d: datetime at: system.callerPlace} out zoned is {
         return (zoned timestamp: (z.timestamp :d :at) zone: z)
     }
+
+    # the first time after `t` that the clocks are set, or none when they never are again
+    changeAfter: function {z: this.view t: time.timestamp} out optionval zonechange is {
+        match (
+            z.kind
+        ) case fixed then return (optionval.none zonechange) case unknown then {
+            return (optionval.none zonechange)
+        } case kept then {
+            c: rules.settingAfter b: (zonefiles.rulesAt place: z.kind) seconds: (floorSeconds :t)
+            return (changeFrom :c)
+        }
+    }
+
+    # the last time before `t` that the clocks were set, or none when they never were before
+    changeBefore: function {z: this.view t: time.timestamp} out optionval zonechange is {
+        match (
+            z.kind
+        ) case fixed then return (optionval.none zonechange) case unknown then {
+            return (optionval.none zonechange)
+        } case kept then {
+            # the second that `t` is in counts too when `t` is past its start
+            past: if t.subsecond == 0 then 0.i64 else 1.i64
+            seconds: (floorSeconds :t) + past
+            c: rules.settingBefore b: (zonefiles.rulesAt place: z.kind) :seconds
+            return (changeFrom :c)
+        }
+    }
+}
+
+# zonechange -- a moment at which the clocks of a zone are set, the offset they have from then
+# on, and whether that is daylight saving time
+zonechange: record {
+    timestamp: time.timestamp
+    offset: time.offset
+    isDst: bool
+}
+
+# changeFrom -- the change `c` of a zone's rules; none past what a timestamp reaches
+changeFrom: function {c: optionval rules.change} out optionval zonechange is {
+    match (
+        c
+    ) case none then return (optionval.none zonechange) case some then {
+        if (inRange since: (duration seconds: c.at)).not then return (optionval.none zonechange)
+        return (
+            optionval.some
+            (
+                zonechange
+                timestamp: (timestamp seconds: c.at)
+                offset: (offset seconds: c.to.ahead)
+                isDst: c.to.dst
+            )
+        )
+    }
 }
 
 # zonekind -- what a zone is
@@ -1462,6 +1518,7 @@ zoned: record {
         :inZone
         :datetime
         :offset
+        :startOfDay
         :string
         :parse
         :+
@@ -1494,6 +1551,31 @@ zoned: record {
     # how far the zone's clocks are ahead of UTC at this moment
     offset: function {m: this.view} out time.offset is {
         return (m.zone.offset at: m.timestamp)
+    }
+
+    # the first moment of the day in the zone. It is not always midnight: some clocks are set
+    # forward then, and the day starts at 01:00
+    startOfDay: function {m: this.view at: system.callerPlace} out type is {
+        d: m.datetime
+        midnight: time.datetime year: d.year month: d.month day: d.day
+        l: m.zone.find d: midnight :at
+        match (
+            l
+        ) case once then return (meta.create timestamp: l zone: m.zone) case twice then {
+            return (meta.create timestamp: l.first zone: m.zone)
+        } case skipped then {
+            # the day starts when the clocks are set
+            c: m.zone.changeAfter l.first
+            match (
+                c
+            ) case some then return (
+                meta.create
+                timestamp: c.timestamp
+                zone: m.zone
+            ) case none then {
+                return (meta.create timestamp: l.second zone: m.zone)
+            }
+        }
     }
 
     # the date and time of day a clock in the zone shows, its offset and the zone's name, as
