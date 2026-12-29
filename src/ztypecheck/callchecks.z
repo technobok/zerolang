@@ -713,19 +713,18 @@ checkCastFromType: function {
     )
 }
 
-# asksNoArgument -- member `nameId` of `effId`, of type `pcid`, takes no
-# argument and no position: a singleton-typed field of a construction, which
-# sets the type's one value, or a member refused where it is written for naming
-# a numeric generic parameter, which asks for nothing more.
+# asksNoArgument -- member `nameId` of `effId` takes no argument and no position:
+# a singleton-typed field of a construction, which sets the type's one value, or
+# a member refused where it is written for naming a numeric generic parameter,
+# which asks for nothing more.
 asksNoArgument: function {
     st: zenv.ZSymbolTable
     ast: Ast
     isCtor: bool
     effId: ztypes.tid
-    pcid: ztypes.tid
     nameId: zast.nameid
 } out bool is {
-    if isCtor when (st.typing.isSingletonType tid: pcid) then return true
+    if isCtor when (st.typing.holdsOwnValue owner: effId :nameId) then return true
     return (statics.memberRefusedForNumericParam :st :ast owner: effId :nameId)
 }
 
@@ -897,7 +896,7 @@ unlabelledParamOf: function {
             :mkIds
         ).not then continue
         if recvImplicit when (isReceiverParamName pnameId: row.name :thisPnId) then continue
-        if (asksNoArgument :st :ast :isCtor :effId pcid: row.tid nameId: row.name).not then {
+        if (asksNoArgument :st :ast :isCtor :effId nameId: row.name).not then {
             return row.name
         }
     }
@@ -1078,7 +1077,7 @@ missingCtorFields: function {
         # type, the unlabelled argument is the receiver, so `point.sub p` --
         # receiver given, `a` omitted -- reports `a`.
         if recvImplicit when (isReceiverParamName :pnameId :thisPnId) then continue
-        if (asksNoArgument :st :ast :isCtor :effId :pcid nameId: pnameId) then continue
+        if (asksNoArgument :st :ast :isCtor :effId nameId: pnameId) then continue
         pnId: pnameId
         if (fieldSupplied :st :ast :call :isCtor :effId :pcid :pnId) then {
             walkDefaultedFnField :st :ast :call :isCtor :effId :pcid :pnId
@@ -1565,7 +1564,7 @@ refuseSingletonFieldArg: function {
 } out bool is {
     if owner.isZero then return false
     ft: (st.typing.declChildOfId parentTypeId: owner nameId: label).or d: ztypes.tid
-    if (st.typing.isSingletonType tid: ft).not then return false
+    if (st.typing.holdsOwnValue :owner nameId: label).not then return false
     pn: zast.nameTextAt :ast ref: label
     tn: specWrittenName :st :ast tid: ft
     (
@@ -3115,61 +3114,68 @@ checkTaggedCtorArg: function {
         :dtp
         armId: unionCtorArmId
     )
-    uparmo: st.typing.declChildOfId parentTypeId: dtp nameId: unionCtorArmId
-    uparmid: memberaccess.knownType :st tid: (uparmo.or d: ztypes.tid.zero)
+    checkArmPayloadFits :st :ast :dtp armId: unionCtorArmId written: unionCtorArm vt: uvt :arg
+}
+
+# checkArmPayloadFits -- the payload `arg`, of type `vt`, fits the arm `armId` of the
+# instance `dtp`: a number literal takes the arm's type, and a value of another type
+# is reported, under the arm's name as `written`.
+checkArmPayloadFits: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    dtp: ztypes.tid
+    armId: zast.nameid
+    written: StringView
+    vt: ztypes.tid
+    arg: argref
+} is {
+    armo: st.typing.declChildOfId parentTypeId: dtp nameId: armId
+    armTid: memberaccess.knownType :st tid: (armo.or d: ztypes.tid.zero)
+    # an arm of a numeric generic parameter's type takes that type's one value
+    if (st.typing.isSingletonType tid: armTid) then {
+        numerics.checkSlotNumber :st :ast ptid: armTid :vt pnId: armId :arg
+        return
+    }
     # a number literal payload that fits coerces at the arm's payload type
     # (restamp the bare node); one that does not is the mismatch below
-    if (literalPayloadCoerces :st :ast :arg vt: uvt armTid: uparmid) then {
-        if uparmid.notZero then {
+    if (literalPayloadCoerces :st :ast :arg :vt :armTid) then {
+        if armTid.notZero then {
             uiid: stampNodeId n: (ast.nodes.getView i: arg.operation)
             if uiid.notZero then {
-                setup: uparmid
+                setup: armTid
                 stampGate :st nid: uiid tid: setup
             }
         }
     } else {
-        # The parent is an ALREADY-monomorphised
-        # instance, so the arm's payload type is
-        # fixed and the value has to fit it. The
-        # generic leg above infers its mono from
-        # the payload; here there is nothing to
-        # infer, and without this check the call
-        # simply wears `dtp` whatever it holds --
-        # so the return / argument checks
-        # downstream compare that against itself
-        # and can never fire.
-        # A null-payload arm names a TYPE rather
-        # than passing a value (optionval.none
-        # u64), so it is not a payload at all.
-        upNull: conform.isNullTid reg: st.reg tid: uparmid
+        # `dtp` is an instance, so the arm's payload type is fixed and the value
+        # has to fit it. The call is of type `dtp` whatever it is given, so no
+        # later check of a return or an argument would find the difference.
+        # An arm with no payload names a type rather than passing a value
+        # (`optionval.none u64`), so that is no payload at all.
+        upNull: conform.isNullTid reg: st.reg tid: armTid
         # a function fits an arm that carries one by its signature, as it
         # fits a function-typed parameter
-        upFits: numerics.typesCompatible :ast :st a: uvt b: uparmid
-        upFn: (st.reg.typetypeOf typeId: uparmid) == ztypes.ztypetype.functionType
+        upFits: numerics.typesCompatible :ast :st a: vt b: armTid
+        upFn: (st.reg.typetypeOf typeId: armTid) == ztypes.ztypetype.functionType
         if upFits.not when upFn then upFits = (
             conform.functionSignaturesMatch
             :ast
             :st
-            a: uvt
-            b: uparmid
+            a: vt
+            b: armTid
         )
-        if uparmid.notZero when uvt.notZero when upNull.not when upFits.not then {
-            upRt: numerics.reportTypeNames :st :ast expected: uparmid got: uvt
+        if armTid.notZero when vt.notZero when upNull.not when upFits.not then {
+            upRt: numerics.reportTypeNames :st :ast expected: armTid got: vt
             apn: upRt.got.copy
             dtn: specWrittenName :st :ast tid: dtp
             upExp: upRt.expected.copy
-            upm: "arm '\{unionCtorArm}' payload type mismatch: expected \{upExp}, got \{apn}"
-            # Name the rule for the one typedef
-            # shape that reaches here. The
-            # other direction (a typedef where
-            # its base is declared) is ALLOWED
-            # and never arrives: an arm payload
-            # is a typed slot like a parameter,
-            # so the whole-value substitution
-            # applies to it.
-            tdB: typedefBaseOf :st tid: uparmid
+            upm: "arm '\{written}' payload type mismatch: expected \{upExp}, got \{apn}"
+            # Name the rule for the one typedef shape that reaches here. The other
+            # direction, a typedef where its base is declared, is allowed: an
+            # arm's payload is a typed slot, as a parameter is.
+            tdB: typedefBaseOf :st tid: armTid
             upn: String
-            if tdB == uvt when tdB.notZero then {
+            if tdB == vt when tdB.notZero then {
                 upn = "a base type does not stand in for a typedef of it -- that direction is never implicit".string
             }
             uph: "convert at the boundary, or declare the target as the '\{dtn}' the value actually makes"
@@ -5634,6 +5640,12 @@ bindOrConflict: function {
         hgot
     ) case some then {
         if hgot == argTid then return
+        # a type with one value takes that value, whatever type it is written in
+        if (st.typing.isSingletonType tid: hgot) then {
+            pnId: (st.typing.argBindOf nid: arg.nid).param
+            numerics.checkArgTypeMismatch :st :ast ptid: hgot vt: walkedTid :pnId :arg
+            return
+        }
         # A LITERAL coerces into what the parameter already holds rather than
         # conflicting with it -- and coercing is exactly where it must be asked
         # whether the value survives, the same question every other typed
@@ -5758,10 +5770,10 @@ reportUnboundHolderArgs: function {
         if vt.isZero or (slot >= pHolderIds.length) then continue
         ptid: pHolderIds.get i: slot
         # a partial value's type is judged in each instance's walk
+        if (st.reg.isPartialOf tid: ptid).not or (st.reg.isPartialOf tid: vt) then continue
         if (
-            (st.reg.isPartialOf tid: ptid) and
-            (st.reg.isPartialOf tid: vt).not and
-            ((st.reg.genericOriginOf tid: vt) != (st.reg.genericOriginOf tid: ptid))
+            ((st.reg.genericOriginOf tid: vt) != (st.reg.genericOriginOf tid: ptid)) or
+            (typeargs.meetsOtherThanNumber :st paramTid: ptid argTid: vt)
         ) then numerics.reportArgTypeMismatch :st :ast :ptid :vt pnId: pn :arg
     }
 }

@@ -80,10 +80,11 @@ qualifiedMemberScope: function {
 # type-ref atom names: a definition at or enclosing `scope` (a generic unit),
 # the function whose signature is being resolved or one enclosing it (its own
 # parameters, its type's), or the enclosing type (a field's type-ref resolves
-# in the scope the type is written in). Such a type-ref is refused where it is
-# written (refuseSingletonDeclType, refuseSingletonTypeArg) and takes the
-# bound's type (numericParamBoundOf), so its uses say nothing more; a type's
-# numeric argument (`to: cap`) reads the same way. 0 for any other name.
+# in the scope the type is written in). A result so typed, or a marker, is refused
+# where it is written (refuseSingletonDeclType) and takes the bound's type
+# (numericParamBoundOf), so its uses say nothing more; a type argument is the
+# parameter's singleton type (numberTypeArg), and a type's numeric argument
+# (`to: cap`) its value. 0 for any other name.
 numericParamTypeOwner: function {
     st: zenv.ZSymbolTable.view
     unitDecl: ztypes.declid
@@ -1577,6 +1578,25 @@ singletonMemberType: function {
     return (abstractSingletonOf :st :ast :tdecl param: vnId :bound)
 }
 
+# numberTypeArg -- the type that `nameId`, a type argument written as a bare name at
+# `nid`, names when it is a numeric generic parameter of `owner` (`(ListVal t: n)`):
+# the parameter's singleton type, as the template sees it (abstractSingletonOf); an
+# instance has its own in its place. 0 when `owner` is.
+numberTypeArg: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    owner: ztypes.declid
+    nameId: zast.nameid
+    nid: zast.nodeid
+} out ztypes.tid is {
+    if owner.isZero then return ztypes.tid
+    cd: st.reg.genericParamConstraintOf tdecl: owner paramName: nameId
+    bound: numericBoundTid :ast :st scope: owner :cd
+    if bound.isZero then return ztypes.tid
+    declare.recordGenericParamRef :st :nid scope: owner name: nameId
+    return (abstractSingletonOf :st :ast tdecl: owner param: nameId :bound)
+}
+
 # abstractSingletonOf -- the numeric generic parameter `param` of `tdecl` as the
 # template sees its singleton type: the parameter's own GENERIC_PARAM type, a
 # typedef over `bound` with no value yet, so the template's walk forwards the
@@ -2317,7 +2337,9 @@ fnReturnBaseNameIdOf: function {ast: Ast.view op: astnode.view} out zast.nameid 
 }
 
 # unitMonoIdSubs -- a unit instance's arguments keyed by its template's
-# GENERIC_PARAM ids, as a spec's are: a type's id, or a numeric value.
+# GENERIC_PARAM ids, as a spec's are: a type's id, or for a number the instance's
+# singleton type, whose value a numeric level reads back (instantiate.respecialize),
+# and the bare value where the instance has no such type.
 unitMonoIdSubs: function {
     st: zenv.ZSymbolTable.view
     tdecl: ztypes.declid
@@ -2332,7 +2354,10 @@ unitMonoIdSubs: function {
         po: st.reg.genericParamTidOf :tdecl paramName: pnm
         if po.some then {
             vg: st.reg.genericValueArgAt specId: monoId ordinal: pi
-            if vg.some then {
+            number: st.typing.singletonOf instance: monoId param: pnm
+            if number.notZero then {
+                idSubs.set key: po value: ztypes.genericarg.typeArg number
+            } else if vg.some then {
                 idSubs.set key: po value: ztypes.genericarg.valueArg vg
             } else {
                 sg: subs.get key: pnm

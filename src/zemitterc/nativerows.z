@@ -1507,6 +1507,15 @@ emitArrayMono: function {
     ect: ctypeOrI64 s: elemC.stringView
     lenStr: monoLengthText :prog :monoId
     createBody: "    z_\{nm}_t _this = {0};"
+    createBody.append (
+        oneValuesLoop
+        :prog
+        :ctx
+        elem: eid
+        elems: "_this.data"
+        from: "0"
+        to: lenStr.stringView
+    )
     eqBody: String
     if (ctx.reach.eqUsed.has item: monoId) when (types.eqGenerated :prog :ctx tid: monoId) then (
         arrayEqBody
@@ -1530,6 +1539,98 @@ emitArrayMono: function {
         buf.append (rtRender pieces: ctx.pieces :plan keys: kt)
         buf.append "\n"
     }
+}
+
+# oneValuesLoop -- the C loop that gives the elements `from` up to `to` of `elems`,
+# zeroed, the parts whose type has only one value (oneValuesC), on a line of its
+# own. "" where the element type `elem` has none: zero bytes are its zero.
+oneValuesLoop: function {
+    prog: Program.view
+    ctx: Ctx
+    elem: ztypes.tid
+    elems: StringView
+    from: StringView
+    to: StringView
+} out String is {
+    place: "\{elems}[_i0]"
+    body: oneValuesC :prog :ctx tid: elem place: place.stringView depth: 1
+    if body.length == 0 then return body
+    return "\n    for (uint64_t _i0 = \{from}; _i0 < \{to}; _i0++) {\{body} }"
+}
+
+# oneValuesC -- the C statements that give `place`, a zeroed value of type `tid`,
+# the value of each part whose type is a numeric generic parameter's (`s: cap` in
+# a `(Rec cap: 5)`): that type has one value, and zero bytes are not it unless the
+# number is 0. A variant's zero is its first arm. "" when no part has such a
+# type. `depth` numbers the loops over arrays.
+oneValuesC: function {
+    prog: Program.view
+    ctx: Ctx
+    tid: ztypes.tid
+    place: StringView
+    depth: u64
+} out String is {
+    stmts: String
+    if prog.typing.singletons.length == 0 then return stmts
+    one: prog.typing.singletonValueOf :tid
+    if one.isConst then {
+        facts: exprfacts
+        text: consts.cvalText :prog :ctx :tid v: one :facts
+        if (one.ival != 0) or (one.bigId != 0) then stmts.append " \{place} = \{text};"
+        return stmts
+    }
+    base: ztypecheck.typedefChaseTid typing: prog.typing :tid
+    if base != tid then return (oneValuesC :prog :ctx tid: base :place :depth)
+    if (originIsTid :prog :tid originTid: (ctx.origins.get i: family.slot.fixedArray)) then {
+        inner: "\{place}.data[_i\{depth}]"
+        body: (
+            oneValuesC
+            :prog
+            :ctx
+            tid: (listElemType :prog monoId: tid)
+            place: inner.stringView
+            depth: depth + 1
+        )
+        if body.length == 0 then return body
+        len: monoLengthText :prog monoId: tid
+        return " for (uint64_t _i\{depth} = 0; _i\{depth} < \{len}; _i\{depth}++) {\{body} }"
+    }
+    return (partsOneValuesC :prog :ctx :tid :place :depth)
+}
+
+# partsOneValuesC -- oneValuesC for each field of a record, and for the first arm of a
+# variant, whose zero it is. "" for any other type.
+partsOneValuesC: function {
+    prog: Program.view
+    ctx: Ctx
+    tid: ztypes.tid
+    place: StringView
+    depth: u64
+} out String is {
+    stmts: String
+    ids: ListVal ztypes.tid
+    names: ListVal zast.nameid
+    kind: memberkind.field
+    sel: "."
+    if (prog.reg.typetypeOf typeId: tid) == ztypes.ztypetype.variantType then {
+        types.variantArmIds :prog :tid :ids nameIds: names
+        kind = memberkind.arm
+        sel = ".data."
+        if ids.length > 1 then ids.truncate to: 1
+    } else if (prog.reg.typetypeOf typeId: tid) == ztypes.ztypetype.recordType then (
+        types.recFieldIds
+        :prog
+        :tid
+        :ids
+        nameIds: names
+    )
+    k: u64
+    for k < ids.length loop {
+        part: "\{place}\{sel}\{memberC :prog :ctx owner: tid :kind nameId: (names.get i: k)}"
+        stmts.append (oneValuesC :prog :ctx tid: (ids.get i: k) place: part.stringView :depth)
+        k = k + 1
+    }
+    return stmts
 }
 
 # arrayEqBody -- an array's generated `==`: its elements one at a time, each
@@ -1676,6 +1777,39 @@ emitColMethodOnDemand: function {
     buf.append "\n"
 }
 
+# emitZeroingMember -- emitColMethodOnDemand for the two members that zero elements,
+# a list's `resize` and a window's `clear`: the second hole of their text gives the
+# elements the one value their type has (oneValuesLoop).
+emitZeroingMember: function {
+    prog: Program.view
+    ctx: Ctx
+    monoId: ztypes.tid
+    member: u64
+    nm: StringView
+    ect: StringView
+    buf: String.borrow
+} is {
+    if (memberUsed reach: ctx.reach mono: monoId :member).not then return
+    file: "List_resize"
+    from: "_this->length"
+    to: "_to"
+    if member == memberWord.slot.clear then {
+        file = "SpanVal_clear"
+        from = "0"
+        to = "_this->length"
+    }
+    ti: tmplTextOf :ctx key: (tmplKey pieces: ctx.pieces name: file)
+    if (rtEmpty pieces: ctx.pieces id: ti) then return
+    elem: listElemType :prog :monoId
+    ones: oneValuesLoop :prog :ctx :elem elems: "_this->data" :from :to
+    kt: RtKeys.create
+    rtKey pieces: ctx.pieces keys: kt name: "NAME" val: nm
+    rtKey pieces: ctx.pieces keys: kt name: "ELEM_T" val: ect
+    rtKey pieces: ctx.pieces keys: kt name: "ONE_VALUES" val: ones.stringView
+    buf.append (rtFillKeys pieces: ctx.pieces id: ti keys: kt)
+    buf.append "\n"
+}
+
 # listAddOnsGrow -- the List members written after the instance's own text
 # (insert, extend, resize: their own fragments) call its grow
 listAddOnsGrow: function {ctx: Ctx monoId: ztypes.tid} is {
@@ -1724,7 +1858,7 @@ emitListMono: function {
         plan: rtSectionPlan :ctx mono: monoId id: ti
         buf.append (rtRender pieces: ctx.pieces :plan keys: kt)
     }
-    emitListMembersOnDemand :ctx :monoId nm: nm.stringView ect: ect.stringView :buf
+    emitListMembersOnDemand :prog :ctx :monoId nm: nm.stringView ect: ect.stringView :buf
     useGet: memberUsed reach: ctx.reach mono: monoId member: memberWord.slot.getOne
     useMut: memberUsed reach: ctx.reach mono: monoId member: memberWord.slot.getMut
     useView: memberUsed reach: ctx.reach mono: monoId member: memberWord.slot.getView
@@ -1821,7 +1955,12 @@ emitListMono: function {
 # emitListMembersOnDemand -- the List members written as fragments of their
 # own, each only for an instance that calls it.
 emitListMembersOnDemand: function {
-    ctx: Ctx monoId: ztypes.tid nm: StringView ect: StringView buf: String.borrow
+    prog: Program.view
+    ctx: Ctx
+    monoId: ztypes.tid
+    nm: StringView
+    ect: StringView
+    buf: String.borrow
 } is {
     (
         emitColMethodOnDemand
@@ -1860,14 +1999,13 @@ emitListMembersOnDemand: function {
     )
     # `resize` is declared on ListVal alone, as `.copy` is below
     (
-        emitColMethodOnDemand
+        emitZeroingMember
+        :prog
         :ctx
         :monoId
         member: memberWord.slot.resize
-        file: "List_resize"
         :nm
-        hole: "ELEM_T"
-        holeVal: ect
+        :ect
         :buf
     )
     # `.copy` is declared on ListVal and not on ListRef, so a ListRef mono has
@@ -2703,11 +2841,11 @@ emitSpanMono: function {
         :buf
     )
     (
-        emitSpanMemberOnDemand
+        emitZeroingMember
+        :prog
         :ctx
         :monoId
         member: memberWord.slot.clear
-        file: "SpanVal_clear"
         nm: nm.stringView
         ect: ect.stringView
         :buf

@@ -64,16 +64,6 @@ collectMonoRefArgs: function {
                 ).not then allOk = false
             } else if (statics.isNumericLiteralName name: an.stringView) then {
                 strayNumbers.append arg.operation
-            } else if (
-                refuseSingletonTypeArg
-                :st
-                :ast
-                :scope
-                :enclDecl
-                :arg
-                :typeSubs
-            ) then {
-                null
             } else {
                 okOut: ListVal bool
                 aid: (
@@ -98,34 +88,6 @@ collectMonoRefArgs: function {
     }
     firstOut.append firstA
     return allOk
-}
-
-# refuseSingletonTypeArg -- a type parameter's argument in a type reference that
-# names a numeric generic parameter (`(List t: cap)`), refused
-# (refuseSingletonTypeRef); the reference takes the parameter's bound in its
-# place, so it names a type its uses can check against. True when it refused.
-refuseSingletonTypeArg: function {
-    st: zenv.ZSymbolTable
-    ast: Ast
-    scope: ztypes.declid
-    enclDecl: ztypes.declid
-    arg: argref
-    typeSubs: (IdMapV zast.nameid v: ztypes.tid)
-} out bool is {
-    anId: atomNameId :ast n: (ast.nodes.getView i: arg.operation)
-    if anId.isZero then return false
-    from: enclDecl
-    if from.isZero then from = scope
-    owner: statics.numericParamOwnerFrom :st scope: from nameId: anId
-    if owner.isZero then return false
-    refuseSingletonTypeRef :st :ast :owner nameId: anId nid: arg.operation
-    # a reference that falls back to a shell is refused whole, as one with a
-    # refused numeric argument is, and the name resolves no further
-    st.walk.numericArgsRefused.add item: arg.operation
-    st.walk.noStampNode.set key: arg.operation value: true
-    bound: typeref.numericParamBoundOf :st :ast :scope :owner nameId: anId
-    typeSubs.set key: arg.name value: bound
-    return true
 }
 
 # refusedConstantArg -- a type parameter's argument in a type reference that is a
@@ -1049,8 +1011,43 @@ constantArgTid: function {
     }
     if v.isConst.not then return ztypes.tid.zero
     # a numeric parameter's name is its type's name too, a type with one value
-    if (st.typing.isSingletonType tid: v.numTid) then return ztypes.tid.zero
+    if (
+        (st.typing.isSingletonType tid: v.numTid) or
+        (
+            namesNumberType
+            :st
+            :ast
+            :scope
+            :nid
+            declId: d
+        )
+    ) then return ztypes.tid.zero
     return (statics.constValueTid :ast :st :scope :v)
+}
+
+# namesNumberType -- the type argument `nid`, written in `scope`, names a numeric
+# generic parameter through an instance of its type: by a path (`B5.cap`), or by the
+# name of a definition `declId` that is one (`X: B5.cap`)
+namesNumberType: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    scope: ztypes.declid
+    nid: zast.nodeid
+    declId: ztypes.declid
+} out bool is {
+    if (statics.dpRefAt :ast :nid).nid.isZero then {
+        return (statics.singletonPathAlias :st :ast :declId :scope).notZero
+    }
+    named: (
+        typeref.numberPathArg
+        :st
+        :ast
+        unitDecl: (unitRootOfDecl typing: st.typing declId: scope)
+        :scope
+        thisName: zast.nameid
+        :nid
+    )
+    return named.notZero
 }
 
 # pathThroughType -- the head `callableNid` is a path through a type, by its name
@@ -1545,11 +1542,10 @@ demandTyperefNames: function {
 }
 
 # refuseSingletonTypeRef -- a type-ref that names a numeric generic parameter of
-# `owner` where only a field's or a local's type may (`n: cap`, `out cap`,
-# `n: cap.hold`, `(List t: cap)`): as a type the parameter has one value, the
-# instance's argument, which a field or a local holds; a parameter, a return,
-# a marker or a type argument would carry it into code every instance shares.
-# The declaration keeps the bound's type, so its uses say nothing more.
+# `owner` as the type of a result (`out cap`) or under a marker (`n: cap.hold`):
+# as a type the parameter has one value, the instance's argument, which a field, a
+# parameter or a local holds and a type argument stands for. The declaration
+# keeps the bound's type, so its uses say nothing more.
 refuseSingletonTypeRef: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
@@ -1575,8 +1571,8 @@ refuseSingletonTypeRef: function {
 }
 
 # reportSingletonPlacement -- the refusal of a numeric generic parameter's
-# singleton type, named `written`, where only a field's or a local's type may
-# name it; `bound` is the parameter's bound, which the declaration takes instead.
+# singleton type, named `written`, as the type of a result or under a marker;
+# `bound` is the parameter's bound, which the declaration takes instead.
 reportSingletonPlacement: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
@@ -1594,7 +1590,7 @@ reportSingletonPlacement: function {
         lineno: (nodeLine :n)
         colno: (nodeCol :n)
         e: zast.err.typeError
-        msg: "'\{written}' is a numeric generic parameter: as a type it has one value, so it types only a field, a parameter or a local"
+        msg: "'\{written}' is a numeric generic parameter: as a type it has one value, so it types only a field, a parameter or a local, or is a type argument"
         note: "".string
         hint: "take or return its bound, `\{bound}`, and read `\{written}` for the value"
         :width
@@ -2672,30 +2668,7 @@ bindTypeArgSub: function {
         return
     }
     argTid: typeArgTid :st :ast :unitDecl :opId baseId: anId
-    # one named through a path takes the bound
-    if argTid.isZero then argTid = (
-        typeref.singletonPathArg
-        :st
-        :ast
-        :unitDecl
-        scope: st.curScope
-        thisName: zast.nameid
-        nid: opId
-    )
     if argTid.isZero then {
-        # a numeric generic parameter is no type argument (`(List t: cap)`)
-        npO: statics.numericParamOwnerFrom :st scope: st.curScope nameId: anId
-        if npO.notZero when (st.findLocal nameId: anId).isZero then {
-            (
-                refuseSingletonTypeRef
-                :st
-                :ast
-                owner: npO
-                nameId: anId
-                nid: (markedBareAtom :ast nid: opId)
-            )
-            return
-        }
         # inference stops at a type argument that names no type
         # (inferGenericConstruction)
         refuseUnresolvedTypeArg :st :unitDecl :ast :arg baseId: anId
@@ -3133,8 +3106,26 @@ explicitPrimaryArgTid: function {
     if (isNumericLiteralNameAt :ast ref: anP) then return ztypes.tid.zero
     primaryTid: instantiate.bodyTypeNameTid :st :ast :unitDecl nameId: anP nid: opId
     if primaryTid.notZero then return primaryTid
-    dop: ast.nodes.get i: opId
-    return (resolve.dottedTyperefId :ast :st op: dop)
+    return (pathArgTid :st :ast :unitDecl :opId)
+}
+
+# pathArgTid -- the type that a type argument written as a path in a body names: a
+# numeric generic parameter's, through an instance of its type (`B5.cap`), or one
+# reached through its unit. 0 when it names none.
+pathArgTid: function {
+    st: zenv.ZSymbolTable ast: Ast unitDecl: ztypes.declid opId: zast.nodeid
+} out ztypes.tid is {
+    number: (
+        typeref.numberPathArg
+        :st
+        :ast
+        :unitDecl
+        scope: st.curScope
+        thisName: zast.nameid
+        nid: opId
+    )
+    if number.notZero then return number
+    return (resolve.dottedTyperefId :ast :st op: (ast.nodes.get i: opId))
 }
 
 # numericGenericArg -- the value written for numeric generic parameter `param`
@@ -3212,7 +3203,7 @@ typeArgTid: function {
     if (constantArgTid :st :ast scope: st.curScope nid: opId).notZero then return ztypes.tid.zero
     aid: instantiate.constructionArgTid :st :ast :unitDecl :opId :baseId
     if aid.notZero then return aid
-    return (resolve.dottedTyperefId :ast :st op: (ast.nodes.get i: opId))
+    return (pathArgTid :st :ast :unitDecl :opId)
 }
 
 # bindResolvedTypeArg -- a type argument that resolves adds its mono name to the
@@ -4383,8 +4374,11 @@ bindPartialParamSubs: function {
         if (st.reg.isPartialOf tid: pa9) then {
             bindPartialParamSubs :st :ast :gparams paramTid: pa9 argTid: aa9 :subs :found
         } else if (st.typing.isSingletonType tid: pa9) then {
-            na9: st.reg.genericValueArgAt specId: argTid ordinal: i9
-            bindMetNumber :st :gparams paramTid: pa9 number: na9 :found
+            # as a type argument (`(ListVal t: m)`), it meets only such a type
+            if aa9.isZero or (st.typing.isSingletonType tid: aa9) then {
+                na9: numberArgAt :st tid: argTid ordinal: i9
+                bindMetNumber :st :gparams paramTid: pa9 number: na9 :found
+            }
         } else {
             bindOneGenericParam :st :ast :gparams paramTid: pa9 argTid: aa9 :subs
         }
@@ -4438,6 +4432,40 @@ bindMetNumber: function {
     na: numarg state: numargstate.dependent bits: 0
     if number.some then na = numarg state: numargstate.value bits: number
     found.set key: row.param value: na
+}
+
+# meetsOtherThanNumber -- where the parameter type `paramTid` has a numeric generic
+# parameter as a type (`(ListVal t: m)`), the argument's type `argTid`, of the same
+# template, has a type of more than one value, at any depth: no number is found there.
+meetsOtherThanNumber: function {
+    st: zenv.ZSymbolTable.view paramTid: ztypes.tid argTid: ztypes.tid
+} out bool is {
+    n: st.reg.genericArgCount specId: paramTid
+    if (st.reg.genericArgCount specId: argTid) != n then return false
+    i: u64
+    for i < n loop {
+        want: st.reg.genericTypeArgAt specId: paramTid ordinal: i
+        met: st.reg.genericTypeArgAt specId: argTid ordinal: i
+        i = i + 1
+        if want.isZero or met.isZero then continue
+        if (st.typing.isSingletonType tid: want) then {
+            if (st.typing.isSingletonType tid: met).not then return true
+        } else if (meetsOtherThanNumber :st paramTid: want argTid: met) then return true
+    }
+    return false
+}
+
+# numberArgAt -- the number that argument `ordinal` of the instance `tid` gives, as a
+# numeric argument holds it: the argument itself, or the one value of a type that is
+# a numeric parameter's. None for a template's own parameter, which has no value yet.
+numberArgAt: function {
+    st: zenv.ZSymbolTable.view tid: ztypes.tid ordinal: u64
+} out optionval u64 is {
+    argTid: st.reg.genericTypeArgAt specId: tid :ordinal
+    if argTid.isZero then return (st.reg.genericValueArgAt specId: tid :ordinal)
+    v: st.typing.singletonValueOf tid: argTid
+    if v.isConst then return (optionval.some (instantiate.constBits64 :st :v))
+    return (optionval.none u64)
 }
 
 # takeFoundNumbers -- each number the arguments gave (`found`) bound, unless the
