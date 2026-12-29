@@ -1,0 +1,115 @@
+# time_zone_damaged -- the files of zones are checked before anything is read from them. Each
+# file here is a good one but for one thing: the ones refused name no zone, or are said to
+# be unreadable where they claim to be a zone's
+public: unit {
+    :main
+}
+
+# word -- append the lowest `bytes` bytes of `n`, the highest first
+word: function {b: Bytes.borrow n: i64 bytes: i64} is {
+    for each i: 0.upto bytes - 1 loop {
+        shift: bytes - 1 - i * 8
+        b.append ((n >> shift) & 0xff).u8.orPanic
+    }
+}
+
+# header -- append the header of a file's part
+header: function {
+    b: Bytes.borrow mark: "TZif" version: 0c2.u8 leaps: 0 changes: 0 kinds: 0 names: 0
+} is {
+    b.extendView mark.byteView
+    b.append version
+    for each i: 15.times loop b.append 0
+    word :b n: 0 bytes: 4
+    word :b n: 0 bytes: 4
+    word :b n: leaps bytes: 4
+    word :b n: changes bytes: 4
+    word :b n: kinds bytes: 4
+    word :b n: names bytes: 4
+}
+
+# file -- a zone with two changes: AAA, an hour ahead, until the first of them and from the
+# second, and between them BBB, which is `ahead`
+file: function {
+    mark: "TZif"
+    version: 0c2.u8
+    second: "TZif"
+    from: 1000000
+    to: 2000000
+    kind: 1
+    ahead: 7200
+    nameAt: 4
+    names: "AAA;BBB;"
+    leaps: 0
+    line: "AAA-1"
+    end: "\n"
+} out Bytes is {
+    b: Bytes
+    header :b :mark :version
+    header :b mark: second :version :leaps changes: 2 kinds: 2 names: names.length.i64.orPanic
+    word :b n: from bytes: 8
+    word :b n: to bytes: 8
+    word :b n: kind bytes: 1
+    word :b n: 0 bytes: 1
+    word :b n: 3600 bytes: 4
+    word :b n: 0 bytes: 2
+    word :b n: ahead bytes: 4
+    word :b n: 1 bytes: 1
+    word :b n: nameAt bytes: 1
+    # a semicolon stands for the 0 that ends a name
+    for each c: names.byteView loop b.append (if c == ascii.semicolon then 0.u8 else c)
+    for each i: leaps.times loop {
+        word :b n: 78796800 bytes: 8
+        word :b n: 1 bytes: 4
+    }
+    b.append ascii.lf
+    b.extendView line.byteView
+    b.extendView end.byteView
+    return b
+}
+
+# try -- what the zone `name` is when `file` has its rules
+try: function {dir: StringView.view name: StringView.view file: Bytes.view} is {
+    w: io.writeBytes path: "\{dir}/\{name}" content: file.byteView
+    if w.err then print w.text
+    z: time.zone.named name
+    match (
+        z
+    ) case err then print "\{name}: \{z.string}" case ok then {
+        line: "\{name}:"
+        for each s: ("0 999999 1000000 1999999 2000000 9000000".split sep: " ") loop {
+            t: time.timestamp seconds: (i64.parse s).orPanic
+            line.append " \{(z.offset at: t).string} \{z.abbreviation at: t}"
+        }
+        print line
+    }
+}
+
+main: function is {
+    temp: (io.makeTempDir prefix: "zones").orPanic
+    dir: temp.path.stringView
+    set: os.setEnv key: "TZDIR" value: dir
+    if set.err then print set.text
+    try :dir name: "Good" :file
+    try :dir name: "NoLine" file: (file line: "")
+    try :dir name: "OtherLine" file: (file line: "AAA-3")
+    try :dir name: "Version4" file: (file version: 0c4)
+    try :dir name: "Furthest" file: (file ahead: 93599)
+    try :dir name: "Behind" file: (file ahead: -93599)
+    print "refused:"
+    try :dir name: "Empty" file: Bytes
+    try :dir name: "OtherMark" file: (file mark: "TZiF")
+    try :dir name: "Version1" file: (file version: 0.u8)
+    try :dir name: "SecondMark" file: (file second: "TZiF")
+    try :dir name: "Leaps" file: (file leaps: 1)
+    try :dir name: "SameMoment" file: (file to: 1000000)
+    try :dir name: "Backwards" file: (file to: 999999)
+    try :dir name: "NoSuchKind" file: (file kind: 2)
+    try :dir name: "TooFar" file: (file ahead: 93600)
+    try :dir name: "TooFarBehind" file: (file ahead: -93600)
+    try :dir name: "NameOutside" file: (file nameAt: 8)
+    try :dir name: "NameOpen" file: (file names: "AAA;BBBB")
+    try :dir name: "NameNotAscii" file: (file names: "AAA;Bé;")
+    try :dir name: "LineIsNoRule" file: (file line: "AAA-1x")
+    try :dir name: "LineOpen" file: (file end: "")
+}

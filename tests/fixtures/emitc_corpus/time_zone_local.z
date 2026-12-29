@@ -1,0 +1,64 @@
+# time_zone_local -- the zone a computer is set to, by what the variable TZ says: a zone's
+# name, the path of its file, or rules written out, which give the same answers on every
+# machine. What is none of these makes `tryLocal` an error, and `local` a zone that is
+# unknown and has UTC's time
+public: unit {
+    :main
+}
+
+# moments -- the local date and time at each of four moments of 2026, and one of 2126
+moments: function {setting: StringView} is {
+    set: os.setEnv key: "TZ" value: setting
+    if set.err then print set.text
+    zone: time.zone.local
+    line: "\{setting}:"
+    for each s: ("1768478400 1772953199 1772953200 1784116800 4939790400".split sep: " ") loop {
+        t: time.timestamp seconds: (i64.parse s).orPanic
+        line.append " \{(time.zoned timestamp: t :zone).string} \{zone.abbreviation at: t}"
+        if (zone.isDst at: t) then line.append " dst"
+    }
+    print line
+}
+
+# what -- the error of a setting that names no zone, and the zone taken for it
+what: function {setting: StringView} is {
+    set: os.setEnv key: "TZ" value: setting
+    if set.err then print set.text
+    z: time.zone.tryLocal
+    match (
+        z
+    ) case ok then print "'\{setting}' is a zone" case err then {
+        print "'\{setting}': \{z.string} (\{time.zone.local.isUnknown}), so \{(time.zone.local.at (
+            time.datetime
+            year: 2026
+            month: 5
+            day: 4
+        )
+        ).string}"
+    }
+}
+
+main: function is {
+    moments setting: ""
+    moments setting: "UTC0"
+    moments setting: "XST-5:30"
+    # five hours behind UTC, and four from the second Sunday of March at 02:00
+    moments setting: "EST5EDT,M3.2.0,M11.1.0"
+    moments setting: ":AEST-10AEDT,M10.1.0,M4.1.0/3"
+    # a name in angle brackets, an hour other than the usual one, a day of the year with
+    # February 29 and one without, a time before midnight and one after
+    moments setting: "<-03>3<-0130>1:30,J66/-1,300/25:30"
+    # its dst is in winter, and an hour behind
+    moments setting: "IST-1GMT0,M10.5.0,M3.5.0/1"
+    # dst all year
+    moments setting: "XXX3EDT4,0/0,J365/23"
+    what setting: "Nowhere/Land"
+    what setting: "/no/such/file"
+    what setting: "AEST"
+    what setting: "AEST-10AEDT"
+    what setting: "AEST-10AEDT,M13.1.0,M4.1.0"
+    what setting: "AEST-10AEDT,M10.1.0,M4.1.0/3x"
+    what setting: "AEST-10AEDT,M10.6.0,M4.1.0"
+    what setting: "A-10"
+    what setting: "<A 1>-10"
+}

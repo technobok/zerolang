@@ -32,7 +32,7 @@
 
 [== Overview]
 
-The unit [~ time] measures how long something takes, waits, and tells the date and the time. It has four types, so that a program can't mistake one for
+The unit [~ time] measures how long something takes, waits, and tells the date and the time. It has several types, so that a program can't mistake one for
 another:
 
 [table cols: "2 5"]:
@@ -41,6 +41,8 @@ another:
   [~ instant]    |a moment on a clock that only goes forward. Use it to measure, and for deadlines. It has no date.
   [~ timestamp]  |a moment in the world's time. Use it to store a moment, and to print it.
   [~ datetime]   |a date and a time of day, as a clock on the wall shows them. Together with an [~ offset], which says how far the clock is ahead of UTC, it is a moment.
+  [~ zone]       |a time zone, such as [~ Australia/Sydney]. It says which offset its clocks have at every moment.
+  [~ zoned]      |a moment together with a zone. Use it to show a moment to people, and for plans that people make by the clock.
 
 [code language: zerolang """
   start: time.instant.now
@@ -49,7 +51,7 @@ another:
 
   now: time.timestamp.now
   print now.string                                  # 2026-12-18T04:05:06.25Z
-  print (now.stringAt offset: (time.localOffset at: now))
+  print time.zoned.now.string                       # 2026-12-18T14:05:06.25+10:00[Australia/Brisbane]
   """]
 
 All are valtypes. They can be compared with [~ ==] and with the operators for order, and are exact to the nanosecond.
@@ -191,14 +193,144 @@ An [~ offset] says how many seconds a clock is ahead of UTC. It is negative for 
 [~ string] writes it as [~ "+10:00"], and [~ "time.offset.parse text"] reads this form and [~ Z]. An offset is less than 26 hours.
 
 
-[== localOffset]
+[== zone]
 
-[~ "time.localOffset at: t"] returns the offset of the computer's own time zone at the moment [~ t]. Summer time is included.
+A zone knows when its clocks are set forward and back, in the past and by today's rules also in the future.
 
-To turn a local date into a moment, you need the offset at that date. For a date near today, use the offset of today:
-[~ "d.timestamp offset: (time.localOffset at: time.timestamp.now)"]. If the clocks change between today and that date, the result is wrong by that change.
+[table cols: "3 5"]:
+  Expression                              |Result
+  [~ "time.zone.named \"Europe/Paris\""]  |the zone with this name in the time zone database, or an error. Capital and small letters are the same.
+  [~ time.zone.local]                     |the zone this computer is set to
+  [~ time.zone.tryLocal]                  |the same, or an error if it can't be told
+  [~ time.zone.utc]                       |UTC
+  [~ "time.zone.fixed offset: o"]         |a zone whose clocks always have the offset [~ o]
+  [~ z.name]                              |its name in the database, an [~ Option]. A fixed offset has none.
+  [~ "z.offset at: t"]                    |the offset of its clocks at the moment [~ t]
+  [~ "z.isDst at: t"]                     |whether that is daylight saving time
+  [~ "z.abbreviation at: t"]              |the short name of the time, such as [~ AEST]
+  [~ "z.at d"]                            |the moment its clocks show the [~ datetime] [~ d], a [~ zoned]
+  [~ "z.timestamp d"]                     |the same moment as a [~ timestamp]
+  [~ "z.find d"]                          |whether its clocks show [~ d] once, twice or never
 
-The unit doesn't know time zones by name, such as [~ Europe/Paris].
+[code language: zerolang body: """
+  main: function is {
+      sydney: (time.zone.named "Australia/Sydney").orPanic
+      d: time.datetime year: 2020 month: 1 day: 5 hour: 9
+      print (sydney.at d).string
+      t: time.timestamp seconds: 1600000000
+      print "\{(sydney.offset at: t).string} \{sydney.abbreviation at: t}"
+      none: time.zone.named "Australia/Sidney"
+      if none.err then print none.string
+  }
+  """ expect: """
+  2020-01-05T09:00:00+11:00[Australia/Sydney]
+  +10:00 AEST
+  there is no time zone of this name
+  """]
+
+A zone is a small value. It can be copied, compared, stored in a record and used from any thread. The rules of a named zone are read once, when the
+program first asks for it, and are kept until the program ends. Two names for the same place, such as [~ Asia/Calcutta] and [~ Asia/Kolkata], are two zones
+for [~ ==].
+
+A short name such as [~ CST] is for people to read. Several zones use it for different times, so [~ time.zone.named] doesn't take it.
+
+[~ isDst] follows the database. Most zones have daylight saving time in summer. [~ Europe/Dublin] has it in winter, when its clocks go back from its standard
+time.
+
+[=== Local Times That Are Skipped or Come Twice]
+
+When the clocks are set forward, they skip some times of the day. When they are set back, they show some times twice. [~ at] and [~ timestamp] still give one
+moment:
+
+[ul]:
+  [* A skipped time moves on by as much as the clocks do. If they go from 02:00 to 03:00, then 02:30 becomes 03:30.]
+  [* Of a time that comes twice, they take the first.]
+
+Calendars and other programs follow this rule too. If a program has to know which case it is, it asks with [~ find], as here:
+
+[code language: zerolang body: """
+  ask: function {d: time.datetime} is {
+      sydney: (time.zone.named "Australia/Sydney").orPanic
+      f: sydney.find d
+      match (
+          f
+      ) case once then {
+          print "once: \{f.string}"
+      } case twice then {
+          print "twice: \{f.first.string} and \{f.second.string}"
+      } case skipped then {
+          print "never"
+      }
+  }
+
+  main: function is {
+      ask d: (time.datetime year: 2020 month: 4 day: 5 hour: 2 minute: 30)
+      ask d: (time.datetime year: 2020 month: 10 day: 4 hour: 2 minute: 30)
+      ask d: (time.datetime year: 2020 month: 10 day: 4 hour: 3 minute: 30)
+  }
+  """ expect: """
+  twice: 2020-04-04T15:30:00Z and 2020-04-04T16:30:00Z
+  never
+  once: 2020-10-03T16:30:00Z
+  """]
+
+[~ skipped] also has a [~ first] and a [~ second]: the moments by the offset after the change and by the one before it.
+
+[=== The Local Zone]
+
+If the environment variable [~ TZ] is set, it says which zone is the local one. It can have the name of a zone, the path of a zone's file, or rules in the form
+that POSIX gives them, such as [~ "AEST-10AEDT,M10.1.0,M4.1.0/3"]. An empty [~ TZ] is UTC. Without [~ TZ] it is the zone that the system is set to.
+
+If there is no such zone, [~ time.zone.local] is a zone with the name [~ Etc/Unknown] and the time of UTC. [~ isUnknown] is true for it. [~ tryLocal] gives the reason instead.
+
+[=== Where the Rules Come From]
+
+The rules are those of the time zone database that the system has, usually in [~ /usr/share/zoneinfo]. The environment variable [~ TZDIR] names another directory,
+which is searched first. A [~ time.zoneerror] has a [~ problem], which is one of these:
+
+[table cols: "2 5"]:
+  Problem             |Meaning
+  [~ unknownName]     |the database has no zone with this name
+  [~ noDatabase]      |the system has no time zone database
+  [~ badFile]         |the file of the zone can't be read or is damaged. Files that count leap seconds are refused as well.
+  [~ noLocalZone]     |the system doesn't say which zone it is set to
+
+
+[== zoned]
+
+A [~ zoned] has the fields [~ timestamp] and [~ zone]. Make one with [~ "z.at d"], with [~ time.zoned.now], or from its two parts with
+[~ "time.zoned timestamp: t zone: z"].
+
+[table cols: "3 5"]:
+  Expression             |Result
+  [~ m.datetime]         |the date and the time of day that a clock in the zone shows
+  [~ m.offset]           |its offset
+  [~ "m.inZone z"]       |the same moment in another zone
+  [~ m.string]           |the date, the time, the offset and the zone as a text
+  [~ "m + d"]            |the moment that is the [~ duration] [~ d] later
+  [~ "b - a"]            |the time from [~ a] to [~ b], a [~ duration]
+  [~ "a == b"], [~ "a < b"]  |compare the moments. The zones don't matter.
+
+[code language: zerolang body: """
+  main: function is {
+      sydney: (time.zone.named "Australia/Sydney").orPanic
+      paris: (time.zone.named "Europe/Paris").orPanic
+      m: sydney.at (time.datetime year: 2020 month: 10 day: 3 hour: 9)
+      print m.string
+      print (m.inZone paris).string
+      print "\{m == (m.inZone paris)}"
+      # the clocks in Sydney go forward in the night, so 24 hours later they show 10:00
+      print (m + (time.seconds 86400)).string
+  }
+  """ expect: """
+  2020-10-03T09:00:00+10:00[Australia/Sydney]
+  2020-10-03T01:00:00+02:00[Europe/Paris]
+  true
+  2020-10-04T10:00:00+11:00[Australia/Sydney]
+  """]
+
+The text has the form of the standard RFC 9557. In the brackets is the name of the zone, or its offset if it has no name. Long ago, clocks had offsets with
+seconds. For a zone with a name, the text has such an offset rounded to a minute.
 
 
 [== Errors in a Text]

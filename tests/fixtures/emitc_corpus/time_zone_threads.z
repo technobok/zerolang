@@ -1,0 +1,70 @@
+# time_zone_threads -- eight threads name the same zones at the same time: each gets the same
+# rules, kept once
+public: unit {
+    :main
+}
+
+names: function out List String is {
+    r: List String
+    r.append "Africa/Cairo".string
+    r.append "Africa/Casablanca".string
+    r.append "America/Adak".string
+    r.append "America/Chicago".string
+    r.append "America/Denver".string
+    r.append "America/Nuuk".string
+    r.append "Asia/Gaza".string
+    r.append "Asia/Kolkata".string
+    r.append "Asia/Tokyo".string
+    r.append "Australia/Lord_Howe".string
+    r.append "Australia/Sydney".string
+    r.append "Europe/Dublin".string
+    r.append "Europe/London".string
+    r.append "Europe/Paris".string
+    r.append "Pacific/Apia".string
+    return r
+}
+
+Namer: class {
+    found: sync.Mutex (ListVal time.zone)
+    start: i64
+} as {
+    task: (thread.Task null).implement
+    call: function {:this} is {
+        mine: ListVal time.zone
+        for each round: 20.times loop {
+            for each n: names loop {
+                z: (time.zone.named n.stringView).orPanic
+                o: z.offset at: (time.timestamp seconds: this.start + (round * 9000000))
+                if o.seconds > 90000 then panic "no such offset"
+                mine.append z
+            }
+        }
+        g: this.found.lock
+        g.value.extend mine
+    }
+}
+
+main: function is {
+    found: (sync.Mutex (ListVal time.zone)).create value: ListVal time.zone
+    {
+        a: thread.spawn task: (Namer found: found.share start: 1)
+        b: thread.spawn task: (Namer found: found.share start: 2)
+        c: thread.spawn task: (Namer found: found.share start: 3)
+        d: thread.spawn task: (Namer found: found.share start: 4)
+        e: thread.spawn task: (Namer found: found.share start: 5)
+        f: thread.spawn task: (Namer found: found.share start: 6)
+        h: thread.spawn task: (Namer found: found.share start: 7)
+        i: thread.spawn task: (Namer found: found.share start: 8)
+    }
+    g: found.lock
+    others: 0
+    for each z: g.value loop {
+        n: z.name
+        match (
+            n
+        ) case none then others = others + 1 case some then {
+            if (time.zone.named n.stringView).orPanic != z then others = others + 1
+        }
+    }
+    print "\{g.value.length} zones named, \{others} with rules of their own"
+}

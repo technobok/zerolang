@@ -1,0 +1,252 @@
+# zonefiles -- where the rules of time zones come from: the system's time zone database, a
+# directory with a file for each zone, `Europe/Paris` in `Europe`. The rules a program has
+# read once are kept until it ends, and never change, so a zone is just the place of its
+# rules, which any thread can read.
+
+public: unit {
+    :zonekind
+    :zoneproblem
+    :zoneerror
+    :named
+    :local
+    :nameOf
+    :rulesAt
+}
+
+# zonekind -- what a zone is
+zonekind: variant {
+    # clocks that are never set
+    fixed: time.offset
+    # rules, by the place where they are kept
+    kept: u64
+    # what stands for a zone that can't be told
+    unknown: null
+}
+
+# zoneproblem -- why there is no zone
+zoneproblem: variant {
+    # the database has no zone of this name
+    unknownName: null
+    # the system has no time zone database
+    noDatabase: null
+    # the file with the zone's rules can't be read, or its content is damaged
+    badFile: null
+    # the system does not say which zone it is set to
+    noLocalZone: null
+}
+
+# zoneerror -- why there is no zone
+zoneerror: record {
+    problem: zoneproblem
+} as {
+    inText: stringable.implement
+    # the reason in words
+    string: function {e: this.view} out String is {
+        match (
+            e.problem
+        ) case unknownName then return "there is no time zone of this name".string case noDatabase then {
+            return "this system has no time zone database".string
+        } case badFile then {
+            return "the file of the time zone can't be read".string
+        } case noLocalZone then {
+            return "this system does not say which time zone it is set to".string
+        }
+    }
+}
+
+# failed -- the answer when there is no zone
+failed: function {problem: zoneproblem} out (resultval zonekind e: zoneerror) is {
+    return ((resultval zonekind e: zoneerror).err (zoneerror :problem))
+}
+
+# found -- the answer when the zone is `kind`
+found: function {kind: zonekind} out (resultval zonekind e: zoneerror) is {
+    return ((resultval zonekind e: zoneerror).ok kind)
+}
+
+# ---- the rules the program has read ----
+
+# Rules are kept under a key: the name of their zone; the path of their file when that
+# gives no name; or, for rules that the variable TZ writes out, `=` and that text.
+
+# findRules -- the place of the rules kept under `key`, 0 when there are none
+findRules: function {key: StringView.view} out u64 is native
+
+# keepRules -- keep a copy of `rules` under `key`, and return its place. When another
+# thread has kept some under the same key in the meantime, those stay
+keepRules: function {key: StringView.view rules: ByteView.view} out u64 is native
+
+# keyOf -- the key of the rules at `place`
+keyOf: function {place: u64} out StringView is native
+
+# rulesAt -- the rules at `place`
+rulesAt: function {place: u64} out ByteView is native
+
+# nameOf -- the name of the zone whose rules are at `place`; none when they have none
+nameOf: function {place: u64} out Option String is {
+    key: keyOf :place
+    if (ascii.isLetter b: ((key.byteAt i: 0).or d: 0)) then return (Option.some key.string)
+    return (Option.none String)
+}
+
+# ---- a zone by its name ----
+
+# named -- the zone called `name`
+named: function {name: StringView.view} out (resultval zonekind e: zoneerror) is {
+    if (sameName a: name b: "UTC") then return (found (zonekind.fixed time.offset.utc))
+    if (sameName a: name b: "Etc/Unknown") then return (found zonekind.unknown)
+    # no key of rules without a name
+    if (ascii.isLetter b: ((name.byteAt i: 0).or d: 0)).not then return (
+        failed
+        zoneproblem.unknownName
+    )
+    place: findRules key: name
+    if place != 0 then return (found (zonekind.kept place))
+    dirs: databases
+    if dirs.length == 0 then return (failed zoneproblem.noDatabase)
+    for each dir: dirs loop {
+        key: asListed dir: dir.stringView :name
+        if key.some then {
+            path: "\{dir}/\{key}"
+            return (fromFile path: path.stringView key: key.stringView)
+        }
+    }
+    return (failed zoneproblem.unknownName)
+}
+
+# databases -- the directories that a time zone database is in here: that of the variable
+# TZDIR, and the usual ones
+databases: function out List String is {
+    r: List String
+    own: os.env "TZDIR"
+    if own.some when io.exists own then r.append own
+    addThere to: r dir: "/usr/share/zoneinfo"
+    addThere to: r dir: "/usr/share/lib/zoneinfo"
+    addThere to: r dir: "/etc/zoneinfo"
+    return r
+}
+
+# addThere -- add `dir` to the list when there is such a directory
+addThere: function {to: (List String).borrow dir: StringView.view} is {
+    if io.exists dir then to.append dir.string
+}
+
+# asListed -- `name` in the letters the directory `dir` and those in it have for it, which
+# are the database's own; none when they don't have it. `posix` and `right` are other
+# copies of the whole database, and no part of a name
+asListed: function {dir: StringView.view name: StringView.view} out Option String is {
+    r: String
+    from: 0.u64
+    for from <= name.length loop {
+        to: from
+        for to < name.length while ((name.byteAt i: to).or d: 0) != 0c/ loop to = to + 1
+        part: name.substring :from :to
+        entries: io.listDir "\{dir}/\{r}"
+        if entries.err then return (Option.none String)
+        here: listed :entries :part
+        if here.none then return (Option.none String)
+        if from == 0 when (here == "posix") or (here == "right") then return (Option.none String)
+        if from > 0 then r.append "/"
+        r.append here
+        from = to + 1
+    }
+    return (Option.some r)
+}
+
+# listed -- the one of `entries` that is `part`, in its own letters
+listed: function {entries: (List String).view part: StringView.view} out Option String is {
+    for each e: entries loop if (sameName a: e.stringView b: part) then return (Option.some e.copy)
+    return (Option.none String)
+}
+
+# sameName -- whether `a` and `b` are the same but for capital letters
+sameName: function {a: StringView.view b: StringView.view} out bool is {
+    if a.length != b.length then return false
+    for each i: a.length.times loop {
+        x: ascii.lower b: ((a.byteAt :i).or d: 0)
+        if x != (ascii.lower b: ((b.byteAt :i).or d: 0)) then return false
+    }
+    return true
+}
+
+# fromFile -- the zone whose rules are in the file `path`, kept under `key`
+fromFile: function {path: StringView.view key: StringView.view} out (
+    resultval
+    zonekind
+    e: zoneerror
+) is {
+    place: findRules :key
+    if place != 0 then return (found (zonekind.kept place))
+    file: io.readBytes path
+    match (
+        file
+    ) case err then {
+        # `Europe` alone is a directory
+        return (
+            failed
+            (
+                if (
+                    file.kind == io.ioerrorkind.isdir
+                ) then zoneproblem.unknownName else zoneproblem.badFile
+            )
+        )
+    } case ok then {
+        b: file.byteView
+        block: rules.blockIn :b
+        if block.some then {
+            part: ByteView (b.slice from: block.from to: block.to)
+            return (found (zonekind.kept (keepRules :key rules: part)))
+        }
+        # the database has files that are no zone, such as its lists of them
+        why: if (rules.isZone :b) then zoneproblem.badFile else zoneproblem.unknownName
+        return (failed why)
+    }
+}
+
+# ---- the zone the computer is set to ----
+
+# local -- the zone the variable TZ says, or without it the one the system is set to
+local: function out (resultval zonekind e: zoneerror) is {
+    tz: os.env "TZ"
+    if tz.some then return (ofVariable setting: tz.stringView)
+    path: "/etc/localtime"
+    link: io.readlink path
+    if link.ok then {
+        k: ofPath link.stringView
+        if k.ok then return (found k)
+    }
+    if (io.exists path).not then return (failed zoneproblem.noLocalZone)
+    return (fromFile :path key: path)
+}
+
+# ofVariable -- the zone the text of the variable TZ says: the name of a zone or the path of
+# its file, after a colon or without one, or rules written out, such as
+# `AEST-10AEDT,M10.1.0,M4.1.0/3`. An empty text is UTC
+ofVariable: function {setting: StringView.view} out (resultval zonekind e: zoneerror) is {
+    t: if (setting.startsWith prefix: ":") then (
+        setting.substring
+        from: 1
+        to: setting.length
+    ) else setting
+    if t.length == 0 then return (found (zonekind.fixed time.offset.utc))
+    if (t.startsWith prefix: "/") then return (ofPath t)
+    k: named name: t
+    if k.ok then return (found k)
+    text: "=\{t}"
+    key: text.stringView
+    place: findRules :key
+    if place != 0 then return (found (zonekind.kept place))
+    block: rules.blockOfLine line: t
+    if block.some then return (found (zonekind.kept (keepRules :key rules: block.byteView)))
+    return (failed zoneproblem.unknownName)
+}
+
+# ofPath -- the zone whose file is `path`. A path in a database gives its name
+ofPath: function {path: StringView.view} out (resultval zonekind e: zoneerror) is {
+    at: path.indexOf "/zoneinfo/"
+    if at.some then {
+        k: named name: (path.substring from: at + 10 to: path.length)
+        if k.ok then return (found k)
+    }
+    return (fromFile :path key: path)
+}

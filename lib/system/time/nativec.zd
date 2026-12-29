@@ -151,58 +151,96 @@ implementation: (
                 """
             }
         )
+        # -- the rules of time zones, of the hidden subunit zonefiles --
         (
             c.row
-            key: "localOffsetSeconds"
-            needs: list { "prelude.zwin32" }
+            key: "@kept"
+            demand: list { "@kept" }
+            needs: list {
+                "prelude.zthread" "prelude.@acquire" "prelude.@atomic" "prelude.@atomic_load"
+            }
             fragments: list {
                 """
-                /* time.localOffset -- the local clock's lead on UTC, in seconds, at `seconds`
-                   after the start of 1970: the local date and time the OS gives for that moment,
-                   read back as if it were UTC, less the moment. 0 when the OS gives none. POSIX
-                   reads $TZ, or the system's setting without it; Windows the system's setting,
-                   whose rules start in 1601. */
-                #include <time.h>
-                #if defined(_WIN32) && defined(__TINYC__)
-                /* tcc's Windows headers are older than this call; its import list has it */
-                WINBASEAPI BOOL WINAPI GetTimeZoneInformationForYear(USHORT year, void* from, LPTIME_ZONE_INFORMATION zone);
-                #endif
-                static int32_t z_time_localOffsetSeconds(int64_t seconds) {
-                #if defined(_WIN32)
-                    if (seconds < -INT64_C(11644473600)) seconds = -INT64_C(11644473600);
-                    uint64_t units = (uint64_t)(seconds + INT64_C(11644473600)) * 10000000;
-                    FILETIME utc = { (DWORD)(units & 0xffffffffu), (DWORD)(units >> 32) };
-                    SYSTEMTIME su;
-                    SYSTEMTIME sl;
-                    FILETIME local;
-                    if (!FileTimeToSystemTime(&utc, &su)) return 0;
-                    /* the zone's rules are those of a local year, which is not UTC's year for
-                       some hours at each end of it */
-                    USHORT year = su.wYear;
-                    for (int i = 0; i < 2; i++) {
-                        TIME_ZONE_INFORMATION tz;
-                        if (!GetTimeZoneInformationForYear(year, NULL, &tz)) return 0;
-                        if (!SystemTimeToTzSpecificLocalTime(&tz, &su, &sl)) return 0;
-                        if (sl.wYear == year) break;
-                        year = sl.wYear;
+                /* The rules of the zones a program has asked for, each under its key: a list that
+                   only grows, at its head, and whose entries are never changed or freed, so that a
+                   zone can be passed about as the address of one. */
+                typedef struct z_time_kept {
+                    struct z_time_kept* next;
+                    uint64_t keySize;
+                    uint64_t size;
+                    char bytes[]; /* the key, then the rules */
+                } z_time_kept;
+                static Z_ATOMIC(z_time_kept*) z_time_kept_first;
+                static z_time_kept* z_time_kept_find(z_time_kept* from, const char* key, uint64_t keySize) {
+                    for (z_time_kept* k = from; k != NULL; k = k->next) {
+                        if (k->keySize == keySize && memcmp(k->bytes, key, keySize) == 0) return k;
                     }
-                    if (!SystemTimeToFileTime(&sl, &local)) return 0;
-                    uint64_t there = ((uint64_t)local.dwHighDateTime << 32) | local.dwLowDateTime;
-                    return (int32_t)((int64_t)(there / 10000000) - (int64_t)(units / 10000000));
-                #else
-                    time_t t = (time_t)seconds;
-                    struct tm tm;
-                    tzset();
-                    if (localtime_r(&t, &tm) == NULL) return 0;
-                    /* the days from 1970-01-01, counted in years that start in March */
-                    int64_t y = (int64_t)tm.tm_year + 1900 - (tm.tm_mon < 2);
-                    int64_t m = (tm.tm_mon + 10) % 12;
-                    int64_t era = (y >= 0 ? y : y - 399) / 400;
-                    int64_t yoe = y - era * 400;
-                    int64_t days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + (153 * m + 2) / 5 + tm.tm_mday - 1 - 719468;
-                    int64_t sec = tm.tm_sec > 59 ? 59 : tm.tm_sec;
-                    return (int32_t)(days * 86400 + (int64_t)tm.tm_hour * 3600 + (int64_t)tm.tm_min * 60 + sec - seconds);
-                #endif
+                    return NULL;
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "findRules"
+            needs: list { "@kept" }
+            fragments: list {
+                """
+                static uint64_t z_time_findRules(z_@StringView@_t key) {
+                    z_time_kept* k = z_time_kept_find(Z_ATOMIC_LOAD(&z_time_kept_first, Z_ACQUIRE), key.data, key.size);
+                    return (uint64_t)(uintptr_t)k;
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "keepRules"
+            needs: list { "@kept" "prelude.@acqrel" "prelude.@atomic_cas" "prelude.@xmalloc" }
+            fragments: list {
+                """
+                static uint64_t z_time_keepRules(z_@StringView@_t key, z_@ListViewVal_u8@_t rules) {
+                    z_time_kept* n = (z_time_kept*)z_xmalloc(sizeof(z_time_kept) + key.size + rules.length);
+                    n->keySize = key.size;
+                    n->size = rules.length;
+                    memcpy(n->bytes, key.data, key.size);
+                    memcpy(n->bytes + key.size, rules.data, rules.length);
+                    z_time_kept* first = Z_ATOMIC_LOAD(&z_time_kept_first, Z_ACQUIRE);
+                    do {
+                        z_time_kept* k = z_time_kept_find(first, key.data, key.size);
+                        if (k != NULL) {
+                            free(n);
+                            return (uint64_t)(uintptr_t)k;
+                        }
+                        n->next = first;
+                    } while (!Z_ATOMIC_CAS(&z_time_kept_first, &first, n, Z_ACQREL, Z_ACQUIRE));
+                    return (uint64_t)(uintptr_t)n;
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "keyOf"
+            needs: list { "@kept" }
+            fragments: list {
+                """
+                static z_@StringView@_t z_time_keyOf(uint64_t place) {
+                    const z_time_kept* k = (const z_time_kept*)(uintptr_t)place;
+                    return (z_@StringView@_t){ .size = k->keySize, .data = k->bytes };
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "rulesAt"
+            needs: list { "@kept" }
+            fragments: list {
+                """
+                static z_@ListViewVal_u8@_t z_time_rulesAt(uint64_t place) {
+                    z_time_kept* k = (z_time_kept*)(uintptr_t)place;
+                    return (z_@ListViewVal_u8@_t){ .length = k->size, .data = (uint8_t*)k->bytes + k->keySize };
                 }
                 """
             }

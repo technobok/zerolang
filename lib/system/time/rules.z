@@ -1,0 +1,541 @@
+# rules -- the rules of one time zone: how far its clocks are ahead of UTC at every
+# moment, and when that changes. They are the 64-bit part of a TZif file (RFC 9636) as the
+# file has it, which is made to be searched in place: a header with the size of each part,
+# the moments of the changes in order, the kind of time each change leads to, the kinds,
+# their names, and last a line that says how the years after the last change go on.
+
+public: unit {
+    :phase
+    :change
+    :extent
+    :isZone
+    :blockIn
+    :blockOfLine
+    :phaseAt
+    :changeAfter
+    :shortName
+    :localoffsets
+    :localAt
+    :furthest
+}
+
+# furthest -- 25 hours, 59 minutes and 59 seconds, the largest offset
+furthest: 93599.i32
+
+# phase -- the time a zone's clocks keep between two changes
+phase: record {
+    # how far they are ahead of UTC, in seconds
+    ahead: i32
+    # whether the zone counts it as daylight saving time
+    dst: false
+    # where its short name, such as `AEST`, is among the bytes of the rules
+    nameAt: 0.u64
+    nameEnd: 0.u64
+}
+
+# change -- a moment at which the clocks are set, in seconds from the start of 1970, and
+# the time they keep from it on
+change: record {
+    at: i64
+    to: phase
+}
+
+# ---- the bytes ----
+
+headerSize: 44.u64
+
+# byteOf -- the byte at `i`
+byteOf: function {b: ByteView.view i: u64} out u8 is { return (b.get :i) }
+
+# word -- the 32-bit number at `i`, its highest byte first
+word: function {b: ByteView.view i: u64} out u64 is {
+    n: 0.u64
+    for each k: 4.u64.times loop n = n * 256 + (byteOf :b i: i + k)
+    return n
+}
+
+# signed -- the 32-bit number at `i` as one with a sign
+signed: function {b: ByteView.view i: u64} out i64 is {
+    n: (word :b :i).i64.or d: 0
+    return (if n >= 0x80000000 then n - 0x100000000 else n)
+}
+
+# momentOf -- the 64-bit number with a sign at `i`
+momentOf: function {b: ByteView.view i: u64} out i64 is {
+    return (signed :b :i) * 0x100000000 + ((word :b i: i + 4).i64.or d: 0)
+}
+
+# layout -- how many of each part a block has, and where the parts start
+layout: record {
+    changes: u64
+    kinds: u64
+    nameBytes: u64
+    leaps: u64
+    # one byte for each change
+    kindOfAt: u64
+    # six bytes for each kind
+    kindsAt: u64
+    namesAt: u64
+    # the line feed ahead of the last line
+    lineAt: u64
+} as {
+    # the parts of the block that starts at `from`, whose moments take `width` bytes
+    of: function {b: ByteView.view from: u64 width: u64} out type is {
+        changes: word :b i: from + 32
+        kinds: word :b i: from + 36
+        nameBytes: word :b i: from + 40
+        leaps: word :b i: from + 28
+        kindOfAt: from + headerSize + (changes * width)
+        kindsAt: kindOfAt + changes
+        namesAt: kindsAt + (kinds * 6)
+        marks: (word :b i: from + 20) + (word :b i: from + 24)
+        return (
+            meta.create
+            :changes
+            :kinds
+            :nameBytes
+            :leaps
+            :kindOfAt
+            :kindsAt
+            :namesAt
+            lineAt: namesAt + nameBytes + (leaps * (width + 4)) + marks
+        )
+    }
+}
+
+# isZone -- whether the file `b` says of itself that it has the rules of a zone
+isZone: function {b: ByteView.view} out bool is {
+    if b.length < 4 then return false
+    return (word :b i: 0) == zoneMark
+}
+
+# zoneMark -- `TZif`, the first bytes of such a file, as a number
+zoneMark: 0x545a6966.u64
+
+# hasHeader -- whether a TZif header of version 2 or later starts at `from`
+hasHeader: function {b: ByteView.view from: u64} out bool is {
+    if (from + headerSize) > b.length then return false
+    if (word :b i: from) != zoneMark then return false
+    return (byteOf :b i: from + 4) >= 0c2
+}
+
+# extent -- the bytes from one place up to another
+extent: record {
+    from: u64
+    to: u64
+}
+
+# blockIn -- where the 64-bit part of the TZif file `b` is; none when the file is
+# damaged, is of version 1, which has no such part, or counts leap seconds. What it
+# proves, the lookups rely on
+blockIn: function {b: ByteView.view} out optionval extent is {
+    bad: optionval.none extent
+    if (hasHeader :b from: 0).not then return bad
+    from: (layout.of :b from: 0 width: 4).lineAt
+    if (hasHeader :b :from).not then return bad
+    l: layout.of :b :from width: 8
+    if (l.lineAt + 1) >= b.length then return bad
+    if l.leaps != 0 then return bad
+    if l.kinds == 0 then return bad
+    if (byteOf :b i: l.lineAt) != ascii.lf then return bad
+    for each i: l.changes.times loop {
+        if (byteOf :b i: l.kindOfAt + i).u64 >= l.kinds then return bad
+        at: from + headerSize + (i * 8)
+        if i > 0 when (momentOf :b i: at) <= (momentOf :b i: at - 8) then return bad
+    }
+    if l.nameBytes == 0 then return bad
+    if (byteOf :b i: l.namesAt + l.nameBytes - 1) != 0 then return bad
+    for each i: l.nameBytes.times loop if (byteOf :b i: l.namesAt + i) >= 0x80 then return bad
+    for each i: l.kinds.times loop {
+        ahead: signed :b i: l.kindsAt + (i * 6)
+        if (ahead > furthest) or (ahead < (0 - furthest.i64)) then return bad
+        if (byteOf :b i: l.kindsAt + (i * 6) + 5).u64 >= l.nameBytes then return bad
+    }
+    end: lineEnd :b from: l.lineAt + 1
+    if end == b.length then return bad
+    if end > (l.lineAt + 1) when (yearly.read :b from: l.lineAt + 1 to: end).none then return bad
+    return (optionval.some (extent :from to: end + 1))
+}
+
+# lineEnd -- where the line that starts at `from` ends; the end of `b` when no line feed
+# follows
+lineEnd: function {b: ByteView.view from: u64} out u64 is {
+    at: from
+    for at < b.length while (byteOf :b i: at) != ascii.lf loop at = at + 1
+    return at
+}
+
+# blockOfLine -- a block whose years all go by `line`, such as
+# `AEST-10AEDT,M10.1.0,M4.1.0/3`, the form of a POSIX TZ variable; none when it isn't one
+blockOfLine: function {line: StringView.view} out Option Bytes is {
+    b: Bytes
+    b.extendView "TZif2".byteView
+    # one kind, never used, with an empty name
+    for b.length < 39 loop b.append 0
+    b.append 1
+    for b.length < 43 loop b.append 0
+    b.append 1
+    for b.length < 51 loop b.append 0
+    b.append ascii.lf
+    b.extendView line.byteView
+    b.append ascii.lf
+    if (isBlockOfLine b: b.byteView) then return (Option.some b)
+    return (Option.none Bytes)
+}
+
+# isBlockOfLine -- whether the block `b`, of no change, ends in one line that a yearly rule
+# can be read from
+isBlockOfLine: function {b: ByteView.view} out bool is {
+    from: (layout.of :b from: 0 width: 8).lineAt + 1
+    end: b.length - 1
+    return ((lineEnd :b :from) == end) and (yearly.read :b :from to: end).some
+}
+
+# ---- lookups ----
+
+# phaseAt -- the time the clocks keep `seconds` after the start of 1970
+phaseAt: function {b: ByteView.view seconds: i64} out phase is {
+    l: layout.of :b from: 0 width: 8
+    n: changesUpTo :b :l :seconds
+    if n == l.changes then {
+        y: yearlyOf :b :l
+        if y.some then return (y.phaseAt :seconds)
+    }
+    if n == 0 then return (kindOf :b :l kind: 0)
+    return (kindOf :b :l kind: (byteOf :b i: l.kindOfAt + n - 1))
+}
+
+# changeAfter -- the first change later than `seconds`; none when there is no more
+changeAfter: function {b: ByteView.view seconds: i64} out optionval change is {
+    l: layout.of :b from: 0 width: 8
+    n: changesUpTo :b :l :seconds
+    if n < l.changes then return (
+        optionval.some
+        (
+            change
+            at: (momentOf :b i: headerSize + (n * 8))
+            to: (kindOf :b :l kind: (byteOf :b i: l.kindOfAt + n))
+        )
+    )
+    y: yearlyOf :b :l
+    if y.some then return (y.changeAfter :seconds)
+    return (optionval.none change)
+}
+
+# shortName -- the name of the time the clocks keep `seconds` after the start of 1970
+shortName: function {b: ByteView.view seconds: i64} out String is {
+    p: phaseAt :b :seconds
+    r: String
+    name: ByteView (b.slice from: p.nameAt to: p.nameEnd)
+    t: name.stringView
+    if t.ok then r.append t
+    return r
+}
+
+# localoffsets -- how often the clocks show some date and time, 0, 1 or 2, and the offsets
+# they have then. For 0, when they were set forward past it, `first` is the offset after
+# that and `second` the one before
+localoffsets: record {
+    times: 0
+    first: 0.i32
+    second: 0.i32
+}
+
+# localAt -- how often the clocks show `shown`, a date and time in seconds from the start
+# of 1970 as if in UTC
+localAt: function {b: ByteView.view shown: i64} out localoffsets is {
+    r: localoffsets
+    # no clock is further from UTC than this, so no other changes matter
+    from: shown - furthest
+    last: shown + furthest
+    ahead: (phaseAt :b seconds: from).ahead
+    for true loop {
+        next: changeAfter :b seconds: from
+        t: shown - ahead
+        if next.none then {
+            if t >= from then shows :r :ahead
+            return r
+        }
+        if (t >= from) and (t < next.at) then shows :r :ahead
+        if (t >= next.at) and ((shown - next.to.ahead) < next.at) when r.times == 0 then {
+            r.first = next.to.ahead
+            r.second = ahead
+        }
+        if next.at > last then return r
+        from = next.at
+        ahead = next.to.ahead
+    }
+}
+
+# shows -- count in `r` that the clocks show the time while they are `ahead` of UTC
+shows: function {r: localoffsets.borrow ahead: i32} is {
+    if r.times == 0 then r.first = ahead else r.second = ahead
+    if r.times < 2 then r.times = r.times + 1
+}
+
+# changesUpTo -- how many of the changes are at `seconds` or before
+changesUpTo: function {b: ByteView.view l: layout seconds: i64} out u64 is {
+    low: 0.u64
+    high: l.changes
+    for low < high loop {
+        mid: low + high / 2
+        if (momentOf :b i: headerSize + (mid * 8)) <= seconds then low = mid + 1 else high = mid
+    }
+    return low
+}
+
+# kindOf -- the phase of the kind numbered `kind`
+kindOf: function {b: ByteView.view l: layout kind: u64} out phase is {
+    at: l.kindsAt + (kind * 6)
+    name: l.namesAt + (byteOf :b i: at + 5)
+    end: name
+    for (byteOf :b i: end) != 0 loop end = end + 1
+    return (
+        phase
+        ahead: ((signed :b i: at).i32.or d: 0)
+        dst: (byteOf :b i: at + 4) != 0
+        nameAt: name
+        nameEnd: end
+    )
+}
+
+# yearlyOf -- what the last line of the rules says; none when it is empty
+yearlyOf: function {b: ByteView.view l: layout} out optionval yearly is {
+    return (yearly.read :b from: l.lineAt + 1 to: b.length - 1)
+}
+
+# ---- the years after the last change ----
+
+# yearday -- a day found in each year by one rule, and the time on it
+yearday: record {
+    # 1 to 12 for a day of the week in a month; 0 for the day `day` of the year from 1,
+    # February 29 not counted; -1 for the day `day` of the year from 0
+    month: 0
+    # which of the month's days of that name, 5 for the last
+    week: 0
+    # for a month, the day of the week, 0 for Sunday
+    day: 0
+    # seconds after midnight, as the clocks show them ahead of the change. Below 0 it is a
+    # day before, and past 86400 a day after
+    time: 7200
+} as {
+    # the moment in `year`, for clocks that are `ahead` of UTC
+    moment: function {d: this.view year: i64 ahead: i32} out i64 is {
+        return (d.dayIn :year) * calendar.daySeconds + d.time - ahead
+    }
+
+    # dayIn -- the day in `year`, in days from 1970-01-01
+    dayIn: function {d: this.view year: i64} out i64 is {
+        if d.month <= 0 then {
+            n: (calendar.daysTo :year month: 1 day: 1) + d.day
+            if d.month < 0 then return n
+            if (calendar.isLeap :year) when d.day >= 60 then return n
+            return n - 1
+        }
+        first: calendar.daysTo :year month: d.month day: 1
+        # the first day of that name, 0 to 6 days on
+        n: d.day + 6 - (calendar.weekdayOf days: first) % 7
+        n = d.week - 1 * 7 + n
+        month: d.month.u8.or d: 1
+        if n >= (calendar.daysIn :year :month) then n = n - 7
+        return first + n
+    }
+}
+
+# yearly -- the time a zone keeps in the years after its last change: one offset, or two
+# that take turns
+yearly: record {
+    standard: phase
+    # daylight saving time, when the zone has it
+    dst: phase
+    turns: bool
+    start: yearday
+    end: yearday
+} as {
+    # the rule that the bytes `from` to `to` write, in the form of a POSIX TZ variable;
+    # none when they write none
+    read: function {b: ByteView.view from: u64 to: u64} out optionval type is {
+        r: reader at: from end: to
+        bad: optionval.none type
+        standard: readName :b :r
+        if standard.none then return bad
+        behind: readTime :b :r hours: 24
+        if behind.none then return bad
+        standard.ahead = (0 - behind).i32.or d: 0
+        if r.at == to then return (
+            optionval.some
+            (meta.create :standard dst: standard turns: false start: yearday end: yearday)
+        )
+        dst: readName :b :r
+        if dst.none then return bad
+        dst.dst = true
+        dst.ahead = standard.ahead + 3600
+        if (next :b :r) != ascii.comma then {
+            behind = readTime :b :r hours: 24
+            if behind.none then return bad
+            dst.ahead = (0 - behind).i32.or d: 0
+        }
+        start: readYearday :b :r
+        if start.none then return bad
+        end: readYearday :b :r
+        if end.none then return bad
+        if r.at != to then return bad
+        return (optionval.some (meta.create :standard :dst turns: true :start :end))
+    }
+
+    # the time kept `seconds` after the start of 1970: what the latest change up to then
+    # led to
+    phaseAt: function {y: this.view seconds: i64} out phase is {
+        if y.turns.not then return y.standard
+        last: y.standard
+        first: (yearOf :seconds) - 1
+        for each year: first.upto first + 2 loop {
+            c: y.changesIn :year
+            if c.first.at <= seconds then last = c.first.to
+            if c.second.at <= seconds then last = c.second.to
+        }
+        return last
+    }
+
+    # the first change later than `seconds`; of two at one moment, as where daylight saving time ends
+    # when the next year's starts, the later one
+    changeAfter: function {y: this.view seconds: i64} out optionval change is {
+        if y.turns.not then return (optionval.none change)
+        next: optionval.none change
+        # from the last to the first, so that the later of two stays
+        year: yearOf :seconds
+        for each at: ((year + 1).downto to: year - 1) loop {
+            c: y.changesIn year: at
+            next = sooner :next c: c.second :seconds
+            next = sooner :next c: c.first :seconds
+        }
+        return next
+    }
+
+    # changesIn -- the two changes of `year`
+    changesIn: function {y: this.view year: i64} out pair is {
+        start: change at: (y.start.moment :year ahead: y.standard.ahead) to: y.dst
+        end: change at: (y.end.moment :year ahead: y.dst.ahead) to: y.standard
+        return (
+            if start.at <= end.at then pair first: start second: end else (
+                pair
+                first: end
+                second: start
+            )
+        )
+    }
+}
+
+# sooner -- `c` when it comes after `seconds` and before `next`, which it then replaces
+sooner: function {next: optionval change c: change seconds: i64} out optionval change is {
+    if c.at <= seconds then return next
+    if next.some when next.at <= c.at then return (optionval.some next)
+    return (optionval.some c)
+}
+
+# pair -- two changes, the earlier one first
+pair: record {
+    first: change
+    second: change
+}
+
+# yearOf -- the year of the moment `seconds`, in UTC
+yearOf: function {seconds: i64} out i64 is {
+    return (calendar.dateOf days: (calendar.floorDiv a: seconds b: calendar.daySeconds)).year
+}
+
+# reader -- how far the bytes of a yearly rule have been read, and where they end
+reader: record {
+    at: u64
+    end: u64
+}
+
+# next -- the byte that is next, 0 at the end
+next: function {b: ByteView.view r: reader.view} out u8 is {
+    return (if r.at < r.end then byteOf :b i: r.at else 0.u8)
+}
+
+# takes -- whether the byte `c` is next, read past when it is
+takes: function {b: ByteView.view r: reader.borrow c: u8} out bool is {
+    if (next :b :r) != c then return false
+    r.at = r.at + 1
+    return true
+}
+
+# readNumber -- the number next, from `least` to `most`; -1 when none is there
+readNumber: function {b: ByteView.view r: reader.borrow least: i64 most: i64} out i64 is {
+    if (ascii.isDigit b: (next :b :r)).not then return -1
+    n: 0
+    for (ascii.isDigit b: (next :b :r)) while n <= most loop {
+        n = n * 10 + ((next :b :r) - 0c0)
+        r.at = r.at + 1
+    }
+    return (if (n >= least) and (n <= most) then n else -1)
+}
+
+# readTime -- hours, and minutes and seconds after a colon, with a sign or without, in
+# seconds; none when no such text is there
+readTime: function {b: ByteView.view r: reader.borrow hours: i64} out optionval i64 is {
+    bad: optionval.none i64
+    behind: takes :b :r c: 0c-
+    if behind.not then takes :b :r c: 0c+
+    n: readNumber :b :r least: 0 most: hours
+    if n < 0 then return bad
+    n = n * 3600
+    if (takes :b :r c: ascii.colon) then {
+        m: readNumber :b :r least: 0 most: 59
+        if m < 0 then return bad
+        n = m * 60 + n
+        if (takes :b :r c: ascii.colon) then {
+            s: readNumber :b :r least: 0 most: 59
+            if s < 0 then return bad
+            n = n + s
+        }
+    }
+    return (optionval.some (if behind then 0 - n else n))
+}
+
+# readName -- the time of the short name that is next, 0 ahead of UTC: three letters or
+# more, or in angle brackets also digits and signs
+readName: function {b: ByteView.view r: reader.borrow} out optionval phase is {
+    quoted: takes :b :r c: 0c<
+    nameAt: r.at
+    for (isNameByte b: (next :b :r) :quoted) loop r.at = r.at + 1
+    nameEnd: r.at
+    if nameEnd < (nameAt + 3) then return (optionval.none phase)
+    if quoted when (takes :b :r c: 0c>).not then return (optionval.none phase)
+    return (optionval.some (phase ahead: 0 :nameAt :nameEnd))
+}
+
+# isNameByte -- whether a zone's short name can have `b`: a letter, and between angle
+# brackets also a digit or a sign
+isNameByte: function {b: u8 quoted: bool} out bool is {
+    if (ascii.isLetter :b) then return true
+    return quoted and ((ascii.isDigit :b) or (b == 0c-) or (b == 0c+))
+}
+
+# readYearday -- a comma, a day of the year and the time on it
+readYearday: function {b: ByteView.view r: reader.borrow} out optionval yearday is {
+    bad: optionval.none yearday
+    if (takes :b :r c: ascii.comma).not then return bad
+    d: yearday
+    if (takes :b :r c: 0cM) then {
+        d.month = readNumber :b :r least: 1 most: 12
+        if (d.month < 0) or (takes :b :r c: ascii.dot).not then return bad
+        d.week = readNumber :b :r least: 1 most: 5
+        if (d.week < 0) or (takes :b :r c: ascii.dot).not then return bad
+        d.day = readNumber :b :r least: 0 most: 6
+    } else if (takes :b :r c: 0cJ) then {
+        d.day = readNumber :b :r least: 1 most: 365
+    } else {
+        d.month = -1
+        d.day = readNumber :b :r least: 0 most: 365
+    }
+    if d.day < 0 then return bad
+    if (takes :b :r c: 0c/) then {
+        t: readTime :b :r hours: 167
+        if t.none then return bad
+        d.time = t
+    }
+    return (optionval.some d)
+}

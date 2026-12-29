@@ -5,6 +5,9 @@
 # for measuring how long something takes and for deadlines. A `timestamp` is a
 # moment in the world's time, to store, compare and print; a `datetime` is
 # what a clock on the wall shows at one, for an `offset` from UTC.
+#
+# A `zone` is a time zone, which says what the offset is at every moment, and a `zoned`
+# is a moment together with the zone it is told in.
 
 # Public interface -- the definitions other units may reference; all other
 # top-level definitions are private to this unit.
@@ -20,7 +23,12 @@ public: unit {
     :datetime
     :weekday
     :offset
-    :localOffset
+    :zone
+    :localtime
+    :twotimes
+    :zoneerror
+    :zoneproblem
+    :zoned
     :parseerror
     :parseproblem
 }
@@ -353,9 +361,9 @@ timestamp: record {
             secs = secs - 1
             nanos = nanos + perSecond
         }
-        days: floorDiv a: secs b: daySeconds
-        rest: secs - (days * daySeconds)
-        d: dateOf :days
+        days: calendar.floorDiv a: secs b: calendar.daySeconds
+        rest: secs - (days * calendar.daySeconds)
+        d: calendar.dateOf :days
         return (
             time.datetime
             year: d.year
@@ -419,6 +427,11 @@ timestamp: record {
     }
 }
 
+# floorSeconds -- the whole seconds from the start of 1970 to `t`, rounded down
+floorSeconds: function {t: timestamp} out i64 is {
+    return (if t.subsecond < 0 then t.seconds - 1 else t.seconds)
+}
+
 # inRange -- whether a timestamp reaches the moment `since` after the start of
 # 1970: from -9999-01-02T01:59:59Z to the last nanosecond of
 # 9999-12-30T22:00:00Z, the furthest offset away from the years a datetime has
@@ -435,7 +448,7 @@ wallClock: function out timestamp is native
 offset: record {
     seconds: i32
 } as {
-    public: unit { :create :utc :seconds :== :hash :string :parse :inMinutes }
+    public: unit { :create :utc :seconds :== :hash :string :parse :inMinutes :nearestMinute }
 
     # the offset of a clock `seconds` ahead of UTC. Panics at 26 hours or more
     create: function {seconds: i32 at: system.callerPlace} out this is {
@@ -453,6 +466,12 @@ offset: record {
     # the offset with its seconds dropped, as the text of a moment has it
     inMinutes: function {o: this.view} out type is {
         return (meta.create seconds: o.seconds - (o.seconds % 60))
+    }
+
+    # the offset rounded to a minute, half of one away from 0
+    nearestMinute: function {o: this.view} out type is {
+        half: if o.seconds < 0 then o.seconds - 30 else o.seconds + 30
+        return (meta.create seconds: half - (half % 60))
     }
 
     # the offset in text: `+10:00`, `-03:30`, and `+10:12:08` when it has seconds
@@ -490,18 +509,7 @@ offset: record {
 }
 
 # furthestOffset -- 25 hours, 59 minutes and 59 seconds, the largest offset
-furthestOffset: 93599.i32
-
-# localOffset -- how far this system's clock is ahead of UTC at the moment
-# `at`, by the time zone the system is set to and the summer time its rules give
-# for that moment. 0 when the system cannot say
-localOffset: function {at: timestamp} out offset is {
-    return (offset seconds: (localOffsetSeconds seconds: at.seconds))
-}
-
-# localOffsetSeconds -- localOffset's number, for the moment `seconds` after the
-# start of 1970
-localOffsetSeconds: function {seconds: i64} out i32 is native
+furthestOffset: rules.furthest
 
 # weekday -- a day of the week
 weekday: variant {
@@ -568,7 +576,7 @@ datetime: record {
 
     # check -- panic when there is no such date or time
     check: function {d: this.view at: system.callerPlace} is {
-        if (dateExists year: d.year month: d.month day: d.day).not then {
+        if (calendar.dateExists year: d.year month: d.month day: d.day).not then {
             panic msg: "there is no \{dateText :d}" :at
         }
         ok: (d.hour < 24) and (d.minute < 60) and (d.second < 60) and (d.nanosecond < 1000000000)
@@ -580,9 +588,7 @@ datetime: record {
     # the day of the week
     weekday: function {d: this.view at: system.callerPlace} out time.weekday is {
         d.check :at
-        # 1970-01-01 was a Thursday
-        n: daysTo :d
-        k: n + 3 - ((floorDiv a: n + 3 b: 7) * 7)
+        k: calendar.weekdayOf days: d.days
         if k == 0 then return time.weekday.monday
         if k == 1 then return time.weekday.tuesday
         if k == 2 then return time.weekday.wednesday
@@ -607,12 +613,26 @@ datetime: record {
         )
     }
 
+    # days -- the days from 1970-01-01 to this date
+    days: function {d: this.view} out i64 is {
+        return (calendar.daysTo year: d.year month: d.month day: d.day)
+    }
+
     # sinceEpoch -- the time from the start of 1970 to this date and time at
     # `offset`
     sinceEpoch: function {d: this.view offset: time.offset} out duration is {
+        return (
+            duration
+            seconds: d.shownSeconds - offset.seconds
+            nanoseconds: d.nanosecond.i64
+        )
+    }
+
+    # shownSeconds -- the seconds from the start of 1970 that a clock counts which shows
+    # this date and time
+    shownSeconds: function {d: this.view} out i64 is {
         ofDay: d.hour.i64 * 3600 + (d.minute.i64 * 60) + d.second
-        secs: (daysTo :d) * daySeconds + ofDay
-        return (duration seconds: secs - offset.seconds nanoseconds: d.nanosecond.i64)
+        return d.days * calendar.daySeconds + ofDay
     }
 
     # the date and time in text: `2026-12-18T14:05:06.25`. `precision` is the
@@ -647,81 +667,302 @@ datetime: record {
     }
 }
 
-# ---- the calendar ----
+# ---- time zones ----
 
-# daySeconds -- the seconds in a day
-daySeconds: 86400
+# zone -- a time zone, such as `Australia/Sydney`: what a clock there is set to at every
+# moment. It is a small value. The rules of a named zone are read from the system's files
+# when it is first asked for, and stay for the rest of the program.
+zone: record {
+    kind: zonekind
+} as {
+    public: unit {
+        :named
+        :local
+        :tryLocal
+        :utc
+        :fixed
+        :isUnknown
+        :name
+        :offset
+        :abbreviation
+        :isDst
+        :timestamp
+        :find
+        :at
+        :==
+        :hash
+    }
 
-# floorDiv -- a / b rounded down, for a `b` above 0
-floorDiv: function {a: i64 b: i64} out i64 is {
-    q: a / b
-    if (a % b) < 0 then return q - 1
-    return q
+    # UTC, whose clocks are never set
+    utc: function out type is { return (type.fixed time.offset.utc) }
+
+    # a zone whose clocks are always `offset` ahead of UTC
+    fixed: function {offset: time.offset} out type is {
+        return (meta.create kind: zonekind.fixed offset)
+    }
+
+    # the zone of this name in the time zone database, `Europe/Paris` or `UTC`. Capital
+    # letters and small ones are the same
+    named: function {name: StringView.view} out (resultval type e: zoneerror) is {
+        k: zonefiles.named name
+        match (
+            k
+        ) case ok then return (
+            (resultval type e: zoneerror).ok
+            (meta.create kind: k)
+        ) case err then {
+            return ((resultval type e: zoneerror).err k)
+        }
+    }
+
+    # the zone this computer is set to: what the variable TZ says, or without it the
+    # system's own setting. When there is none, a zone that is `Etc/Unknown` by name and
+    # has UTC's time; `tryLocal` gives an error then
+    local: function out type is {
+        z: type.tryLocal
+        match (
+            z
+        ) case ok then return z case err then return (meta.create kind: zonekind.unknown)
+    }
+
+    # the zone this computer is set to, or why it can't be told
+    tryLocal: function out (resultval type e: zoneerror) is {
+        k: zonefiles.local
+        match (
+            k
+        ) case ok then return (
+            (resultval type e: zoneerror).ok
+            (meta.create kind: k)
+        ) case err then {
+            return ((resultval type e: zoneerror).err k)
+        }
+    }
+
+    # whether this is the zone that `local` gives when the computer's own can't be told
+    isUnknown: function {z: this.view} out bool is {
+        match (
+            z.kind
+        ) case unknown then return true else return false
+    }
+
+    # the zone's name in the database; none for a zone of one offset other than UTC, and for
+    # a zone that the system sets without a name
+    name: function {z: this.view} out Option String is {
+        match (
+            z.kind
+        ) case fixed then {
+            if z.kind.seconds == 0 then return (Option.some "UTC".string)
+            return (Option.none String)
+        } case kept then {
+            return (zonefiles.nameOf place: z.kind)
+        } case unknown then {
+            return (Option.some "Etc/Unknown".string)
+        }
+    }
+
+    # how far the zone's clocks are ahead of UTC at the moment `at`
+    offset: function {z: this.view at: time.timestamp} out time.offset is {
+        match (
+            z.kind
+        ) case fixed then return z.kind case kept then {
+            p: rules.phaseAt b: (zonefiles.rulesAt place: z.kind) seconds: (floorSeconds t: at)
+            return (time.offset seconds: p.ahead)
+        } case unknown then return time.offset.utc
+    }
+
+    # whether the zone counts the time at the moment `at` as daylight saving time. Most
+    # zones have it in summer. `Europe/Dublin` has it in winter, when its clocks are set
+    # back from its standard time
+    isDst: function {z: this.view at: time.timestamp} out bool is {
+        match (
+            z.kind
+        ) case kept then {
+            p: rules.phaseAt b: (zonefiles.rulesAt place: z.kind) seconds: (floorSeconds t: at)
+            return p.dst
+        } else return false
+    }
+
+    # the short name of the time the zone has at the moment `at`, `AEST` or `AEDT`. Such names
+    # are for people to read: `CST` is a time in America and one in China
+    abbreviation: function {z: this.view at: time.timestamp} out String is {
+        match (
+            z.kind
+        ) case fixed then {
+            return (if z.kind.seconds == 0 then "UTC".string else z.kind.string)
+        } case kept then {
+            return (
+                rules.shortName
+                b: (zonefiles.rulesAt place: z.kind)
+                seconds: (floorSeconds t: at)
+            )
+        } case unknown then return "UTC".string
+    }
+
+    # when a clock in the zone shows `d`. A time that the clocks skip, when they are set
+    # forward, is read as if they had not been: 02:30 becomes 03:30. Of a time that comes
+    # twice, when they are set back, it is the first. `find` tells these cases apart.
+    # Panics when the moment is past what a timestamp reaches
+    timestamp: function {z: this.view d: datetime at: system.callerPlace} out time.timestamp is {
+        l: z.find :d :at
+        match (
+            l
+        ) case once then return l case twice then return l.first case skipped then return l.second
+    }
+
+    # when a clock in the zone shows `d`: once, twice or never
+    find: function {z: this.view d: datetime at: system.callerPlace} out localtime is {
+        d.check :at
+        match (
+            z.kind
+        ) case fixed then return (
+            localtime.once
+            (d.timestamp offset: z.kind :at)
+        ) case unknown then return (
+            localtime.once
+            (d.timestamp offset: time.offset.utc :at)
+        ) case kept then {
+            l: rules.localAt b: (zonefiles.rulesAt place: z.kind) shown: d.shownSeconds
+            first: d.timestamp offset: (time.offset seconds: l.first) :at
+            if l.times == 1 then return (localtime.once first)
+            both: twotimes :first second: (d.timestamp offset: (time.offset seconds: l.second) :at)
+            return (if l.times == 2 then localtime.twice both else localtime.skipped both)
+        }
+    }
+
+    # the moment a clock in the zone shows `d`, as `timestamp` finds it, with the zone
+    at: function {z: this.view d: datetime at: system.callerPlace} out zoned is {
+        return (zoned timestamp: (z.timestamp :d :at) zone: z)
+    }
 }
 
-# isLeap -- whether `year` has a February 29
-isLeap: function {year: i64} out bool is {
-    if (year % 4) != 0 then return false
-    if (year % 100) != 0 then return true
-    return (year % 400) == 0
+# zonekind -- what a zone is
+zonekind: zonefiles.zonekind
+
+# localtime -- when the clocks of a zone show some date and time
+localtime: variant {
+    once: timestamp
+    # the clocks were set back and showed it again
+    twice: twotimes
+    # the clocks were set forward past it. `first` is the moment by the offset after that,
+    # which is the earlier one, and `second` by the offset before
+    skipped: twotimes
 }
 
-# daysIn -- the days in the month `month`, 1 to 12, of `year`
-daysIn: function {year: i64 month: u8} out u8 is {
-    if month == 2 then return (if (isLeap :year) then 29.u8 else 28.u8)
-    if (month == 4) or (month == 6) or (month == 9) or (month == 11) then return 30
-    return 31
+# twotimes -- two moments, the earlier one first
+twotimes: record {
+    first: timestamp
+    second: timestamp
 }
 
-# dateExists -- whether the calendar has the date, in a year a datetime has
-dateExists: function {year: i32 month: u8 day: u8} out bool is {
-    if (year < -9999) or (year > 9999) then return false
-    if (month < 1) or (month > 12) then return false
-    return (day >= 1) and (day <= (daysIn :year :month))
-}
+# zoneproblem, zoneerror -- why there is no zone
+zoneproblem: zonefiles.zoneproblem
+zoneerror: zonefiles.zoneerror
 
-# The two conversions below count days in eras of 400 years, after which the
-# calendar repeats, and start each year in March, so that the leap day is its
-# last.
+# zoned -- a moment, and the zone whose clocks tell it. Two of them are equal when the
+# moment is, whatever their zones are, and are in order as the moments are
+zoned: record {
+    timestamp: time.timestamp
+    zone: time.zone
+} as {
+    public: unit {
+        :create
+        :timestamp
+        :zone
+        :now
+        :inZone
+        :datetime
+        :offset
+        :string
+        :+
+        :-
+        :==
+        :hash
+        :<
+        :<=
+        :>
+        :>=
+    }
 
-# eraDays -- the days in 400 years
-eraDays: 146097
+    # this moment, in the zone this computer is set to
+    now: function out type is {
+        return (meta.create timestamp: time.timestamp.now zone: time.zone.local)
+    }
 
-# toEpoch -- the days from 0000-03-01 to 1970-01-01
-toEpoch: 719468
+    # the same moment in another zone
+    inZone: function {m: this.view zone: time.zone} out type is {
+        return (meta.create timestamp: m.timestamp :zone)
+    }
 
-# daysTo -- the days from 1970-01-01 to the date of `d`
-daysTo: function {d: datetime} out i64 is {
-    m: d.month.i64
-    y: if m <= 2 then d.year.i64 - 1 else d.year.i64
-    era: floorDiv a: y b: 400
-    inEra: y - (era * 400)
-    months: if m > 2 then m - 3 else m + 9
-    ofYear: 153 * months + 2 / 5 + (d.day.i64 - 1)
-    ofEra: inEra * 365 + (inEra / 4) - (inEra / 100) + ofYear
-    return era * eraDays + ofEra - toEpoch
-}
+    # the date and time of day a clock in the zone shows
+    datetime: function {m: this.view} out time.datetime is {
+        return (m.timestamp.datetime offset: m.offset)
+    }
 
-# civildate -- a year, a month and a day
-civildate: record {
-    year: i32
-    month: u8
-    day: u8
-}
+    # how far the zone's clocks are ahead of UTC at this moment
+    offset: function {m: this.view} out time.offset is {
+        return (m.zone.offset at: m.timestamp)
+    }
 
-# dateOf -- the date `days` after 1970-01-01
-dateOf: function {days: i64} out civildate is {
-    z: days + toEpoch
-    era: floorDiv a: z b: eraDays
-    ofEra: z - (era * eraDays)
-    inEra: ofEra - (ofEra / 1460) + (ofEra / 36524) - (ofEra / 146096) / 365
-    ofYear: ofEra - (365 * inEra + (inEra / 4) - (inEra / 100))
-    months: 5 * ofYear + 2 / 153
-    day: ofYear - (153 * months + 2 / 5) + 1
-    month: if months < 10 then months + 3 else months - 9
-    y: inEra + (era * 400)
-    if month <= 2 then y = y + 1
-    return (civildate year: y.i32.orPanic month: month.u8.orPanic day: day.u8.orPanic)
+    # the date and time of day a clock in the zone shows, its offset and the zone's name, as
+    # RFC 9557 writes them: `2027-10-03T09:00:00+11:00[Australia/Sydney]`. A zone without a
+    # name has its offset in the brackets. `precision` is as timestamp's `string` takes it.
+    #
+    # Long ago offsets had seconds, which the form has no place for. The offset is rounded
+    # to a minute then, and the zone's name tells which moment it is; without a name the
+    # seconds are written
+    string: function {m: this.view precision: -1 at: system.callerPlace} out String is {
+        o: m.offset
+        r: m.datetime.string :precision :at
+        n: m.zone.name
+        match (
+            n
+        ) case some then {
+            if m.zone.isUnknown then r.append "Z" else r.append o.nearestMinute.string
+            r.append "[\{n}]"
+        } case none then {
+            r.append o.string
+            r.append "[\{o.string}]"
+        }
+        return r
+    }
+
+    # the moment `rhs` later, or earlier when it is negative, in the same zone
+    +: function {m: this.view rhs: duration at: system.callerPlace} out type is {
+        return (meta.create timestamp: (m.timestamp.+ rhs :at) zone: m.zone)
+    }
+
+    # the time from `rhs` to this moment, whatever zones the two are told in
+    -: function {m: this.view rhs: type} out duration is {
+        return m.timestamp - rhs.timestamp
+    }
+
+    # whether this is the same moment as `rhs`
+    ==: function {m: this.view rhs: type} out bool is {
+        return m.timestamp == rhs.timestamp
+    }
+
+    # as `==` has it: of the moment only
+    hash: function {m: this.view} out u64 is { return m.timestamp.hash }
+
+    # whether this is an earlier moment than `rhs`
+    <: function {m: this.view rhs: type} out bool is {
+        return m.timestamp < rhs.timestamp
+    }
+
+    # whether this moment is no later than `rhs`
+    <=: function {m: this.view rhs: type} out bool is {
+        return m.timestamp <= rhs.timestamp
+    }
+
+    # whether this is a later moment than `rhs`
+    >: function {m: this.view rhs: type} out bool is {
+        return m.timestamp > rhs.timestamp
+    }
+
+    # whether this moment is no earlier than `rhs`
+    >=: function {m: this.view rhs: type} out bool is {
+        return m.timestamp >= rhs.timestamp
+    }
 }
 
 # ---- text ----
@@ -892,7 +1133,7 @@ readDatetime: function {text: StringView.view p: cursor.borrow needsTime: bool} 
     mo: part :text :p lead: 0c- least: 1 most: 12
     if mo < 0 then return (badDatetime at: p.at problem: parseproblem.badMonth)
     month: mo.u8.or d: 0
-    da: part :text :p lead: 0c- least: 1 most: (daysIn year: y :month)
+    da: part :text :p lead: 0c- least: 1 most: (calendar.daysIn year: y :month)
     if da < 0 then return (badDatetime at: p.at problem: parseproblem.badDay)
     date: datetime year: (y.i32.or d: 0) :month day: (da.u8.or d: 0)
     if p.at == text.length when needsTime.not then return (
