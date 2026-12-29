@@ -1,0 +1,56 @@
+# net_error_kinds -- what goes wrong between two programs has a kind of its own, the same on
+# every system: nothing listens there, the address is taken, and the other side is gone, for a
+# connection and for a pipe
+public: unit {
+    :main
+}
+
+# told -- the kind of `e` by name, and what it says
+told: function {what: StringView e: IoError.view} is {
+    name: "other"
+    match (
+        e.kind
+    ) case refused then name = "refused" case disconnected then name = "disconnected" case timedout then {
+        name = "timedout"
+    } case addressinuse then name = "addressinuse" case unreachable then name = "unreachable" else null
+    print "\{what}: \{name}, \{e.text}"
+}
+
+main: function is {
+    # a child of this same program, which ends at once and reads nothing
+    if os.args.length > 2 then return
+
+    lr: net.listen port: 0
+    if lr.err then panic msg: lr.text
+    port: lr.port
+    again: net.listen :port
+    match again case ok then print "listened twice" case err then told what: "listen again" e: again
+
+    # the server ends the connection with bytes that it has not read
+    cr: net.connect :port
+    if cr.err then panic msg: cr.text
+    ar: lr.accept
+    if ar.err then panic msg: ar.text
+    sent: cr.write from: "hello".byteView
+    print "sent \{sent.ok}"
+    print "arrived \{(ar.pollReadable timeout: time.seconds 10).orPanic}"
+    ar.close
+    into: Bytes
+    got: cr.read :into max: 100
+    match got case ok then print "read \{got}" case err then told what: "read" e: got
+    cr.close
+
+    lr.close
+    none: net.connect :port
+    match none case ok then print "connected" case err then told what: "connect" e: none
+
+    # a pipe that nothing reads any more
+    c: os.Command program: os.exePath.orPanic.stringView stdin: os.Redirect.piped
+    c.arg "child"
+    c.arg "ends"
+    r: c.spawn
+    if r.err then panic msg: r.text
+    print "the child ended: \{(r.waitFor limit: time.seconds 60).orPanic}"
+    w: r.write from: "hello".byteView
+    match w case ok then print "wrote \{w}" case err then told what: "write" e: w
+}

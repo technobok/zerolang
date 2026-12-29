@@ -6574,6 +6574,11 @@ enum {
     Z_T7419_TAG_8,
     Z_T7419_TAG_9,
     Z_T7419_TAG_10,
+    Z_T7419_TAG_11,
+    Z_T7419_TAG_12,
+    Z_T7419_TAG_13,
+    Z_T7419_TAG_14,
+    Z_T7419_TAG_15,
 };
 typedef uint8_t z_t7419_t;
 enum {
@@ -45182,6 +45187,11 @@ static const char* z_io_kind_text(z_t7419_t kind) {
         case Z_T7419_TAG_7:            return "is a directory";
         case Z_T7419_TAG_8:           return "not a directory";
         case Z_T7419_TAG_9:          return "no space left";
+        case Z_T7419_TAG_10:          return "connection refused";
+        case Z_T7419_TAG_11:     return "the other side is gone";
+        case Z_T7419_TAG_12:         return "timed out";
+        case Z_T7419_TAG_13:     return "the address is in use";
+        case Z_T7419_TAG_14:      return "unreachable";
         default:                                 return "failed";
     }
 }
@@ -45248,6 +45258,7 @@ static z_t7418_t* z_io_os_error_two(int code, z_t66_t path, z_t66_t to) {
         case ERROR_ACCESS_DENIED:
         case ERROR_SHARING_VIOLATION:
         case ERROR_LOCK_VIOLATION:
+        case WSAEACCES:
         case ERROR_PRIVILEGE_NOT_HELD:    kind = Z_T7419_TAG_1; break;
         case WSAEINTR:                    kind = Z_T7419_TAG_2; break;
         case ERROR_ALREADY_EXISTS:
@@ -45256,6 +45267,19 @@ static z_t7418_t* z_io_os_error_two(int code, z_t66_t path, z_t66_t to) {
         case ERROR_DIRECTORY:             kind = Z_T7419_TAG_8; break;
         case ERROR_DISK_FULL:
         case ERROR_HANDLE_DISK_FULL:      kind = Z_T7419_TAG_9; break;
+        case WSAECONNREFUSED:             kind = Z_T7419_TAG_10; break;
+        case ERROR_BROKEN_PIPE:
+        case ERROR_NO_DATA:
+        case WSAECONNRESET:
+        case WSAECONNABORTED:
+        case WSAENETRESET:
+        case WSAESHUTDOWN:                kind = Z_T7419_TAG_11; break;
+        case WSAETIMEDOUT:                kind = Z_T7419_TAG_12; break;
+        case WSAEADDRINUSE:               kind = Z_T7419_TAG_13; break;
+        case WSAEHOSTUNREACH:
+        case WSAEHOSTDOWN:
+        case WSAENETUNREACH:
+        case WSAENETDOWN:                 kind = Z_T7419_TAG_14; break;
         case ERROR_INVALID_NAME:
         case ERROR_BAD_PATHNAME:
         case ERROR_FILENAME_EXCED_RANGE:
@@ -45272,9 +45296,19 @@ static z_t7418_t* z_io_os_error_two(int code, z_t66_t path, z_t66_t to) {
         case EISDIR:  kind = Z_T7419_TAG_7; break;
         case ENOTDIR: kind = Z_T7419_TAG_8; break;
         case ENOSPC:  kind = Z_T7419_TAG_9; break;
+        case ECONNREFUSED: kind = Z_T7419_TAG_10; break;
+        case EPIPE:
+        case ECONNRESET:
+        case ECONNABORTED: kind = Z_T7419_TAG_11; break;
+        case ETIMEDOUT:    kind = Z_T7419_TAG_12; break;
+        case EADDRINUSE:   kind = Z_T7419_TAG_13; break;
+        case EHOSTUNREACH:
+        case EHOSTDOWN:
+        case ENETUNREACH:
+        case ENETDOWN:     kind = Z_T7419_TAG_14; break;
 #endif
         default:
-            kind = Z_T7419_TAG_10;
+            kind = Z_T7419_TAG_15;
             told = 1;
             break;
     }
@@ -47247,7 +47281,7 @@ static z_t7487_t z_os_startChild(
     int e = z_os_start(argv, cwd, of, env, cleared, streams->f3, &got, &about, &reason);
     if (e != 0) {
         z_t7419_t other = {0};
-        other = Z_T7419_TAG_10;
+        other = Z_T7419_TAG_15;
         result.tag = Z_T7487_TAG_0;
         result.data = reason != NULL ? z_io_error_boxed(other, about, (z_t66_t){0}, reason) : z_io_os_error(e, about);
         return result;
@@ -50973,7 +51007,7 @@ static const z_t66_t _zag1702[] = {{ .data = "static char* z_sv_to_cstr(z_@Strin
 static const z_t66_t _zag1703[] = {{ .data = "@sv_cstr", .size = 8 }};
 
 static const z_t7960_t _zag1704 = { { .data = "@sv_to_cstr", .size = 11 }, { .data = "", .size = 0 }, { .length = 1, .data = _zag1702 }, { .length = 0, .data = NULL }, { .length = 1, .data = _zag766 }, { .length = 1, .data = _zag1703 }, ((bool)Z_T7986_TAG_0), ((bool)Z_T50_TAG_0), ((uint8_t)Z_T7991_TAG_0), { .length = 0, .data = NULL }, { .data = "", .size = 0 }, { .length = 0, .data = NULL }, { .length = 0, .data = NULL }, { .data = "", .size = 0 }, ((bool)Z_T50_TAG_0), ((bool)Z_T50_TAG_0) };
-static const z_t66_t _zag1705[] = {{ .data = "/* what each kind of IoError says when the failure gives no reason of its own.\n   `other` has no words: its maker gives the reason. */\nstatic const char* z_io_kind_text(z_@ioerrorkind@_t kind) {\n    switch (kind@TAG_ioerrorkind@) {\n        case @ARM_ioerrorkind.notfound@:         return \"not found\";\n        case @ARM_ioerrorkind.permissiondenied@: return \"permission denied\";\n        case @ARM_ioerrorkind.interrupted@:      return \"interrupted\";\n        case @ARM_ioerrorkind.invalidpath@:      return \"not a valid path\";\n        case @ARM_ioerrorkind.eof@:              return \"end of file\";\n        case @ARM_ioerrorkind.badencoding@:      return \"not valid UTF-8\";\n        case @ARM_ioerrorkind.exists@:           return \"already exists\";\n        case @ARM_ioerrorkind.isdir@:            return \"is a directory\";\n        case @ARM_ioerrorkind.notdir@:           return \"not a directory\";\n        case @ARM_ioerrorkind.nospace@:          return \"no space left\";\n        default:                                 return \"failed\";\n    }\n}\n\n/* the IoError of `kind` about `path`, \"\" for none. Its text is `path: reason`,\n   `path -> to: reason` when the call was given a second path, or the reason\n   alone; an empty `reason` is the kind's own words. Every IoError is made\n   here. */\nstatic z_@IoError@_t z_io_error(\n    z_@ioerrorkind@_t kind, z_@StringView@_t path, z_@StringView@_t to, z_@StringView@_t reason\n) {\n    z_@IoError@_t e = {0};\n    const char* words = reason.data;\n    uint64_t n = reason.size;\n    if (n == 0) {\n        words = z_io_kind_text(kind);\n        n = (uint64_t)strlen(words);\n    }\n    e.@MEMBER_IoError.kind@ = kind;\n    e.@MEMBER_IoError.path@ = z_@String@_create(path.size);\n    if (path.size > 0) z_@String@_append(&e.@MEMBER_IoError.path@, path.data, path.size);\n    e.@MEMBER_IoError.text@ = z_@String@_create(path.size + to.size + n + 6);\n    z_@String@_t* t = &e.@MEMBER_IoError.text@;\n    if (path.size > 0) z_@String@_append(t, path.data, path.size);\n    if (to.size > 0) {\n        z_@String@_append(t, \" -> \", 4);\n        z_@String@_append(t, to.data, to.size);\n    }\n    if (t->size > 0) z_@String@_append(t, \": \", 2);\n    z_@String@_append(t, words, n);\n    return e;\n}", .size = 2212 }};
+static const z_t66_t _zag1705[] = {{ .data = "/* what each kind of IoError says when the failure gives no reason of its own.\n   `other` has no words: its maker gives the reason. */\nstatic const char* z_io_kind_text(z_@ioerrorkind@_t kind) {\n    switch (kind@TAG_ioerrorkind@) {\n        case @ARM_ioerrorkind.notfound@:         return \"not found\";\n        case @ARM_ioerrorkind.permissiondenied@: return \"permission denied\";\n        case @ARM_ioerrorkind.interrupted@:      return \"interrupted\";\n        case @ARM_ioerrorkind.invalidpath@:      return \"not a valid path\";\n        case @ARM_ioerrorkind.eof@:              return \"end of file\";\n        case @ARM_ioerrorkind.badencoding@:      return \"not valid UTF-8\";\n        case @ARM_ioerrorkind.exists@:           return \"already exists\";\n        case @ARM_ioerrorkind.isdir@:            return \"is a directory\";\n        case @ARM_ioerrorkind.notdir@:           return \"not a directory\";\n        case @ARM_ioerrorkind.nospace@:          return \"no space left\";\n        case @ARM_ioerrorkind.refused@:          return \"connection refused\";\n        case @ARM_ioerrorkind.disconnected@:     return \"the other side is gone\";\n        case @ARM_ioerrorkind.timedout@:         return \"timed out\";\n        case @ARM_ioerrorkind.addressinuse@:     return \"the address is in use\";\n        case @ARM_ioerrorkind.unreachable@:      return \"unreachable\";\n        default:                                 return \"failed\";\n    }\n}\n\n/* the IoError of `kind` about `path`, \"\" for none. Its text is `path: reason`,\n   `path -> to: reason` when the call was given a second path, or the reason\n   alone; an empty `reason` is the kind's own words. Every IoError is made\n   here. */\nstatic z_@IoError@_t z_io_error(\n    z_@ioerrorkind@_t kind, z_@StringView@_t path, z_@StringView@_t to, z_@StringView@_t reason\n) {\n    z_@IoError@_t e = {0};\n    const char* words = reason.data;\n    uint64_t n = reason.size;\n    if (n == 0) {\n        words = z_io_kind_text(kind);\n        n = (uint64_t)strlen(words);\n    }\n    e.@MEMBER_IoError.kind@ = kind;\n    e.@MEMBER_IoError.path@ = z_@String@_create(path.size);\n    if (path.size > 0) z_@String@_append(&e.@MEMBER_IoError.path@, path.data, path.size);\n    e.@MEMBER_IoError.text@ = z_@String@_create(path.size + to.size + n + 6);\n    z_@String@_t* t = &e.@MEMBER_IoError.text@;\n    if (path.size > 0) z_@String@_append(t, path.data, path.size);\n    if (to.size > 0) {\n        z_@String@_append(t, \" -> \", 4);\n        z_@String@_append(t, to.data, to.size);\n    }\n    if (t->size > 0) z_@String@_append(t, \": \", 2);\n    z_@String@_append(t, words, n);\n    return e;\n}", .size = 2593 }};
 
 static const z_t66_t _zag1706[] = {{ .data = "prelude.@String_append", .size = 22 }, { .data = "prelude.@String_create", .size = 22 }};
 
@@ -50992,7 +51026,7 @@ static const z_t66_t _zag1713[] = {{ .data = "/* a failure that is no OS error, 
 static const z_t66_t _zag1714[] = {{ .data = "@error_other", .size = 12 }};
 
 static const z_t7960_t _zag1715 = { { .data = "@error_other", .size = 12 }, { .data = "", .size = 0 }, { .length = 1, .data = _zag1713 }, { .length = 0, .data = NULL }, { .length = 1, .data = _zag1711 }, { .length = 1, .data = _zag1714 }, ((bool)Z_T7986_TAG_0), ((bool)Z_T50_TAG_0), ((uint8_t)Z_T7991_TAG_0), { .length = 0, .data = NULL }, { .data = "", .size = 0 }, { .length = 0, .data = NULL }, { .length = 0, .data = NULL }, { .data = "", .size = 0 }, ((bool)Z_T50_TAG_0), ((bool)Z_T50_TAG_0) };
-static const z_t66_t _zag1716[] = {{ .data = "/* the IoError of an OS error code, about the path the call was given (\"\" for\n   none) and a second one, `to`: errno on POSIX, a Win32 error code\n   (GetLastError, WSAGetLastError) on Windows. A code no kind names becomes\n   `other`, whose reason is \"<the OS's message> (os error N)\" so nothing is lost\n   in translation; so does a malformed path, under `invalidpath`. POSIX's\n   message comes from the reentrant strerror_r -- the XSI form, as the prelude\n   asks for POSIX without _GNU_SOURCE -- and Windows' from FormatMessageW. */\nstatic z_@IoError@_t* z_io_os_error_two(int code, z_@StringView@_t path, z_@StringView@_t to) {\n    z_@ioerrorkind@_t kind = {0};\n    int told = 0;\n    switch (code) {\n#if defined(_WIN32)\n        case ERROR_FILE_NOT_FOUND:\n        case ERROR_PATH_NOT_FOUND:\n        case ERROR_INVALID_DRIVE:\n        case ERROR_BAD_NETPATH:\n        case ERROR_BAD_NET_NAME:          kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.notfound@; break;\n        case ERROR_ACCESS_DENIED:\n        case ERROR_SHARING_VIOLATION:\n        case ERROR_LOCK_VIOLATION:\n        case ERROR_PRIVILEGE_NOT_HELD:    kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.permissiondenied@; break;\n        case WSAEINTR:                    kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.interrupted@; break;\n        case ERROR_ALREADY_EXISTS:\n        case ERROR_FILE_EXISTS:           kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.exists@; break;\n        case ERROR_DIRECTORY_NOT_SUPPORTED: kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.isdir@; break;\n        case ERROR_DIRECTORY:             kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.notdir@; break;\n        case ERROR_DISK_FULL:\n        case ERROR_HANDLE_DISK_FULL:      kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.nospace@; break;\n        case ERROR_INVALID_NAME:\n        case ERROR_BAD_PATHNAME:\n        case ERROR_FILENAME_EXCED_RANGE:\n        case ERROR_NO_UNICODE_TRANSLATION:\n            kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.invalidpath@;\n            told = 1;\n            break;\n#else\n        case ENOENT:  kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.notfound@; break;\n        case EACCES:\n        case EPERM:   kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.permissiondenied@; break;\n        case EINTR:   kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.interrupted@; break;\n        case EEXIST:  kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.exists@; break;\n        case EISDIR:  kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.isdir@; break;\n        case ENOTDIR: kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.notdir@; break;\n        case ENOSPC:  kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.nospace@; break;\n#endif\n        default:\n            kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.other@;\n            told = 1;\n            break;\n    }\n    if (!told) return z_io_error_boxed(kind, path, to, NULL);\n    char text[640];\n#if defined(_WIN32)\n    char* msg = z_win_error_text((DWORD)code);\n    snprintf(text, sizeof text, \"%s (os error %d)\", msg ? msg : \"unknown error\", code);\n    free(msg);\n#else\n    char msg[256];\n    int failed = strerror_r(code, msg, sizeof msg);\n    snprintf(text, sizeof text, \"%s (os error %d)\", failed ? \"unknown error\" : msg, code);\n#endif\n    return z_io_error_boxed(kind, path, to, text);\n}", .size = 3208 }};
+static const z_t66_t _zag1716[] = {{ .data = "/* the IoError of an OS error code, about the path the call was given (\"\" for\n   none) and a second one, `to`: errno on POSIX, a Win32 error code\n   (GetLastError, WSAGetLastError) on Windows. A code no kind names becomes\n   `other`, whose reason is \"<the OS's message> (os error N)\" so nothing is lost\n   in translation; so does a malformed path, under `invalidpath`. POSIX's\n   message comes from the reentrant strerror_r -- the XSI form, as the prelude\n   asks for POSIX without _GNU_SOURCE -- and Windows' from FormatMessageW. */\nstatic z_@IoError@_t* z_io_os_error_two(int code, z_@StringView@_t path, z_@StringView@_t to) {\n    z_@ioerrorkind@_t kind = {0};\n    int told = 0;\n    switch (code) {\n#if defined(_WIN32)\n        case ERROR_FILE_NOT_FOUND:\n        case ERROR_PATH_NOT_FOUND:\n        case ERROR_INVALID_DRIVE:\n        case ERROR_BAD_NETPATH:\n        case ERROR_BAD_NET_NAME:          kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.notfound@; break;\n        case ERROR_ACCESS_DENIED:\n        case ERROR_SHARING_VIOLATION:\n        case ERROR_LOCK_VIOLATION:\n        case WSAEACCES:\n        case ERROR_PRIVILEGE_NOT_HELD:    kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.permissiondenied@; break;\n        case WSAEINTR:                    kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.interrupted@; break;\n        case ERROR_ALREADY_EXISTS:\n        case ERROR_FILE_EXISTS:           kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.exists@; break;\n        case ERROR_DIRECTORY_NOT_SUPPORTED: kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.isdir@; break;\n        case ERROR_DIRECTORY:             kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.notdir@; break;\n        case ERROR_DISK_FULL:\n        case ERROR_HANDLE_DISK_FULL:      kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.nospace@; break;\n        case WSAECONNREFUSED:             kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.refused@; break;\n        case ERROR_BROKEN_PIPE:\n        case ERROR_NO_DATA:\n        case WSAECONNRESET:\n        case WSAECONNABORTED:\n        case WSAENETRESET:\n        case WSAESHUTDOWN:                kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.disconnected@; break;\n        case WSAETIMEDOUT:                kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.timedout@; break;\n        case WSAEADDRINUSE:               kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.addressinuse@; break;\n        case WSAEHOSTUNREACH:\n        case WSAEHOSTDOWN:\n        case WSAENETUNREACH:\n        case WSAENETDOWN:                 kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.unreachable@; break;\n        case ERROR_INVALID_NAME:\n        case ERROR_BAD_PATHNAME:\n        case ERROR_FILENAME_EXCED_RANGE:\n        case ERROR_NO_UNICODE_TRANSLATION:\n            kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.invalidpath@;\n            told = 1;\n            break;\n#else\n        case ENOENT:  kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.notfound@; break;\n        case EACCES:\n        case EPERM:   kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.permissiondenied@; break;\n        case EINTR:   kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.interrupted@; break;\n        case EEXIST:  kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.exists@; break;\n        case EISDIR:  kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.isdir@; break;\n        case ENOTDIR: kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.notdir@; break;\n        case ENOSPC:  kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.nospace@; break;\n        case ECONNREFUSED: kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.refused@; break;\n        case EPIPE:\n        case ECONNRESET:\n        case ECONNABORTED: kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.disconnected@; break;\n        case ETIMEDOUT:    kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.timedout@; break;\n        case EADDRINUSE:   kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.addressinuse@; break;\n        case EHOSTUNREACH:\n        case EHOSTDOWN:\n        case ENETUNREACH:\n        case ENETDOWN:     kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.unreachable@; break;\n#endif\n        default:\n            kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.other@;\n            told = 1;\n            break;\n    }\n    if (!told) return z_io_error_boxed(kind, path, to, NULL);\n    char text[640];\n#if defined(_WIN32)\n    char* msg = z_win_error_text((DWORD)code);\n    snprintf(text, sizeof text, \"%s (os error %d)\", msg ? msg : \"unknown error\", code);\n    free(msg);\n#else\n    char msg[256];\n    int failed = strerror_r(code, msg, sizeof msg);\n    snprintf(text, sizeof text, \"%s (os error %d)\", failed ? \"unknown error\" : msg, code);\n#endif\n    return z_io_error_boxed(kind, path, to, text);\n}", .size = 4540 }};
 
 static const z_t66_t _zag1717[] = {{ .data = "prelude.zwin32", .size = 14 }, { .data = "prelude.@win_error_text", .size = 23 }, { .data = "@error_boxed", .size = 12 }};
 
@@ -62354,7 +62388,7 @@ static z_t7562_t z_t21139(const z_t21137_t* z_v73228, uint32_t z_v73229) {
         z_t141_t z_v73230 = z_t141_create((uint64_t)0);
         return ((z_t7562_t){ .tag = Z_T7562_TAG_1, .data = z_xmemdup((z_t141_t[1]){ z_v73230 }, sizeof(z_t141_t)) });
     }
-    z_t7418_t z_v73232 = z_t7418_create(((uint8_t)Z_T7419_TAG_10), ((z_t66_t){ .data = _zcs1_d, .size = 0 }), ((z_t66_t){ .data = _zcs1306_d, .size = 32 }));
+    z_t7418_t z_v73232 = z_t7418_create(((uint8_t)Z_T7419_TAG_15), ((z_t66_t){ .data = _zcs1_d, .size = 0 }), ((z_t66_t){ .data = _zcs1306_d, .size = 32 }));
     return ((z_t7562_t){ .tag = Z_T7562_TAG_2, .data = z_xmemdup((z_t7418_t[1]){ z_v73232 }, sizeof(z_t7418_t)) });
 }
 
@@ -63304,7 +63338,7 @@ static z_t7562_t z_t10333(const z_t6696_t* z_v77831, uint32_t z_v77832) {
     z_t6772_t z_v77833 = z_t6797_get(Z_PLACE(20, 1159, 12), &z_v77831->f2.f0, z_v77832);
     switch (z_v77833.tag) {
         case Z_T6772_TAG_0: {
-            z_t7418_t z_v77835 = z_t7418_create(((uint8_t)Z_T7419_TAG_10), ((z_t66_t){ .data = _zcs1_d, .size = 0 }), ((z_t66_t){ .data = _zcs1093_d, .size = 32 }));
+            z_t7418_t z_v77835 = z_t7418_create(((uint8_t)Z_T7419_TAG_15), ((z_t66_t){ .data = _zcs1_d, .size = 0 }), ((z_t66_t){ .data = _zcs1093_d, .size = 32 }));
             return ((z_t7562_t){ .tag = Z_T7562_TAG_2, .data = z_xmemdup((z_t7418_t[1]){ z_v77835 }, sizeof(z_t7418_t)) });
         }
         case Z_T6772_TAG_1: {
@@ -63762,7 +63796,7 @@ static z_t10270_t z_t10269(const z_t7575_t* z_v661, const z_t7576_t* z_v662, boo
             z_t61_t z_v667 = z_t10274(z_v661);
             z_t66_t _o0 = {0};
             z_t7418_t _ev586 = {0};
-            z_t10270_t _ret1 = ((z_t10270_t){ .tag = Z_T10270_TAG_0, .data = z_xmemdup((z_t7418_t[1]){ (_ev586 = (_o0 = ((z_t66_t){ .data = z_v667.data, .size = z_v667.size }), z_t7418_create(((uint8_t)Z_T7419_TAG_10), _o0, ((z_t66_t){ .data = (*(z_t61_t*)z_v665.data).data, .size = (*(z_t61_t*)z_v665.data).size }))), z_t61_free(&z_v667), memset(&z_v667, 0, sizeof(z_v667)), _ev586) }, sizeof(z_t7418_t)) });
+            z_t10270_t _ret1 = ((z_t10270_t){ .tag = Z_T10270_TAG_0, .data = z_xmemdup((z_t7418_t[1]){ (_ev586 = (_o0 = ((z_t66_t){ .data = z_v667.data, .size = z_v667.size }), z_t7418_create(((uint8_t)Z_T7419_TAG_15), _o0, ((z_t66_t){ .data = (*(z_t61_t*)z_v665.data).data, .size = (*(z_t61_t*)z_v665.data).size }))), z_t61_free(&z_v667), memset(&z_v667, 0, sizeof(z_v667)), _ev586) }, sizeof(z_t7418_t)) });
             z_t61_free(&z_v667);
             z_t833_destroy(&z_v665);
             return _ret1;
@@ -64236,7 +64270,7 @@ static z_t7562_t z_t9704(const z_t9702_t* z_v6950, uint32_t z_v6951) {
     }
     z_t8384_t z_v6956 = z_t8227(((z_t66_t){ .data = z_v6950->f0.data, .size = z_v6950->f0.size }));
     if (z_v6956.f1.size > 0ULL) {
-        z_t7418_t z_v6959 = z_t7418_create(((uint8_t)Z_T7419_TAG_10), ((z_t66_t){ .data = _zcs1_d, .size = 0 }), ((z_t66_t){ .data = z_v6956.f1.data, .size = z_v6956.f1.size }));
+        z_t7418_t z_v6959 = z_t7418_create(((uint8_t)Z_T7419_TAG_15), ((z_t66_t){ .data = _zcs1_d, .size = 0 }), ((z_t66_t){ .data = z_v6956.f1.data, .size = z_v6956.f1.size }));
         z_t7562_t _ret0 = ((z_t7562_t){ .tag = Z_T7562_TAG_2, .data = z_xmemdup((z_t7418_t[1]){ z_v6959 }, sizeof(z_t7418_t)) });
         z_t8384_destroy(&z_v6956);
         return _ret0;
