@@ -17,6 +17,8 @@
 public: unit {
     :Parser
     :PreludeStore
+    :NameScope
+    :bodyMentions
     :isValidUnitName
 }
 
@@ -5186,7 +5188,7 @@ Reach: class {
     # every declaration of every unit read is reached
     everything: bool
     # the walk's own: the names bound where it stands, and what it has noted
-    scope: ExternScope
+    scope: NameScope
     mentions: ListVal zast.nodeid
 } as {
     # nothing reached yet
@@ -5203,7 +5205,7 @@ Reach: class {
             work: ListVal reachitem
             aliases: (IdMapV zast.nodeid v: u64)
             everything: false
-            scope: (ExternScope.create names: 0)
+            scope: (NameScope.create names: 0)
             mentions: ListVal zast.nodeid
         )
         none: (
@@ -5641,12 +5643,12 @@ PreludeStore: class {
 # name nothing, and one missed would leave out a unit the program uses.
 # ---------------------------------------------------------------------------
 
-# ExternScope -- the names bound at one point of the extern walk. `stack` holds
+# NameScope -- the names bound at one point of the extern walk. `stack` holds
 # them in binding order, so a block's bindings drop at its end; `counts`
 # holds how often each name id is bound, so whether a name is bound is one
 # index. A scan of the stack per name reference made the walk quadratic in
 # the names a unit binds: 43% of a 4,000-function compile.
-ExternScope: class {
+NameScope: class {
     # the bound names, innermost last
     stack: ListVal zast.nameid
     # how many entries of `stack` each name id has, indexed by the id
@@ -5702,12 +5704,22 @@ ExternScope: class {
             if item.namedoperation then t.bind id: item.name
         }
     }
+
+    # bind what is bound inside the type `typed`: its members, and the names every
+    # type has
+    bindMembersOf: function {t: this ast: Ast.view typed: zast.objectdefrow.view} is {
+        t.bindKnown :ast text: "this"
+        t.bindKnown :ast text: "type"
+        t.bindKnown :ast text: "meta"
+        t.bindNamesOf :ast items: typed.isItems
+        t.bindNamesOf :ast items: typed.asItems
+    }
 }
 
 # noteMention -- the bare name or the path `nid`, whose first name is `nameId`, goes
 # onto `mentions` unless that name is bound
 noteMention: function {
-    mentions: ListVal zast.nodeid scope: ExternScope.view nameId: zast.nameid nid: zast.nodeid
+    mentions: ListVal zast.nodeid scope: NameScope.view nameId: zast.nameid nid: zast.nodeid
 } is {
     if (scope.has id: nameId).not then mentions.append nid
 }
@@ -5735,7 +5747,7 @@ externWalkOptAt: function {
     ast: Ast.view
     mentions: ListVal zast.nodeid
     # the names bound at this point
-    scope: ExternScope
+    scope: NameScope
     # the optional child, 0 when there is none -- which is the whole reason for
     # the `At` twin
     oId: zast.nodeid
@@ -5751,7 +5763,7 @@ externWalkOptAt: function {
 externWalkList: function {
     ast: Ast.view
     mentions: ListVal zast.nodeid
-    scope: ExternScope
+    scope: NameScope
     items: (ListVal zast.nodeid).view
 } is {
     for each wid: items loop {
@@ -5765,7 +5777,7 @@ externWalkIds: function {
     ast: Ast.view
     mentions: ListVal zast.nodeid
     # the names bound at this point
-    scope: ExternScope
+    scope: NameScope
     # the children walked in order
     items: zast.kidspan
 } is {
@@ -5783,7 +5795,7 @@ externWalkForCond: function {
     mentions: ListVal zast.nodeid
     # the names bound at this point; a for header BINDS its loop name, so the
     # body sees it
-    scope: ExternScope
+    scope: NameScope
     # the for header's condition, which may introduce that binding
     cond: astnode.view
 } is {
@@ -5807,7 +5819,7 @@ externWalkForCond: function {
 externWalk: function {
     ast: Ast.view
     mentions: ListVal zast.nodeid
-    scope: ExternScope
+    scope: NameScope
     node: astnode.view
 } is {
     match (
@@ -5884,11 +5896,7 @@ externWalk: function {
         scope.truncate n: base
     } case objectdef then {
         base: scope.depth
-        scope.bindKnown :ast text: "this"
-        scope.bindKnown :ast text: "type"
-        scope.bindKnown :ast text: "meta"
-        scope.bindNamesOf :ast items: node.isItems
-        scope.bindNamesOf :ast items: node.asItems
+        scope.bindMembersOf :ast typed: node
         externWalkIds :ast :mentions :scope items: node.isItems
         for each wid: (zast.kidsOf :ast span: node.asItems) loop {
             externWalkMember :ast :mentions :scope node: (ast.nodes.getView i: wid)
@@ -5911,13 +5919,34 @@ externWalk: function {
     }
 }
 
+# bodyMentions -- the bare names and the paths in the body of the function `fn` that
+# start with a name bound neither in the body nor around it, onto `mentions` in the
+# order written: these name declarations. Bound around it are the parameters and the
+# members of `owner`, the type it is a method of (0 for a function of a unit). `scope`
+# is empty, and is again afterwards.
+bodyMentions: function {
+    ast: Ast.view
+    fn: zast.functionrow.view
+    owner: zast.nodeid
+    scope: NameScope
+    mentions: ListVal zast.nodeid
+} is {
+    if owner.notZero then {
+        typed: ast.nodes.getView i: owner
+        if typed.objectdef then scope.bindMembersOf :ast :typed
+    }
+    scope.bindNamesOf :ast items: fn.parameters
+    externWalkOptAt :ast :mentions :scope oId: fn.body
+    scope.truncate n: 0
+}
+
 # externWalkMember -- externWalk for an `as` item of a type. The entries of the type's
 # `public:` block name its own members, the generated ones (`:hash`) among them,
 # so they are bound for the block and none loads a unit of that name.
 externWalkMember: function {
     ast: Ast.view
     mentions: ListVal zast.nodeid
-    scope: ExternScope
+    scope: NameScope
     node: astnode.view
 } is {
     base: scope.depth

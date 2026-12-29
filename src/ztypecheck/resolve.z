@@ -3974,169 +3974,39 @@ resolveDemandedDefs: function {st: zenv.ZSymbolTable ast: Ast} is {
     st.walk.resolve.drainingDefs = false
 }
 
-# scanCallsInNode -- the body-walk pre-pass: every name a subtree references
-# demands the definition the scanning unit's environment holds for it, so the
-# callee is resolved before the walk runs. A bare callable or atom walks the
-# unit's scopes (unit, then prelude); a qualified unit.member goes straight to
-# that unit's member; `return` pulls return and never. A local variable or a
-# member finds no definition and demands nothing.
-scanCallsInNode: function {
-    st: zenv.ZSymbolTable
-    scope: ztypes.declid
-    ast: Ast.view
-    node: astnode.view
+# demandMention -- a name or a path a body starts with a name bound nowhere in it
+# (zparser.bodyMentions) demands the definition the first name denotes; a path through a
+# unit also demands the member behind the dot, because `io.stdout` demands exactly that
+# member and nothing else in `io`. The selector on a value is a member read and
+# demands nothing.
+demandMention: function {
+    st: zenv.ZSymbolTable scope: ztypes.declid ast: Ast.view nid: zast.nodeid
 } is {
-    # Four of the twenty arms demand into the unit scope and one arm runs per
-    # node, so each binds it itself: hoisting it cost every OTHER arm a lookup
-    # it never read. It must be a BINDING, never inline in the demand call --
-    # `demandDefinition :st scope: (unitScopeOf :st ...)` lends st twice in one
-    # call and is E0200.
-    match (
-        node
-    ) case call then {
-        demandCalleeName :st :scope :ast calleeId: node.callable
-        # the callee then the arguments, which is childIds' order for a call,
-        # walked through the node's own fields so no list is built for it
-        scanCallsAt :st :scope :ast nid: node.callable
-        scanCallsInSpan :st :scope :ast span: node.arguments
-    } case atomid then {
-        # bare body identifiers demand main-unit definitions (unit constants,
-        # lists); non-definition names never match a demanded def.
-        scN: ast.names.texts.get i: node.name
-        if (statics.isNumericLiteralName name: scN.stringView).not then {
-            aFr: unitScopeOf typing: st.typing declId: scope
-            demandDefinition :st scope: aFr nameId: node.name
+    first: nid
+    member: zast.nameid
+    going: true
+    for going loop {
+        going = false
+        n: ast.nodes.getView i: first
+        if n.dottedpath then {
+            member = atomNameId :ast n: (ast.nodes.getView i: n.child)
+            first = n.parent
+            going = true
         }
-    } case statement then {
-        # the block shapes descend through their OWN children: the generic arm
-        # below builds a list per node visited, and these are most of the nodes
-        # there are
-        scanCallsInSpan :st :scope :ast span: node.statements
-    } case statementline then {
-        scanCallsAt :st :scope :ast nid: node.statementline
-    } case assignment then {
-        scanCallsAt :st :scope :ast nid: node.value
-    } case ifexpr then {
-        # Deliberately branch-blind. This pass runs before resolveConstantDefs,
-        # so no fold exists yet and a dead clause's names are demanded anyway.
-        # Over-demanding is CONSERVATIVE, and the invariant it protects is that
-        # the constant fold may only ever remove EMISSION -- never change which
-        # names resolve, and never be the thing that reports an error from a
-        # branch that cannot run. That is why a reached `error` is reported by
-        # the evaluator, which visits only the winning branch, and not by a
-        # walk like this one, which sees every arm.
-        scanCallsInSpan :st :scope :ast span: node.clauses
-        scanCallsAt :st :scope :ast nid: node.elseclause
-    } case forexpr then {
-        # a loop can end without producing a value
-        demandSystemNever :st
-        # conditions, body, postconditions -- childIds' order for a for, walked
-        # through the node's own fields. scanCallsAt skips an absent body
-        # exactly as childIds omits it.
-        scanCallsInSpan :st :scope :ast span: node.conditions
-        scanCallsAt :st :scope :ast nid: node.body
-        scanCallsInSpan :st :scope :ast span: node.postconditions
-    } case doexpr then {
-        scanCallsAt :st :scope :ast nid: node.statement
-    } case namedoperation then {
-        scanCallsAt :st :scope :ast nid: node.operation
-    } case atomstring then {
-        scanCallsInSpan :st :scope :ast span: node.stringparts
-    } case ifclause then {
-        scanCallsInSpan :st :scope :ast span: node.conditions
-        scanCallsAt :st :scope :ast nid: node.statement
-    } case caseexpr then {
-        scanCallsAt :st :scope :ast nid: node.subject
-        scanCallsInSpan :st :scope :ast span: node.clauses
-        scanCallsAt :st :scope :ast nid: node.elseclause
-    } case reassignment then {
-        scanCallsAt :st :scope :ast nid: node.topath
-        scanCallsAt :st :scope :ast nid: node.value
-    } case withexpr then {
-        scanCallsAt :st :scope :ast nid: node.value
-        scanCallsAt :st :scope :ast nid: node.body
-    } case swapstmt then {
-        scanCallsAt :st :scope :ast nid: node.lhs
-        scanCallsAt :st :scope :ast nid: node.rhs
-    } case dottedpath then {
-        demandPathNames :st :scope :ast parentId: node.parent childId: node.child
-        # the member selector is never a definition to demand
-        scanCallsAt :st :scope :ast nid: node.parent
-    } case caseclause then {
-        # the arm pattern is never a definition to demand
-        scanCallsAt :st :scope :ast nid: node.statement
-    } case functiondef then null case objectdef then null case unitdef then null case program then null case listblock then null case labelvalue then null else {
-        scanCallsIn :st :scope :ast ids: (zast.childIds :ast n: node)
     }
-}
-
-# scanCallsInSpan -- scanCallsInNode over every child a span names, without
-# building a list to hold them. scanCallsIn is the list-taking twin, for a
-# caller that already has one; this is the shape the node walk wants, because a
-# walk that materialises a list per NODE allocates one per node.
-scanCallsInSpan: function {
-    st: zenv.ZSymbolTable
-    scope: ztypes.declid
-    ast: Ast.view
-    span: zast.kidspan
-} is {
-    for each c: (zast.kidsOf :ast :span) loop {
-        scanCallsInNode :st :scope :ast node: (ast.nodes.getView i: c)
-    }
-}
-
-# walk a list of children looking only for calls, which is what seeds the
-# demands a lazy walk then satisfies
-scanCallsIn: function {
-    st: zenv.ZSymbolTable
-    scope: ztypes.declid
-    ast: Ast.view
-    ids: (ListVal zast.nodeid).view
-} is {
-    for each c: ids loop {
-        scanCallsInNode :st :scope :ast node: (ast.nodes.getView i: c)
-    }
-}
-
-# demandCalleeName -- what a CALL demands before its parts are walked. `return`
-# is the one callee that demands two things: itself, and the `never` its
-# diverging form produces. Every other callee demands the name it spells.
-demandCalleeName: function {
-    st: zenv.ZSymbolTable
-    scope: ztypes.declid
-    ast: Ast.view
-    calleeId: zast.nodeid
-} is {
-    nameId: atomNameId :ast n: (ast.nodes.getView i: calleeId)
+    name: atomNameId :ast n: (ast.nodes.getView i: first)
+    if name.isZero then return
     fr: unitScopeOf typing: st.typing declId: scope
-    if nameId == zast.wellKnown.slot.wkReturn then {
-        demandDefinition :st scope: fr nameId: zast.wellKnown.slot.wkReturn
-        demandSystemNever :st
-        return
-    }
-    if nameId.notZero then demandDefinition :st scope: fr :nameId
-}
-
-# demandPathNames -- what a DOTTED PATH demands: the name its root spells, and
-# -- when that root names a unit rather than a value -- the member behind the
-# dot as well, because `io.stdout` demands exactly that member and nothing else
-# in `io`. The selector on a value is a member read and demands nothing.
-demandPathNames: function {
-    st: zenv.ZSymbolTable
-    scope: ztypes.declid
-    ast: Ast.view
-    parentId: zast.nodeid
-    childId: zast.nodeid
-} is {
-    rootId: atomNameId :ast n: (ast.nodes.getView i: parentId)
-    bn: zast.nameTextAt :ast ref: rootId
-    if bn.length == 0 then return
-    fr: unitScopeOf typing: st.typing declId: scope
-    demandDefinition :st scope: fr nameId: rootId
-    if (statics.nameDenotesUnit :st :scope nameId: rootId).not then return
-    membId: atomNameId :ast n: (ast.nodes.getView i: childId)
-    mn: zast.nameTextAt :ast ref: membId
-    if mn.length > 0 then demandUnitMember :st unitNameId: rootId nameId: membId
+    demandDefinition :st scope: fr nameId: name
+    # `return` ends the function without a value
+    if name == zast.wellKnown.slot.wkReturn then demandSystemNever :st
+    if member.isZero then return
+    if (statics.nameDenotesUnit :st :scope nameId: name) then (
+        demandUnitMember
+        :st
+        unitNameId: name
+        nameId: member
+    )
 }
 
 # demandSystemNever -- the system unit's `never`, the type a diverging form and an
@@ -4147,29 +4017,48 @@ demandSystemNever: function {st: zenv.ZSymbolTable} is {
     demandUnitMember :st unitNameId: sysId nameId: zast.wellKnown.slot.tyNever
 }
 
-# scanCallsAt -- scan the node at `nid` for call demands, and nothing at all
-# when there is no node there. The id-taking entry: every arm below reaches a
-# child by id, and spelling the row read at each of them said nothing.
-scanCallsAt: function {
-    st: zenv.ZSymbolTable
-    scope: ztypes.declid
-    ast: Ast.view
-    nid: zast.nodeid
-} is {
-    if nid.notZero then scanCallsInNode :st :scope :ast node: (ast.nodes.getView i: nid)
-}
-
-# scanDefCalls -- scan a functiondef's body for call demands. A type's method
-# bodies are scanned one at a time, when each is walked (checkFunctionBodyIn):
-# a method is used per member, and scanning every body when its owner resolved
-# demanded whatever an unused method calls.
+# scanDefCalls -- demand every definition the body of the function `op` names, so that each
+# is resolved before the body is walked. A name bound in the body, a parameter and a
+# member of its type name no definition. A dead arm's names are demanded too: this
+# runs before any constant is evaluated, and evaluating one may remove emitted code
+# only, never change which names resolve. A type's method bodies are scanned one at a
+# time, when each is walked (checkFunctionBodyIn): a method is used per member, and
+# scanning every body when its owner resolved demanded whatever an unused method calls.
 scanDefCalls: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
     ast: Ast.view
     op: astnode.view
 } is {
-    if op.functiondef then scanCallsAt :st :scope :ast nid: op.body
+    if op.functiondef.not then return
+    (
+        zparser.bodyMentions
+        :ast
+        fn: op
+        owner: (typeAround :st :ast declId: scope)
+        scope: st.walk.resolve.bodyScope
+        mentions: st.walk.resolve.bodyNames
+    )
+    i: u64
+    for i < st.walk.resolve.bodyNames.length loop {
+        demandMention :st :scope :ast nid: (st.walk.resolve.bodyNames.get :i)
+        i = i + 1
+    }
+    st.walk.resolve.bodyNames.clear
+}
+
+# typeAround -- the definition of the type that `declId` is, or is a member of; 0 for a
+# declaration in no type
+typeAround: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view declId: ztypes.declid
+} out zast.nodeid is {
+    at: declId
+    for at.notZero loop {
+        op: statics.declOperationOf :st :ast declId: at
+        if op.notZero when (ast.nodes.getView i: op).objectdef then return op
+        at = st.typing.declParentOf declId: at
+    }
+    return zast.nodeid
 }
 
 # scanMainBodyCalls -- record call-target demands for every function body in the
