@@ -81,6 +81,8 @@
 </li>
 <li><a href="#duration">duration</a>
 </li>
+<li><a href="#span">span</a>
+</li>
 <li><a href="#instant">instant</a>
 </li>
 <li><a href="#sleep">sleep</a>
@@ -106,6 +108,10 @@
 </ul>
 </li>
 <li><a href="#zoned">zoned</a>
+<ul>
+<li><a href="#days-in-a-zone">Days in a Zone</a>
+</li>
+</ul>
 </li>
 <li><a href="#errors-in-a-text">Errors in a Text</a>
 </li>
@@ -153,6 +159,10 @@ another:</p>
 <td><code>zoned</code></td>
 <td>a moment together with a zone. Use it to show a moment to people, and for plans that people make by the clock.</td>
 </tr>
+<tr>
+<td><code>span</code></td>
+<td>an amount in the units of the calendar and the clock, such as 1 month and 2 hours. Use it to add to a date, and for the time between two dates.</td>
+</tr>
 </tbody>
 </table>
 <pre><code class="language-zerolang">start: time.instant.now
@@ -162,7 +172,8 @@ print "that took \{start.elapsed.milliseconds} ms"
 now: time.timestamp.now
 print now.string                                  # 2026-12-18T04:05:06.25Z
 print time.zoned.now.string                       # 2026-12-18T14:05:06.25+10:00[Australia/Brisbane]</code></pre>
-<p>All are valtypes. They can be compared with <code>==</code> and with the operators for order, and are exact to the nanosecond.</p>
+<p>All are valtypes and are exact to the nanosecond. All but <code>zone</code> and <code>span</code> can be compared with <code>==</code> and with the operators for order. Two zones can only be
+compared with <code>==</code>, and two spans not at all.</p>
 <h2 id="duration"><a href="#duration">2. duration</a></h2>
 <p>Make a duration with <code>time.seconds</code>, <code>time.milliseconds</code>, <code>time.microseconds</code> or <code>time.nanoseconds</code>, or from seconds and nanoseconds together:</p>
 <pre><code class="language-zerolang">main: function is {
@@ -183,7 +194,46 @@ true true</code></pre>
 <p>The time from a moment to an earlier one is negative. As a time to wait, a negative duration means the same as 0.</p>
 <p>A duration can hold 292 billion years. A result beyond this and a division by 0 panic. So does <code>nanoseconds</code> for a duration of more than 292 years, because
 the number doesn't fit in an <code>i64</code>.</p>
-<h2 id="instant"><a href="#instant">3. instant</a></h2>
+<h2 id="span"><a href="#span">3. span</a></h2>
+<p>A <code>span</code> counts years, months, weeks, days, hours, minutes, seconds, milliseconds, microseconds and nanoseconds, each for itself. Give the parts that you
+need:</p>
+<pre><code class="language-zerolang">main: function is {
+    s: time.span months: 1 days: 2
+    print s.string
+    d: time.datetime year: 2026 month: 1 day: 31
+    print (d + s).string
+    print (d + s.neg).string
+    print (d + (time.span hours: 36)).string
+}</code></pre>
+<pre class="expect"><code>P1M2D
+2026-03-02T00:00:00
+2025-12-29T00:00:00
+2026-02-01T12:00:00</code></pre>
+<p>How long a month is depends on the date it is added to. How long a day is depends on the time zone too, because of the days on which clocks are set. So a span
+has no length of its own, and <code>a == b</code> is an error for two spans.</p>
+<ul>
+<li>The years and months are added first, then the weeks and days, and then the rest. A day that the month doesn't have becomes its last day. In the example,
+    a month after January 31 is February 28, and two days later it is March 2.</li>
+<li>The parts don't change into each other. 90 minutes stay 90 minutes.</li>
+<li>All parts have the same sign. A span with parts above and below 0 panics. <code>sign</code> is 1, -1 or 0, <code>neg</code> changes the sign and <code>abs</code> removes it.</li>
+<li><code>string</code> writes the form of the standard ISO 8601: <code>P</code> and the parts with their letters, and <code>T</code> before the hours. A minus in front is for all parts.
+    There are no letters for less than a second, so these parts are added to the seconds: <code>PT1.5S</code>.</li>
+</ul>
+<p><code>a.spanTo b</code> and <code>b.since a</code> are the span from <code>a</code> to <code>b</code>, for two dates or two moments with a zone. <code>largest</code> is the largest unit it may use, a
+<code>time.spanunit</code>. Without it, that is a day for a <code>datetime</code> and an hour for a <code>zoned</code>. Weeks are only used if they are the largest unit.</p>
+<pre><code class="language-zerolang">main: function is {
+    born: time.datetime year: 1990 month: 5 day: 17
+    today: time.datetime year: 2026 month: 3 day: 1
+    age: born.spanTo today largest: time.spanunit.year
+    print "\{age.years} years, \{age.months} months, \{age.days} days"
+    print (born.spanTo today).string
+}</code></pre>
+<pre class="expect"><code>35 years, 9 months, 12 days
+P13072D</code></pre>
+<p>The two count from different ends. <code>a.spanTo b</code> counts from <code>a</code> on, so <code>a + (a.spanTo b)</code> is <code>b</code>. <code>b.since a</code> counts from <code>b</code> back, so
+<code>b + (b.since a).neg</code> is <code>a</code>. With months or years they can have different days, because the months have different lengths: here,
+<code>today.since born largest: time.spanunit.year</code> has 15 days. For an age, use <code>spanTo</code>.</p>
+<h2 id="instant"><a href="#instant">4. instant</a></h2>
 <p>The clock of an <code>instant</code> doesn't change when somebody sets the date of the computer. So the time between two instants is the time that has really passed.</p>
 <table>
 <colgroup>
@@ -226,9 +276,9 @@ for time.instant.now &lt; deadline while tries &lt; 3 loop {
     time.sleep (time.milliseconds 10)
 }</code></pre>
 <p>Compare an instant only with others from the same run of the program. To store or print a moment, use a <a href="#timestamp">timestamp</a>.</p>
-<h2 id="sleep"><a href="#sleep">4. sleep</a></h2>
+<h2 id="sleep"><a href="#sleep">5. sleep</a></h2>
 <p><code>time.sleep length</code> stops the thread for that duration, or a little longer.</p>
-<h2 id="timestamp"><a href="#timestamp">5. timestamp</a></h2>
+<h2 id="timestamp"><a href="#timestamp">6. timestamp</a></h2>
 <table>
 <colgroup>
 <col style="width: 37%">
@@ -262,6 +312,10 @@ for time.instant.now &lt; deadline while tries &lt; 3 loop {
 <td>as for an <code>instant</code></td>
 </tr>
 <tr>
+<td><code>t + s</code></td>
+<td>the moment that is the <code>span</code> <code>s</code> later. A span of days or longer panics: how long these are, only a time zone says.</td>
+</tr>
+<tr>
 <td><code>t.string</code></td>
 <td>the moment as a text in UTC</td>
 </tr>
@@ -276,7 +330,7 @@ for time.instant.now &lt; deadline while tries &lt; 3 loop {
 </tbody>
 </table>
 <p>A timestamp can be in the years -9999 to 9999. A result beyond this panics. Leap seconds are not counted.</p>
-<h3 id="text"><a href="#text">5.1. Text</a></h3>
+<h3 id="text"><a href="#text">6.1. Text</a></h3>
 <p>Texts have the form of the standard RFC 3339. A text has as many digits of a second as it needs. With <code>precision</code>, a number from 0 to 9, you choose how
 many. The other digits are cut off, not rounded. If you want to sort by the text, as in a log file, choose a fixed precision and UTC.</p>
 <p><code>parse</code> requires an offset in the text, because the moment isn't known without it. Between the date and the time there can be <code>T</code>, <code>t</code> or a space.</p>
@@ -296,7 +350,7 @@ many. The other digits are cut off, not rounded. If you want to sort by the text
 2026-12-18T04:05:06.500Z
 2026-12-18T00:35:06.5-03:30
 byte 5: the month is not 01 to 12</code></pre>
-<h2 id="datetime"><a href="#datetime">6. datetime</a></h2>
+<h2 id="datetime"><a href="#datetime">7. datetime</a></h2>
 <p>A <code>datetime</code> has the fields <code>year</code>, <code>month</code>, <code>day</code>, <code>hour</code>, <code>minute</code>, <code>second</code> and <code>nanosecond</code>. Without the time of day, it is midnight.
 <code>weekday</code> returns the day of the week.</p>
 <p><code>t.datetime offset: o</code> is what a clock with the offset <code>o</code> shows at the moment <code>t</code>. <code>d.timestamp offset: o</code> is the way back:</p>
@@ -311,13 +365,15 @@ byte 5: the month is not 01 to 12</code></pre>
 <pre class="expect"><code>2026-12-18T09:30:00 is a Friday
 2026-12-17T23:30:00Z
 18 12 2026</code></pre>
+<p><code>d + a</code> is the date and time that is the <code>duration</code> or <code>span</code> <code>a</code> later, and <code>a.spanTo b</code> is the <a href="#span">span</a> between two dates. Both are for a clock that
+is never set forward or back. If the clocks of a place matter, use a <a href="#zoned">zoned</a>.</p>
 <p>A date that doesn't exist, such as February 30, panics. That is right for a date in the program's source. If the date comes from outside, read it with
 <code>time.datetime.parse text</code>, which returns an error instead. It accepts <code>2026-12-18T14:05:06.25</code>, and a date alone.</p>
 <p>All dates follow the Gregorian calendar, also those before it was introduced.</p>
-<h2 id="offset"><a href="#offset">7. offset</a></h2>
+<h2 id="offset"><a href="#offset">8. offset</a></h2>
 <p>An <code>offset</code> says how many seconds a clock is ahead of UTC. It is negative for a clock that is behind. <code>time.offset.utc</code> is 0.</p>
 <p><code>string</code> writes it as <code>+10:00</code>, and <code>time.offset.parse text</code> reads this form and <code>Z</code>. An offset is less than 26 hours.</p>
-<h2 id="zone"><a href="#zone">8. zone</a></h2>
+<h2 id="zone"><a href="#zone">9. zone</a></h2>
 <p>A zone knows when its clocks are set forward and back, in the past and by today's rules also in the future.</p>
 <table>
 <colgroup>
@@ -399,7 +455,7 @@ for <code>==</code>.</p>
 <p>A short name such as <code>CST</code> is for people to read. Several zones use it for different times, so <code>time.zone.named</code> doesn't take it.</p>
 <p><code>isDst</code> follows the database. Most zones have daylight saving time in summer. <code>Europe/Dublin</code> has it in winter, when its clocks go back from its standard
 time.</p>
-<h3 id="local-times-that-are-skipped-or-come-twice"><a href="#local-times-that-are-skipped-or-come-twice">8.1. Local Times That Are Skipped or Come Twice</a></h3>
+<h3 id="local-times-that-are-skipped-or-come-twice"><a href="#local-times-that-are-skipped-or-come-twice">9.1. Local Times That Are Skipped or Come Twice</a></h3>
 <p>When the clocks are set forward, they skip some times of the day. When they are set back, they show some times twice. <code>at</code> and <code>timestamp</code> still give one
 moment:</p>
 <ul>
@@ -430,11 +486,11 @@ main: function is {
 never
 once: 2020-10-03T16:30:00Z</code></pre>
 <p><code>skipped</code> also has a <code>first</code> and a <code>second</code>: the moments by the offset after the change and by the one before it.</p>
-<h3 id="the-local-zone"><a href="#the-local-zone">8.2. The Local Zone</a></h3>
+<h3 id="the-local-zone"><a href="#the-local-zone">9.2. The Local Zone</a></h3>
 <p>If the environment variable <code>TZ</code> is set, it says which zone is the local one. It can have the name of a zone, the path of a zone's file, or rules in the form
 that POSIX gives them, such as <code>AEST-10AEDT,M10.1.0,M4.1.0/3</code>. An empty <code>TZ</code> is UTC. Without <code>TZ</code> it is the zone that the system is set to.</p>
 <p>If there is no such zone, <code>time.zone.local</code> is a zone with the name <code>Etc/Unknown</code> and the time of UTC. <code>isUnknown</code> is true for it. <code>tryLocal</code> gives the reason instead.</p>
-<h3 id="where-the-rules-come-from"><a href="#where-the-rules-come-from">8.3. Where the Rules Come From</a></h3>
+<h3 id="where-the-rules-come-from"><a href="#where-the-rules-come-from">9.3. Where the Rules Come From</a></h3>
 <p>The rules are those of the time zone database that the system has, usually in <code>/usr/share/zoneinfo</code>. The environment variable <code>TZDIR</code> names another directory,
 which is searched first.</p>
 <p>Windows has no such database. A program for Windows that uses <code>time.zone</code> carries a copy of it instead, which makes the program about 240 KB larger. The copy is as
@@ -473,7 +529,7 @@ turns the one that the computer is set to into the name in the database, <code>A
 </tr>
 </tbody>
 </table>
-<h2 id="zoned"><a href="#zoned">9. zoned</a></h2>
+<h2 id="zoned"><a href="#zoned">10. zoned</a></h2>
 <p>A <code>zoned</code> has the fields <code>timestamp</code> and <code>zone</code>. Make one with <code>z.at d</code>, with <code>time.zoned.now</code>, or from its two parts with
 <code>time.zoned timestamp: t zone: z</code>.</p>
 <table>
@@ -509,8 +565,20 @@ turns the one that the computer is set to into the name in the database, <code>A
 <td>the moment that is the <code>duration</code> <code>d</code> later</td>
 </tr>
 <tr>
+<td><code>m + s</code></td>
+<td>the moment that is the <code>span</code> <code>s</code> later</td>
+</tr>
+<tr>
 <td><code>b - a</code></td>
 <td>the time from <code>a</code> to <code>b</code>, a <code>duration</code></td>
+</tr>
+<tr>
+<td><code>a.spanTo b</code></td>
+<td>the same as a <code>span</code>, in hours and shorter units, or in longer ones with <code>largest</code></td>
+</tr>
+<tr>
+<td><code>b.since a</code></td>
+<td>the same, but counted from <code>b</code> back</td>
 </tr>
 <tr>
 <td><code>a == b</code>, <code>a &lt; b</code></td>
@@ -534,7 +602,24 @@ true
 2020-10-04T10:00:00+11:00[Australia/Sydney]</code></pre>
 <p>The text has the form of the standard RFC 9557. In the brackets is the name of the zone, or its offset if it has no name. Long ago, clocks had offsets with
 seconds. For a zone with a name, the text has such an offset rounded to a minute.</p>
-<h2 id="errors-in-a-text"><a href="#errors-in-a-text">10. Errors in a Text</a></h2>
+<h3 id="days-in-a-zone"><a href="#days-in-a-zone">10.1. Days in a Zone</a></h3>
+<p>One day later, the clocks show the same time. This is 23 or 25 hours later if they were set forward or back in between. 24 hours later is always 24 hours later:</p>
+<pre><code class="language-zerolang">main: function is {
+    sydney: (time.zone.named "Australia/Sydney").orPanic
+    m: sydney.at (time.datetime year: 2020 month: 10 day: 3 hour: 9)
+    day: m + (time.span days: 1)
+    print day.string
+    print (m + (time.span hours: 24)).string
+    print (m.spanTo day).string
+    print (m.spanTo day largest: time.spanunit.day).string
+}</code></pre>
+<pre class="expect"><code>2020-10-04T09:00:00+11:00[Australia/Sydney]
+2020-10-04T10:00:00+11:00[Australia/Sydney]
+PT23H
+P1D</code></pre>
+<p>If the clocks skip the time of day on the new date, or show it twice, the moment is the one that <code>z.timestamp d</code> gives. <code>spanTo</code> and <code>since</code> with days or longer units panic if the
+two moments have different zones. Use <code>inZone</code> first, and choose whose days you mean.</p>
+<h2 id="errors-in-a-text"><a href="#errors-in-a-text">11. Errors in a Text</a></h2>
 <p>The functions <code>parse</code> return a <code>resultval</code>. Its error is a <code>time.parseerror</code> with two fields: <code>at</code> is the position of the wrong byte, and
 <code>problem</code> is a <code>time.parseproblem</code>, such as <code>badMonth</code> or <code>missingOffset</code>. <code>string</code> gives both as a text:
 <code>byte 5: the month is not 01 to 12</code>.</p>

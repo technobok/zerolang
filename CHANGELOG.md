@@ -21,7 +21,6 @@ The first version for people outside of the project.
 
 ### What is missing
 
-- Arithmetic with months.
 - HTTP, encrypted connections and other network protocols above a socket.
 - Reading a CSV file in pieces: the whole text must be in memory.
 - A package manager. A project uses the units in its own folders and the library.

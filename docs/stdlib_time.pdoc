@@ -43,6 +43,7 @@ another:
   [~ datetime]   |a date and a time of day, as a clock on the wall shows them. Together with an [~ offset], which says how far the clock is ahead of UTC, it is a moment.
   [~ zone]       |a time zone, such as [~ Australia/Sydney]. It says which offset its clocks have at every moment.
   [~ zoned]      |a moment together with a zone. Use it to show a moment to people, and for plans that people make by the clock.
+  [~ span]       |an amount in the units of the calendar and the clock, such as 1 month and 2 hours. Use it to add to a date, and for the time between two dates.
 
 [code language: zerolang """
   start: time.instant.now
@@ -54,7 +55,8 @@ another:
   print time.zoned.now.string                       # 2026-12-18T14:05:06.25+10:00[Australia/Brisbane]
   """]
 
-All are valtypes. They can be compared with [~ ==] and with the operators for order, and are exact to the nanosecond.
+All are valtypes and are exact to the nanosecond. All but [~ zone] and [~ span] can be compared with [~ ==] and with the operators for order. Two zones can only be
+compared with [~ ==], and two spans not at all.
 
 
 [== duration]
@@ -84,6 +86,59 @@ The time from a moment to an earlier one is negative. As a time to wait, a negat
 
 A duration can hold 292 billion years. A result beyond this and a division by 0 panic. So does [~ nanoseconds] for a duration of more than 292 years, because
 the number doesn't fit in an [~ i64].
+
+
+[== span]
+
+A [~ span] counts years, months, weeks, days, hours, minutes, seconds, milliseconds, microseconds and nanoseconds, each for itself. Give the parts that you
+need:
+
+[code language: zerolang body: """
+  main: function is {
+      s: time.span months: 1 days: 2
+      print s.string
+      d: time.datetime year: 2026 month: 1 day: 31
+      print (d + s).string
+      print (d + s.neg).string
+      print (d + (time.span hours: 36)).string
+  }
+  """ expect: """
+  P1M2D
+  2026-03-02T00:00:00
+  2025-12-29T00:00:00
+  2026-02-01T12:00:00
+  """]
+
+How long a month is depends on the date it is added to. How long a day is depends on the time zone too, because of the days on which clocks are set. So a span
+has no length of its own, and [~ "a == b"] is an error for two spans.
+
+[ul]:
+  [* The years and months are added first, then the weeks and days, and then the rest. A day that the month doesn't have becomes its last day. In the example,
+    a month after January 31 is February 28, and two days later it is March 2.]
+  [* The parts don't change into each other. 90 minutes stay 90 minutes.]
+  [* All parts have the same sign. A span with parts above and below 0 panics. [~ sign] is 1, -1 or 0, [~ neg] changes the sign and [~ abs] removes it.]
+  [* [~ string] writes the form of the standard ISO 8601: [~ P] and the parts with their letters, and [~ T] before the hours. A minus in front is for all parts.
+    There are no letters for less than a second, so these parts are added to the seconds: [~ PT1.5S].]
+
+[~ "a.spanTo b"] and [~ "b.since a"] are the span from [~ a] to [~ b], for two dates or two moments with a zone. [~ largest] is the largest unit it may use, a
+[~ time.spanunit]. Without it, that is a day for a [~ datetime] and an hour for a [~ zoned]. Weeks are only used if they are the largest unit.
+
+[code language: zerolang body: """
+  main: function is {
+      born: time.datetime year: 1990 month: 5 day: 17
+      today: time.datetime year: 2026 month: 3 day: 1
+      age: born.spanTo today largest: time.spanunit.year
+      print "\{age.years} years, \{age.months} months, \{age.days} days"
+      print (born.spanTo today).string
+  }
+  """ expect: """
+  35 years, 9 months, 12 days
+  P13072D
+  """]
+
+The two count from different ends. [~ "a.spanTo b"] counts from [~ a] on, so [~ "a + (a.spanTo b)"] is [~ b]. [~ "b.since a"] counts from [~ b] back, so
+[~ "b + (b.since a).neg"] is [~ a]. With months or years they can have different days, because the months have different lengths: here,
+[~ "today.since born largest: time.spanunit.year"] has 15 days. For an age, use [~ spanTo].
 
 
 [== instant]
@@ -124,6 +179,7 @@ Compare an instant only with others from the same run of the program. To store o
   [~ t.seconds], [~ t.milliseconds]  |the time since the start of 1970
   [~ t.subsecond]                    |the nanoseconds beyond the whole seconds
   [~ b - a], [~ t + d]               |as for an [~ instant]
+  [~ t + s]                          |the moment that is the [~ span] [~ s] later. A span of days or longer panics: how long these are, only a time zone says.
   [~ t.string]                       |the moment as a text in UTC
   [~ "t.stringAt offset: o"]         |the moment as a text with another offset
   [~ "time.timestamp.parse text"]    |the moment that a text names, or an error
@@ -179,6 +235,9 @@ A [~ datetime] has the fields [~ year], [~ month], [~ day], [~ hour], [~ minute]
   2026-12-17T23:30:00Z
   18 12 2026
   """]
+
+[~ d + a] is the date and time that is the [~ duration] or [~ span] [~ a] later, and [~ "a.spanTo b"] is the [> to: span span] between two dates. Both are for a clock that
+is never set forward or back. If the clocks of a place matter, use a [> to: zoned zoned].
 
 A date that doesn't exist, such as February 30, panics. That is right for a date in the program's source. If the date comes from outside, read it with
 [~ "time.datetime.parse text"], which returns an error instead. It accepts [~ "2026-12-18T14:05:06.25"], and a date alone.
@@ -316,7 +375,10 @@ A [~ zoned] has the fields [~ timestamp] and [~ zone]. Make one with [~ "z.at d"
   [~ "m.inZone z"]       |the same moment in another zone
   [~ m.string]           |the date, the time, the offset and the zone as a text
   [~ "m + d"]            |the moment that is the [~ duration] [~ d] later
+  [~ "m + s"]            |the moment that is the [~ span] [~ s] later
   [~ "b - a"]            |the time from [~ a] to [~ b], a [~ duration]
+  [~ "a.spanTo b"]       |the same as a [~ span], in hours and shorter units, or in longer ones with [~ largest]
+  [~ "b.since a"]        |the same, but counted from [~ b] back
   [~ "a == b"], [~ "a < b"]  |compare the moments. The zones don't matter.
 
 [code language: zerolang body: """
@@ -339,6 +401,30 @@ A [~ zoned] has the fields [~ timestamp] and [~ zone]. Make one with [~ "z.at d"
 
 The text has the form of the standard RFC 9557. In the brackets is the name of the zone, or its offset if it has no name. Long ago, clocks had offsets with
 seconds. For a zone with a name, the text has such an offset rounded to a minute.
+
+[=== Days in a Zone]
+
+One day later, the clocks show the same time. This is 23 or 25 hours later if they were set forward or back in between. 24 hours later is always 24 hours later:
+
+[code language: zerolang body: """
+  main: function is {
+      sydney: (time.zone.named "Australia/Sydney").orPanic
+      m: sydney.at (time.datetime year: 2020 month: 10 day: 3 hour: 9)
+      day: m + (time.span days: 1)
+      print day.string
+      print (m + (time.span hours: 24)).string
+      print (m.spanTo day).string
+      print (m.spanTo day largest: time.spanunit.day).string
+  }
+  """ expect: """
+  2020-10-04T09:00:00+11:00[Australia/Sydney]
+  2020-10-04T10:00:00+11:00[Australia/Sydney]
+  PT23H
+  P1D
+  """]
+
+If the clocks skip the time of day on the new date, or show it twice, the moment is the one that [~ "z.timestamp d"] gives. [~ spanTo] and [~ since] with days or longer units panic if the
+two moments have different zones. Use [~ inZone] first, and choose whose days you mean.
 
 
 [== Errors in a Text]

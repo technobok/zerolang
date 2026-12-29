@@ -7,7 +7,8 @@
 # what a clock on the wall shows at one, for an `offset` from UTC.
 #
 # A `zone` is a time zone, which says what the offset is at every moment, and a `zoned`
-# is a moment together with the zone it is told in.
+# is a moment together with the zone it is told in. A `span` is an amount in the units of
+# the calendar and the clock, such as 1 month and 2 hours, which only a date gives a length.
 
 # Public interface -- the definitions other units may reference; all other
 # top-level definitions are private to this unit.
@@ -17,6 +18,8 @@ public: unit {
     :milliseconds
     :microseconds
     :nanoseconds
+    :span
+    :spanunit
     :instant
     :sleep
     :timestamp
@@ -201,6 +204,252 @@ nanoseconds: function {count: i64} out duration is {
 
 # ---- the monotonic clock ----
 
+# ---- amounts of the calendar ----
+
+# span -- an amount in years, months, weeks, days, hours, minutes, seconds and parts of a
+# second, each counted for itself: 90 minutes stay 90 minutes. How long a month is, or a day
+# on which clocks are set, only says the date it is added to, so two spans have no `==`.
+# All parts are of the same sign
+span: record {
+    years: i64
+    months: i64
+    weeks: i64
+    days: i64
+    hours: i64
+    minutes: i64
+    seconds: i64
+    milliseconds: i64
+    microseconds: i64
+    nanoseconds: i64
+} as {
+    public: unit {
+        :create
+        :years
+        :months
+        :weeks
+        :days
+        :hours
+        :minutes
+        :seconds
+        :milliseconds
+        :microseconds
+        :nanoseconds
+        :sign
+        :neg
+        :abs
+        :string
+    }
+
+    # an amount of the parts given: `time.span months: 1 days: 2`. Panics when one is above 0
+    # and another below, or a part is longer than the time from the first year of a
+    # datetime to the last
+    create: function {
+        years: 0.i64
+        months: 0.i64
+        weeks: 0.i64
+        days: 0.i64
+        hours: 0.i64
+        minutes: 0.i64
+        seconds: 0.i64
+        milliseconds: 0.i64
+        microseconds: 0.i64
+        nanoseconds: 0.i64
+        at: system.callerPlace
+    } out this is {
+        s: (
+            meta.create
+            :years
+            :months
+            :weeks
+            :days
+            :hours
+            :minutes
+            :seconds
+            :milliseconds
+            :microseconds
+            :nanoseconds
+        )
+        k: s.sign :at
+        k.drop
+        return s
+    }
+
+    # 1 for an amount forward, -1 for one back, 0 when every part is 0
+    sign: function {s: this.view at: system.callerPlace} out i64 is {
+        k: joined sign: 0 count: s.years most: 19998 name: "years" :at
+        k = joined sign: k count: s.months most: 239976 name: "months" :at
+        k = joined sign: k count: s.weeks most: 1043497 name: "weeks" :at
+        k = joined sign: k count: s.days most: 7304484 name: "days" :at
+        k = joined sign: k count: s.hours most: 175307616 name: "hours" :at
+        k = joined sign: k count: s.minutes most: 10518456960 name: "minutes" :at
+        k = joined sign: k count: s.seconds most: 631107417600 name: "seconds" :at
+        k = joined sign: k count: s.milliseconds most: 631107417600000 name: "milliseconds" :at
+        k = joined sign: k count: s.microseconds most: 631107417600000000 name: "microseconds" :at
+        return (
+            joined
+            sign: k
+            count: s.nanoseconds
+            most: 9223372036854775807
+            name: "nanoseconds"
+            :at
+        )
+    }
+
+    # the same amount in the other direction
+    neg: function {s: this.view at: system.callerPlace} out type is {
+        return (
+            span
+            years: 0 - s.years
+            months: 0 - s.months
+            weeks: 0 - s.weeks
+            days: 0 - s.days
+            hours: 0 - s.hours
+            minutes: 0 - s.minutes
+            seconds: 0 - s.seconds
+            milliseconds: 0 - s.milliseconds
+            microseconds: 0 - s.microseconds
+            nanoseconds: 0 - s.nanoseconds
+            :at
+        )
+    }
+
+    # the amount forward, whichever its direction is
+    abs: function {s: this.view at: system.callerPlace} out type is {
+        return (if (s.sign :at) < 0 then s.neg :at else s)
+    }
+
+    # the amount as ISO 8601 writes it: `P1M2DT3H` for 1 month, 2 days and 3 hours, `PT0S` for
+    # none. A minus in front is for all of it. What is less than a second is added to the
+    # seconds
+    string: function {s: this.view at: system.callerPlace} out String is {
+        r: if (s.sign :at) < 0 then "-P".string else "P".string
+        a: s.abs :at
+        written :r count: a.years letter: "Y"
+        written :r count: a.months letter: "M"
+        written :r count: a.weeks letter: "W"
+        written :r count: a.days letter: "D"
+        clock: String
+        written r: clock count: a.hours letter: "H"
+        written r: clock count: a.minutes letter: "M"
+        rest: belowMinute s: a
+        if rest != 0 then {
+            clock.append "\{rest / perSecond}"
+            fraction r: clock nanos: (rest % perSecond).u32.orPanic precision: -1
+            clock.append "S"
+        }
+        if clock.length == 0 when (hasDays :s).not then clock.append "0S"
+        if clock.length > 0 then r.append "T\{clock}"
+        return r
+    }
+}
+
+# dayNanos -- the nanoseconds in a day on which the clocks aren't set
+dayNanos: 86400000000000
+
+# joined -- the sign of a span whose parts so far have the sign `sign`, and the next is
+# `count`, at most `most` either way
+joined: function {
+    sign: i64 count: i64 most: i64 name: StringView at: system.callerPlace
+} out i64 is {
+    if (count > most) or (count < (0 - most)) then {
+        panic msg: "a span of \{count} \{name} is longer than all the years of a datetime" :at
+    }
+    if count == 0 then return sign
+    own: if count < 0 then -1.i64 else 1.i64
+    if sign != 0 when sign != own then {
+        panic msg: "a span has parts above 0 and parts below 0: \{count} \{name}" :at
+    }
+    return own
+}
+
+# written -- append a part of a span and its letter, when there is any of it
+written: function {r: String.borrow count: i64 letter: StringView} is {
+    if count != 0 then r.append "\{count}\{letter}"
+}
+
+# hasDays -- whether a span has a part of a day or longer
+hasDays: function {s: span} out bool is {
+    return (s.years != 0) or (s.months != 0) or (s.weeks != 0) or (s.days != 0)
+}
+
+# belowMinute -- the seconds of a span and the parts below them, in nanoseconds
+belowMinute: function {s: span} out i128 is {
+    millis: s.seconds.i128 * 1000 + s.milliseconds
+    return millis * 1000 + s.microseconds * 1000 + s.nanoseconds
+}
+
+# clockTime -- the hours of a span and all below them, which have the same length everywhere
+clockTime: function {s: span} out duration is {
+    total: s.hours.i128 * 60 + s.minutes * 60 * perSecond + (belowMinute :s)
+    return (
+        duration
+        seconds: (total / perSecond).i64.orPanic
+        nanoseconds: (total % perSecond).i64.orPanic
+    )
+}
+
+# clockSpan -- `length` in the unit `largest`, a day or shorter, and those below it. A day
+# has 24 hours here
+clockSpan: function {length: duration largest: spanunit at: system.callerPlace} out span is {
+    total: length.seconds.i128 * perSecond + length.subsecond
+    first: rankOf u: largest
+    return (
+        span
+        days: (portion :total :first rank: 3 size: dayNanos above: dayNanos :at)
+        hours: (portion :total :first rank: 4 size: 3600000000000 above: dayNanos :at)
+        minutes: (portion :total :first rank: 5 size: 60000000000 above: 3600000000000 :at)
+        seconds: (portion :total :first rank: 6 size: 1000000000 above: 60000000000 :at)
+        milliseconds: (portion :total :first rank: 7 size: 1000000 above: 1000000000 :at)
+        microseconds: (portion :total :first rank: 8 size: 1000 above: 1000000 :at)
+        nanoseconds: (portion :total :first rank: 9 size: 1 above: 1000 :at)
+        :at
+    )
+}
+
+# portion -- how many times the unit of the rank `rank`, `size` nanoseconds, is in `total`:
+# in all of it when it is the largest unit, of the rank `first`, or in what the unit above
+# it, of `above` nanoseconds, leaves over
+portion: function {
+    total: i128 first: u64 rank: u64 size: i128 above: i128 at: system.callerPlace
+} out i64 is {
+    if rank < first then return 0
+    n: (if rank == first then total / size else total % above / size).i64
+    match (
+        n
+    ) case ok then return n case err then panic msg: "a span past 2^63 nanoseconds" :at
+}
+
+# spanunit -- one of the units that a span counts in
+spanunit: variant {
+    year: null
+    month: null
+    week: null
+    day: null
+    hour: null
+    minute: null
+    second: null
+    millisecond: null
+    microsecond: null
+    nanosecond: null
+}
+
+# rankOf -- the place of a unit among them, 0 for a year, the longest
+rankOf: function {u: spanunit} out u64 is {
+    match (
+        u
+    ) case year then return 0 case month then return 1 case week then return 2 case day then {
+        return 3
+    } case hour then return 4 case minute then return 5 case second then return 6 case millisecond then {
+        return 7
+    } case microsecond then return 8 case nanosecond then return 9
+}
+
+# amount -- what can be added to a moment or a date
+amount: variant {
+    :duration
+    :span
+}
+
 # instant -- a moment on the monotonic clock, which only goes forward: setting
 # the system's date does not move it. Take one before the work and read
 # `elapsed` after it, or add a duration to one for a deadline. An instant has
@@ -327,9 +576,28 @@ timestamp: record {
         return t.since.subsecond
     }
 
-    # the moment `rhs` later, or earlier when it is negative
-    +: function {t: this.view rhs: duration at: system.callerPlace} out type is {
-        return (timestamp.after since: t.since + rhs :at)
+    # the moment that is the duration or the span `rhs` later, or earlier when it is negative.
+    # A span of days or longer panics: only a time zone says how long those are, so a `zoned`
+    # takes them
+    +: function as { a: amount.generic } in {
+        t: this.view rhs: a at: system.callerPlace
+    } out type is {
+        match (
+            a
+        ) case duration then return (
+            timestamp.after
+            since: t.since + rhs
+            :at
+        ) case span then {
+            if (hasDays s: rhs) then {
+                (
+                    panic
+                    msg: "\{rhs.string} has days, and a timestamp has no time zone for their length"
+                    :at
+                )
+            }
+            return (timestamp.after since: t.since + (clockTime s: rhs) :at)
+        }
     }
     # the time from `rhs` to this moment, negative when `rhs` is the later
     -: function {t: this.view rhs: type} out duration is {
@@ -361,19 +629,7 @@ timestamp: record {
             secs = secs - 1
             nanos = nanos + perSecond
         }
-        days: calendar.floorDiv a: secs b: calendar.daySeconds
-        rest: secs - (days * calendar.daySeconds)
-        d: calendar.dateOf :days
-        return (
-            time.datetime
-            year: d.year
-            month: d.month
-            day: d.day
-            hour: (rest / 3600).u8.orPanic
-            minute: (rest / 60 % 60).u8.orPanic
-            second: (rest % 60).u8.orPanic
-            nanosecond: nanos.u32.orPanic
-        )
+        return (time.shown seconds: secs nanosecond: nanos)
     }
 
     # the moment in text, in UTC, as RFC 3339 writes one:
@@ -391,7 +647,7 @@ timestamp: record {
     stringAt: function {
         t: this.view offset: time.offset precision: -1 at: system.callerPlace
     } out String is {
-        o: offset.inMinutes
+        o: inMinutes o: offset
         r: (t.datetime offset: o).string :precision :at
         if o.seconds == 0 then r.append "Z" else r.append o.string
         return r
@@ -416,7 +672,7 @@ timestamp: record {
                     why: if zone then parseproblem.zoneName else parseproblem.trailing
                     return ((resultval type e: parseerror).err (failed at: p.at problem: why))
                 }
-                since: d.sinceEpoch offset: o
+                since: sinceEpoch :d offset: o
                 if (inRange :since).not then return (
                     (resultval type e: parseerror).err
                     (failed at: from problem: parseproblem.outOfRange)
@@ -448,7 +704,7 @@ wallClock: function out timestamp is native
 offset: record {
     seconds: i32
 } as {
-    public: unit { :create :utc :seconds :== :hash :string :parse :inMinutes :nearestMinute }
+    public: unit { :create :utc :seconds :== :hash :string :parse }
 
     # the offset of a clock `seconds` ahead of UTC. Panics at 26 hours or more
     create: function {seconds: i32 at: system.callerPlace} out this is {
@@ -461,17 +717,6 @@ offset: record {
     # UTC itself, 0
     utc: function out type is {
         return (meta.create seconds: 0)
-    }
-
-    # the offset with its seconds dropped, as the text of a moment has it
-    inMinutes: function {o: this.view} out type is {
-        return (meta.create seconds: o.seconds - (o.seconds % 60))
-    }
-
-    # the offset rounded to a minute, half of one away from 0
-    nearestMinute: function {o: this.view} out type is {
-        half: if o.seconds < 0 then o.seconds - 30 else o.seconds + 30
-        return (meta.create seconds: half - (half % 60))
     }
 
     # the offset in text: `+10:00`, `-03:30`, and `+10:12:08` when it has seconds
@@ -506,6 +751,17 @@ offset: record {
             return ((resultval type e: parseerror).ok o)
         }
     }
+}
+
+# inMinutes -- the offset with its seconds dropped, as the text of a moment has it
+inMinutes: function {o: offset} out offset is {
+    return (offset seconds: o.seconds - (o.seconds % 60))
+}
+
+# nearestMinute -- the offset rounded to a minute, half of one away from 0
+nearestMinute: function {o: offset} out offset is {
+    half: if o.seconds < 0 then o.seconds - 30 else o.seconds + 30
+    return (offset seconds: half - (half % 60))
 }
 
 # furthestOffset -- 25 hours, 59 minutes and 59 seconds, the largest offset
@@ -557,6 +813,30 @@ datetime: record {
     # how far past the second, 0 to 999999999
     nanosecond: u32
 } as {
+    public: unit {
+        :create
+        :year
+        :month
+        :day
+        :hour
+        :minute
+        :second
+        :nanosecond
+        :weekday
+        :timestamp
+        :+
+        :since
+        :spanTo
+        :==
+        :hash
+        :<
+        :<=
+        :>
+        :>=
+        :string
+        :parse
+    }
+
     # a date, at midnight unless the time of day is given. Panics when there is
     # no such date or time; `parse` reads a date from outside the program
     create: function {
@@ -570,25 +850,14 @@ datetime: record {
         at: system.callerPlace
     } out this is {
         d: meta.create :year :month :day :hour :minute :second :nanosecond
-        d.check :at
+        checkDatetime :d :at
         return d
-    }
-
-    # check -- panic when there is no such date or time
-    check: function {d: this.view at: system.callerPlace} is {
-        if (calendar.dateExists year: d.year month: d.month day: d.day).not then {
-            panic msg: "there is no \{dateText :d}" :at
-        }
-        ok: (d.hour < 24) and (d.minute < 60) and (d.second < 60) and (d.nanosecond < 1000000000)
-        if ok then return
-        bad: "there is no hour \{d.hour}, minute \{d.minute}, second \{d.second}"
-        panic msg: "\{bad}, nanosecond \{d.nanosecond}" :at
     }
 
     # the day of the week
     weekday: function {d: this.view at: system.callerPlace} out time.weekday is {
-        d.check :at
-        k: calendar.weekdayOf days: d.days
+        checkDatetime :d :at
+        k: calendar.weekdayOf days: (daysOf :d)
         if k == 0 then return time.weekday.monday
         if k == 1 then return time.weekday.tuesday
         if k == 2 then return time.weekday.wednesday
@@ -603,8 +872,8 @@ datetime: record {
     timestamp: function {
         d: this.view offset: time.offset at: system.callerPlace
     } out time.timestamp is {
-        d.check :at
-        since: d.sinceEpoch :offset
+        checkDatetime :d :at
+        since: sinceEpoch :d :offset
         return (
             time.timestamp
             seconds: since.seconds
@@ -613,27 +882,77 @@ datetime: record {
         )
     }
 
-    # days -- the days from 1970-01-01 to this date
-    days: function {d: this.view} out i64 is {
-        return (calendar.daysTo year: d.year month: d.month day: d.day)
+    # the date and time a clock shows that is never set, when the duration or the span `rhs`
+    # has gone by, or that it showed before when `rhs` is negative. The years and months of a
+    # span are added first, then its weeks and days, then the rest. A day that a month doesn't
+    # have becomes its last: a month after January 31 is February 28 or 29. Panics past the
+    # years a datetime has
+    +: function as { a: amount.generic } in {
+        d: this.view rhs: a at: system.callerPlace
+    } out type is {
+        checkDatetime :d :at
+        match (
+            a
+        ) case duration then return (later :d by: rhs :at) case span then {
+            return (later d: (daysLater :d by: rhs :at) by: (clockTime s: rhs) :at)
+        }
     }
 
-    # sinceEpoch -- the time from the start of 1970 to this date and time at
-    # `offset`
-    sinceEpoch: function {d: this.view offset: time.offset} out duration is {
+    # the span from `other` to this date and time, in the unit `largest` and those below it,
+    # negative when `other` is the later. Weeks are only counted when they are the largest
+    # unit. It is counted from here back, so `d + (d.since other).neg` is `other`. Months have
+    # different lengths, so `other.spanTo d`, counted from there, can be another span
+    since: function {
+        d: this.view other: type largest: spanunit.day at: system.callerPlace
+    } out span is {
+        return ((d.spanTo :other :largest :at).neg :at)
+    }
+
+    # the span from this date and time to `other`, in the unit `largest` and those below it,
+    # negative when `other` is the earlier. It is counted from here on, so
+    # `d + (d.spanTo other)` is `other`
+    spanTo: function {
+        d: this.view other: type largest: spanunit.day at: system.callerPlace
+    } out span is {
+        checkDatetime :d :at
+        checkDatetime d: other :at
+        apart: (sinceEpoch d: other offset: offset.utc) - (sinceEpoch :d offset: offset.utc)
+        if (rankOf u: largest) >= (rankOf u: spanunit.day) then {
+            return (clockSpan length: apart :largest :at)
+        }
+        # the days that are whole, and the rest of the same sign
+        way: wayOf length: apart
+        end: daysOf d: other
+        rest: (inDay d: other) - (inDay :d)
+        if (signOf n: rest) == (0 - way) then {
+            end = end - way
+            rest = rest + (way * dayNanos)
+        }
         return (
-            duration
-            seconds: d.shownSeconds - offset.seconds
-            nanoseconds: d.nanosecond.i64
+            datesBetween
+            from: (civil :d)
+            to: (calendar.dateOf days: end)
+            :largest
+            rest: (duration seconds: 0 nanoseconds: rest)
+            :at
         )
     }
 
-    # shownSeconds -- the seconds from the start of 1970 that a clock counts which shows
-    # this date and time
-    shownSeconds: function {d: this.view} out i64 is {
-        ofDay: d.hour.i64 * 3600 + (d.minute.i64 * 60) + d.second
-        return d.days * calendar.daySeconds + ofDay
+    # whether this is an earlier date and time than `rhs`
+    <: function {d: this.view rhs: type} out bool is {
+        a: shownSeconds :d
+        b: shownSeconds d: rhs
+        return (if a == b then d.nanosecond < rhs.nanosecond else a < b)
     }
+
+    # whether this is an earlier date and time than `rhs`, or the same
+    <=: function {d: this.view rhs: type} out bool is { return (rhs < d).not }
+
+    # whether this is a later date and time than `rhs`
+    >: function {d: this.view rhs: type} out bool is { return rhs < d }
+
+    # whether this is a later date and time than `rhs`, or the same
+    >=: function {d: this.view rhs: type} out bool is { return (d < rhs).not }
 
     # the date and time in text: `2026-12-18T14:05:06.25`. `precision` is the
     # number of fraction digits, as timestamp's `string` takes it
@@ -665,6 +984,140 @@ datetime: record {
             return ((resultval type e: parseerror).ok d)
         }
     }
+}
+
+# checkDatetime -- panic when there is no such date or time
+checkDatetime: function {d: datetime at: system.callerPlace} is {
+    if (calendar.dateExists year: d.year month: d.month day: d.day).not then {
+        panic msg: "there is no \{dateText :d}" :at
+    }
+    ok: (d.hour < 24) and (d.minute < 60) and (d.second < 60) and (d.nanosecond < 1000000000)
+    if ok then return
+    bad: "there is no hour \{d.hour}, minute \{d.minute}, second \{d.second}"
+    panic msg: "\{bad}, nanosecond \{d.nanosecond}" :at
+}
+
+# shown -- what a clock shows that counted `seconds` seconds and `nanosecond` nanoseconds
+# since it showed the start of 1970
+shown: function {seconds: i64 nanosecond: i64} out datetime is {
+    days: calendar.floorDiv a: seconds b: calendar.daySeconds
+    rest: seconds - (days * calendar.daySeconds)
+    d: calendar.dateOf :days
+    return (
+        datetime
+        year: d.year
+        month: d.month
+        day: d.day
+        hour: (rest / 3600).u8.orPanic
+        minute: (rest / 60 % 60).u8.orPanic
+        second: (rest % 60).u8.orPanic
+        nanosecond: nanosecond.u32.orPanic
+    )
+}
+
+# daysLater -- the date later by the days of the span `by` and by what is longer than a day,
+# at the same time of day
+daysLater: function {d: datetime by: span at: system.callerPlace} out datetime is {
+    m: calendar.monthsLater from: (civil :d) months: by.years * 12 + by.months
+    days: (calendar.dayOf d: m) + (by.weeks * 7) + by.days
+    return (
+        within
+        seconds: days * calendar.daySeconds + (ofDay :d)
+        nanosecond: d.nanosecond
+        :at
+    )
+}
+
+# later -- the date and time `by` later
+later: function {d: datetime by: duration at: system.callerPlace} out datetime is {
+    nanos: d.nanosecond.i64 + by.subsecond
+    carry: calendar.floorDiv a: nanos b: perSecond
+    seconds: ((shownSeconds :d) + carry).addSaturating rhs: by.seconds
+    return (within :seconds nanosecond: nanos - (carry * perSecond) :at)
+}
+
+# within -- `shown`, or a panic when it is past the years a datetime has
+within: function {seconds: i64 nanosecond: i64 at: system.callerPlace} out datetime is {
+    first: (calendar.daysTo year: -9999 month: 1 day: 1) * calendar.daySeconds
+    past: (calendar.daysTo year: 10000 month: 1 day: 1) * calendar.daySeconds
+    if (seconds < first) or (seconds >= past) then {
+        panic msg: "a datetime outside -9999-01-01 to 9999-12-31" :at
+    }
+    return (shown :seconds :nanosecond)
+}
+
+# civil -- the date alone
+civil: function {d: datetime} out calendar.civildate is {
+    return (calendar.civildate year: d.year month: d.month day: d.day)
+}
+
+# ofDay -- the seconds from midnight to the time of day
+ofDay: function {d: datetime} out i64 is {
+    return d.hour.i64 * 3600 + (d.minute.i64 * 60) + d.second
+}
+
+# inDay -- the time from midnight to the time of day, in nanoseconds
+inDay: function {d: datetime} out i64 is {
+    return (ofDay :d) * perSecond + d.nanosecond
+}
+
+# daysOf -- the days from 1970-01-01 to this date
+daysOf: function {d: datetime} out i64 is {
+    return (calendar.daysTo year: d.year month: d.month day: d.day)
+}
+
+# sinceEpoch -- the time from the start of 1970 to this date and time at
+# `offset`
+sinceEpoch: function {d: datetime offset: time.offset} out duration is {
+    return (
+        duration
+        seconds: (shownSeconds :d) - offset.seconds
+        nanoseconds: d.nanosecond.i64
+    )
+}
+
+# shownSeconds -- the seconds from the start of 1970 that a clock counts which shows
+# this date and time
+shownSeconds: function {d: datetime} out i64 is {
+    return (daysOf :d) * calendar.daySeconds + (ofDay :d)
+}
+
+# datesBetween -- the span from the date `from` to the date `to`, in the unit `largest`, a day
+# or longer, and those below it, and `rest` after that, of the same sign, in
+# hours and what is shorter
+datesBetween: function {
+    from: calendar.civildate
+    to: calendar.civildate
+    largest: spanunit
+    rest: duration
+    at: system.callerPlace
+} out span is {
+    s: clockSpan length: rest largest: spanunit.hour :at
+    if (rankOf u: largest) >= (rankOf u: spanunit.week) then {
+        s.days = (calendar.dayOf d: to) - (calendar.dayOf d: from)
+        if (rankOf u: largest) == (rankOf u: spanunit.week) then {
+            s.weeks = s.days / 7
+            s.days = s.days % 7
+        }
+        return s
+    }
+    m: calendar.monthsBetween :from :to
+    years: if (rankOf u: largest) == (rankOf u: spanunit.year) then m.months / 12 else 0.i64
+    s.years = years
+    s.months = m.months - (years * 12)
+    s.days = m.days
+    return s
+}
+
+# signOf -- 1, 0 or -1: whether `n` is above 0, 0 or below it
+signOf: function {n: i64} out i64 is {
+    if n > 0 then return 1
+    return (if n < 0 then -1.i64 else 0.i64)
+}
+
+# wayOf -- the sign of `length`
+wayOf: function {length: duration} out i64 is {
+    return (signOf n: (if length.seconds != 0 then length.seconds else length.subsecond.i64))
 }
 
 # ---- time zones ----
@@ -811,7 +1264,7 @@ zone: record {
 
     # when a clock in the zone shows `d`: once, twice or never
     find: function {z: this.view d: datetime at: system.callerPlace} out localtime is {
-        d.check :at
+        checkDatetime :d :at
         match (
             z.kind
         ) case fixed then return (
@@ -821,7 +1274,7 @@ zone: record {
             localtime.once
             (d.timestamp offset: time.offset.utc :at)
         ) case kept then {
-            l: rules.localAt b: (zonefiles.rulesAt place: z.kind) shown: d.shownSeconds
+            l: rules.localAt b: (zonefiles.rulesAt place: z.kind) shown: (shownSeconds :d)
             first: d.timestamp offset: (time.offset seconds: l.first) :at
             if l.times == 1 then return (localtime.once first)
             both: twotimes :first second: (d.timestamp offset: (time.offset seconds: l.second) :at)
@@ -875,6 +1328,8 @@ zoned: record {
         :string
         :+
         :-
+        :since
+        :spanTo
         :==
         :hash
         :<
@@ -917,7 +1372,7 @@ zoned: record {
         match (
             n
         ) case some then {
-            if m.zone.isUnknown then r.append "Z" else r.append o.nearestMinute.string
+            if m.zone.isUnknown then r.append "Z" else r.append (nearestMinute :o).string
             r.append "[\{n}]"
         } case none then {
             r.append o.string
@@ -926,9 +1381,93 @@ zoned: record {
         return r
     }
 
-    # the moment `rhs` later, or earlier when it is negative, in the same zone
-    +: function {m: this.view rhs: duration at: system.callerPlace} out type is {
-        return (meta.create timestamp: (m.timestamp.+ rhs :at) zone: m.zone)
+    # the moment that is the duration or the span `rhs` later, or earlier when it is negative, in
+    # the same zone. A day later the clocks show the same time of day, so on a day when they
+    # are set it is not 24 hours: the days of a span and what is longer are added to the
+    # date, as a datetime adds them, `timestamp` of the zone finds the moment, and hours and
+    # shorter parts are added to that
+    +: function as { a: amount.generic } in {
+        m: this.view rhs: a at: system.callerPlace
+    } out type is {
+        match (
+            a
+        ) case duration then {
+            return (meta.create timestamp: (m.timestamp.+ rhs :at) zone: m.zone)
+        } case span then {
+            t: m.timestamp
+            if (hasDays s: rhs) then t = (
+                m.zone.timestamp
+                d: (daysLater d: m.datetime by: rhs :at)
+                :at
+            )
+            return (meta.create timestamp: (t.+ (clockTime s: rhs) :at) zone: m.zone)
+        }
+    }
+
+    # the span from `other` to this moment, in the unit `largest` and those below it, negative
+    # when `other` is the later. Hours are the largest unit unless another is asked for: they
+    # are the same in every zone. Days and longer are those of the zone's clocks, so both
+    # moments must be in the same zone then. It is counted from here back, as a datetime's
+    # `since` counts: `m + (m.since other).neg` is `other`
+    since: function {
+        m: this.view other: type largest: spanunit.hour at: system.callerPlace
+    } out span is {
+        return ((m.spanTo :other :largest :at).neg :at)
+    }
+
+    # the span from this moment to `other`, by the rules of `since`, negative when `other` is
+    # the earlier. It is counted from here on, so `m + (m.spanTo other)` is `other`
+    spanTo: function {
+        m: this.view other: type largest: spanunit.hour at: system.callerPlace
+    } out span is {
+        total: other.timestamp - m.timestamp
+        if (rankOf u: largest) >= (rankOf u: spanunit.hour) then {
+            return (clockSpan length: total :largest :at)
+        }
+        if m.zone != other.zone then {
+            (
+                panic
+                msg: "days between two time zones, \{m.string} and \{other.string}: use `inZone` first"
+                :at
+            )
+        }
+        near: m.datetime
+        far: other.datetime
+        way: wayOf length: total
+        end: daysOf d: far
+        if (way == 0) or ((signOf n: end - (daysOf d: near)) != way) then {
+            return (clockSpan length: total largest: spanunit.hour :at)
+        }
+        # the moment on the last day when the clocks show the time of day of this one. The
+        # last day doesn't count when that is past `other`, by the clocks or, on a day when
+        # they are set, by the time itself
+        last: m.onDay days: end shown: near :at
+        moved: ((inDay d: last.datetime) != (inDay d: near)) or ((daysOf d: last.datetime) != end)
+        early: moved and ((signOf n: (inDay d: far) - (inDay d: near)) == (0 - way))
+        for early or ((wayOf length: other - last) == (0 - way)) loop {
+            early = false
+            end = end - way
+            last = m.onDay days: end shown: near :at
+        }
+        return (
+            datesBetween
+            from: (civil d: near)
+            to: (calendar.dateOf days: end)
+            :largest
+            rest: other - last
+            :at
+        )
+    }
+
+    # onDay -- the moment on the day `days` after 1970-01-01 when the clocks show the time of
+    # day of `shown`, which is what they show at this moment
+    onDay: function {
+        m: this.view days: i64 shown: time.datetime at: system.callerPlace
+    } out type is {
+        if days == (daysOf d: shown) then return m
+        seconds: days * calendar.daySeconds + (ofDay d: shown)
+        d: within :seconds nanosecond: shown.nanosecond :at
+        return (m.zone.at :d :at)
     }
 
     # the time from `rhs` to this moment, whatever zones the two are told in
