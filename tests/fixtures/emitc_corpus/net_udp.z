@@ -1,0 +1,100 @@
+# net_udp -- single messages between two sockets: each arrives whole, however long or empty it
+# is, and says who sent it; a limit for the wait; and one that nobody takes harms nothing
+public: unit {
+    :main
+}
+
+# opened -- a socket at `address`
+opened: function {address: net.address} out net.UdpSocket is {
+    r: net.openUdp :address port: 0
+    if r.err then panic msg: r.text
+    r.readLimit = optionval.some (time.seconds 60)
+    return r.take
+}
+
+# Echo -- sends the length of each message back to its sender, until an empty one comes
+Echo: class { u: net.UdpSocket } as {
+    task: (thread.Task null).implement
+    call: function {t: this} is {
+        for true loop {
+            m: got u: t.u
+            t.u.send from: "\{m.bytes.length} bytes".byteView to: m.from
+            if m.bytes.length == 0 then return
+        }
+    }
+}
+
+# got -- the next message to `u`
+got: function {u: net.UdpSocket} out net.Message is {
+    m: u.receive
+    if m.err then panic msg: m.text
+    return m.take
+}
+
+main: function is {
+    server: opened address: net.address.localhost
+    there: server.at
+    echo: thread.spawn task: (Echo u: server.take)
+    c: opened address: net.address.localhost
+
+    # the longest message there is, an empty one between two others, and none is cut or joined
+    long: Bytes
+    for each i: 65507.times loop long.append (i % 251).u8.orPanic
+    for each size: ("5 65507 1 0".split sep: " ") loop {
+        n: (u64.parse size).orPanic
+        c.send from: (long.byteView.slice from: 0 to: n) to: there
+        m: got u: c
+        print "\{m.bytes.byteView.stringView.orPanic} from the server \{m.from == there}"
+    }
+    echo.join
+
+    # its bytes arrive as they were sent
+    d: opened address: net.address.localhost
+    d.send from: long.byteView to: c.at
+    m: got u: c
+    same: m.bytes.length == long.length
+    for each i: m.bytes.length.times loop {
+        if (m.bytes.get :i) != (long.get :i) then same = false
+    }
+    print "the same bytes \{same}, from the other \{m.from == d.at}"
+
+    # one byte more than a message can have
+    long.append 0x00
+    big: d.send from: long.byteView to: c.at
+    print "a longer one is sent \{big.ok}"
+
+    # nobody is there: no error of this message, nor of what comes after it
+    gone: opened address: net.address.localhost
+    nobody: gone.at
+    gone = d.take
+    print "sent to nobody \{(c.send from: "x".byteView to: nobody).ok}"
+    c.readLimit = optionval.some (time.milliseconds 50)
+    late: c.receive
+    if late.err then print "nothing came: \{late.text}, \{late.kind.timedout}"
+    gone.send from: "after".byteView to: c.at
+    c.readLimit = optionval.some (time.seconds 60)
+    m = got u: c
+    print "then \{m.bytes.byteView.stringView.orPanic}"
+
+    # a port that another socket has
+    again: net.openUdp address: net.address.localhost port: c.port
+    if again.err then print "taken: \{again.kind.addressinuse}"
+
+    # a socket for both kinds of address, which an IPv4 message reaches from an IPv4 address
+    six: net.openUdp address: net.address.anyIpv6 port: 0
+    match (
+        six
+    ) case ok then {
+        six.readLimit = optionval.some (time.seconds 60)
+        (
+            c.send
+            from: "to both".byteView
+            to: (net.endpoint address: net.address.localhost port: six.port)
+        )
+        who: (got u: six).from
+        six.send from: "and back".byteView to: who
+        print "it is \{who == c.at}"
+        m = got u: c
+        print m.bytes.byteView.stringView.orPanic
+    } case err then print "it is true\nand back"
+}

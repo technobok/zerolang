@@ -107,6 +107,8 @@
 </li>
 <li><a href="#waiting-with-a-limit">Waiting With a Limit</a>
 </li>
+<li><a href="#single-messages">Single Messages</a>
+</li>
 </ul>
 </li>
 </ul>
@@ -154,6 +156,7 @@ main: function is {
 <p>All functions that can fail return a result with an <code>io.IoError</code>. Its <a href="./stdlib_io.html#errors">kind</a> says what has happened, for example
 <code>refused</code> if nothing listens on the port, and <code>disconnected</code> if the other side is gone.</p>
 <p>A connection and a listener close when they end, as a <code>File</code> does. Call <code>close</code> to close one earlier, and to learn whether that worked.</p>
+<p>Programs that send single messages and not a stream use UDP: see <a href="#single-messages">Single Messages</a>.</p>
 <h2 id="addresses"><a href="#addresses">2. Addresses</a></h2>
 <p>A <code>net.address</code> is the address of a computer: IPv4 such as <code>192.168.1.10</code>, or IPv6 such as <code>2001:db8::1</code>. A <code>net.endpoint</code> is an address and a port
 on it. Both are small values. They can be copied, compared with <code>==</code>, and used as the keys of a map. Addresses can be sorted too.</p>
@@ -256,6 +259,10 @@ on it. Both are small values. They can be copied, compared with <code>==</code>,
 <tr>
 <td><code>a.unmap</code></td>
 <td>the IPv4 address inside an IPv6 address, or else the same address</td>
+</tr>
+<tr>
+<td><code>a.toIpv6</code></td>
+<td>the IPv6 address that holds an IPv4 address, or else the same address</td>
 </tr>
 <tr>
 <td><code>a.zone</code>, <code>a.withZone zone: n</code></td>
@@ -486,6 +493,63 @@ closed after it. Each handle that <code>share</code> gives has limits of its own
     }
 }</code></pre>
 <p>If a signal interrupts the wait, the result is <code>false</code>, and not an error.</p>
+<h2 id="single-messages"><a href="#single-messages">7. Single Messages</a></h2>
+<p>A <code>UdpSocket</code> sends and receives messages over UDP. There is no connection: each message is sent to an endpoint, and each one received says who sent it.</p>
+<pre><code class="language-zerolang">main: function is {
+    u: net.openUdp address: net.address.localhost port: 0
+    if u.err then panic msg: u.text
+    # to itself, as an example
+    s: u.send from: "hello".byteView to: u.at
+    if s.err then panic msg: s.text
+    m: u.receive
+    match (
+        m
+    ) case ok then {
+        print "\{m.bytes.length} bytes from \{m.from.string}"
+    } case err then {
+        io.eprintln m.text
+    }
+}</code></pre>
+<p><code>net.openUdp address: a port: p</code> returns the socket. The address is the one that it sends from and receives at: <code>net.address.any</code> for all IPv4 addresses of
+this computer, <code>net.address.anyIpv6</code> for IPv6 and IPv4, or <code>net.address.localhost</code> to reach this computer only. With the port 0, the system chooses one.</p>
+<table>
+<colgroup>
+<col style="width: 37%">
+<col style="width: 62%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Member</th>
+<th style="text-align: left">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>u.send from: bytes to: e</code></td>
+<td>sends the bytes to the endpoint <code>e</code> as one message</td>
+</tr>
+<tr>
+<td><code>u.receive</code></td>
+<td>waits for a message, and returns it. Its bytes are in <code>bytes</code>, and its sender in <code>from</code>.</td>
+</tr>
+<tr>
+<td><code>u.readLimit</code></td>
+<td>the longest that <code>receive</code> waits: see <a href="#waiting-with-a-limit">Waiting With a Limit</a></td>
+</tr>
+<tr>
+<td><code>u.at</code>, <code>u.port</code></td>
+<td>the endpoint that it receives at, and its port</td>
+</tr>
+<tr>
+<td><code>u.share</code></td>
+<td>another handle to the same socket, for another thread</td>
+</tr>
+</tbody>
+</table>
+<p>A message arrives whole or not at all, and it can be empty. The network can lose a message, deliver two in another order, or deliver one twice, and the sender
+isn't told. A program that needs an answer sets <code>readLimit</code> and sends again. A message has at most 65,507 bytes. On the internet, one with more than
+about 1,200 bytes is often lost.</p>
+<p>A socket at an open address receives messages from everybody, and a sender can write any address into a message. Don't trust <code>from</code> as a proof of who sent it.</p>
 </main>
 </body>
 </html>

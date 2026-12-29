@@ -85,6 +85,8 @@ All functions that can fail return a result with an [~ io.IoError]. Its [> to: .
 
 A connection and a listener close when they end, as a [~ File] does. Call [~ close] to close one earlier, and to learn whether that worked.
 
+Programs that send single messages and not a stream use UDP: see [> to: single-messages Single Messages].
+
 
 [== Addresses]
 
@@ -130,6 +132,7 @@ An address has these methods:
   [~ a.isLinkLocal]                               |whether it is for one link of a network, which no router passes on: [~ 169.254.0.0/16] or [~ "fe80::/10"]
   [~ a.isMulticast]                               |whether it stands for a group of computers: [~ 224.0.0.0/4] or [~ "ff00::/8"]
   [~ a.unmap]                                     |the IPv4 address inside an IPv6 address, or else the same address
+  [~ a.toIpv6]                                    |the IPv6 address that holds an IPv4 address, or else the same address
   [~ a.zone], [~ "a.withZone zone: n"]            |the number of the network interface, and the same address on another one
 
 [=== An IPv4 Address Inside an IPv6 Address]
@@ -313,3 +316,43 @@ An [~ io.File] has the method too, so that a program can wait for its standard i
   """]
 
 If a signal interrupts the wait, the result is [~ false], and not an error.
+
+
+[== Single Messages]
+
+A [~ UdpSocket] sends and receives messages over UDP. There is no connection: each message is sent to an endpoint, and each one received says who sent it.
+
+[code language: zerolang body: """
+  main: function is {
+      u: net.openUdp address: net.address.localhost port: 0
+      if u.err then panic msg: u.text
+      # to itself, as an example
+      s: u.send from: "hello".byteView to: u.at
+      if s.err then panic msg: s.text
+      m: u.receive
+      match (
+          m
+      ) case ok then {
+          print "\{m.bytes.length} bytes from \{m.from.string}"
+      } case err then {
+          io.eprintln m.text
+      }
+  }
+  """]
+
+[~ "net.openUdp address: a port: p"] returns the socket. The address is the one that it sends from and receives at: [~ net.address.any] for all IPv4 addresses of
+this computer, [~ net.address.anyIpv6] for IPv6 and IPv4, or [~ net.address.localhost] to reach this computer only. With the port 0, the system chooses one.
+
+[table cols: "3 5"]:
+  Member                          |Meaning
+  [~ "u.send from: bytes to: e"]  |sends the bytes to the endpoint [~ e] as one message
+  [~ u.receive]                   |waits for a message, and returns it. Its bytes are in [~ bytes], and its sender in [~ from].
+  [~ u.readLimit]                 |the longest that [~ receive] waits: see [> to: waiting-with-a-limit Waiting With a Limit]
+  [~ u.at], [~ u.port]            |the endpoint that it receives at, and its port
+  [~ u.share]                     |another handle to the same socket, for another thread
+
+A message arrives whole or not at all, and it can be empty. The network can lose a message, deliver two in another order, or deliver one twice, and the sender
+isn't told. A program that needs an answer sets [~ readLimit] and sends again. A message has at most 65,507 bytes. On the internet, one with more than
+about 1,200 bytes is often lost.
+
+A socket at an open address receives messages from everybody, and a sender can write any address into a message. Don't trust [~ from] as a proof of who sent it.

@@ -6,6 +6,8 @@
 #
 # A connection and a listener close when their owner goes out of scope; `close` ends one
 # earlier, and says whether that worked.
+#
+# A UdpSocket sends and receives single messages, without a connection.
 
 # Public interface -- the definitions other units may reference; all other
 # top-level definitions are private to this unit.
@@ -22,6 +24,9 @@ public: unit {
     :connect
     :connectWithin
     :resolve
+    :UdpSocket
+    :openUdp
+    :Message
 }
 
 # address -- the address of a computer, IPv4 or IPv6
@@ -337,6 +342,90 @@ ended: function {c: Conn both: bool} out (Result null E: IoError) is {
     return ((Result null E: IoError).ok null)
 }
 
+# ---- single messages ----
+
+# openUdp -- a socket for UDP at `port` of one of this computer's addresses, which are the ones
+# it sends from and receives at: `address.any` for all with IPv4, `address.anyIpv6` for both
+# kinds, `address.localhost` for this computer alone. With port 0 the system chooses one
+openUdp: function {:address port: u16} out (Result UdpSocket E: IoError) is {
+    at: endpoint :address :port
+    o: openAt :at
+    if o.code != 0 then return (
+        (Result UdpSocket E: IoError).err
+        (failure code: o.code path: at.string.stringView)
+    )
+    none: (optionval time.duration).none
+    return (
+        (Result UdpSocket E: IoError).ok
+        (UdpSocket sock: o.sock at: o.at readLimit: none open: true)
+    )
+}
+
+# UdpSocket -- sends and receives single messages, of 65,507 bytes at most. Each arrives whole
+# or not at all: the network can lose one, bring two in another order, or bring one twice
+UdpSocket: class {
+    # what the operating system closes when the last handle to it ends
+    sock: socket
+    # its address, and the port, which the system chose when it was asked for port 0
+    at: endpoint
+    # the longest that a `receive` waits; none, as long as it takes. One that has waited so long
+    # is an error of kind `timedout`
+    readLimit: optionval time.duration
+    # whether it holds its socket: false in the zeroed storage of one that moved out
+    open: bool
+} as {
+    # the port it receives at
+    port: function {t: this.view} out u16 is { return t.at.port }
+    # send `from` to `to` as one message. That it was sent does not say that it arrives
+    send: function {t: this from: ByteView to: endpoint} out (Result null E: IoError) is {
+        far: to
+        # a socket for both kinds of address takes an IPv4 one in its IPv6 form
+        if t.at.address.isIpv6 then far.address = to.address.toIpv6
+        code: sendTo sock: t.sock :from to: far
+        if code != 0 then return (
+            (Result null E: IoError).err
+            (failure :code path: to.string.stringView)
+        )
+        return ((Result null E: IoError).ok null)
+    }
+    # wait for a message
+    receive: function {t: this} out (Result Message E: IoError) is {
+        bytes: Bytes
+        o: receiveFrom sock: t.sock into: bytes limit: t.readLimit
+        if o.code != 0 then return (
+            (Result Message E: IoError).err
+            (failure code: o.code path: "")
+        )
+        from: endpoint address: o.at.address.unmap port: o.at.port
+        return ((Result Message E: IoError).ok (Message :bytes :from))
+    }
+    # another handle to this socket, so that one thread can receive and another send
+    share: function {t: this} out (Result UdpSocket E: IoError) is {
+        o: another sock: t.sock
+        if o.code != 0 then return (
+            (Result UdpSocket E: IoError).err
+            (failure code: o.code path: "")
+        )
+        return (
+            (Result UdpSocket E: IoError).ok
+            (UdpSocket sock: o.sock at: t.at readLimit: t.readLimit open: true)
+        )
+    }
+    # release the socket
+    final: function {t: this} is {
+        if t.open then discard sock: t.sock
+        t.open = false
+    }
+}
+
+# Message -- what a UdpSocket has received
+Message: class {
+    # all of its bytes, which can be none
+    bytes: Bytes
+    # who sent it
+    from: endpoint
+}
+
 # ---- names ----
 
 # addressesOf -- the addresses of `host`, at least one
@@ -457,6 +546,15 @@ another: function {sock: socket} out opened is native
 
 # here -- this side's endpoint of a connection
 here: function {sock: socket} out endpoint is native
+
+# openAt -- a UDP socket at `at`; the answer has the port the system chose
+openAt: function {at: endpoint} out opened is native
+
+# sendTo -- send one message; the error, 0 for none
+sendTo: function {sock: socket from: ByteView to: endpoint} out i32 is native
+
+# receiveFrom -- append the next message to `into`; the answer has who sent it
+receiveFrom: function {sock: socket into: Bytes limit: optionval time.duration} out opened is native
 
 # failure -- the error `code` of the system as an IoError about `path`
 failure: function {code: i32 path: StringView.view} out IoError is native
