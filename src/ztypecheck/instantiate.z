@@ -4126,6 +4126,8 @@ inferGenericConstruction: function {
         return ztypes.tid.zero
     }
     enI: st.typing.reportCount
+    prevDep: st.walk.numericArgDependent
+    st.walk.numericArgDependent = false
     (
         inferConstructionSubs
         :st
@@ -4142,6 +4144,8 @@ inferGenericConstruction: function {
         :boundParams
         :tk
     )
+    dependent: st.walk.numericArgDependent
+    st.walk.numericArgDependent = prevDep
     st.popDiscard
     # an argument refused on the way said why: inference would only report the
     # parameter it was written for again, as one it cannot infer, and a type
@@ -4165,6 +4169,7 @@ inferGenericConstruction: function {
     ) then {
         return ztypes.tid.zero
     }
+    if dependent then return (numberlessInstance :st :ast nid: call.nid :tplId :subs :valueSubs)
     if (subs.length + valueSubs.length) == 0 then return ztypes.tid.zero
     mid: (
         getOrMintSpec
@@ -4349,9 +4354,8 @@ genericTypeConstruction: function {
 
 # valuePartialConstruction -- a construction whose numeric generic argument
 # reads a parameter of the template being walked, in the walk with no instance:
-# a partial of the template, one per construction, which its members are read
-# through. It records the arguments that are known, and no type for the number.
-# Each instance's walk has the value and mints the concrete type.
+# a partial of the template (numberlessInstance), which its members are read
+# through. Each instance's walk has the value and mints the concrete type.
 valuePartialConstruction: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -4360,28 +4364,7 @@ valuePartialConstruction: function {
     subs: (IdMapV zast.nameid v: ztypes.tid).view
     valueSubs: (IdMapV zast.nameid v: u64).view
 } out ztypes.tid is {
-    mid: (st.walk.valuePartialAt.get key: call.nid).or d: ztypes.tid
-    if mid.isZero then {
-        # a copy: a view into the registry cannot be handed to the call that
-        # grows it
-        tplNm: st.reg.nameOf tid: tplId
-        mid = st.reg.newType name: tplNm.stringView typetype: ztypes.ztypetype.genericParam
-        st.reg.setGenericOrigin typeId: mid value: tplId
-        st.reg.setPartial typeId: mid value: true
-        for each pn: (
-            st.reg.genericParamNamesOf
-            tdecl: (st.typing.declIdOfType typeId: tplId)
-        ) loop {
-            v: valueSubs.get key: pn
-            arg: if v.some then ztypes.genericarg.valueArg v else ztypes.genericarg.typeArg (
-                (subs.get key: pn).or
-                d: ztypes.tid
-            )
-            st.reg.appendGenericArg specId: mid :arg
-        }
-        setPartialTypedefBase :st :ast partial: mid
-        st.walk.valuePartialAt.set key: call.nid value: mid
-    }
+    mid: numberlessInstance :st :ast nid: call.nid :tplId :subs :valueSubs
     gcal: stampNodeId n: (ast.nodes.getView i: call.callable)
     if gcal.notZero then stampGate :st nid: gcal tid: mid
     stampGate :st nid: call.nid tid: mid
@@ -4389,8 +4372,40 @@ valuePartialConstruction: function {
     return mid
 }
 
+# numberlessInstance -- what the call `nid` in a template's walk names of the
+# template `tplId`, where a number it is given is one only an instance has: a
+# partial, one per call, with the arguments that are known and no type for the
+# number. No body is checked for it: each instance's walk mints its own.
+numberlessInstance: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    nid: zast.nodeid
+    tplId: ztypes.tid
+    subs: (IdMapV zast.nameid v: ztypes.tid).view
+    valueSubs: (IdMapV zast.nameid v: u64).view
+} out ztypes.tid is {
+    known: (st.walk.valuePartialAt.get key: nid).or d: ztypes.tid
+    if known.notZero then return known
+    # a copy: a view into the registry cannot be handed to the call that
+    # grows it
+    tplNm: st.reg.nameOf tid: tplId
+    mid: st.reg.newType name: tplNm.stringView typetype: ztypes.ztypetype.genericParam
+    st.reg.setGenericOrigin typeId: mid value: tplId
+    st.reg.setPartial typeId: mid value: true
+    params: st.reg.genericParamNamesOf tdecl: (st.typing.declIdOfType typeId: tplId)
+    for each pn: params loop {
+        arg: ztypes.genericarg.typeArg ((subs.get key: pn).or d: ztypes.tid)
+        v: valueSubs.get key: pn
+        if v.some then arg = ztypes.genericarg.valueArg v
+        st.reg.appendGenericArg specId: mid :arg
+    }
+    setPartialTypedefBase :st :ast partial: mid
+    st.walk.valuePartialAt.set key: nid value: mid
+    return mid
+}
+
 # lacksNumber -- `tid` is what a construction over a number only an instance has
-# builds in the template's walk (valuePartialConstruction).
+# builds in the template's walk (numberlessInstance).
 lacksNumber: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} out bool is {
     if (st.reg.isPartialOf :tid).not then return false
     i: u64

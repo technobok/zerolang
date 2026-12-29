@@ -2645,7 +2645,11 @@ bindTypeArgSub: function {
             inBody: true
         )
         if naB.state.refused then return
-        valueSubs.set key: pk value: naB.bits
+        if naB.state.dependent then {
+            st.walk.numericArgDependent = true
+        } else {
+            valueSubs.set key: pk value: naB.bits
+        }
         return
     }
     anId: paramTypeBaseNameId :ast op: (ast.nodes.getView i: opId)
@@ -3533,12 +3537,15 @@ checkGenericTypedefCall: function {
     }
     subs: IdMapV zast.nameid v: ztypes.tid
     valSubs: IdMapV zast.nameid v: u64
-    if (typedefInstanceSubs :st :unitDecl :ast :call :tplId :fArg :subs :valSubs).not then {
-        return (typedefCallFailed :st :call :tplId)
-    }
+    prevDep: st.walk.numericArgDependent
+    st.walk.numericArgDependent = false
+    subsOk: typedefInstanceSubs :st :unitDecl :ast :call :tplId :fArg :subs :valSubs
+    dependent: st.walk.numericArgDependent
+    st.walk.numericArgDependent = prevDep
+    if subsOk.not then return (typedefCallFailed :st :call :tplId)
     tk: st.typing.declIdOfType typeId: tplId
     missing: typedefMissingParam :st :tk :subs :valSubs
-    if missing.notZero then {
+    if missing.notZero when dependent.not then {
         (
             reportTypedefMissingParam
             :st
@@ -3551,17 +3558,22 @@ checkGenericTypedefCall: function {
         )
         return (typedefCallFailed :st :call :tplId)
     }
-    mid: (
-        instantiate.getOrMintSpec
-        :st
-        scope: st.curScope
-        :ast
-        :unitDecl
-        templateId: tplId
-        :subs
-        :valSubs
-        fallbackArg: ztypes.tid.zero
-    )
+    mid: ztypes.tid
+    if dependent then {
+        mid = instantiate.numberlessInstance :st :ast nid: call.nid :tplId :subs valueSubs: valSubs
+    } else {
+        mid = (
+            instantiate.getOrMintSpec
+            :st
+            scope: st.curScope
+            :ast
+            :unitDecl
+            templateId: tplId
+            :subs
+            :valSubs
+            fallbackArg: ztypes.tid.zero
+        )
+    }
     if mid.isZero then return (typedefCallFailed :st :call :tplId)
     resolve.reportTypedefClash :ast :st tid: mid at: call.nid lineno: call.lineno colno: call.colno
     gcal: stampNodeId n: (ast.nodes.getView i: call.callable)
@@ -3843,6 +3855,12 @@ applyTypedefTypePins: function {
             valSubs.set key: arg.name value: pvv
             continue
         }
+        # a number only an instance has pins nothing yet
+        if (
+            st.reg.genericParamConstraintOf
+            tdecl: tk
+            paramName: arg.name
+        ).numKind.has when st.walk.numericArgDependent then continue
         pv: (pins.get key: arg.name).or d: ztypes.tid.zero
         if pv.isZero then {
             ok = false
@@ -4385,6 +4403,10 @@ bindCallNumericParam: function {
         return true
     }
     na: genericCallNumericArg :st :unitDecl :ast :call :tdecl :param
+    if na.state.dependent then {
+        st.walk.numericArgDependent = true
+        return true
+    }
     return (bindNumericArg valSubs: vsI :param :na)
 }
 
