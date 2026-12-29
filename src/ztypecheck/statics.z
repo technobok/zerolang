@@ -1616,7 +1616,7 @@ abstractSingletonOf: function {
     (
         st.typing.singletons.set
         key: gp
-        value: (ztyping.singleton instance: ztypes.tid :param value: ztypes.noConst)
+        value: (ztyping.singleton :param value: ztypes.noConst)
     )
     return gp
 }
@@ -2056,10 +2056,7 @@ bareNameDenotesType: function {
     tid: ztypes.tid
 } out bool is {
     if nameId.isZero then return false
-    # a type parameter of a declaration enclosing the site names the type it
-    # stands for: itself on the template's walk, its type on an instance's
-    gp: declare.genericParamInScope :st :ast :scope :nameId nid: zast.nodeid
-    if gp.notZero when (instantiate.monoSubstTid :st tid: gp) == tid then return true
+    if (paramNamesType :st :ast :scope :nameId :tid) then return true
     # an alias of a type enclosing the site names its target
     if tid.notZero when (
         (memberaccess.enclosingAsAliasTid :st :ast :scope :nameId) == tid
@@ -2091,6 +2088,18 @@ bareNameDenotesType: function {
     ecv: constValueOfMemberId :st :scope :ast :unitDecl :nameId
     constFailClear :st
     return ecv.kind.none
+}
+
+# paramNamesType -- `nameId` is a generic parameter of a declaration enclosing `scope`,
+# which names the type `tid`: the parameter itself on the template's walk, and on an
+# instance's the type it stands for, or the type of the number.
+paramNamesType: function {
+    st: zenv.ZSymbolTable ast: Ast scope: ztypes.declid nameId: zast.nameid tid: ztypes.tid
+} out bool is {
+    gp: declare.genericParamInScope :st :ast :scope :nameId nid: zast.nodeid
+    if gp.notZero when (instantiate.monoSubstTid :st tid: gp) == tid then return true
+    if (st.typing.isSingletonType :tid).not then return false
+    return (monoSingletonOf :st :nameId) == tid
 }
 
 # singletonPathAlias -- the singleton type the value of the unit-level definition
@@ -7896,6 +7905,43 @@ monoSingletonOf: function {st: zenv.ZSymbolTable.view nameId: zast.nameid} out z
     return (st.typing.singletonOf instance: (walkOwnerMono :st) param: nameId)
 }
 
+# walkedNumberName -- the numeric generic parameter whose type is the number's type
+# `tid` in the walked instance, or in one it belongs to; 0 where none is, and where
+# two are and the type doesn't tell which.
+walkedNumberName: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} out zast.nameid is {
+    if (st.typing.singletonValueOf :tid).isConst.not then return zast.nameid
+    named: ListVal zast.nameid
+    own: st.typing.curMonoStamp
+    for own.notZero loop {
+        addNumberParams :st inst: own :tid into: named
+        own = instanceAround reg: st.reg inst: own
+    }
+    if named.length != 1 then return zast.nameid
+    return (named.get i: 0)
+}
+
+# addNumberParams -- add to `into` each parameter whose type is the number's type `tid`
+# in the instance `inst`, once
+addNumberParams: function {
+    st: zenv.ZSymbolTable.view inst: ztypes.tid tid: ztypes.tid into: ListVal zast.nameid
+} is {
+    td: templateDeclOf reg: st.reg typing: st.typing tid: inst
+    for each pn: (st.reg.genericParamNamesOf tdecl: td) loop {
+        if (st.typing.singletonOf instance: inst param: pn) == tid when (into.contains pn
+        ).not then into.append pn
+    }
+}
+
+# instanceAround -- what the instance `inst` belongs to: the type that owns it, or, for
+# one that is recorded with none, that owns its template. 0 for one in no other.
+instanceAround: function {reg: ztypes.ZTypeRegistry.view inst: ztypes.tid} out ztypes.tid is {
+    around: reg.ownerTidOf tid: inst
+    if around.notZero then return around
+    template: reg.genericOriginOf tid: inst
+    if template.isZero then return around
+    return (reg.ownerTidOf tid: template)
+}
+
 # singletonAsBound -- a constant typed as a numeric parameter's singleton type,
 # as its bound's: the singleton's members are the bound's, so an operation on
 # it folds as the bound's does (`cap * 2` is a u32) and a conversion converts
@@ -10185,7 +10231,7 @@ unfoldedMemberWhy: function {
     ).notZero then return false
     # one a typedef's base has and a block leaves out was refused as that
     if (memberaccess.memberHiddenBy :st :ast :tid nameId: cn).notZero then return true
-    tn: specWrittenName :st :ast :tid
+    tn: moves.baseWrittenName :st :ast :tid
     mn: zast.nameTextAt :ast ref: cn
     msg: "type '\{tn}' has no member '\{mn}'"
     w: mn.length.u32.orPanic

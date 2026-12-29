@@ -635,7 +635,7 @@ typePathAliasTid: function {
     # an alias of the template's numeric parameter (`SAME: cap`) is the
     # instance's singleton type
     srow: st.typing.singletons.get key: target
-    if srow.some when srow.instance.isZero then {
+    if srow.some when srow.value.isConst.not then {
         isg: st.typing.singletonOf instance: inst param: srow.param
         if isg.notZero then return isg
     }
@@ -3933,7 +3933,7 @@ reportUnknownMemberAs: function {
         if stillMiss then {
             hMm: unknownMemberHint :st :ast :dp :bt :cnId
             cn: zast.nameTextAt :ast ref: cnId
-            btnMm: specWrittenName :st :ast tid: shown
+            btnMm: moves.baseWrittenName :st :ast tid: shown
             mMm: "type '\{btnMm}' has no member '\{cn}'"
             cnidMm: zast.nodeIdOf n: (ast.nodes.getView i: dp.child)
             cnlnMm: nodeLine n: (ast.nodes.getView i: dp.child)
@@ -5331,17 +5331,23 @@ templateNamedBase: function {
 }
 
 # walkedInstanceOf -- the instance of `template` whose walk is reading its
-# numeric generic parameter `param`: the instance the walk's singleton type for
-# the name belongs to, when that is an instance of `template`; 0 otherwise.
+# numeric generic parameter `param`: the walked instance, or the nearest one it
+# belongs to; 0 when none is an instance of `template` that has the parameter.
 walkedInstanceOf: function {
     st: zenv.ZSymbolTable.view template: ztypes.tid param: zast.nameid
 } out ztypes.tid is {
-    sg: statics.monoSingletonOf :st nameId: param
-    if sg.isZero then return ztypes.tid
-    row: st.typing.singletons.get key: sg
-    if row.none then return ztypes.tid
-    if (st.reg.genericOriginOf tid: row.instance) != template then return ztypes.tid
-    return row.instance
+    if (statics.monoSingletonOf :st nameId: param).isZero then return ztypes.tid
+    own: st.walk.consts.mono
+    if own.isZero then own = st.typing.curMonoStamp
+    for own.notZero loop {
+        if (st.reg.genericOriginOf tid: own) == template when (
+            st.typing.singletonOf
+            instance: own
+            :param
+        ).notZero then return own
+        own = statics.instanceAround reg: st.reg inst: own
+    }
+    return own
 }
 
 # refuseTemplateOnlyParam -- a numeric generic parameter read in `scope` through its

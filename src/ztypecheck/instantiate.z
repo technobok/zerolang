@@ -3414,10 +3414,40 @@ recordNumericArgConsts: function {
     }
 }
 
-# mintNumericSingletons -- each numeric generic argument of the instance
-# `monoId` as its parameter's singleton type: a typedef over the parameter's
-# bound, owned by the instance and named by the parameter, whose one value is
-# the argument. A compiler-provided template's instance (array, str) has none.
+# numberTypeOf -- the type of the number `bits` where a parameter is bound by `bound`: a
+# typedef over the bound whose one value is the number, named as a program writes the
+# number, `4.u64`. There is one for each bound and number, as there is one instance of
+# a template for each argument.
+numberTypeOf: function {
+    st: zenv.ZSymbolTable ast: Ast.view bound: ztypes.tid bits: u64
+} out ztypes.tid is {
+    key: ztyping.numberkey :bound :bits
+    known: st.typing.numberTypes.get :key
+    if known.some then return known
+    bn: st.reg.nameOf tid: bound
+    text: numberTextOf typing: st.typing :bound :bits
+    text.append "."
+    text.append bn
+    s: st.reg.newType name: text.stringView typetype: (st.reg.typetypeOf typeId: bound)
+    st.reg.setValtype typeId: s value: true
+    bnId: zast.poolFind pool: ast.names text: bn.stringView
+    st.typing.setTypedefBase tid: s base: (ztyping.typedefbase name: bnId tid: bound)
+    v: ztypes.typedConst c: (ztypes.makeIntConst v: (ztypes.bitsI64 b: bits)) numTid: s
+    st.typing.singletons.set key: s value: (ztyping.singleton param: zast.nameid value: v)
+    st.typing.numberTypes.set :key value: s
+    return s
+}
+
+# numberTextOf -- the number `bits` of a parameter bound by the type `bound`, as a
+# program writes it.
+numberTextOf: function {typing: ztyping.ZTyping.view bound: ztypes.tid bits: u64} out String is {
+    base: conform.typedefChaseTid :typing tid: bound
+    return (ztypes.numberText kind: (numerics.numKindOfTid :typing tid: base).kind :bits)
+}
+
+# mintNumericSingletons -- each numeric generic argument of the instance `monoId` as
+# its parameter's type there, the type of the number (numberTypeOf). A
+# compiler-provided template's instance (array, str) has none.
 mintNumericSingletons: function {
     ast: Ast
     st: zenv.ZSymbolTable
@@ -3444,24 +3474,7 @@ mintNumericSingletons: function {
             cd: st.reg.genericParamConstraintOf :tdecl paramName: pnm
             bt: statics.numericBoundTid :ast :st :scope :cd
             if bt.notZero then {
-                bits: vg
-                pt: zast.nameTextCopy :ast ref: pnm
-                s: (
-                    st.reg.newType
-                    name: pt.stringView
-                    typetype: (st.reg.typetypeOf typeId: bt)
-                    ownerTid: monoId
-                )
-                st.reg.setValtype typeId: s value: true
-                bn: st.reg.nameOf tid: bt
-                bnId: zast.poolFind pool: ast.names text: bn.stringView
-                st.typing.setTypedefBase tid: s base: (ztyping.typedefbase name: bnId tid: bt)
-                v: ztypes.typedConst c: (ztypes.makeIntConst v: (ztypes.bitsI64 b: bits)) numTid: s
-                (
-                    st.typing.singletons.set
-                    key: s
-                    value: (ztyping.singleton instance: monoId param: pnm value: v)
-                )
+                s: numberTypeOf :st :ast bound: bt bits: vg
                 st.typing.singletonAt.set key: (ztyping.constslot owner: monoId name: pnm) value: s
             }
         }
@@ -3471,8 +3484,7 @@ mintNumericSingletons: function {
 # joinUnitInstance -- an instance `monoId` of the template `tdecl` written in a
 # generic unit belongs to the unit's instance `encl` (0 for none): it reads that
 # instance's members by their bare names (instanceCopyOf), and takes, for each
-# numeric parameter it inherits from the unit, the singleton type of that
-# instance: the same parameter of the same instance is one type.
+# numeric parameter it inherits from the unit, the type that instance has for it.
 # mintNumericSingletons then mints only the template's own.
 joinUnitInstance: function {
     st: zenv.ZSymbolTable

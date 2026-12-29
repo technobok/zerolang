@@ -2902,9 +2902,7 @@ dissectionOwnerOf: function {
             ord: reg.paramOrdinalOf tdecl: (templateDeclOf :reg :typing tid: cur) :paramName
             if ord.some when ord < (reg.genericArgCount specId: cur) then return cur
         }
-        nxt: reg.ownerTidOf tid: cur
-        if nxt.isZero when orig.notZero then nxt = reg.ownerTidOf tid: orig
-        cur = nxt
+        cur = statics.instanceAround :reg inst: cur
     }
     return ztypes.tid.zero
 }
@@ -2955,22 +2953,26 @@ subjectText: function {
     return (zast.nameTextCopy :ast ref: name)
 }
 
-# dissectedArgText -- the argument `darg` the instance `ownerTid` bound its
-# template's parameter `paramName` to, as a diagnostic names it: a value as the
-# program writes it, a type's name, "" for none.
+# dissectedArgText -- what the dissection `ds` binds the parameter to, as a diagnostic
+# names it: a number as the program writes it, a type's name, "" for none.
 dissectedArgText: function {
     reg: ztypes.ZTypeRegistry.view
     typing: ztyping.ZTyping.view
     names: zast.StringPool.view
-    ownerTid: ztypes.tid
-    paramName: zast.nameid
-    darg: ztypes.genericarg
+    ds: dissection
 } out String is {
+    darg: ds.arg
     match (
         darg
     ) case valueArg then {
-        tdecl: typing.declIdOfType typeId: (reg.genericOriginOf tid: ownerTid)
-        return (reg.valueArgText :tdecl :paramName bits: darg)
+        if ds.number.notZero then return (
+            instantiate.numberTextOf
+            :typing
+            bound: ds.number
+            bits: darg
+        )
+        tdecl: typing.declIdOfType typeId: (reg.genericOriginOf tid: ds.inst)
+        return (reg.valueArgText :tdecl paramName: ds.param bits: darg)
     } case typeArg then {
         if darg.isZero then return "".string
         return (writtenTypeName :reg :typing :names tid: darg)
@@ -2978,7 +2980,7 @@ dissectedArgText: function {
 }
 
 # dissectedArmOf -- the statement a compile-time `match` over a generic
-# parameter runs in the instance `ownerTid` for `darg`: the first case naming
+# parameter runs for the dissection `ds`: the first case naming
 # the bound type, resolved where the template writes it (for a value
 # parameter, the bound numeral), else the else arm, else 0. The checker's
 # instance walk and the emitter both ask here, so the arm that is checked is the
@@ -2988,10 +2990,10 @@ dissectedArmOf: function {
     typing: ztyping.ZTyping.view
     ast: Ast.view
     m: zast.caserow.view
-    ownerTid: ztypes.tid
-    darg: ztypes.genericarg
+    ds: dissection
 } out zast.nodeid is {
     win: zast.nodeid
+    darg: ds.arg
     match (
         darg
     ) case valueArg then {
@@ -2999,7 +3001,7 @@ dissectedArmOf: function {
     } case typeArg then {
         # the template's own declaration is the scope its arms are written in --
         # through a copy of it (a class or unit instance's) to the declaration
-        tsc: templateDeclOf :reg :typing tid: ownerTid
+        tsc: templateDeclOf :reg :typing tid: ds.inst
         win = dissectArmByType :typing :ast :m scope: tsc :darg
     }
     if win.isZero then win = m.elseclause
@@ -3027,48 +3029,57 @@ branchScopeOf: function {
     return zast.nodeid
 }
 
-# dissection -- what a compile-time `match` dissects: a generic parameter, in the
-# instance that binds it.
+# dissection -- what a compile-time `match` dissects: a generic parameter that an
+# instance binds, or the number that the subject's type gives.
 dissection: record {
-    # the instance; 0 where the match is no dissection
+    # what the parameter is bound to; a type argument of no type where the match is
+    # no dissection
+    arg: ztypes.genericarg
+    # the instance whose walk binds the parameter; 0 for a number of the subject's type
     inst: ztypes.tid
-    # the parameter
+    # the parameter; 0 for a number of the subject's type
     param: zast.nameid
+    # the subject's type, where that gives the number
+    number: ztypes.tid
 }
 
-# numberDissection -- the numeric parameter whose type the typed match subject
-# `subject` has, in the instance that gives it its value: the parameter itself, one
-# read through an instance's name (`match B8.cap`), and a variable or a field that
-# holds its one value (`match size`). No instance for any other subject.
+# noDissection -- the match dissects nothing
+noDissection: function {} out dissection is {
+    return (
+        dissection
+        arg: ztypes.genericarg.typeArg ztypes.tid.zero
+        inst: ztypes.tid
+        param: zast.nameid
+        number: ztypes.tid
+    )
+}
+
+# numberDissection -- the number that the type of the typed match subject `subject`
+# gives: that of a numeric parameter in an instance, of one read through an instance's
+# name (`match B8.cap`), and of a variable or a field that holds its one value (`match
+# size`). None for any other subject.
 numberDissection: function {st: zenv.ZSymbolTable.view subject: zast.nodeid} out dissection is {
-    srow: st.typing.singletons.get key: (walkTypeOf :st nid: subject)
-    if srow.none then return (dissection inst: ztypes.tid param: zast.nameid)
-    return (dissection inst: srow.instance param: srow.param)
+    ds: noDissection
+    tid: walkTypeOf :st nid: subject
+    v: st.typing.singletonValueOf :tid
+    if v.isConst.not then return ds
+    ds.arg = ztypes.genericarg.valueArg (instantiate.constBits64 :st :v)
+    ds.number = tid
+    return ds
 }
 
 # recordNumberMatchFold -- a match on a number that an instance gives (numberDissection)
 # selects the arm of its value, wherever the match is written.
 recordNumberMatchFold: function {st: zenv.ZSymbolTable ast: Ast.view casenode: caseref} is {
     ds: numberDissection :st subject: casenode.subject
-    if ds.inst.isZero then return
+    if (dissectionArgFound darg: ds.arg).not then return
     mn: ast.nodes.getView i: casenode.nid
     if mn.caseexpr.not then return
-    darg: dissectedArgOf reg: st.reg typing: st.typing ownerTid: ds.inst paramName: ds.param
-    if (dissectionArgFound :darg).not then return
     pname: subjectText typing: st.typing :ast subject: mn.subject
     refuseNonNumeralCases :st :ast m: mn pname: pname.stringView
-    win: dissectedArmOf reg: st.reg typing: st.typing :ast m: mn ownerTid: ds.inst :darg
+    win: dissectedArmOf reg: st.reg typing: st.typing :ast m: mn :ds
     if win.isZero then {
-        (
-            refuseMissingDissectArm
-            :st
-            :ast
-            :casenode
-            :darg
-            pname: pname.stringView
-            paramName: ds.param
-            ownerTid: ds.inst
-        )
+        refuseMissingDissectArm :st :ast :casenode :ds pname: pname.stringView
         return
     }
     selectArm :st :casenode stmt: win
@@ -3129,21 +3140,10 @@ refuseMissingDissectArm: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
     casenode: caseref
-    darg: ztypes.genericarg
+    ds: dissection
     pname: StringView
-    paramName: zast.nameid
-    # the instance that binds the parameter
-    ownerTid: ztypes.tid
 } is {
-    desc: (
-        dissectedArgText
-        reg: st.reg
-        typing: st.typing
-        names: ast.names
-        :ownerTid
-        :paramName
-        :darg
-    )
+    desc: dissectedArgText reg: st.reg typing: st.typing names: ast.names :ds
     (
         addError
         :st
@@ -3167,7 +3167,6 @@ checkDissectedArm: function {
 } out ztypes.tid is {
     none: ztypes.tid.zero
     win: zast.nodeid
-    darg: ztypes.genericarg.typeArg ztypes.tid.zero
     pname: String
     # the arm's scope
     scope: zast.nodeid
@@ -3175,31 +3174,15 @@ checkDissectedArm: function {
         mn: ast.nodes.getView i: casenode.nid
         if mn.caseexpr then {
             pname = subjectText typing: st.typing :ast subject: mn.subject
-            darg = (
-                dissectedArgOf
-                reg: st.reg
-                typing: st.typing
-                ownerTid: ds.inst
-                paramName: ds.param
-            )
-            win = dissectedArmOf reg: st.reg typing: st.typing :ast m: mn ownerTid: ds.inst :darg
+            win = dissectedArmOf reg: st.reg typing: st.typing :ast m: mn :ds
             scope = branchScopeOf :ast clauses: mn.clauses elseclause: mn.elseclause stmt: win
-            if darg.valueArg then refuseNonNumeralCases :st :ast m: mn pname: pname.stringView
+            if ds.arg.valueArg then refuseNonNumeralCases :st :ast m: mn pname: pname.stringView
         }
     }
     rebindSkippedArms :st :ast :casenode :win
     selectArm :st :casenode stmt: win
     if win.isZero then {
-        (
-            refuseMissingDissectArm
-            :st
-            :ast
-            :casenode
-            :darg
-            pname: pname.stringView
-            paramName: ds.param
-            ownerTid: ds.inst
-        )
+        refuseMissingDissectArm :st :ast :casenode :ds pname: pname.stringView
         return none
     }
     armBlock: win
@@ -3226,7 +3209,7 @@ checkDissectedArm: function {
 # dissectionAt -- what a `match` in an instance's walk dissects at compile time: the
 # number that the subject's type gives, once the subject is typed (numberDissection),
 # or the generic parameter it names, which some instance on the way out binds
-# (dissectionParamName, dissectedArgOf). No instance where the match is no dissection:
+# (dissectionParamName, dissectedArgOf). None where the match is no dissection:
 # a local of a parameter's name is a value, and a name no instance binds -- a unit
 # constant, a type -- is matched as what it is.
 dissectionAt: function {
@@ -3237,10 +3220,10 @@ dissectionAt: function {
     # parameter is typed (its singleton) first
     typeOnly: bool
 } out dissection is {
-    none: dissection inst: ztypes.tid param: zast.nameid
+    none: noDissection
     if typeOnly.not then {
         ds: numberDissection :st subject: casenode.subject
-        if ds.inst.notZero then return ds
+        if (dissectionArgFound darg: ds.arg) then return ds
     }
     sn: atomNameId :ast n: (ast.nodes.getView i: casenode.subject)
     if sn.notZero when (st.lookupVarId nameId: sn).some then return none
@@ -3250,7 +3233,7 @@ dissectionAt: function {
     darg: dissectedArgOf reg: st.reg typing: st.typing ownerTid: inst paramName: pn
     if (dissectionArgFound :darg).not then return none
     if typeOnly when darg.valueArg then return none
-    return (dissection :inst param: pn)
+    return (dissection arg: darg :inst param: pn number: ztypes.tid)
 }
 
 # instanceDissection -- an instance walk's `match` that is a compile-time
@@ -3271,7 +3254,7 @@ instanceDissection: function {
     if st.typing.curMonoStamp.isZero then return (optionval.none ztypes.tid)
     if typeOnly.not when subjT.isZero then return (optionval.none ztypes.tid)
     ds: dissectionAt :st :ast :casenode :typeOnly
-    if ds.inst.isZero then return (optionval.none ztypes.tid)
+    if (dissectionArgFound darg: ds.arg).not then return (optionval.none ztypes.tid)
     # as for any match, the subject is a name; a type parameter is one
     if typeOnly.not then valuechecks.refuseSubject :st :ast :unitDecl nid: casenode.subject
     st.popTo marker: matchMarker
