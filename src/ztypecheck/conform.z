@@ -3784,6 +3784,21 @@ listElemTid: function {st: zenv.ZSymbolTable ast: Ast.view tid: ztypes.tid} out 
     return ztypes.tid
 }
 
+# refuseListMember -- a member of a list or a window that its element type cannot
+# support is refused: an operation the element lacks
+# (refuseListMemberWithoutElemOp), or its zero (refuseZeroFill). True when it
+# reported.
+refuseListMember: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    dp: dpref
+    bt: ztypes.tid
+    cnId: zast.nameid
+} out bool is {
+    if (refuseListMemberWithoutElemOp :st :ast :dp :bt :cnId) then return true
+    return (refuseZeroFill :st :ast :dp :bt :cnId)
+}
+
 # refuseListMemberWithoutElemOp -- `contains`, `indexOf`, `==` or `!=` read on a list
 # whose element type has no `==` of its own, or `sort` or `binarySearch` on one
 # whose element type has no `compare`: the members use the element's, so for
@@ -3845,6 +3860,60 @@ refuseListMemberWithoutElemOp: function {
         width: cn.length
     )
     return true
+}
+
+# refuseZeroFill -- `resize` read on a ListVal, or `clear` on a SpanVal, whose
+# element type has no zero (lacksZero): both write zeros, as an array starts with
+# them (valuechecks.refuseZerolessArray), and a static value's would be read through
+# as if it named data. A list's own members only shorten it. True when it reported.
+refuseZeroFill: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    dp: dpref
+    bt: ztypes.tid
+    cnId: zast.nameid
+} out bool is {
+    if st.typing.staticTypesSeen.not or (bt == st.typing.curMonoStamp) then return false
+    if (writesZeros :st :ast :bt :cnId).not then return false
+    elem: arrayElemTid reg: st.reg tid: bt
+    seen: ListVal ztypes.tid
+    if (lacksZero :st tid: elem :seen).not then return false
+    cn: zast.nameTextAt :ast ref: cnId
+    en: specWrittenName :st :ast tid: elem
+    n: ast.nodes.getView i: dp.child
+    (
+        addErrorWithHint
+        :st
+        nodeid: (zast.nodeIdOf :n)
+        lineno: (nodeLine :n)
+        colno: (nodeCol :n)
+        e: zast.err.typeError
+        msg: "'\{cn}' on a '\{(
+            specWrittenName
+            :st
+            :ast
+            tid: bt
+        )}' is refused: it writes zero values, and a static value has no zero"
+        note: "".string
+        hint: "write values of '\{en}': 'append' them to the list, or 'fill' the window"
+        width: cn.length
+    )
+    return true
+}
+
+# writesZeros -- `cnId` is the member of the instance `bt` that writes its element
+# type's zero: a ListVal's `resize`, a SpanVal's `clear`.
+writesZeros: function {
+    st: zenv.ZSymbolTable ast: Ast.view bt: ztypes.tid cnId: zast.nameid
+} out bool is {
+    org: st.reg.genericOriginOf tid: bt
+    if cnId == zast.wellKnown.slot.wkResize then return (
+        org == (stdtypes.stdTidRo :ast :st wk: zast.wellKnown.slot.tyListVal)
+    )
+    if cnId == zast.wellKnown.slot.wkClear then return (
+        org == (stdtypes.stdTidRo :ast :st wk: zast.wellKnown.slot.tySpanVal)
+    )
+    return false
 }
 
 # listElemHasCompare -- a list element type that has a `compare` of its own:
@@ -4136,7 +4205,7 @@ checkResolvedMember: function {
     aliasViaX: bool
 } out ztypes.tid is {
     # ahead of the use below, which has the member's body checked
-    if (refuseListMemberWithoutElemOp :st :ast :dp :bt :cnId) then return ztypes.tid
+    if (refuseListMember :st :ast :dp :bt :cnId) then return ztypes.tid
     # member-owner stamp: the use-site dotted path resolved a member of
     # `bt` (field, method, or tagged arm). Tooling reads the member's
     # declaration for go-to-definition; the emitter derives the owner
