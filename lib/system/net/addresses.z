@@ -1,0 +1,533 @@
+# addresses -- the addresses of computers on a network, as numbers and as text. No function
+# here asks the network or the system: a name such as `example.com` is no address.
+
+public: unit {
+    :address
+    :endpoint
+    :addresserror
+    :addressproblem
+}
+
+# address -- the address of a computer on a network: IPv4, `192.168.1.10`, or IPv6,
+# `2001:db8::1`. It is a small value, to compare, sort and look up in a map.
+#
+# An IPv6 address can hold an IPv4 one, `::ffff:192.168.1.10`. It is another address than
+# `192.168.1.10`, though the same computer; `unmap` gives the IPv4 address.
+address: record {
+    # an IPv4 address is the lowest 32 bits
+    bits: bits128
+    # the number of the network interface that an IPv6 address is on, or 0 when it does not
+    # say. An address such as `fe80::1` can be another computer on each interface
+    zone: 0.u32
+    isIpv6: false
+} as {
+    public: unit {
+        :localhost
+        :localhostIpv6
+        :any
+        :anyIpv6
+        :fromBytes
+        :parse
+        :bytes
+        :string
+        :isIpv4
+        :isIpv6
+        :zone
+        :withZone
+        :unmap
+        :isLocalhost
+        :isAny
+        :isPrivate
+        :isLinkLocal
+        :isMulticast
+        :==
+        :hash
+        :compare
+        :<
+        :<=
+        :>
+        :>=
+    }
+
+    # `127.0.0.1`, this computer itself
+    localhost: function out type is { return (meta.create bits: (bits128 low: 0x7f000001)) }
+
+    # `::1`, this computer itself
+    localhostIpv6: function out type is {
+        return (meta.create bits: (bits128 low: 1) isIpv6: true)
+    }
+
+    # `0.0.0.0`: for a server, every IPv4 address that this computer has
+    any: function out type is { return (meta.create bits: bits128) }
+
+    # `::`: for a server, every address that this computer has
+    anyIpv6: function out type is { return (meta.create bits: bits128 isIpv6: true) }
+
+    # the address with these bytes, the highest first: 4 of IPv4, or 16 of IPv6. None for
+    # another number of bytes
+    fromBytes: function {bytes: ByteView.view} out optionval type is {
+        if (bytes.length != 4) and (bytes.length != 16) then return (optionval.none type)
+        n: bits128
+        for each b: bytes loop {
+            n.high = (n.high << 8) | (n.low >> 56)
+            n.low = (n.low << 8) | b
+        }
+        return (optionval.some (meta.create bits: n isIpv6: bytes.length == 16))
+    }
+
+    # the address that `text` writes: `192.168.1.10`, `2001:db8::1`, `::ffff:192.168.1.10`, or
+    # `fe80::1%2`, which is on the network interface 2. A number of an IPv4 address has no 0
+    # in front, which some programs would read as octal
+    parse: function {text: StringView.view} out (resultval type e: addresserror) is {
+        if text.length == 0 then return (refused at: 0 problem: addressproblem.empty)
+        if (text.contains needle: ":").not then {
+            four: readIpv4 :text
+            match (
+                four
+            ) case err then return ((resultval type e: addresserror).err four) case ok then {
+                return (
+                    (resultval type e: addresserror).ok
+                    (meta.create bits: (bits128 low: four))
+                )
+            }
+        }
+        percent: (text.indexOf needle: "%").or d: text.length
+        zone: u32
+        if percent < text.length then {
+            n: wholeNumber text: (text.substring from: percent + 1 to: text.length) most: 0xffffffff
+            if n.none then return (refused at: percent + 1 problem: addressproblem.badZone)
+            zone = n.u32.or d: 0
+        }
+        groups: readIpv6 text: (text.substring from: 0 to: percent)
+        match (
+            groups
+        ) case err then return ((resultval type e: addresserror).err groups) case ok then {
+            return (
+                (resultval type e: addresserror).ok
+                (meta.create bits: groups :zone isIpv6: true)
+            )
+        }
+    }
+
+    # the bytes of the address, the highest first: 4 of IPv4, 16 of IPv6
+    bytes: function {a: this.view} out Bytes is {
+        r: Bytes
+        if a.isIpv6 then appendBytes :r n: a.bits.high count: 8
+        appendBytes :r n: a.bits.low count: (if a.isIpv6 then 8 else 4)
+        return r
+    }
+
+    # the address in text, an IPv6 one in its shortest form (RFC 5952): `2001:db8::1`
+    string: function {a: this.view} out String is {
+        r: String
+        if a.isIpv6 then appendIpv6 :r b: a.bits else appendIpv4 :r bits: a.bits.low
+        if a.zone != 0 then r.append "%\{a.zone}"
+        return r
+    }
+
+    # whether it is an IPv4 address; one inside an IPv6 address is not
+    isIpv4: function {a: this.view} out bool is { return a.isIpv6.not }
+
+    # the same IPv6 address on the network interface with this number, or on none with 0. An
+    # IPv4 address stays as it is
+    withZone: function {a: this.view zone: u32} out type is {
+        return (if a.isIpv6 then meta.create bits: a.bits :zone isIpv6: true else a)
+    }
+
+    # the IPv4 address inside `::ffff:192.168.1.10`; any other address stays as it is
+    unmap: function {a: this.view} out type is {
+        if (a.isIpv6 and (isMapped b: a.bits)).not then return a
+        return (meta.create bits: (bits128 low: a.bits.low & 0xffffffff))
+    }
+
+    # The questions below are asked of the IPv4 address when an IPv6 address holds one: a
+    # connection to `::ffff:127.0.0.1` ends on this computer as well.
+
+    # whether it is this computer itself: `127.0.0.0` to `127.255.255.255`, or `::1`
+    isLocalhost: function {a: this.view} out bool is {
+        u: a.unmap
+        return (
+            if u.isIpv6 then (u.bits.high == 0) and (u.bits.low == 1) else (u.bits.low >> 24) == 127
+        )
+    }
+
+    # whether it is `0.0.0.0` or `::`
+    isAny: function {a: this.view} out bool is {
+        u: a.unmap
+        return (u.bits.high == 0) and (u.bits.low == 0)
+    }
+
+    # whether it is for use inside one network only, and so no address on the internet:
+    # `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` (RFC 1918) and `fc00::/7` (RFC 4193)
+    isPrivate: function {a: this.view} out bool is {
+        u: a.unmap
+        if u.isIpv6 then return (u.bits.high >> 57) == 0x7e
+        return (
+            ((u.bits.low >> 24) == 10) or
+            ((u.bits.low >> 20) == 0xac1) or
+            ((u.bits.low >> 16) == 0xc0a8)
+        )
+    }
+
+    # whether it is for one link of a network, which no router passes on: `169.254.0.0/16` or
+    # `fe80::/10`. A computer gives itself such an address
+    isLinkLocal: function {a: this.view} out bool is {
+        u: a.unmap
+        return (if u.isIpv6 then (u.bits.high >> 54) == 0x3fa else (u.bits.low >> 16) == 0xa9fe)
+    }
+
+    # whether it stands for a group of computers: `224.0.0.0/4` or `ff00::/8`
+    isMulticast: function {a: this.view} out bool is {
+        u: a.unmap
+        return (if u.isIpv6 then (u.bits.high >> 56) == 0xff else (u.bits.low >> 28) == 0xe)
+    }
+
+    # the order of this address and `rhs`: IPv4 is before IPv6, then the lower number is first,
+    # then the lower zone
+    compare: function {a: this.view rhs: type} out ordering is {
+        if a.isIpv6 != rhs.isIpv6 then return (a.isIpv6.compare rhs: rhs.isIpv6)
+        if a.bits.high != rhs.bits.high then return (a.bits.high.compare rhs: rhs.bits.high)
+        if a.bits.low != rhs.bits.low then return (a.bits.low.compare rhs: rhs.bits.low)
+        return (a.zone.compare rhs: rhs.zone)
+    }
+    # whether this address is before `rhs`, by `compare`
+    <: function {a: this.view rhs: type} out bool is { return (a.compare :rhs).less }
+    # whether this address is `rhs`, or before it
+    <=: function {a: this.view rhs: type} out bool is { return (a.compare :rhs).greater.not }
+    # whether this address is after `rhs`
+    >: function {a: this.view rhs: type} out bool is { return (a.compare :rhs).greater }
+    # whether this address is `rhs`, or after it
+    >=: function {a: this.view rhs: type} out bool is { return (a.compare :rhs).less.not }
+}
+
+# endpoint -- an address and a port on it: where a program listens, or what it connects to
+endpoint: record {
+    :address
+    port: u16
+} as {
+    # the endpoint that `text` writes: `192.168.1.10:80`, or `[2001:db8::1]:80` with the
+    # address in brackets, as it has colons itself
+    parse: function {text: StringView.view} out (resultval type e: addresserror) is {
+        return (readEndpoint :text)
+    }
+
+    # the endpoint in text: `192.168.1.10:80`, `[2001:db8::1]:80`
+    string: function {p: this.view} out String is {
+        if p.address.isIpv6 then return "[\{p.address.string}]:\{p.port}"
+        return "\{p.address.string}:\{p.port}"
+    }
+}
+
+# addressproblem -- what a text has wrong that writes no address, or no endpoint
+addressproblem: variant {
+    empty: null
+    # a part of an IPv4 address is not a number from 0 to 255
+    badNumber: null
+    # a number of an IPv4 address has a 0 in front
+    leadingZero: null
+    # an IPv4 address has not four numbers
+    numberCount: null
+    # a part of an IPv6 address is not one to four hex digits
+    badGroup: null
+    # an IPv6 address has not eight groups, or has all eight and `::` as well
+    groupCount: null
+    # `::` is there twice
+    secondGap: null
+    # what follows `%` is not the number of a network interface
+    badZone: null
+    # an endpoint's IPv6 address is not in brackets, or something else is
+    badBrackets: null
+    # an endpoint's text ends before its port
+    missingPort: null
+    # the port is not a number from 0 to 65535
+    badPort: null
+}
+
+# addresserror -- why a text writes no address, or no endpoint, and where
+addresserror: record {
+    # the byte of the text the problem is at
+    at: u32
+    problem: addressproblem
+} as {
+    inText: stringable.implement
+    # where and why: `byte 4: a number has a 0 in front`
+    string: function {e: this.view} out String is {
+        return "byte \{e.at}: \{problemText p: e.problem}"
+    }
+}
+
+# problemText -- what is wrong with a text
+problemText: function {p: addressproblem} out StringView is {
+    match (
+        p
+    ) case empty then return "there is no text" case badNumber then {
+        return "an IPv4 address has a number from 0 to 255 here"
+    } case leadingZero then {
+        return "the number has a 0 in front"
+    } case numberCount then {
+        return "an IPv4 address has four numbers"
+    } case badGroup then {
+        return "an IPv6 address has one to four hex digits here"
+    } case groupCount then {
+        return "an IPv6 address has eight groups, or fewer and ::"
+    } case secondGap then {
+        return ":: can be there only once"
+    } case badZone then {
+        return "the number of a network interface follows %"
+    } case badBrackets then {
+        return "an IPv6 address, and no other, is in brackets before a port"
+    } case missingPort then {
+        return "the port is missing, such as :80"
+    } case badPort then {
+        return "the port is not a number from 0 to 65535"
+    }
+}
+
+# failed -- the problem at the byte `at`
+failed: function {at: u64 problem: addressproblem} out addresserror is {
+    return (addresserror at: (at.u32.or d: 0xffffffff) :problem)
+}
+
+# refused -- `address.parse`'s answer for `problem` at the byte `at`
+refused: function {at: u64 problem: addressproblem} out (resultval address e: addresserror) is {
+    return ((resultval address e: addresserror).err (failed :at :problem))
+}
+
+# nowhere -- `endpoint.parse`'s answer for `problem` at the byte `at`
+nowhere: function {at: u64 problem: addressproblem} out (resultval endpoint e: addresserror) is {
+    return ((resultval endpoint e: addresserror).err (failed :at :problem))
+}
+
+# ---- reading ----
+
+# readEndpoint -- what `endpoint.parse` does
+readEndpoint: function {text: StringView.view} out (resultval endpoint e: addresserror) is {
+    if text.length == 0 then return (nowhere at: 0 problem: addressproblem.empty)
+    if (text.startsWith prefix: "[") then return (readBrackets :text)
+    colon: text.lastIndexOf needle: ":"
+    if colon.none then return (nowhere at: text.length problem: addressproblem.missingPort)
+    before: text.substring from: 0 to: colon
+    if (before.contains needle: ":") then {
+        return (nowhere at: 0 problem: addressproblem.badBrackets)
+    }
+    return (withPort host: address.parse before from: 0 :text port: colon + 1)
+}
+
+# readBrackets -- the endpoint of a text that starts with a bracket
+readBrackets: function {text: StringView.view} out (resultval endpoint e: addresserror) is {
+    close: (text.indexOf needle: "]").or d: text.length
+    inside: text.substring from: 1 to: close
+    if (close == text.length) or (inside.contains needle: ":").not then {
+        return (nowhere at: 0 problem: addressproblem.badBrackets)
+    }
+    if (close + 1) == text.length then {
+        return (nowhere at: close + 1 problem: addressproblem.missingPort)
+    }
+    if ((text.byteAt i: close + 1).or d: 0) != ascii.colon then {
+        return (nowhere at: close + 1 problem: addressproblem.badBrackets)
+    }
+    return (withPort host: address.parse inside from: 1 :text port: close + 2)
+}
+
+# withPort -- the endpoint of `host`, which was read from the byte `from` of `text` on, and of
+# the port that is there from the byte `port` on
+withPort: function {
+    host: (resultval address e: addresserror) from: u64 text: StringView.view port: u64
+} out (resultval endpoint e: addresserror) is {
+    match (
+        host
+    ) case err then return (nowhere at: from + host.at problem: host.problem) case ok then {
+        n: wholeNumber text: (text.substring from: port to: text.length) most: 65535
+        if n.none then return (nowhere at: port problem: addressproblem.badPort)
+        return (
+            (resultval endpoint e: addresserror).ok
+            (endpoint address: host port: (n.u16.or d: 0))
+        )
+    }
+}
+
+# wholeNumber -- the number that `text` writes in decimal digits and nothing else, up to `most`
+wholeNumber: function {text: StringView.view most: u64} out optionval u64 is {
+    n: u64
+    for each b: text.byteView loop {
+        if (ascii.isDigit :b).not then return (optionval.none u64)
+        n = n * 10 + (b - 0c0)
+        if n > most then return (optionval.none u64)
+    }
+    return (if text.length == 0 then optionval.none u64 else optionval.some n)
+}
+
+# readIpv4 -- the 32 bits of an address of four numbers and the points between them
+readIpv4: function {text: StringView.view} out (resultval u64 e: addresserror) is {
+    bits: u64
+    from: u64
+    for each i: 4.times loop {
+        rest: text.substring :from to: text.length
+        point: (rest.indexOf needle: ".").or d: rest.length
+        part: rest.substring from: 0 to: point
+        n: wholeNumber text: part most: 255
+        if n.none then return (unreadable at: from problem: addressproblem.badNumber)
+        if (part.length > 1) and (part.startsWith prefix: "0") then {
+            return (unreadable at: from problem: addressproblem.leadingZero)
+        }
+        bits = (bits << 8) | n
+        from = from + point
+        # a point follows each number but the last, which ends the text
+        if i == 3 != (from == text.length) then {
+            return (unreadable at: from problem: addressproblem.numberCount)
+        }
+        from = from + 1
+    }
+    return ((resultval u64 e: addresserror).ok bits)
+}
+
+# unreadable -- readIpv4's answer for `problem` at the byte `at`
+unreadable: function {at: u64 problem: addressproblem} out (resultval u64 e: addresserror) is {
+    return ((resultval u64 e: addresserror).err (failed :at :problem))
+}
+
+# readIpv6 -- the bits of an address of eight groups of hex digits, of which `::` leaves out
+# those that are 0. The last two can be an IPv4 address
+readIpv6: function {text: StringView.view} out (resultval bits128 e: addresserror) is {
+    b: bits128
+    # how many groups there are, and how many are before the `::`
+    count: u64
+    gap: optionval.none u64
+    at: u64
+    if (text.startsWith prefix: "::") then {
+        gap = optionval.some count
+        at = 2
+    }
+    for at < text.length loop {
+        rest: text.substring from: at to: text.length
+        colon: (rest.indexOf needle: ":").or d: rest.length
+        part: rest.substring from: 0 to: colon
+        last: colon == rest.length
+        if last and (part.contains needle: ".") then {
+            if count > 6 then return (ungrouped :at problem: addressproblem.groupCount)
+            four: readIpv4 text: part
+            match (
+                four
+            ) case err then {
+                return (ungrouped at: at + four.at problem: four.problem)
+            } case ok then {
+                put :b group: count value: four >> 16
+                put :b group: count + 1 value: four & 0xffff
+            }
+            count = count + 2
+            break
+        }
+        if count == 8 then return (ungrouped :at problem: addressproblem.groupCount)
+        value: hexGroup text: part
+        if value.none then return (ungrouped :at problem: addressproblem.badGroup)
+        put :b group: count :value
+        count = count + 1
+        if last then break
+        at = at + colon + 1
+        if ((text.byteAt i: at).or d: 0) == ascii.colon then {
+            if gap.some then return (ungrouped at: at - 1 problem: addressproblem.secondGap)
+            gap = optionval.some count
+            at = at + 1
+        } else if at == text.length then {
+            return (ungrouped :at problem: addressproblem.badGroup)
+        }
+    }
+    # `::` stands for one group or more
+    if count == 8 != gap.none then {
+        return (ungrouped at: text.length problem: addressproblem.groupCount)
+    }
+    # the groups after it are the last ones of the eight
+    for each k: (count - (gap.or d: count)).times loop {
+        i: count - 1 - k
+        put :b group: 7 - k value: (groupOf :b :i)
+        if i != (7 - k) then put :b group: i value: 0
+    }
+    return ((resultval bits128 e: addresserror).ok b)
+}
+
+# ungrouped -- readIpv6's answer for `problem` at the byte `at`
+ungrouped: function {at: u64 problem: addressproblem} out (
+    resultval
+    bits128
+    e: addresserror
+) is {
+    return ((resultval bits128 e: addresserror).err (failed :at :problem))
+}
+
+# hexGroup -- the number that one to four hex digits write
+hexGroup: function {text: StringView.view} out optionval u64 is {
+    if (text.length == 0) or (text.length > 4) then return (optionval.none u64)
+    for each b: text.byteView loop {
+        if (ascii.isHexDigit :b).not then return (optionval.none u64)
+    }
+    return (optionval.some ((u64.parse text base: 16).or d: 0))
+}
+
+# ---- the bits of an address, and writing ----
+
+# bits128 -- the bits of an address
+bits128: record {
+    high: 0.u64
+    low: 0.u64
+}
+
+# groupOf -- the group `i`, from 0, of the eight that an IPv6 address has
+groupOf: function {b: bits128 i: u64} out u64 is {
+    half: if i < 4 then b.high else b.low
+    return (half >> (48 - (i % 4 * 16))) & 0xffff
+}
+
+# put -- make `value` the group `group`, from 0, of the eight
+put: function {b: bits128.borrow group: u64 value: u64} is {
+    shift: 48 - (group % 4 * 16)
+    others: 0xffffffffffffffff - (0xffff.u64 << shift)
+    if group < 4 then {
+        b.high = b.high & others | (value << shift)
+    } else b.low = b.low & others | (value << shift)
+}
+
+# isMapped -- whether these bits of an IPv6 address hold an IPv4 one: `::ffff:0:0/96`
+isMapped: function {b: bits128} out bool is {
+    return (b.high == 0) and ((b.low >> 32) == 0xffff)
+}
+
+# appendBytes -- append the lowest `count` bytes of `n`, the highest first
+appendBytes: function {r: Bytes.borrow n: u64 count: u64} is {
+    for each i: count.times loop r.append (((n >> (count - 1 - i * 8)) & 0xff).u8.or d: 0)
+}
+
+# appendIpv4 -- append the IPv4 address with these bits
+appendIpv4: function {r: String.borrow bits: u64} is {
+    r.append "\{(bits >> 24) & 0xff}.\{(bits >> 16) & 0xff}.\{(bits >> 8) & 0xff}.\{bits & 0xff}"
+}
+
+# appendIpv6 -- append the IPv6 address with these bits: `::` for its longest run of two
+# groups or more that are 0, the first of those as long, and the IPv4 address inside it as one
+appendIpv6: function {r: String.borrow b: bits128} is {
+    if (isMapped :b) then {
+        r.append "::ffff:"
+        appendIpv4 :r bits: b.low & 0xffffffff
+        return
+    }
+    from: 8.u64
+    length: 1.u64
+    run: u64
+    for each i: 8.u64.times loop {
+        run = if (groupOf :b :i) == 0 then run + 1 else 0
+        if run > length then {
+            length = run
+            from = i + 1 - run
+        }
+    }
+    i: u64
+    for i < 8 loop {
+        if i == from then {
+            r.append "::"
+            i = i + length
+        } else {
+            if (i > 0) and (i != (from + length)) then r.append ":"
+            r.append ((groupOf :b :i).text base: 16)
+            i = i + 1
+        }
+    }
+}

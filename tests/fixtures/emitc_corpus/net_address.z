@@ -1,0 +1,102 @@
+# net_address -- the addresses of computers: read from text and written, their bytes, what
+# kind of address one is, their order, and the endpoints with a port
+public: unit {
+    :main
+}
+
+# shown -- an address read from `text` and written again, with its kinds
+shown: function {text: StringView} is {
+    a: net.address.parse text
+    match (
+        a
+    ) case err then print "\{text} -- \{a.string}" case ok then {
+        line: "\{text} = \{a.string} \{encoding.hex.encode bytes: a.bytes.byteView}"
+        line.append (if a.isIpv4 then " IPv4" else " IPv6")
+        if a.isLocalhost then line.append " localhost"
+        if a.isAny then line.append " any"
+        if a.isPrivate then line.append " private"
+        if a.isLinkLocal then line.append " link-local"
+        if a.isMulticast then line.append " multicast"
+        if a.zone != 0 then line.append " zone \{a.zone}"
+        if a.unmap != a then line.append " holds \{a.unmap.string}"
+        print line
+    }
+}
+
+# place -- an endpoint read from `text` and written again
+place: function {text: StringView} is {
+    p: net.endpoint.parse text
+    match (
+        p
+    ) case err then print "\{text} -- \{p.string}" case ok then {
+        print "\{text} = \{p.string}, port \{p.port} of \{p.address.string}"
+    }
+}
+
+main: function is {
+    good: "127.0.0.1 0.0.0.0 255.255.255.255 10.1.2.3 172.15.255.255 172.16.0.0 172.31.255.255"
+    for each t: (good.split sep: " ") loop shown text: t
+    more: "192.168.1.10 169.254.7.7 224.0.0.1 ::1 :: 2001:DB8::1 fe80::1%2 fd00::1 ff02::fb"
+    for each t: (more.split sep: " ") loop shown text: t
+    # the longest run of zeros is left out, the first of two as long, never one alone
+    runs: "1:0:0:2:0:0:0:3 0:0:1:0:0:1:0:0 1:2:3:0:5:6:7:8 1:2:3:4:5:6:7:: ::2:3:4:5:6:7:8 1:0:0:0:0:0:0:0"
+    for each t: (runs.split sep: " ") loop shown text: t
+    # an IPv4 address inside
+    inside: "::ffff:192.168.1.10 ::ffff:7f00:1 64:ff9b::1.2.3.4 1:2:3:4:5:6:7.8.9.10"
+    for each t: (inside.split sep: " ") loop shown text: t
+    print ""
+    bad: "localhost 1.2.3 1.2.3.4.5 1.2.3.256 1.02.3.4 1.2.3. 1.2.3.4:80 : ::: 1::2::3 12345:: 1:2:3:4:5:6:7"
+    for each t: (bad.split sep: " ") loop shown text: t
+    worse: "1:2:3:4:5:6:7:8:9 1:2:3:4::5:6:7:8 1:2:3:4:5:6:7:1.2.3.4 ::1.2.3 ::1.2.3.4:5 1: g::1 fe80::1% fe80::1%eth0 [::1]"
+    for each t: (worse.split sep: " ") loop shown text: t
+    shown text: ""
+    print ""
+    ends: "127.0.0.1:80 [::1]:8080 [fe80::1%2]:443 [::ffff:1.2.3.4]:0 1.2.3.4:65535 1.2.3.4:00080"
+    for each t: (ends.split sep: " ") loop place text: t
+    none: "1.2.3.4 1.2.3.4: 1.2.3.4:65536 1.2.3.4:-1 ::1:80 [::1] [::1]80 [::1 [1.2.3.4]:80 [::x]:80 example.com:80 :80"
+    for each t: (none.split sep: " ") loop place text: t
+    place text: ""
+    print ""
+    print "\{net.address.localhost.string} \{net.address.localhostIpv6.string}"
+    print "\{net.address.any.string} \{net.address.anyIpv6.string}"
+    print (net.endpoint address: net.address.localhost port: 80).string
+    # an address inside another is another address, the same one on another interface too
+    a: (net.address.parse "1.2.3.4").orPanic
+    m: (net.address.parse "::ffff:1.2.3.4").orPanic
+    print "\{a == m} \{a == m.unmap} \{m.isIpv4} \{m.unmap.isIpv4}"
+    l: (net.address.parse "fe80::1").orPanic
+    print "\{l == (l.withZone zone: 3)} \{(l.withZone zone: 3).string} \{(
+        a.withZone
+        zone: 3
+    ).string}"
+    print "\{(net.address.fromBytes "abcd".byteView).some} \{(net.address.fromBytes "abc".byteView
+    ).some}"
+    # IPv4 before IPv6, then by the number, then by the zone
+    sorted: ListVal net.address
+    for each t: (
+        "::2 ::1 9.0.0.0 1::%2 1::%1 10.0.0.0 1:: 2.0.0.0 ::ffff:1.1.1.1".split
+        sep: " "
+    ) loop {
+        sorted.append (net.address.parse t).orPanic
+    }
+    sorted.sort
+    line: "sorted".string
+    for each s: sorted loop line.append " \{s.string}"
+    print line
+    # an address is a map's key, and an endpoint too
+    names: MapVR net.address V: String
+    names.set key: net.address.localhost value: "this one".string
+    names.set key: a value: "that one".string
+    for each h: ("127.0.0.1 ::ffff:1.2.3.4 1.2.3.4".split sep: " ") loop {
+        found: names.get (net.address.parse h).orPanic
+        match (
+            found
+        ) case some then print "\{h}: \{found}" case none then print "\{h}: not there"
+    }
+    counts: MapVV net.endpoint v: i64
+    counts.set key: (net.endpoint address: a port: 80) value: 7
+    print "\{(counts.get (net.endpoint address: a port: 80)).or d: 0} \{(
+        (counts.get (net.endpoint address: a port: 81)).or
+        d: 0
+    )}"
+}
