@@ -47,13 +47,10 @@ change: record {
 
 headerSize: 44.u64
 
-# byteOf -- the byte at `i`
-byteOf: function {b: ByteView.view i: u64} out u8 is { return (b.get :i) }
-
 # word -- the 32-bit number at `i`, its highest byte first
 word: function {b: ByteView.view i: u64} out u64 is {
-    n: 0.u64
-    for each k: 4.u64.times loop n = n * 256 + (byteOf :b i: i + k)
+    n: u64
+    for each k: 4.u64.times loop n = n * 256 + (b.get i: i + k)
     return n
 }
 
@@ -119,7 +116,7 @@ zoneMark: 0x545a6966.u64
 hasHeader: function {b: ByteView.view from: u64} out bool is {
     if (from + headerSize) > b.length then return false
     if (word :b i: from) != zoneMark then return false
-    return (byteOf :b i: from + 4) >= 0c2
+    return (b.get i: from + 4) >= 0c2
 }
 
 # extent -- the bytes from one place up to another
@@ -140,19 +137,19 @@ blockIn: function {b: ByteView.view} out optionval extent is {
     if (l.lineAt + 1) >= b.length then return bad
     if l.leaps != 0 then return bad
     if l.kinds == 0 then return bad
-    if (byteOf :b i: l.lineAt) != ascii.lf then return bad
+    if (b.get i: l.lineAt) != ascii.lf then return bad
     for each i: l.changes.times loop {
-        if (byteOf :b i: l.kindOfAt + i).u64 >= l.kinds then return bad
+        if (b.get i: l.kindOfAt + i).u64 >= l.kinds then return bad
         at: from + headerSize + (i * 8)
         if i > 0 when (momentOf :b i: at) <= (momentOf :b i: at - 8) then return bad
     }
     if l.nameBytes == 0 then return bad
-    if (byteOf :b i: l.namesAt + l.nameBytes - 1) != 0 then return bad
-    for each i: l.nameBytes.times loop if (byteOf :b i: l.namesAt + i) >= 0x80 then return bad
+    if (b.get i: l.namesAt + l.nameBytes - 1) != 0 then return bad
+    for each i: l.nameBytes.times loop if (b.get i: l.namesAt + i) >= 0x80 then return bad
     for each i: l.kinds.times loop {
         ahead: signed :b i: l.kindsAt + (i * 6)
         if (ahead > furthest) or (ahead < (0 - furthest.i64)) then return bad
-        if (byteOf :b i: l.kindsAt + (i * 6) + 5).u64 >= l.nameBytes then return bad
+        if (b.get i: l.kindsAt + (i * 6) + 5).u64 >= l.nameBytes then return bad
     }
     end: lineEnd :b from: l.lineAt + 1
     if end == b.length then return bad
@@ -164,7 +161,7 @@ blockIn: function {b: ByteView.view} out optionval extent is {
 # follows
 lineEnd: function {b: ByteView.view from: u64} out u64 is {
     at: from
-    for at < b.length while (byteOf :b i: at) != ascii.lf loop at = at + 1
+    for at < b.length while (b.get i: at) != ascii.lf loop at = at + 1
     return at
 }
 
@@ -236,7 +233,7 @@ phaseAt: function {b: ByteView.view seconds: i64} out phase is {
         if y.some then return (y.phaseAt :seconds)
     }
     if n == 0 then return (kindOf :b :l kind: 0)
-    return (kindOf :b :l kind: (byteOf :b i: l.kindOfAt + n - 1))
+    return (kindOf :b :l kind: (b.get i: l.kindOfAt + n - 1))
 }
 
 # changeAfter -- the first change later than `seconds`; none when there is no more
@@ -273,7 +270,7 @@ changeAt: function {b: ByteView.view l: layout i: u64} out change is {
     return (
         change
         at: (momentOf :b i: headerSize + (i * 8))
-        to: (kindOf :b :l kind: (byteOf :b i: l.kindOfAt + i))
+        to: (kindOf :b :l kind: (b.get i: l.kindOfAt + i))
     )
 }
 
@@ -334,7 +331,7 @@ shows: function {r: localoffsets.borrow ahead: i32} is {
 
 # changesUpTo -- how many of the changes are at `seconds` or before
 changesUpTo: function {b: ByteView.view l: layout seconds: i64} out u64 is {
-    low: 0.u64
+    low: u64
     high: l.changes
     for low < high loop {
         mid: low + high / 2
@@ -346,13 +343,13 @@ changesUpTo: function {b: ByteView.view l: layout seconds: i64} out u64 is {
 # kindOf -- the phase of the kind numbered `kind`
 kindOf: function {b: ByteView.view l: layout kind: u64} out phase is {
     at: l.kindsAt + (kind * 6)
-    name: l.namesAt + (byteOf :b i: at + 5)
+    name: l.namesAt + (b.get i: at + 5)
     end: name
-    for (byteOf :b i: end) != 0 loop end = end + 1
+    for (b.get i: end) != 0 loop end = end + 1
     return (
         phase
         ahead: ((signed :b i: at).i32.or d: 0)
-        dst: (byteOf :b i: at + 4) != 0
+        dst: (b.get i: at + 4) != 0
         nameAt: name
         nameEnd: end
     )
@@ -530,7 +527,7 @@ reader: record {
 
 # next -- the byte that is next, 0 at the end
 next: function {b: ByteView.view r: reader.view} out u8 is {
-    return (if r.at < r.end then byteOf :b i: r.at else 0.u8)
+    return (if r.at < r.end then b.get i: r.at else 0.u8)
 }
 
 # takes -- whether the byte `c` is next, read past when it is
