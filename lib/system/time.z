@@ -238,6 +238,7 @@ span: record {
         :neg
         :abs
         :string
+        :parse
     }
 
     # an amount of the parts given: `time.span months: 1 days: 2`. Panics when one is above 0
@@ -276,20 +277,34 @@ span: record {
 
     # 1 for an amount forward, -1 for one back, 0 when every part is 0
     sign: function {s: this.view at: system.callerPlace} out i64 is {
-        k: joined sign: 0 count: s.years most: 19998 name: "years" :at
-        k = joined sign: k count: s.months most: 239976 name: "months" :at
-        k = joined sign: k count: s.weeks most: 1043497 name: "weeks" :at
-        k = joined sign: k count: s.days most: 7304484 name: "days" :at
-        k = joined sign: k count: s.hours most: 175307616 name: "hours" :at
-        k = joined sign: k count: s.minutes most: 10518456960 name: "minutes" :at
-        k = joined sign: k count: s.seconds most: 631107417600 name: "seconds" :at
-        k = joined sign: k count: s.milliseconds most: 631107417600000 name: "milliseconds" :at
-        k = joined sign: k count: s.microseconds most: 631107417600000000 name: "microseconds" :at
+        k: joined sign: 0 count: s.years most: partFacts.years.most name: "years" :at
+        k = joined sign: k count: s.months most: partFacts.months.most name: "months" :at
+        k = joined sign: k count: s.weeks most: partFacts.weeks.most name: "weeks" :at
+        k = joined sign: k count: s.days most: partFacts.days.most name: "days" :at
+        k = joined sign: k count: s.hours most: partFacts.hours.most name: "hours" :at
+        k = joined sign: k count: s.minutes most: partFacts.minutes.most name: "minutes" :at
+        k = joined sign: k count: s.seconds most: partFacts.seconds.most name: "seconds" :at
+        k = (
+            joined
+            sign: k
+            count: s.milliseconds
+            most: partFacts.milliseconds.most
+            name: "milliseconds"
+            :at
+        )
+        k = (
+            joined
+            sign: k
+            count: s.microseconds
+            most: partFacts.microseconds.most
+            name: "microseconds"
+            :at
+        )
         return (
             joined
             sign: k
             count: s.nanoseconds
-            most: 9223372036854775807
+            most: partFacts.nanoseconds.most
             name: "nanoseconds"
             :at
         )
@@ -341,10 +356,129 @@ span: record {
         if clock.length > 0 then r.append "T\{clock}"
         return r
     }
+
+    # the span a text as `string` writes names: `P1M2DT3H`, `-P5DT8H`. The letters can be
+    # small, and the last part of the clock can have a fraction: `PT1.5H` is 1 hour and 30
+    # minutes
+    parse: function {text: StringView.view} out (resultval type e: parseerror) is {
+        if text.length == 0 then return (badSpan at: 0 problem: parseproblem.empty)
+        p: cursor
+        first: (text.byteAt i: 0).or d: 0
+        if (first == 0c-) or (first == 0c+) then p.at = 1
+        if (takesLetter :text :p b: 0cP).not then {
+            return (badSpan at: p.at problem: parseproblem.badSpan)
+        }
+        r: spanread sum: span
+        for (p.at < text.length) or (r.parts == 0) loop {
+            bad: readPart :text :p :r
+            if bad.some then return ((resultval type e: parseerror).err bad)
+        }
+        return ((resultval type e: parseerror).ok (if first == 0c- then r.sum.neg else r.sum))
+    }
+}
+
+# spanread -- what is read of a span's text
+spanread: record {
+    sum: span
+    # whether it is after the `T`
+    clock: false
+    # the first of partFacts that can follow, and the parts since `P` or `T`
+    next: 0.u64
+    parts: 0
+}
+
+# readPart -- a number and the letter of its unit next in `text`, with the `T` before it if
+# there is one, into `r`; what is wrong with them, or none
+readPart: function {
+    text: StringView.view p: cursor.borrow r: spanread.borrow
+} out optionval parseerror is {
+    if r.clock.not when (takesLetter :text :p b: 0cT) then {
+        r.clock = true
+        r.parts = 0
+    }
+    start: p.at
+    n: (digits :text :p).or d: -1
+    if n < 0 then return (wrong at: start problem: parseproblem.badSpan)
+    point: p.at
+    nanos: if r.clock then readFraction :text :p else 0.i64
+    if nanos < 0 then return (wrong at: point problem: parseproblem.badFraction)
+    k: partOf b: ((text.byteAt i: p.at).or d: 0) clock: r.clock
+    if (k > partFacts.slot.seconds) or (k < r.next) then {
+        return (wrong at: p.at problem: parseproblem.badUnit)
+    }
+    if n > (partFacts.get i: k).most then return (wrong at: start problem: parseproblem.tooLong)
+    addPart :r :k count: n :nanos
+    # nothing follows a part with a fraction
+    r.next = if p.at == point then k + 1 else partFacts.length
+    r.parts = r.parts + 1
+    p.at = p.at + 1
+    return (optionval.none parseerror)
+}
+
+# partOf -- which of partFacts has the letter `b`, before the `T` or after it, on the `clock`;
+# a place after the seconds when none has
+partOf: function {b: u8 clock: bool} out u64 is {
+    letter: ascii.upper :b
+    k: u64
+    for each f: partFacts loop {
+        if (f.letter == letter) and (f.clock == clock) then return k
+        k = k + 1
+    }
+    return k
+}
+
+# addPart -- `count` of the part `k` of partFacts, seconds or longer, and `nanos` billionths of
+# one, into `r`, which has nothing of it or of what is shorter
+addPart: function {r: spanread.borrow k: u64 count: i64 nanos: i64} is {
+    if k == partFacts.slot.years then r.sum.years = count
+    if k == partFacts.slot.months then r.sum.months = count
+    if k == partFacts.slot.weeks then r.sum.weeks = count
+    if k == partFacts.slot.days then r.sum.days = count
+    if k == partFacts.slot.hours then r.sum.hours = count
+    if k == partFacts.slot.minutes then r.sum.minutes = count
+    if k == partFacts.slot.seconds then r.sum.seconds = count
+    if nanos == 0 then return
+    size: if k == partFacts.slot.hours then 3600.i64 else 60.i64
+    if k == partFacts.slot.seconds then size = 1
+    below: clockSpan length: nanoseconds nanos * size largest: spanunit.minute
+    r.sum.minutes = r.sum.minutes + below.minutes
+    r.sum.seconds = r.sum.seconds + below.seconds
+    r.sum.milliseconds = below.milliseconds
+    r.sum.microseconds = below.microseconds
+    r.sum.nanoseconds = below.nanoseconds
+}
+
+# badSpan -- `span.parse`'s answer for `problem` at the byte `at`
+badSpan: function {at: u64 problem: parseproblem} out (resultval span e: parseerror) is {
+    return ((resultval span e: parseerror).err (failed :at :problem))
 }
 
 # dayNanos -- the nanoseconds in a day on which the clocks aren't set
 dayNanos: 86400000000000
+
+# partfact -- the part of a span for one unit: its letter in the text, before the `T` or, when
+# it is of the clock, after it, and the most there can be of it. The text has no letter for
+# less than a second, which is 0 here
+partfact: data {
+    letter: 0.u8
+    clock: true
+    most: i64
+}
+
+# partFacts -- the parts in the order of their units, the longest first. There can be as many
+# as the years of a datetime have; of nanoseconds, as many as an i64 counts
+partFacts: list {
+    years: (partfact letter: 0cY clock: false most: 19998)
+    months: (partfact letter: 0cM clock: false most: 239976)
+    weeks: (partfact letter: 0cW clock: false most: 1043497)
+    days: (partfact letter: 0cD clock: false most: 7304484)
+    hours: (partfact letter: 0cH most: 175307616)
+    minutes: (partfact letter: 0cM most: 10518456960)
+    seconds: (partfact letter: 0cS most: 631107417600)
+    milliseconds: (partfact most: 631107417600000)
+    microseconds: (partfact most: 631107417600000000)
+    nanoseconds: (partfact most: 9223372036854775807)
+}
 
 # joined -- the sign of a span whose parts so far have the sign `sign`, and the next is
 # `count`, at most `most` either way
@@ -658,7 +792,7 @@ timestamp: record {
     # the `T`, the fraction has 1 to 9 digits, and a second of 60 is read as 59
     parse: function {text: StringView.view} out (resultval type e: parseerror) is {
         p: cursor
-        d: readDatetime :text :p needsTime: true
+        d: readDatetime :text :p complete: true
         match (
             d
         ) case err then return ((resultval type e: parseerror).err d) case ok then {
@@ -969,11 +1103,11 @@ datetime: record {
         return r
     }
 
-    # the date and time a text as `string` writes names, or a date alone, at
-    # midnight. It has no offset: `timestamp.parse` reads a text that has one
+    # the date and time a text as `string` writes names. The seconds can be left out, or the
+    # whole time of day, for midnight. It has no offset: `timestamp.parse` reads a text that has one
     parse: function {text: StringView.view} out (resultval type e: parseerror) is {
         p: cursor
-        d: readDatetime :text :p needsTime: false
+        d: readDatetime :text :p complete: false
         match (
             d
         ) case err then return ((resultval type e: parseerror).err d) case ok then {
@@ -1265,21 +1399,11 @@ zone: record {
     # when a clock in the zone shows `d`: once, twice or never
     find: function {z: this.view d: datetime at: system.callerPlace} out localtime is {
         checkDatetime :d :at
-        match (
-            z.kind
-        ) case fixed then return (
-            localtime.once
-            (d.timestamp offset: z.kind :at)
-        ) case unknown then return (
-            localtime.once
-            (d.timestamp offset: time.offset.utc :at)
-        ) case kept then {
-            l: rules.localAt b: (zonefiles.rulesAt place: z.kind) shown: (shownSeconds :d)
-            first: d.timestamp offset: (time.offset seconds: l.first) :at
-            if l.times == 1 then return (localtime.once first)
-            both: twotimes :first second: (d.timestamp offset: (time.offset seconds: l.second) :at)
-            return (if l.times == 2 then localtime.twice both else localtime.skipped both)
-        }
+        l: offsetsOf k: z.kind :d
+        first: d.timestamp offset: (time.offset seconds: l.first) :at
+        if l.times == 1 then return (localtime.once first)
+        both: twotimes :first second: (d.timestamp offset: (time.offset seconds: l.second) :at)
+        return (if l.times == 2 then localtime.twice both else localtime.skipped both)
     }
 
     # the moment a clock in the zone shows `d`, as `timestamp` finds it, with the zone
@@ -1290,6 +1414,19 @@ zone: record {
 
 # zonekind -- what a zone is
 zonekind: zonefiles.zonekind
+
+# offsetsOf -- how often the clocks of a zone show `d`, and their offsets then
+offsetsOf: function {k: zonekind d: datetime} out rules.localoffsets is {
+    match (
+        k
+    ) case fixed then return (rules.localoffsets times: 1 first: k.seconds) case unknown then {
+        return (rules.localoffsets times: 1)
+    } case kept then return (
+        rules.localAt
+        b: (zonefiles.rulesAt place: k)
+        shown: (shownSeconds :d)
+    )
+}
 
 # localtime -- when the clocks of a zone show some date and time
 localtime: variant {
@@ -1326,6 +1463,7 @@ zoned: record {
         :datetime
         :offset
         :string
+        :parse
         :+
         :-
         :since
@@ -1379,6 +1517,50 @@ zoned: record {
             r.append "[\{o.string}]"
         }
         return r
+    }
+
+    # the moment a text as `string` writes names, in the zone that is in its brackets:
+    # `2027-10-03T09:00:00+11:00[Australia/Sydney]`. Without the offset, it is the moment that
+    # `timestamp` of the zone finds. With one, the clocks of the zone must have it when they
+    # show this time, so of a time that comes twice it tells which is meant. An offset of
+    # whole minutes also stands for one with seconds, and `Z` says that the time is UTC's.
+    # The seconds can be left out, or the whole time of day, for midnight.
+    #
+    # Notes in more brackets, `[u-ca=gregory]`, are read past, unless a `!` asks to heed them
+    parse: function {text: StringView.view} out (resultval type e: parseerror) is {
+        p: cursor
+        d: readDatetime :text :p complete: false
+        match (
+            d
+        ) case err then return ((resultval type e: parseerror).err d) case ok then {
+            from: p.at
+            w: (
+                writtenzone
+                clock: d
+                offset: optionval.none time.offset
+                zone: time.zone.utc
+                kind: zonekind.unknown
+            )
+            bad: readWritten :text :p :w
+            match (
+                bad
+            ) case some then return ((resultval type e: parseerror).err bad) case none then {}
+            o: offsetFor :w
+            match (
+                o
+            ) case err then return (
+                (resultval type e: parseerror).err
+                (failed at: from problem: o)
+            ) case ok then {
+                since: sinceEpoch :d offset: o
+                if (inRange :since).not then return (
+                    (resultval type e: parseerror).err
+                    (failed at: from problem: parseproblem.outOfRange)
+                )
+                t: time.timestamp seconds: since.seconds nanoseconds: since.subsecond.i64
+                return ((resultval type e: parseerror).ok (meta.create timestamp: t zone: w.zone))
+            }
+        }
     }
 
     # the moment that is the duration or the span `rhs` later, or earlier when it is negative, in
@@ -1565,8 +1747,26 @@ parseproblem: variant {
     # a timestamp's text ends before its offset
     missingOffset: null
     badOffset: null
-    # a time zone's name follows the offset, which is not read
+    # a time zone's name follows, in a text that has none
     zoneName: null
+    # a zoned's text ends before its time zone
+    missingZone: null
+    # what stands in the brackets is no time zone's name or offset
+    badZone: null
+    # why there is no time zone of this name
+    noZone: zoneproblem
+    # the time zone never has this offset when its clocks show this time
+    otherOffset: null
+    # the clocks of the time zone are set forward past this time, so no offset is right
+    skippedTime: null
+    # the text asks for something in brackets that is not known here
+    unknownNote: null
+    # the text has no `P`, or no part after it
+    badSpan: null
+    # a number in a span has no letter of a unit, or one that belongs before another
+    badUnit: null
+    # a part of a span is longer than all the years of a datetime
+    tooLong: null
     # more text follows
     trailing: null
     # the moment is past what a timestamp reaches
@@ -1591,7 +1791,7 @@ problemText: function {p: parseproblem} out StringView is {
     match (
         p
     ) case empty then return "there is no text" case badYear then {
-        return "the year is not four digits"
+        return "the year is not four digits, or a sign and six"
     } case badMonth then {
         return "the month is not 01 to 12"
     } case badDay then {
@@ -1610,11 +1810,34 @@ problemText: function {p: parseproblem} out StringView is {
         return "the offset is not Z, or as +10:00"
     } case zoneName then {
         return "a time zone's name is not read"
+    } case missingZone then {
+        return "the time zone is missing, such as [Europe/Paris]"
+    } case badZone then {
+        return "this is no time zone's name or offset in brackets"
+    } case noZone then {
+        return (zonefiles.problemText :p)
+    } case otherOffset then {
+        return "the time zone has another offset at this time"
+    } case skippedTime then {
+        return "the clocks of the time zone skip this time"
+    } case unknownNote then {
+        return "what the brackets ask for is not known"
+    } case badSpan then {
+        return "this is no span, such as P1M2DT3H"
+    } case badUnit then {
+        return "the letter of a unit is missing or in the wrong place"
+    } case tooLong then {
+        return "this is longer than all the years of a datetime"
     } case trailing then {
         return "more text follows"
     } case outOfRange then {
         return "the moment is outside -9999-01-02 to 9999-12-30"
     }
+}
+
+# wrong -- a reader's answer for `problem` at the byte `at`
+wrong: function {at: u64 problem: parseproblem} out optionval parseerror is {
+    return (optionval.some (failed :at :problem))
 }
 
 # failed -- the parseerror for `problem` at the byte `at`
@@ -1633,6 +1856,29 @@ takes: function {text: StringView.view p: cursor.borrow b: u8} out bool is {
     if ((text.byteAt i: p.at).or d: 0) != b then return false
     p.at = p.at + 1
     return true
+}
+
+# atEnd -- whether the text is read to its end, or to a time zone in brackets
+atEnd: function {text: StringView.view p: cursor} out bool is {
+    return ((text.byteAt i: p.at).or d: ascii.bracketOpen) == ascii.bracketOpen
+}
+
+# takesLetter -- whether the letter `b`, capital or small, is next in `text`, read past when it is
+takesLetter: function {text: StringView.view p: cursor.borrow b: u8} out bool is {
+    if (ascii.upper b: ((text.byteAt i: p.at).or d: 0)) != b then return false
+    p.at = p.at + 1
+    return true
+}
+
+# digits -- the number next in `text`, however many digits it has, read past; the largest i64
+# when it is larger, none when there is no digit
+digits: function {text: StringView.view p: cursor.borrow} out optionval i64 is {
+    from: p.at
+    v: 0
+    for (ascii.isDigit b: ((text.byteAt i: p.at).or d: 0)) loop {
+        v = (v.mulSaturating rhs: 10).addSaturating rhs: ((number :text :p count: 1).or d: 0)
+    }
+    return (if p.at == from then optionval.none i64 else optionval.some v)
 }
 
 # number -- the `count` digits next in `text`, read past; none when they are not
@@ -1659,23 +1905,26 @@ part: function {text: StringView.view p: cursor.borrow lead: u8 least: i64 most:
     return -1
 }
 
-# readDatetime -- the date and time of day next in `text`; a date alone is
-# midnight, unless `needsTime`
-readDatetime: function {text: StringView.view p: cursor.borrow needsTime: bool} out (
+# readDatetime -- the date and time of day next in `text`. Unless they are `complete`, the
+# seconds can be left out, or the whole time of day, for midnight
+readDatetime: function {text: StringView.view p: cursor.borrow complete: bool} out (
     resultval
     datetime
     e: parseerror
 ) is {
     if text.length == 0 then return (badDatetime at: 0 problem: parseproblem.empty)
-    y: (number :text :p count: 4).or d: -1
-    if y < 0 then return (badDatetime at: p.at problem: parseproblem.badYear)
+    start: p.at
+    y: (readYear :text :p).or d: 10000
+    if (y > 9999) or (y < -9999) then {
+        return (badDatetime at: start problem: parseproblem.badYear)
+    }
     mo: part :text :p lead: 0c- least: 1 most: 12
     if mo < 0 then return (badDatetime at: p.at problem: parseproblem.badMonth)
     month: mo.u8.or d: 0
     da: part :text :p lead: 0c- least: 1 most: (calendar.daysIn year: y :month)
     if da < 0 then return (badDatetime at: p.at problem: parseproblem.badDay)
     date: datetime year: (y.i32.or d: 0) :month day: (da.u8.or d: 0)
-    if p.at == text.length when needsTime.not then return (
+    if (atEnd :text :p) when complete.not then return (
         (resultval datetime e: parseerror).ok
         date
     )
@@ -1685,21 +1934,47 @@ readDatetime: function {text: StringView.view p: cursor.borrow needsTime: bool} 
         :p
         b: ascii.space
     ).not then return (badDatetime at: p.at problem: parseproblem.badHour)
+    bad: readTime :text :p :date :complete
+    match (
+        bad
+    ) case some then return ((resultval datetime e: parseerror).err bad) case none then {
+        return ((resultval datetime e: parseerror).ok date)
+    }
+}
+
+# readTime -- the time of day next in `text`, into `date`, as readDatetime has it; what is wrong
+# with it, or none
+readTime: function {
+    text: StringView.view p: cursor.borrow date: datetime.borrow complete: bool
+} out optionval parseerror is {
     h: part :text :p lead: 0 least: 0 most: 23
-    if h < 0 then return (badDatetime at: p.at problem: parseproblem.badHour)
+    if h < 0 then return (wrong at: p.at problem: parseproblem.badHour)
     mi: part :text :p lead: ascii.colon least: 0 most: 59
-    if mi < 0 then return (badDatetime at: p.at problem: parseproblem.badMinute)
-    se: part :text :p lead: ascii.colon least: 0 most: 60
-    if se < 0 then return (badDatetime at: p.at problem: parseproblem.badSecond)
-    if se == 60 then se = 59
-    point: p.at
-    nanos: readFraction :text :p
-    if nanos < 0 then return (badDatetime at: point problem: parseproblem.badFraction)
+    if mi < 0 then return (wrong at: p.at problem: parseproblem.badMinute)
     date.hour = h.u8.or d: 0
     date.minute = mi.u8.or d: 0
-    date.second = se.u8.or d: 0
+    seconds: complete or (((text.byteAt i: p.at).or d: 0) == ascii.colon)
+    if seconds.not then return (optionval.none parseerror)
+    se: part :text :p lead: ascii.colon least: 0 most: 60
+    if se < 0 then return (wrong at: p.at problem: parseproblem.badSecond)
+    # a leap second is read as the one before it
+    date.second = if se == 60 then 59.u8 else se.u8.or d: 0
+    point: p.at
+    nanos: readFraction :text :p
+    if nanos < 0 then return (wrong at: point problem: parseproblem.badFraction)
     date.nanosecond = nanos.u32.or d: 0
-    return ((resultval datetime e: parseerror).ok date)
+    return (optionval.none parseerror)
+}
+
+# readYear -- the year next in `text`: four digits, or a sign and six. There is no year `-000000`
+readYear: function {text: StringView.view p: cursor.borrow} out optionval i64 is {
+    sign: (text.byteAt i: p.at).or d: 0
+    if (sign != 0c-) and (sign != 0c+) then return (number :text :p count: 4)
+    p.at = p.at + 1
+    y: number :text :p count: 6
+    if sign == 0c+ then return y
+    n: y.or d: 0
+    return (if n == 0 then optionval.none i64 else optionval.some 0 - n)
 }
 
 # badDatetime -- readDatetime's answer for `problem` at the byte `at`
@@ -1755,13 +2030,165 @@ readOffset: function {text: StringView.view p: cursor.borrow withSeconds: bool} 
     m: part :text :p lead: ascii.colon least: 0 most: 59
     if m < 0 then return (badOffset at: start problem: parseproblem.badOffset)
     n: h * 3600 + (m * 60)
-    if withSeconds when p.at < text.length then {
+    if withSeconds when ((text.byteAt i: p.at).or d: 0) == ascii.colon then {
         s: part :text :p lead: ascii.colon least: 0 most: 59
         if s < 0 then return (badOffset at: start problem: parseproblem.badOffset)
         n = n + s
     }
     if behind then n = 0 - n
     return ((resultval offset e: parseerror).ok (offset seconds: (n.i32.or d: 0)))
+}
+
+# writtenzone -- what the text of a moment says besides its date and time, `clock`
+writtenzone: record {
+    clock: datetime
+    # none when the text leaves it out
+    offset: optionval time.offset
+    # the offset is `Z`: the time is UTC's, and it says nothing of the zone's offset
+    utc: false
+    # the offset has its seconds, so it stands for no other
+    exact: false
+    zone: time.zone
+    kind: zonekind
+}
+
+# readWritten -- the offset, the time zone in brackets and the notes after it, to the end of
+# `text`, into `w`; what is wrong with them, or none
+readWritten: function {
+    text: StringView.view p: cursor.borrow w: writtenzone.borrow
+} out optionval parseerror is {
+    if (atEnd :text :p).not then {
+        start: p.at
+        o: readOffset :text :p withSeconds: true
+        match (
+            o
+        ) case err then return (optionval.some o) case ok then w.offset = optionval.some o
+        w.utc = (ascii.upper b: ((text.byteAt i: start).or d: 0)) == 0cZ
+        w.exact = (p.at - start) > 6
+    }
+    if p.at == text.length then return (wrong at: p.at problem: parseproblem.missingZone)
+    bad: readZone :text :p :w
+    if bad.some then return (optionval.some bad)
+    for p.at < text.length loop {
+        note: p.at
+        if (takesNote :text :p).not then return (wrong at: note problem: parseproblem.trailing)
+        heed: ((text.byteAt i: note + 1).or d: 0) == 0c!
+        if heed then return (wrong at: note problem: parseproblem.unknownNote)
+    }
+    return (optionval.none parseerror)
+}
+
+# readZone -- the time zone in brackets next in `text`, into `w`: a name, or an offset for
+# clocks that are never set; what is wrong with it, or none
+readZone: function {
+    text: StringView.view p: cursor.borrow w: writtenzone.borrow
+} out optionval parseerror is {
+    if (takes :text :p b: ascii.bracketOpen).not then return (
+        wrong
+        at: p.at
+        problem: parseproblem.trailing
+    )
+    if ((text.byteAt i: p.at).or d: 0) == 0c! then p.at = p.at + 1
+    first: (text.byteAt i: p.at).or d: 0
+    if (first == 0c+) or (first == 0c-) then {
+        o: readOffset :text :p withSeconds: true
+        match (
+            o
+        ) case err then return (optionval.some o) case ok then {
+            w.kind = zonekind.fixed o
+            w.zone = time.zone.fixed offset: o
+        }
+    } else {
+        bad: readZoneName :text :p :w
+        if bad.some then return (optionval.some bad)
+    }
+    if (takes :text :p b: ascii.bracketClose) then return (optionval.none parseerror)
+    return (wrong at: p.at problem: parseproblem.badZone)
+}
+
+# readZoneName -- the zone whose name is next in `text`, before the closing bracket, into `w`;
+# what is wrong with it, or none
+readZoneName: function {
+    text: StringView.view p: cursor.borrow w: writtenzone.borrow
+} out optionval parseerror is {
+    start: p.at
+    for (isZoneByte b: ((text.byteAt i: p.at).or d: 0)) loop p.at = p.at + 1
+    closed: ((text.byteAt i: p.at).or d: 0) == ascii.bracketClose
+    if closed.not or (p.at == start) then return (
+        wrong
+        at: p.at
+        problem: parseproblem.badZone
+    )
+    name: text.substring from: start to: p.at
+    k: zonefiles.named name
+    match (
+        k
+    ) case err then return (wrong at: start problem: parseproblem.noZone k.problem) case ok then {
+        w.kind = k
+        w.zone = (time.zone.named name).orPanic
+    }
+    return (optionval.none parseerror)
+}
+
+# isZoneByte -- whether the name of a time zone can have the byte `b`
+isZoneByte: function {b: u8} out bool is {
+    if (ascii.isLetter :b) or (ascii.isDigit :b) then return true
+    return (b == 0c/) or (b == 0c_) or (b == 0c-) or (b == 0c+) or (b == ascii.dot)
+}
+
+# takesNote -- whether a note in brackets, `[u-ca=gregory]`, is next in `text`, read past when
+# it is: a key of small letters, digits, `-` and `_`, and values of letters and digits with a
+# `-` between them
+takesNote: function {text: StringView.view p: cursor.borrow} out bool is {
+    if (takes :text :p b: ascii.bracketOpen).not then return false
+    if ((text.byteAt i: p.at).or d: 0) == 0c! then p.at = p.at + 1
+    key: p.at
+    for true loop {
+        b: (text.byteAt i: p.at).or d: 0
+        letter: (ascii.isLetter :b) and (b == (ascii.lower :b)) or (b == 0c_)
+        later: (ascii.isDigit :b) or (b == 0c-) and (p.at > key)
+        if letter.not and later.not then break
+        p.at = p.at + 1
+    }
+    if (p.at == key) or (takes :text :p b: 0c=).not then return false
+    for true loop {
+        value: p.at
+        for (isWordByte b: ((text.byteAt i: p.at).or d: 0)) loop p.at = p.at + 1
+        if p.at == value then return false
+        if (takes :text :p b: 0c-).not then break
+    }
+    return (takes :text :p b: ascii.bracketClose)
+}
+
+# isWordByte -- whether `b` is a letter or a digit
+isWordByte: function {b: u8} out bool is { return (ascii.isLetter :b) or (ascii.isDigit :b) }
+
+# offsetFor -- the offset of the clocks of the zone of `w` at the moment that the text names,
+# or why it names none
+offsetFor: function {w: writtenzone} out (resultval time.offset e: parseproblem) is {
+    l: offsetsOf k: w.kind d: w.clock
+    first: time.offset seconds: l.first
+    second: time.offset seconds: l.second
+    match (
+        w.offset
+    ) case none then return (
+        (resultval time.offset e: parseproblem).ok
+        (if l.times == 0 then second else first)
+    ) case some then {
+        o: w.offset
+        if w.utc then return ((resultval time.offset e: parseproblem).ok o)
+        if l.times == 0 then return (
+            (resultval time.offset e: parseproblem).err
+            parseproblem.skippedTime
+        )
+        if (o == first) or (w.exact.not and (o == (nearestMinute o: first))) then return (
+            (resultval time.offset e: parseproblem).ok
+            first
+        )
+        again: (o == second) or (w.exact.not and (o == (nearestMinute o: second)))
+        if again when l.times == 2 then return ((resultval time.offset e: parseproblem).ok second)
+        return ((resultval time.offset e: parseproblem).err parseproblem.otherOffset)
+    }
 }
 
 # badOffset -- readOffset's answer for `problem` at the byte `at`

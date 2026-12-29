@@ -119,6 +119,7 @@ has no length of its own, and [~ "a == b"] is an error for two spans.
   [* All parts have the same sign. A span with parts above and below 0 panics. [~ sign] is 1, -1 or 0, [~ neg] changes the sign and [~ abs] removes it.]
   [* [~ string] writes the form of the standard ISO 8601: [~ P] and the parts with their letters, and [~ T] before the hours. A minus in front is for all parts.
     There are no letters for less than a second, so these parts are added to the seconds: [~ PT1.5S].]
+  [* [~ "time.span.parse text"] reads this form. The last part after the [~ T] can have a fraction: [~ PT1.5H] is 1 hour and 30 minutes.]
 
 [~ "a.spanTo b"] and [~ "b.since a"] are the span from [~ a] to [~ b], for two dates or two moments with a zone. [~ largest] is the largest unit it may use, a
 [~ time.spanunit]. Without it, that is a day for a [~ datetime] and an hour for a [~ zoned]. Weeks are only used if they are the largest unit.
@@ -193,6 +194,8 @@ many. The other digits are cut off, not rounded. If you want to sort by the text
 
 [~ parse] requires an offset in the text, because the moment isn't known without it. Between the date and the time there can be [~ T], [~ t] or a space.
 
+The standard ends at the year 0. Before that, a year has a minus and six digits: [~ "-000043-03-15T12:00:00Z"].
+
 [code language: zerolang body: """
   main: function is {
       p: time.timestamp.parse "2026-12-18T14:05:06.5+10:00"
@@ -240,7 +243,8 @@ A [~ datetime] has the fields [~ year], [~ month], [~ day], [~ hour], [~ minute]
 is never set forward or back. If the clocks of a place matter, use a [> to: zoned zoned].
 
 A date that doesn't exist, such as February 30, panics. That is right for a date in the program's source. If the date comes from outside, read it with
-[~ "time.datetime.parse text"], which returns an error instead. It accepts [~ "2026-12-18T14:05:06.25"], and a date alone.
+[~ "time.datetime.parse text"], which returns an error instead. It accepts [~ "2026-12-18T14:05:06.25"]. The
+seconds can be left out, as web browsers do, or the whole time of day, for midnight.
 
 All dates follow the Gregorian calendar, also those before it was introduced.
 
@@ -374,6 +378,7 @@ A [~ zoned] has the fields [~ timestamp] and [~ zone]. Make one with [~ "z.at d"
   [~ m.offset]           |its offset
   [~ "m.inZone z"]       |the same moment in another zone
   [~ m.string]           |the date, the time, the offset and the zone as a text
+  [~ "time.zoned.parse text"]  |the moment that such a text names, or an error
   [~ "m + d"]            |the moment that is the [~ duration] [~ d] later
   [~ "m + s"]            |the moment that is the [~ span] [~ s] later
   [~ "b - a"]            |the time from [~ a] to [~ b], a [~ duration]
@@ -399,8 +404,33 @@ A [~ zoned] has the fields [~ timestamp] and [~ zone]. Make one with [~ "z.at d"
   2020-10-04T10:00:00+11:00[Australia/Sydney]
   """]
 
-The text has the form of the standard RFC 9557. In the brackets is the name of the zone, or its offset if it has no name. Long ago, clocks had offsets with
-seconds. For a zone with a name, the text has such an offset rounded to a minute.
+[=== The Text of a Moment]
+
+[~ string] writes the form of the standard RFC 9557, and [~ parse] reads it. In the brackets is the name of the zone, or its offset if it has no name. Long ago,
+clocks had offsets with seconds. For a zone with a name, the text has such an offset rounded to a minute.
+
+[code language: zerolang body: """
+  main: function is {
+      m: (time.zoned.parse "2027-04-04T02:30:00+10:00[Australia/Sydney]").orPanic
+      print m.timestamp.string
+      print (time.zoned.parse "2027-04-04T02:30[Australia/Sydney]").orPanic.string
+      bad: time.zoned.parse "2027-04-04T02:30:00+09:00[Australia/Sydney]"
+      if bad.err then print bad.string
+  }
+  """ expect: """
+  2027-04-03T16:30:00Z
+  2027-04-04T02:30:00+11:00[Australia/Sydney]
+  byte 19: the time zone has another offset at this time
+  """]
+
+[ul]:
+  [* The zone is required. A text with only an offset names a moment, but no zone: read it with [~ time.timestamp.parse].]
+  [* The offset can be left out. The moment is then the one that [~ "z.timestamp d"] gives. The seconds and the time of day can be left out too.]
+  [* If the zone never has the offset when its clocks show the time, that is an error. The text could name two different moments, for example because a country
+    changed its rules after the text was written. An offset is also an error for a time that the clocks skip.]
+  [* When the clocks show a time twice, the offset tells which of the two moments it is.]
+  [* [~ Z] instead of the offset says that the date and time are those of UTC.]
+  [* More brackets can follow, such as [~ "\[u-ca=gregory\]"]. They are ignored, except when a [~ !] says that they must be understood. That is an error.]
 
 [=== Days in a Zone]
 
@@ -430,5 +460,6 @@ two moments have different zones. Use [~ inZone] first, and choose whose days yo
 [== Errors in a Text]
 
 The functions [~ parse] return a [~ resultval]. Its error is a [~ time.parseerror] with two fields: [~ at] is the position of the wrong byte, and
-[~ problem] is a [~ time.parseproblem], such as [~ badMonth] or [~ missingOffset]. [~ string] gives both as a text:
+[~ problem] is a [~ time.parseproblem], such as [~ badMonth], [~ missingOffset] or [~ otherOffset]. For a time zone without rules, that is [~ noZone] with the
+[~ time.zoneproblem]. [~ string] gives both as a text:
 [~ "byte 5: the month is not 01 to 12"].

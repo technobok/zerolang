@@ -109,6 +109,8 @@
 </li>
 <li><a href="#zoned">zoned</a>
 <ul>
+<li><a href="#the-text-of-a-moment">The Text of a Moment</a>
+</li>
 <li><a href="#days-in-a-zone">Days in a Zone</a>
 </li>
 </ul>
@@ -218,6 +220,7 @@ has no length of its own, and <code>a == b</code> is an error for two spans.</p>
 <li>All parts have the same sign. A span with parts above and below 0 panics. <code>sign</code> is 1, -1 or 0, <code>neg</code> changes the sign and <code>abs</code> removes it.</li>
 <li><code>string</code> writes the form of the standard ISO 8601: <code>P</code> and the parts with their letters, and <code>T</code> before the hours. A minus in front is for all parts.
     There are no letters for less than a second, so these parts are added to the seconds: <code>PT1.5S</code>.</li>
+<li><code>time.span.parse text</code> reads this form. The last part after the <code>T</code> can have a fraction: <code>PT1.5H</code> is 1 hour and 30 minutes.</li>
 </ul>
 <p><code>a.spanTo b</code> and <code>b.since a</code> are the span from <code>a</code> to <code>b</code>, for two dates or two moments with a zone. <code>largest</code> is the largest unit it may use, a
 <code>time.spanunit</code>. Without it, that is a day for a <code>datetime</code> and an hour for a <code>zoned</code>. Weeks are only used if they are the largest unit.</p>
@@ -334,6 +337,7 @@ for time.instant.now &lt; deadline while tries &lt; 3 loop {
 <p>Texts have the form of the standard RFC 3339. A text has as many digits of a second as it needs. With <code>precision</code>, a number from 0 to 9, you choose how
 many. The other digits are cut off, not rounded. If you want to sort by the text, as in a log file, choose a fixed precision and UTC.</p>
 <p><code>parse</code> requires an offset in the text, because the moment isn't known without it. Between the date and the time there can be <code>T</code>, <code>t</code> or a space.</p>
+<p>The standard ends at the year 0. Before that, a year has a minus and six digits: <code>-000043-03-15T12:00:00Z</code>.</p>
 <pre><code class="language-zerolang">main: function is {
     p: time.timestamp.parse "2026-12-18T14:05:06.5+10:00"
     match (
@@ -368,7 +372,8 @@ byte 5: the month is not 01 to 12</code></pre>
 <p><code>d + a</code> is the date and time that is the <code>duration</code> or <code>span</code> <code>a</code> later, and <code>a.spanTo b</code> is the <a href="#span">span</a> between two dates. Both are for a clock that
 is never set forward or back. If the clocks of a place matter, use a <a href="#zoned">zoned</a>.</p>
 <p>A date that doesn't exist, such as February 30, panics. That is right for a date in the program's source. If the date comes from outside, read it with
-<code>time.datetime.parse text</code>, which returns an error instead. It accepts <code>2026-12-18T14:05:06.25</code>, and a date alone.</p>
+<code>time.datetime.parse text</code>, which returns an error instead. It accepts <code>2026-12-18T14:05:06.25</code>. The
+seconds can be left out, as web browsers do, or the whole time of day, for midnight.</p>
 <p>All dates follow the Gregorian calendar, also those before it was introduced.</p>
 <h2 id="offset"><a href="#offset">8. offset</a></h2>
 <p>An <code>offset</code> says how many seconds a clock is ahead of UTC. It is negative for a clock that is behind. <code>time.offset.utc</code> is 0.</p>
@@ -561,6 +566,10 @@ turns the one that the computer is set to into the name in the database, <code>A
 <td>the date, the time, the offset and the zone as a text</td>
 </tr>
 <tr>
+<td><code>time.zoned.parse text</code></td>
+<td>the moment that such a text names, or an error</td>
+</tr>
+<tr>
 <td><code>m + d</code></td>
 <td>the moment that is the <code>duration</code> <code>d</code> later</td>
 </tr>
@@ -600,9 +609,29 @@ turns the one that the computer is set to into the name in the database, <code>A
 2020-10-03T01:00:00+02:00[Europe/Paris]
 true
 2020-10-04T10:00:00+11:00[Australia/Sydney]</code></pre>
-<p>The text has the form of the standard RFC 9557. In the brackets is the name of the zone, or its offset if it has no name. Long ago, clocks had offsets with
-seconds. For a zone with a name, the text has such an offset rounded to a minute.</p>
-<h3 id="days-in-a-zone"><a href="#days-in-a-zone">10.1. Days in a Zone</a></h3>
+<h3 id="the-text-of-a-moment"><a href="#the-text-of-a-moment">10.1. The Text of a Moment</a></h3>
+<p><code>string</code> writes the form of the standard RFC 9557, and <code>parse</code> reads it. In the brackets is the name of the zone, or its offset if it has no name. Long ago,
+clocks had offsets with seconds. For a zone with a name, the text has such an offset rounded to a minute.</p>
+<pre><code class="language-zerolang">main: function is {
+    m: (time.zoned.parse "2027-04-04T02:30:00+10:00[Australia/Sydney]").orPanic
+    print m.timestamp.string
+    print (time.zoned.parse "2027-04-04T02:30[Australia/Sydney]").orPanic.string
+    bad: time.zoned.parse "2027-04-04T02:30:00+09:00[Australia/Sydney]"
+    if bad.err then print bad.string
+}</code></pre>
+<pre class="expect"><code>2027-04-03T16:30:00Z
+2027-04-04T02:30:00+11:00[Australia/Sydney]
+byte 19: the time zone has another offset at this time</code></pre>
+<ul>
+<li>The zone is required. A text with only an offset names a moment, but no zone: read it with <code>time.timestamp.parse</code>.</li>
+<li>The offset can be left out. The moment is then the one that <code>z.timestamp d</code> gives. The seconds and the time of day can be left out too.</li>
+<li>If the zone never has the offset when its clocks show the time, that is an error. The text could name two different moments, for example because a country
+    changed its rules after the text was written. An offset is also an error for a time that the clocks skip.</li>
+<li>When the clocks show a time twice, the offset tells which of the two moments it is.</li>
+<li><code>Z</code> instead of the offset says that the date and time are those of UTC.</li>
+<li>More brackets can follow, such as <code>[u-ca=gregory]</code>. They are ignored, except when a <code>!</code> says that they must be understood. That is an error.</li>
+</ul>
+<h3 id="days-in-a-zone"><a href="#days-in-a-zone">10.2. Days in a Zone</a></h3>
 <p>One day later, the clocks show the same time. This is 23 or 25 hours later if they were set forward or back in between. 24 hours later is always 24 hours later:</p>
 <pre><code class="language-zerolang">main: function is {
     sydney: (time.zone.named "Australia/Sydney").orPanic
@@ -621,7 +650,8 @@ P1D</code></pre>
 two moments have different zones. Use <code>inZone</code> first, and choose whose days you mean.</p>
 <h2 id="errors-in-a-text"><a href="#errors-in-a-text">11. Errors in a Text</a></h2>
 <p>The functions <code>parse</code> return a <code>resultval</code>. Its error is a <code>time.parseerror</code> with two fields: <code>at</code> is the position of the wrong byte, and
-<code>problem</code> is a <code>time.parseproblem</code>, such as <code>badMonth</code> or <code>missingOffset</code>. <code>string</code> gives both as a text:
+<code>problem</code> is a <code>time.parseproblem</code>, such as <code>badMonth</code>, <code>missingOffset</code> or <code>otherOffset</code>. For a time zone without rules, that is <code>noZone</code> with the
+<code>time.zoneproblem</code>. <code>string</code> gives both as a text:
 <code>byte 5: the month is not 01 to 12</code>.</p>
 </main>
 </body>
