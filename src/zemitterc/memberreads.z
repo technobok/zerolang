@@ -1856,6 +1856,19 @@ emitStringMethod: function {
     return "".string
 }
 
+# constantOfReceiver -- a member that is a constant of its receiver's type, as an
+# array's `length` is. The value needs no receiver, but a receiver that does work,
+# as a call does, is still evaluated, once.
+constantOfReceiver: function {
+    recv: StringView
+    recvF: exprfacts
+    constant: String.take
+    facts: exprfacts.borrow
+} out String is {
+    if recvF.pure then return (stating :facts from: constFacts text: constant)
+    return (stating :facts from: callFacts text: "((void)(\{recv}), \{constant})")
+}
+
 # nestedCounterRead -- a container's `length` or `capacity` reached through a
 # FIELD. The counters are METHODS that read a field of the runtime's struct, so
 # they lower to that read wherever the receiver came from, as the atom legs do.
@@ -1876,7 +1889,13 @@ nestedCounterRead: function {
     if isLength when (originIsTid :prog tid: nlid originTid: arrO) then {
         acnb: emitplan.ctxCname :ctx tid: nlid
         noteMemberUse :ctx mono: nlid member: memberWord.slot.lengthOf
-        return (stating :facts from: constFacts text: "\{acnb}_length")
+        return (
+            constantOfReceiver
+            recv: baseAtom
+            recvF: baseAtomF
+            constant: "\{acnb}_length"
+            :facts
+        )
     }
     isCounted: (
         (types.isListOriginOf :prog :ctx tid: nlid) or
@@ -1926,7 +1945,13 @@ nestedStrMember: function {
     )
     if mnId == zast.wellKnown.slot.wkSize then {
         noteMemberUse :ctx mono: nlid member: memberWord.slot.size
-        return (stating :facts from: constFacts text: "\{nstrcb}_size")
+        return (
+            constantOfReceiver
+            recv: baseAtom
+            recvF: baseAtomF
+            constant: "\{nstrcb}_size"
+            :facts
+        )
     }
     if mnId == zast.wellKnown.slot.wkString then {
         noteMemberUse :ctx mono: nlid member: memberWord.slot.string
@@ -2823,7 +2848,7 @@ emitCollectionMemberRead: function {
         acba: spelledCname :ctx tid: bstamp
         if mnId == zast.wellKnown.slot.wkLength then {
             noteMemberUse :ctx mono: bstamp member: memberWord.slot.lengthOf
-            return (stating :facts from: constFacts text: "\{acba}_length")
+            return (constantOfReceiver recv: bn2 recvF: bn2F constant: "\{acba}_length" :facts)
         }
     }
     if (originIsTid :prog tid: bstamp originTid: (ctx.origins.get i: family.slot.str)) then {
@@ -2833,7 +2858,7 @@ emitCollectionMemberRead: function {
         }
         if mnId == zast.wellKnown.slot.wkSize then {
             noteMemberUse :ctx mono: bstamp member: memberWord.slot.size
-            return (stating :facts from: constFacts text: "\{scba}_size")
+            return (constantOfReceiver recv: bn2 recvF: bn2F constant: "\{scba}_size" :facts)
         }
         if mnId == zast.wellKnown.slot.wkString then {
             noteMemberUse :ctx mono: bstamp member: memberWord.slot.string
