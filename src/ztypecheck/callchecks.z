@@ -5728,18 +5728,41 @@ checkPartialParamArgs: function {
         }
         if vt.isZero or (numerics.typesCompatible :ast :st a: vt b: ptid) then continue
         aow: argOwnershipOf :st :funcId isCtor: false pnId: pn :vt
-        (
-            numerics.noteSpecStandIn
-            :st
-            :ast
-            value: vt
-            spec: ptid
-            nid: arg.nid
-            lineno: arg.lineno
-            colno: arg.colno
-            valueNid: arg.operation
-            owning: aow.isTake
-        )
+        numerics.checkArgFits :st :ast :ptid :vt pnId: pn :arg owning: aow.isTake
+    }
+}
+
+# reportUnboundHolderArgs -- the call has no instance because an argument did not
+# bind a generic parameter that its parameter is declared over (`5` for
+# `l: (ListVal t)`): each such argument is reported against the declared type.
+# Nothing else says so (typeargs.reportUninferredCallParam), unless something was
+# reported since `errI`.
+reportUnboundHolderArgs: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    call: callref
+    pNames: (ListVal zast.nameid).view
+    pHolderIds: (ListVal ztypes.tid).view
+    # each argument's walked type, by position (inferGenericCallSubs)
+    argTypes: (ListVal ztypes.tid).view
+    errI: u64
+} is {
+    if st.typing.reportCount != errI then return
+    k: u64
+    for k < argTypes.length loop {
+        arg: argRefAt :ast nid: (zast.callArgAt :ast nid: call.nid i: k)
+        vt: argTypes.get i: k
+        k = k + 1
+        pn: (st.typing.argBindOf nid: arg.nid).param
+        slot: nameSlotIn names: pNames name: pn
+        if vt.isZero or (slot >= pHolderIds.length) then continue
+        ptid: pHolderIds.get i: slot
+        # a partial value's type is judged in each instance's walk
+        if (
+            (st.reg.isPartialOf tid: ptid) and
+            (st.reg.isPartialOf tid: vt).not and
+            ((st.reg.genericOriginOf tid: vt) != (st.reg.genericOriginOf tid: ptid))
+        ) then numerics.reportArgTypeMismatch :st :ast :ptid :vt pnId: pn :arg
     }
 }
 
