@@ -1,8 +1,8 @@
 [doc.lang en]
 
-[# Zerolang Standard Library: encoding.hex, encoding.base64, encoding.csv]
+[# Zerolang Standard Library: encoding.hex, encoding.base64, encoding.csv, encoding.charsets]
 
-[doc.title Zerolang Standard Library -- encoding.hex, encoding.base64, encoding.csv]
+[doc.title Zerolang Standard Library -- encoding.hex, encoding.base64, encoding.csv, encoding.charsets]
 [doc.content type: main id: content]
 [doc.heading.number level: 4]
 [doc.heading.anchor level: 4]
@@ -23,7 +23,7 @@
 [doc.body class: toc-sidebar]
 [nav id: nav [include literal: true style/nav.html]]
 [header]:
-  [= encoding.hex, encoding.base64, encoding.csv]
+  [= encoding.hex, encoding.base64, encoding.csv, encoding.charsets]
 
 [nav id: toc class: toc-sidebar]:
   [div id: tocfile Table of Contents]
@@ -39,6 +39,7 @@ The unit [~ encoding] holds data formats. Each is a unit of its own:
   [> to: hex encoding.hex]                  |bytes as text, with two hexadecimal digits for each
   [> to: base64 encoding.base64]            |bytes as text, with four characters for each three bytes
   [> to: csv encoding.csv]                  |rows of fields, as spreadsheets exchange them
+  [> to: charsets encoding.charsets]        |text in other encodings than UTF-8
   [> to: ./stdlib_json.html encoding.json]  |JSON
   [> to: ./stdlib_zd.html encoding.zd]      |zerolang's own data files
 
@@ -164,3 +165,54 @@ quotes only if it needs them. [~ rows] reads back exactly what was written:
   """ expect: """
   7,"nuts, bolts"
   """]
+
+
+[== charsets]
+
+A [~ String] is always UTF-8. The unit [~ encoding.charsets] reads and writes text in other encodings:
+
+[table cols: "2 5"]:
+  Encoding             |Meaning
+  [~ utf8]             |UTF-8
+  [~ latin1]           |ISO-8859-1\: one byte for each of the first 256 characters
+  [~ windows1252]      |the encoding of older programs on Windows in western Europe and America. It is Latin-1 with more characters, for example the euro sign.
+  [~ utf16le]          |UTF-16 with the lower byte first, which programs on Windows often write
+  [~ utf16be]          |UTF-16 with the higher byte first
+
+[code language: zerolang body: """
+  charset: encoding.charsets.charset
+
+  main: function is {
+      bytes: (charset.windows1252.encode "5 €").orPanic
+      print (encoding.hex.encode bytes.byteView)
+      print (charset.windows1252.decode bytes.byteView).orPanic
+  }
+  """ expect: """
+  352080
+  5 €
+  """]
+
+[ul]:
+  [* [~ decode] returns the text, or an error with the position of the first wrong byte\: [~ "byte 3: this is not UTF-8"]. In Latin-1 and Windows-1252, every byte is a character.]
+  [* [~ decodeLossy] returns a text in any case. It has the character U+FFFD in the place of what is wrong.]
+  [* [~ encode] returns the bytes, or an error for the first character that the encoding does not have\: [~ "byte 2: the encoding has no character €"]. It writes no byte order mark.]
+
+[b A byte order mark at the start of the bytes decides the encoding,] whatever encoding the program names. It is not part of the text. So
+[~ utf16le] also reads a file with a mark for the other byte order.
+
+[=== Reading a File]
+
+[~ reader] returns a [~ Reader] that gives the text of another one in UTF-8. Put it between the file and the [~ BufReader]\:
+
+[code language: zerolang """
+  charset: encoding.charsets.charset
+
+  main: function is {
+      f: (io.open path: "old.txt" mode: io.openmode.read).orPanic
+      utf8: charset.windows1252.reader from: f
+      br: io.BufReader.create from: utf8 capacity: 65536
+      for each line: (io.TextReader.create from: br) loop print line.orPanic
+  }
+  """]
+
+What is not text in the encoding is an error with the kind [~ badencoding]. With [~ "lossy: true"] it is the character U+FFFD.

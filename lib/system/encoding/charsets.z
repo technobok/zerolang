@@ -1,0 +1,404 @@
+# charsets -- text in other encodings than UTF-8, which is the only one that a String holds:
+#
+#     charset: encoding.charsets.charset
+#     text: (charset.windows1252.decode bytes.byteView).orPanic
+#
+# A byte order mark at the start of the bytes says which encoding they are in, whatever the
+# program asked for, and is no part of the text. The rules are those of the web's Encoding
+# Standard, which Rust's encoding_rs follows too.
+
+public: unit {
+    :charset
+    :Decoder
+    :decodeerror
+    :encodeerror
+}
+
+# charset -- a way to write text as bytes
+charset: variant {
+    utf8: null
+    # one byte for each of the first 256 characters
+    latin1: null
+    # what Windows uses in western Europe and America: Latin-1 with more characters, such as
+    # the euro sign, at 0x80 to 0x9f
+    windows1252: null
+    # two or four bytes for a character, the lower byte of two first, or the higher
+    utf16le: null
+    utf16be: null
+} as {
+    # decode -- the text that `bytes` are, or where they stop being text in this encoding. Every
+    # byte is a character in Latin-1 and Windows-1252
+    decode: function {c: this.view bytes: ByteView.view} out (ResultRV String e: decodeerror) is {
+        text: String
+        m: markIn :bytes
+        from: m.from.or d: c
+        p: (
+            convert
+            c: from
+            bytes: (bytes.slice from: m.length to: bytes.length)
+            last: true
+            lossy: false
+            to: text
+        )
+        if p.bad then return (
+            (ResultRV String e: decodeerror).err
+            (decodeerror at: ((m.length + p.used).u32.or d: 0xffffffff) :from)
+        )
+        return ((ResultRV String e: decodeerror).ok text.take)
+    }
+
+    # decodeLossy -- the text that `bytes` are, with the character U+FFFD for what is not text
+    decodeLossy: function {c: this.view bytes: ByteView.view} out String is {
+        text: String
+        m: markIn :bytes
+        from: m.from.or d: c
+        (
+            convert
+            c: from
+            bytes: (bytes.slice from: m.length to: bytes.length)
+            last: true
+            lossy: true
+            to: text
+        )
+        return text
+    }
+
+    # reader -- a Reader of the same text in UTF-8, for a BufReader. What is not text is an error
+    # of the kind `badencoding`, or the character U+FFFD when `lossy`
+    reader: function {c: this.view from: io.Reader.borrow lossy: false} outx Decoder is {
+        return (Decoder source: from :c :lossy raw: Bytes text: String)
+    }
+
+    # encode -- `text` in this encoding, without a byte order mark; or the first character that
+    # the encoding does not have
+    encode: function {c: this.view text: StringView.view} out (ResultRV Bytes e: encodeerror) is {
+        bytes: Bytes
+        at: u64
+        for each cp: text.codepoints loop {
+            if (put :c :cp to: bytes).not then return (
+                (ResultRV Bytes e: encodeerror).err
+                (encodeerror at: (at.u32.or d: 0xffffffff) :cp)
+            )
+            at = at + (utf8Length :cp)
+        }
+        return ((ResultRV Bytes e: encodeerror).ok bytes.take)
+    }
+
+    # the encoding's usual name
+    string: function {c: this.view} out StringView is {
+        match (
+            c
+        ) case utf8 then return "UTF-8" case latin1 then return "ISO-8859-1" case windows1252 then {
+            return "windows-1252"
+        } case utf16le then return "UTF-16LE" case utf16be then return "UTF-16BE"
+    }
+}
+
+# decodeerror -- where bytes stop being text
+decodeerror: record {
+    # the byte that the first wrong character starts at
+    at: u32
+    # the encoding that they were read in: the one asked for, or that of the mark at the start
+    from: charset
+} as {
+    inText: stringable.implement
+    # where and why: `byte 5: this is not UTF-8`
+    string: function {e: this.view} out String is {
+        return "byte \{e.at}: this is not \{e.from.string}"
+    }
+}
+
+# encodeerror -- a character that an encoding does not have
+encodeerror: record {
+    # the byte of the text that it starts at
+    at: u32
+    cp: u32
+} as {
+    inText: stringable.implement
+    # where and which: `byte 6: the encoding has no character Ł`
+    string: function {e: this.view} out String is {
+        text: "byte \{e.at}: the encoding has no character "
+        text.appendCodepoint cp: e.cp
+        return text
+    }
+}
+
+# Decoder -- a Reader that gives the text of another one in UTF-8
+Decoder: class {
+    source: io.Reader.borrow
+    c: charset
+    lossy: bool
+    # whether the start, which can have a mark, is past
+    started: false
+    # whether the source has ended, and whether the text has
+    ended: false
+    bad: false
+    # what is read and not converted, and how many bytes came before it
+    raw: Bytes
+    before: 0.u64
+    # what is converted, and how much of it is given out
+    text: String
+    given: 0.u64
+} as {
+    public: unit { :read :reader }
+
+    reader: io.Reader.implement
+    # read up to `max` bytes of UTF-8; 0 at the end
+    read: function {:this into: Bytes max: u64} out (ResultVR u64 E: io.IoError) is {
+        for this.given == this.text.length loop {
+            if this.bad then return (
+                (ResultVR u64 E: io.IoError).err
+                (
+                    io.IoError.create
+                    kind: io.ioerrorkind.badencoding
+                    reason: (
+                        decodeerror
+                        at: (this.before.u32.or d: 0xffffffff)
+                        from: this.c
+                    ).string.stringView
+                )
+            )
+            if this.ended then return ((ResultVR u64 E: io.IoError).ok 0)
+            n: this.source.read into: this.raw max: 4096
+            if n.err then return ((ResultVR u64 E: io.IoError).err n.take)
+            if n == 0 then this.ended = true
+            this.convertRaw
+        }
+        rest: this.text.byteView.slice from: this.given to: this.text.length
+        count: if rest.length < max then rest.length else max
+        into.extendView from: (rest.slice from: 0 to: count)
+        this.given = this.given + count
+        return ((ResultVR u64 E: io.IoError).ok count)
+    }
+
+    # convertRaw -- make `text` from as much of `raw` as is whole characters
+    convertRaw: function {:this} is {
+        from: u64
+        if this.started.not then {
+            # the longest mark has 3 bytes
+            if this.raw.length < 3 when this.ended.not then return
+            m: markIn bytes: this.raw.byteView
+            this.c = m.from.or d: this.c
+            this.started = true
+            from = m.length
+        }
+        text: String
+        left: Bytes
+        {
+            rest: this.raw.byteView.slice :from to: this.raw.length
+            p: convert c: this.c bytes: rest last: this.ended lossy: this.lossy to: text
+            left.extendView from: (rest.slice from: p.used to: rest.length)
+            this.before = this.before + from + p.used
+            this.bad = p.bad
+        }
+        this.raw = left.take
+        this.text = text.take
+        this.given = 0
+    }
+}
+
+# convert -- append the text that `bytes` are to `to`, up to what is not text, unless `lossy`.
+# A character that the bytes end within is left for later, unless they are the `last`
+convert: function {
+    c: charset bytes: ByteView.view last: bool lossy: bool to: String.borrow
+} out progress is {
+    match (
+        c
+    ) case utf8 then return (fromUtf8 :bytes :last :lossy :to) case latin1 then {
+        for each b: bytes loop to.appendCodepoint cp: b
+    } case windows1252 then {
+        for each b: bytes loop to.appendCodepoint cp: (
+            if (b >= 0x80) and (b < 0xa0) then high.get i: b.u64 - 0x80 else b.u32
+        )
+    } case utf16le then return (fromUtf16 :bytes low: 0 :last :lossy :to) case utf16be then {
+        return (fromUtf16 :bytes low: 1 :last :lossy :to)
+    }
+    return (progress used: bytes.length bad: false)
+}
+
+# put -- append the character `cp`; false when the encoding does not have it
+put: function {c: charset cp: u32 to: Bytes.borrow} out bool is {
+    match (
+        c
+    ) case utf8 then {
+        one: String
+        one.appendCodepoint :cp
+        to.extendView from: one.byteView
+    } case latin1 then {
+        if cp > 0xff then return false
+        to.append cp.u8.orPanic
+    } case windows1252 then {
+        b: byte1252 :cp
+        if b.none then return false
+        to.append b
+    } case utf16le then putUtf16 :cp low: 0 :to case utf16be then putUtf16 :cp low: 1 :to
+    return true
+}
+
+# progress -- how far bytes were converted, and whether what follows is not text
+progress: record {
+    used: u64
+    bad: bool
+}
+
+# mark -- a byte order mark: the encoding that it stands for, if there is one, and its bytes
+mark: record {
+    from: optionval charset
+    length: u64
+}
+
+# markIn -- the byte order mark at the start of `bytes`
+markIn: function {bytes: ByteView.view} out mark is {
+    n: bytes.length
+    a: if n > 0 then bytes.get 0 else 0.u8
+    b: if n > 1 then bytes.get 1 else 0.u8
+    if (a == 0xef) and (b == 0xbb) when n > 2 when (bytes.get 2) == 0xbf then {
+        return (mark from: optionval.some charset.utf8 length: 3)
+    }
+    if (a == 0xff) and (b == 0xfe) then return (mark from: optionval.some charset.utf16le length: 2)
+    if (a == 0xfe) and (b == 0xff) then return (mark from: optionval.some charset.utf16be length: 2)
+    return (mark from: optionval.none charset length: 0)
+}
+
+# replacement -- the character that stands for what is not text
+replacement: 0xfffd.u32
+
+# ---- UTF-8 ----
+
+# fromUtf8 -- `convert` for UTF-8
+fromUtf8: function {bytes: ByteView.view last: bool lossy: bool to: String.borrow} out progress is {
+    at: u64
+    for loop {
+        rest: bytes.slice from: at to: bytes.length
+        r: rest.stringView
+        match (
+            r
+        ) case ok then {
+            to.append r
+            return (progress used: bytes.length bad: false)
+        } case err then {
+            to.append (rest.slice from: 0 to: r.validUpTo).stringView.orPanic
+            at = at + r.validUpTo
+        }
+        s: startOf bytes: (bytes.slice from: at to: bytes.length)
+        if s.open when last.not then return (progress used: at bad: false)
+        if lossy.not then return (progress used: at bad: true)
+        to.appendCodepoint cp: replacement
+        at = at + s.length
+    }
+}
+
+# start -- the bytes at the start of others that are the start of a character, at least one;
+# `open` when the others end within the character
+start: record {
+    length: u64
+    open: bool
+}
+
+# startOf -- the start of a character that `bytes`, which are not UTF-8, begin with
+startOf: function {bytes: ByteView.view} out start is {
+    a: bytes.get 0
+    # the bytes that follow the first one, and the range of the first of them
+    more: if (a >= 0xc2) and (a <= 0xdf) then 1.u64 else if (a >= 0xe0) and (a <= 0xef) then {
+        2.u64
+    } else if (a >= 0xf0) and (a <= 0xf4) then 3.u64 else 0.u64
+    low: if a == 0xe0 then 0xa0.u8 else if a == 0xf0 then 0x90.u8 else 0x80.u8
+    top: if a == 0xed then 0x9f.u8 else if a == 0xf4 then 0x8f.u8 else 0xbf.u8
+    n: 1.u64
+    for n <= more loop {
+        if n == bytes.length then return (start length: n open: true)
+        b: bytes.get i: n
+        if (b < low) or (b > top) then break
+        low = 0x80
+        top = 0xbf
+        n = n + 1
+    }
+    return (start length: n open: false)
+}
+
+# utf8Length -- the bytes of the character `cp` in UTF-8
+utf8Length: function {cp: u32} out u64 is {
+    return (
+        if cp < 0x80 then 1.u64 else if cp < 0x800 then 2.u64 else if (
+            cp < 0x10000
+        ) then 3.u64 else 4.u64
+    )
+}
+
+# ---- Windows-1252 ----
+
+# high -- the characters of the bytes 0x80 to 0x9f. Five of the bytes stand for no character of
+# Windows; they are control characters, as in Latin-1
+high: list {
+    0x20ac 0x81 0x201a 0x192 0x201e 0x2026 0x2020 0x2021
+    0x2c6 0x2030 0x160 0x2039 0x152 0x8d 0x17d 0x8f
+    0x90 0x2018 0x2019 0x201c 0x201d 0x2022 0x2013 0x2014
+    0x2dc 0x2122 0x161 0x203a 0x153 0x9d 0x17e 0x178
+} out staticlist u32
+
+# byte1252 -- the byte that stands for `cp` in Windows-1252, if there is one
+byte1252: function {cp: u32} out optionval u8 is {
+    if (cp < 0x80) or ((cp >= 0xa0) and (cp <= 0xff)) then return (optionval.some cp.u8.orPanic)
+    for each i: 32.u8.times loop if (high.get i: i.u64) == cp then return (optionval.some i + 0x80)
+    return (optionval.none u8)
+}
+
+# ---- UTF-16 ----
+
+# fromUtf16 -- `convert` for UTF-16; the lower byte of two is the one at `low`
+fromUtf16: function {
+    bytes: ByteView.view low: u64 last: bool lossy: bool to: String.borrow
+} out progress is {
+    at: u64
+    for at < bytes.length loop {
+        c: characterAt :bytes :at :low
+        if c.open when last.not then return (progress used: at bad: false)
+        if c.cp.none when lossy.not then return (progress used: at bad: true)
+        to.appendCodepoint cp: (c.cp.or d: replacement)
+        at = at + c.length
+    }
+    return (progress used: bytes.length bad: false)
+}
+
+# character -- a character in UTF-16 and its bytes; none for bytes that are not one, and then
+# `open` says whether it is because the bytes end
+character: record {
+    cp: optionval u32
+    length: u64
+    open: false
+}
+
+# characterAt -- one step of `fromUtf16`: two bytes, or four for a character past 0xffff
+characterAt: function {bytes: ByteView.view at: u64 low: u64} out character is {
+    left: bytes.length - at
+    if left < 2 then return (character cp: optionval.none u32 length: left open: true)
+    u: unitAt :bytes :at :low
+    if (u < 0xd800) or (u > 0xdfff) then return (character cp: optionval.some u length: 2)
+    # the first half of a character past 0xffff, which the second must follow
+    if u >= 0xdc00 then return (character cp: optionval.none u32 length: 2)
+    if left < 4 then return (character cp: optionval.none u32 length: left open: true)
+    v: unitAt :bytes at: at + 2 :low
+    if (v < 0xdc00) or (v > 0xdfff) then return (character cp: optionval.none u32 length: 2)
+    return (character cp: optionval.some u - 0xd800 * 0x400 + (v - 0xdc00) + 0x10000 length: 4)
+}
+
+# unitAt -- the two bytes at `at` as a number
+unitAt: function {bytes: ByteView.view at: u64 low: u64} out u32 is {
+    return (bytes.get i: at + low).u32 + ((bytes.get i: at + 1 - low).u32 * 256)
+}
+
+# putUtf16 -- append `cp` in UTF-16; the lower byte of two is the one at `low`
+putUtf16: function {cp: u32 low: u64 to: Bytes.borrow} is {
+    if cp >= 0x10000 then {
+        putUnit u: cp - 0x10000 / 0x400 + 0xd800 :low :to
+        putUnit u: cp - 0x10000 % 0x400 + 0xdc00 :low :to
+    } else putUnit u: cp :low :to
+}
+
+# putUnit -- append the two bytes of `u`
+putUnit: function {u: u32 low: u64 to: Bytes.borrow} is {
+    first: if low == 0 then u % 256 else u / 256
+    second: if low == 0 then u / 256 else u % 256
+    to.append first.u8.orPanic
+    to.append second.u8.orPanic
+}

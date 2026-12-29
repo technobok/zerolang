@@ -1,0 +1,82 @@
+# Text in other encodings than UTF-8: read whole, read in pieces from a file, and written.
+charset: encoding.charsets.charset
+hex: encoding.hex
+path: "z_encoding_charsets.txt"
+
+# show -- the bytes `raw`, in hex, as text: strictly, and with U+FFFD for what is not text
+show: function {c: charset raw: StringView} is {
+    bytes: (hex.decode raw).orPanic
+    r: c.decode bytes.byteView
+    match (
+        r
+    ) case ok then print "\{c.string} \{raw}: `\{r}`" case err then {
+        print "\{c.string} \{raw}: \{r.string}"
+        print "    lossy: `\{c.decodeLossy bytes.byteView}`"
+    }
+}
+
+# write -- `text` as bytes, in hex
+write: function {c: charset text: StringView} is {
+    r: c.encode text
+    match (
+        r
+    ) case ok then print "`\{text}` in \{c.string}: \{hex.encode r.byteView}" case err then {
+        print "`\{text}` in \{c.string}: \{r.string}"
+    }
+}
+
+# lines -- the lines of a file with the content `raw`, read through a buffer of 16 bytes
+lines: function {c: charset raw: StringView lossy: false} is {
+    (io.writeBytes :path content: (hex.decode raw).orPanic.byteView).orPanic
+    f: (io.open :path mode: io.openmode.read).orPanic
+    d: c.reader from: f :lossy
+    br: io.BufReader.create from: d capacity: 16
+    print "-- \{c.string}, lossy \{lossy}"
+    for each line: (io.TextReader.create from: br) loop {
+        match (
+            line
+        ) case ok then print "`\{line}`" case err then print line.stringView
+    }
+}
+
+main: function is {
+    show c: charset.utf8 raw: "636166c3a9"
+    show c: charset.utf8 raw: "636166e9"
+    show c: charset.utf8 raw: "61f09f988062e282"
+    show c: charset.latin1 raw: "636166e980"
+    show c: charset.windows1252 raw: "636166e920809394819f"
+    show c: charset.utf16le raw: "6100ac203dd800de"
+    show c: charset.utf16be raw: "006120acd83dde00"
+    # half of a pair, the halves the wrong way round, and an odd number of bytes
+    show c: charset.utf16be raw: "0061d83d0062"
+    show c: charset.utf16be raw: "de00d83d"
+    show c: charset.utf16le raw: "610062"
+    show c: charset.utf16le raw: ""
+
+    print "-- a byte order mark decides"
+    show c: charset.windows1252 raw: "efbbbfc3a9"
+    show c: charset.windows1252 raw: "fffee900"
+    show c: charset.utf16le raw: "feff00e9"
+    show c: charset.utf8 raw: "fffee90000d8"
+    show c: charset.latin1 raw: "efbb"
+
+    print "-- written"
+    write c: charset.utf8 text: "é€"
+    write c: charset.latin1 text: "éÿ"
+    write c: charset.latin1 text: "5 €"
+    write c: charset.windows1252 text: "5 € „é“"
+    print "\{hex.encode (charset.windows1252.encode "a\x00b").orPanic.byteView}"
+    write c: charset.windows1252 text: "Łódź"
+    write c: charset.utf16le text: "a€😀"
+    write c: charset.utf16be text: "a€😀"
+
+    # characters cut by the end of what is read at once
+    lines c: charset.windows1252 raw: "3132333435363738393031323334358080800a8080"
+    lines c: charset.utf16le raw: "fffe31003200330034003500360037003dd800de0a003dd800de"
+    lines c: charset.utf16be raw: "00610062000a0063d83d0064000a0065"
+    lines c: charset.utf16be raw: "00610062000a0063d83d0064000a0065" lossy: true
+    lines c: charset.utf8 raw: "efbbbf610a62e2820a63"
+    lines c: charset.utf8 raw: "efbbbf610a62e2820a63e2" lossy: true
+    lines c: charset.utf8 raw: ""
+    (io.remove :path).orPanic
+}
