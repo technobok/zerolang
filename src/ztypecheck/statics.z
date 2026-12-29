@@ -4536,6 +4536,18 @@ narrowedConstAt: function {
     return (optionval.none ztypes.cval)
 }
 
+# knownConstAt -- the value that the walk already knows the name or the path `nid`,
+# written in `scope`, to read: a narrowed constant's (narrowedConstAt), or, in a test,
+# that of a variable of a numeric generic parameter's type (testedNumber). none for
+# any other.
+knownConstAt: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid nid: zast.nodeid
+} out optionval ztypes.cval is {
+    tested: testedNumber :st :ast :scope :nid
+    if tested.isConst then return (optionval.some tested)
+    return (narrowedConstAt :st :ast :nid)
+}
+
 # samePath -- the nodes `a` and `b` are the same name, or paths of the same names.
 samePath: function {ast: Ast.view a: zast.nodeid b: zast.nodeid} out bool is {
     pa: dpRefAt :ast nid: a
@@ -5038,9 +5050,26 @@ foldIfCond: function {
     return (foldTruth :st :scope :ast :unitDecl :opId)
 }
 
-# foldTruth -- the truth of the expression `opId` when it has a compile-time
-# value: 1 = true, 2 = false, 0 = undecided.
+# foldTruth -- the truth of the test `opId` when it has a compile-time value: 1 =
+# true, 2 = false, 0 = undecided. A variable or a field of a numeric generic
+# parameter's type has one in an instance (testedNumber), so a test that reads
+# nothing else is decided, and any other test is written as it stands.
 foldTruth: function {
+    ast: Ast
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    opId: zast.nodeid
+} out u32 is {
+    outer: st.walk.consts.inTest
+    st.walk.consts.inTest = st.typing.singletons.length > 0
+    held: heldTruth :st :scope :ast :unitDecl :opId
+    st.walk.consts.inTest = outer
+    return held
+}
+
+# heldTruth -- foldTruth, with the walk set to decide a test.
+heldTruth: function {
     ast: Ast
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
@@ -5063,8 +5092,40 @@ foldTruth: function {
     return held
 }
 
+# testedNumber -- in a test being decided, the value of the name or the path `nid`,
+# written in `scope`, that reads a variable, or a field reached from one, of a numeric
+# generic parameter's type: that type's one value. None in the template, where the
+# type has no value yet, and for any other expression.
+testedNumber: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid nid: zast.nodeid
+} out ztypes.cval is {
+    if st.walk.consts.inTest.not then return ztypes.noConst
+    return (st.typing.singletonValueOf tid: (placeTidIn :st :ast :scope :nid))
+}
+
+# placeTidIn -- the type of the variable that the name `nid` reads in `scope`, or of the
+# field that its path reaches from one, asked before the expression is walked. 0 for
+# any other expression.
+placeTidIn: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid nid: zast.nodeid
+} out ztypes.tid is {
+    n: ast.nodes.getView i: nid
+    name: zast.atomNameIdOf :n
+    if name.notZero then {
+        if (st.typing.declFindLocal :scope nameId: name).isZero then return ztypes.tid
+        return ((st.lookup nameId: name).or d: ztypes.tid)
+    }
+    if n.dottedpath.not then return ztypes.tid
+    base: placeTidIn :st :ast :scope nid: n.parent
+    child: zast.atomNameIdOf n: (ast.nodes.getView i: n.child)
+    if base.isZero or child.isZero then return ztypes.tid
+    field: memberaccess.declaredNameIn :st :ast :scope tid: base nameId: child
+    return ((st.typing.declChildOfId parentTypeId: base nameId: field).or d: ztypes.tid)
+}
+
 # foldReadsLocal -- the expression at `nid` reads a name an open scope of `scope`
-# defines, which is no constant whatever a unit definition of that name says. A
+# defines, which is no constant whatever a unit definition of that name says, unless
+# it holds a number that the test knows (testedNumber). A
 # condition folds BEFORE its walk, so the record evalConstNode asks of which atoms
 # read a variable has nothing on it yet. A `scope` that is not a body's has no
 # locals, so a unit-level fold answers the same during a body's walk.
@@ -5077,7 +5138,7 @@ foldReadsLocal: function {
     for wi < work.length loop {
         wid: work.get i: wi
         wi = wi + 1
-        if wid.notZero then {
+        if wid.notZero when (testedNumber :st :ast :scope nid: wid).isConst.not then {
             wn: ast.nodes.getView i: wid
             nm: zast.atomNameIdOf n: wn
             if (st.typing.declFindLocal :scope nameId: nm).notZero then return true
@@ -7739,6 +7800,8 @@ evalConstNode: function {
     # atoms read a variable -- the two guards below are that record, one for a
     # bare name and one for the root of a path.
     if plan.shape.name then {
+        ncv: knownConstAt :st :ast :scope :nid
+        if ncv.some then return ncv
         if (st.typing.atomVariableId.get key: nid).some then return ztypes.noConst
         # a literal never needs an OWNED name, and every numeric literal in the
         # program reaches this arm. The member pull below takes the id.
@@ -7754,8 +7817,6 @@ evalConstNode: function {
         nv.drop
         if noName then return ztypes.noConst
         if isLit then return litVal
-        ncv: narrowedConstAt :st :ast :nid
-        if ncv.some then return ncv
         if st.walk.consts.mono.notZero or st.typing.curMonoStamp.notZero then {
             gv: memberaccess.monoNumericParamValue :st nameId: plan.nameId
             if gv.isConst then return gv
@@ -7775,7 +7836,7 @@ evalConstNode: function {
         )
     }
     if plan.shape.dottedpath then {
-        ncv: narrowedConstAt :st :ast :nid
+        ncv: knownConstAt :st :ast :scope :nid
         if ncv.some then return ncv
         vp: (
             memberaccess.numericParamThroughName

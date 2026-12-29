@@ -1,0 +1,139 @@
+# A TEST THAT READS ONLY CONSTANTS, A GENERIC NUMBER AND VARIABLES OR FIELDS OF ITS TYPE
+# IS DECIDED IN EACH INSTANCE: an `if`, a loop's condition and a `match`, on a
+# parameter, a variable, a field at any depth and one behind a public name, in a
+# function, a type and a unit. The arm it does not select is not in the program, so the
+# `error` there never happens. A test that reads anything else is written as it stands,
+# and so is a number outside a test.
+branch: function as { n: u64.generic } in {i: u64 size: n} out u64 is {
+    if size == 0 then error "no size"
+    if (size * 2) > 11 then return i + 200
+    return i + 100
+}
+
+pick: function as { n: u64.generic } in {i: u64 size: n} out u64 is {
+    match (
+        size
+    ) case 5 then {
+        return i + 1
+    } case 6 then {
+        return i + 2
+    } else return i
+}
+
+# the match gives a value, and an arm that no instance selects is an `error`
+value: function as { n: u64.generic } in {size: n} out u64 is {
+    v: match size case 0 then error "none" case 5 then 50.u64 else size.u64
+    return v
+}
+
+turns: function as { n: u64.generic } in {size: n} out u64 is {
+    k: 0.u64
+    for size < 5 loop error "too small"
+    for size > 5 loop {
+        k = k + 1
+        if k > 3 then break
+    }
+    for loop k = k + 10 while size > 6
+    return k
+}
+
+local: function as { n: u64.generic } in {i: u64} out u64 is {
+    size: n
+    if size == 5 then return i
+    return i + 1
+}
+
+Ring: class {
+    size: cap
+    used: u64
+} as {
+    cap: u64.generic
+    SAME: cap
+    kind: function {:this} out u64 is {
+        if this.size == 0 then error "an empty ring"
+        match (
+            this.size
+        ) case 5 then {
+            return 1
+        } else return 2
+    }
+    # a slot declared in the body, and a constant of the number's type
+    slot: function {:this} out StringView is {
+        c: cap
+        match (
+            c
+        ) case 5 then {
+            return (match SAME case 5 then "five" else error "no other")
+        } else return (match SAME case 6 then "six" else "other")
+    }
+}
+
+Pair: class {
+    held: (Ring cap: c)
+} as {
+    c: u64.generic
+    public: unit {
+        first: held
+    }
+}
+
+deep: function as { c: u64.generic } in {p: (Pair :c).view} out u64 is {
+    if p.first.size == 5 then return 1
+    return 2
+}
+
+wrap: unit {
+    n: u64.generic
+    LIMIT: n * 2
+    fits: function {size: n} out bool is { return (if (size * 2) == LIMIT then true else false) }
+}
+
+# read at run time: `i`, an element and a number outside a test
+asWritten: function as { n: u64.generic } in {i: u64 size: n} out u64 is {
+    if (size + 1) == i then return size - 1
+    if (size > 6) and (i > 2) then return 7
+    l: ListVal t: n
+    l.append size
+    if (l.get 0) == 5 then return size + 10
+    return size + 1
+}
+
+# a type parameter given a number's type
+same: function as { t: anyval.generic } in {x: t y: t} out bool is {
+    return (if x == y then true else false)
+}
+
+R6: (Ring cap: 6)
+w3: (wrap n: 3)
+
+roomy: record {
+    room: R6.cap
+    k: u64
+}
+
+main: function is {
+    print "\{branch i: 1 size: 5} \{branch i: 1 size: 6}"
+    print "\{pick i: 1 size: 5} \{pick i: 1 size: 6} \{pick i: 1 size: 7}"
+    print "\{value size: 5} \{value size: 7}"
+    print "\{turns size: 5} \{turns size: 6}"
+    print "\{local n: 5 i: 1} \{local n: 6 i: 1}"
+    r5: (Ring cap: 5) used: 0
+    r6: R6 used: 0
+    print "\{r5.kind} \{r6.kind} \{r5.slot} \{r6.slot}"
+    p5: (Pair c: 5) held: r5.take
+    p6: (Pair c: 6) held: ((Ring cap: 6) used: 1)
+    print "\{deep p: p5} \{deep p: p6}"
+    print "\{w3.fits 3}"
+    print "\{asWritten i: 6 size: 5} \{asWritten i: 3 size: 7} \{asWritten i: 1 size: 5}"
+    print "\{same t: w3.n x: 3 y: 3} \{same x: 3 y: 4}"
+    # outside a template too, where the type is an instance's
+    h: roomy k: 1
+    if h.room == 0 then error "no room"
+    match (
+        r6.size
+    ) case 5 then {
+        print "five"
+    } case 6 then {
+        print "six"
+    } else print "other"
+}
