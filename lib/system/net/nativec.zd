@@ -23,6 +23,10 @@ implementation: (
                            rather than raising SIGPIPE. */
                         #if defined(_WIN32)
                         #include <winsock2.h>
+                        #include <ws2tcpip.h>
+                        #else
+                        #include <netdb.h>
+                        #include <netinet/tcp.h>
                         #endif
                         """
                 )
@@ -96,24 +100,132 @@ implementation: (
                 )
                 (
                     c.piece
-                    name: "net_socket"
-                    demand: list { "@net_socket" }
-                    needs: list { "@net_once" "@net_start" "net.@wsa_flag_no_handle_inherit" }
+                    name: "net_started"
+                    demand: list { "@net_started" }
+                    needs: list { "@net_once" "@net_start" }
                     text: """
                         #if defined(_WIN32)
-                        static int64_t z_net_socket(void) {
-                            if (!InitOnceExecuteOnce(&z_net_once, z_net_start, NULL, NULL)) {
-                                WSASetLastError(WSANOTINITIALISED);
-                                return -1;
-                            }
-                            SOCKET s = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_NO_HANDLE_INHERIT);
+                        /* 1 once Winsock is up, 0 with the error left when it can't be */
+                        static int z_net_started(void) {
+                            if (InitOnceExecuteOnce(&z_net_once, z_net_start, NULL, NULL)) return 1;
+                            WSASetLastError(WSANOTINITIALISED);
+                            return 0;
+                        }
+                        #endif
+                        """
+                )
+                (
+                    c.piece
+                    name: "net_socket"
+                    demand: list { "@net_socket" }
+                    needs: list { "@net_started" "net.@wsa_flag_no_handle_inherit" }
+                    text: """
+                        /* a new TCP socket for addresses of `family`. On Windows it takes overlapped
+                           calls, which z_net_within makes */
+                        #if defined(_WIN32)
+                        static int64_t z_net_socket(int family) {
+                            if (!z_net_started()) return -1;
+                            SOCKET s = WSASocketW(family, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
                             return s == INVALID_SOCKET ? -1 : (int64_t)s;
                         }
                         #else
-                        static int64_t z_net_socket(void) {
-                            return socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+                        static int64_t z_net_socket(int family) {
+                            return socket(family, SOCK_STREAM | SOCK_CLOEXEC, 0);
                         }
                         #endif
+                        """
+                )
+                (
+                    c.piece
+                    name: "net_to_system"
+                    demand: list { "@net_to_system" }
+                    text: """
+                        /* `p` as the system's calls take it, in `a`; the answer is its length */
+                        static int z_net_to_system(z_@endpoint@_t p, struct sockaddr_storage* a) {
+                            memset(a, 0, sizeof *a);
+                            uint64_t high = p.@MEMBER_endpoint.address@.@MEMBER_address.bits@.@MEMBER_bits128.high@;
+                            uint64_t low = p.@MEMBER_endpoint.address@.@MEMBER_address.bits@.@MEMBER_bits128.low@;
+                            if (!p.@MEMBER_endpoint.address@.@MEMBER_address.isIpv6@) {
+                                struct sockaddr_in* four = (struct sockaddr_in*)a;
+                                four->sin_family = AF_INET;
+                                four->sin_port = htons(p.@MEMBER_endpoint.port@);
+                                four->sin_addr.s_addr = htonl((uint32_t)low);
+                                return (int)sizeof *four;
+                            }
+                            struct sockaddr_in6* six = (struct sockaddr_in6*)a;
+                            six->sin6_family = AF_INET6;
+                            six->sin6_port = htons(p.@MEMBER_endpoint.port@);
+                            six->sin6_scope_id = p.@MEMBER_endpoint.address@.@MEMBER_address.zone@;
+                            for (int i = 0; i < 8; i++) {
+                                six->sin6_addr.s6_addr[i] = (uint8_t)(high >> (56 - 8 * i));
+                                six->sin6_addr.s6_addr[8 + i] = (uint8_t)(low >> (56 - 8 * i));
+                            }
+                            return (int)sizeof *six;
+                        }
+                        """
+                )
+                (
+                    c.piece
+                    name: "net_from_system"
+                    demand: list { "@net_from_system" }
+                    text: """
+                        /* the endpoint that the system's calls gave in `a` */
+                        static z_@endpoint@_t z_net_from_system(const struct sockaddr* a) {
+                            z_@endpoint@_t p = {0};
+                            if (a->sa_family == AF_INET) {
+                                const struct sockaddr_in* four = (const struct sockaddr_in*)a;
+                                p.@MEMBER_endpoint.port@ = ntohs(four->sin_port);
+                                p.@MEMBER_endpoint.address@.@MEMBER_address.bits@.@MEMBER_bits128.low@ = ntohl(four->sin_addr.s_addr);
+                            } else if (a->sa_family == AF_INET6) {
+                                const struct sockaddr_in6* six = (const struct sockaddr_in6*)a;
+                                uint64_t high = 0;
+                                uint64_t low = 0;
+                                for (int i = 0; i < 8; i++) {
+                                    high = high << 8 | six->sin6_addr.s6_addr[i];
+                                    low = low << 8 | six->sin6_addr.s6_addr[8 + i];
+                                }
+                                p.@MEMBER_endpoint.port@ = ntohs(six->sin6_port);
+                                p.@MEMBER_endpoint.address@.@MEMBER_address.bits@.@MEMBER_bits128.high@ = high;
+                                p.@MEMBER_endpoint.address@.@MEMBER_address.bits@.@MEMBER_bits128.low@ = low;
+                                p.@MEMBER_endpoint.address@.@MEMBER_address.zone@ = six->sin6_scope_id;
+                                p.@MEMBER_endpoint.address@.@MEMBER_address.isIpv6@ = true;
+                            }
+                            return p;
+                        }
+                        """
+                )
+                (
+                    c.piece
+                    name: "net_waits"
+                    demand: list { "@net_waits" }
+                    text: """
+                        #if defined(_WIN32)
+                        /* make the calls on the socket wait for the network, or not */
+                        static int z_net_waits(int64_t s, int on) {
+                            u_long without = on ? 0 : 1;
+                            return ioctlsocket((SOCKET)s, FIONBIO, &without) == 0 ? 0 : -1;
+                        }
+                        #else
+                        static int z_net_waits(int64_t s, int on) {
+                            int f = fcntl((int)s, F_GETFL, 0);
+                            if (f < 0) return -1;
+                            return fcntl((int)s, F_SETFL, on ? f & ~O_NONBLOCK : f | O_NONBLOCK) < 0 ? -1 : 0;
+                        }
+                        #endif
+                        """
+                )
+                (
+                    c.piece
+                    name: "net_at_once"
+                    demand: list { "@net_at_once" }
+                    needs: list { "net.@net_raw" }
+                    text: """
+                        /* a write goes out at once, not held back to be sent together with the next
+                           (Nagle's algorithm) */
+                        static void z_net_at_once(int64_t s) {
+                            int one = 1;
+                            setsockopt(Z_NET_RAW(s), IPPROTO_TCP, TCP_NODELAY, (const char*)&one, sizeof one);
+                        }
                         """
                 )
                 (
@@ -122,8 +234,9 @@ implementation: (
                     demand: list { "@net_accept" }
                     text: """
                         #if defined(_WIN32)
-                        static int64_t z_net_accept(int64_t l) {
-                            SOCKET s = accept((SOCKET)l, NULL, NULL);
+                        static int64_t z_net_accept(int64_t l, struct sockaddr_storage* from) {
+                            int n = sizeof *from;
+                            SOCKET s = accept((SOCKET)l, (struct sockaddr*)from, &n);
                             if (s == INVALID_SOCKET) return -1;
                             SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0);
                             return (int64_t)s;
@@ -132,8 +245,9 @@ implementation: (
                         /* accept4 sets close-on-exec atomically; it is reached through syscall()
                            because its libc declaration needs _GNU_SOURCE, which the prelude does not
                            define */
-                        static int64_t z_net_accept(int64_t l) {
-                            return (int64_t)syscall(SYS_accept4, (int)l, NULL, NULL, SOCK_CLOEXEC);
+                        static int64_t z_net_accept(int64_t l, struct sockaddr_storage* from) {
+                            socklen_t n = sizeof *from;
+                            return (int64_t)syscall(SYS_accept4, (int)l, from, &n, SOCK_CLOEXEC);
                         }
                         #endif
                         """
@@ -156,16 +270,110 @@ implementation: (
                 )
                 (
                     c.piece
-                    name: "net_recv"
-                    demand: list { "@net_recv" }
+                    name: "net_ready"
+                    demand: list { "@net_ready" }
+                    needs: list { "time.monotonicNanos?posix" }
+                    text: """
+                        #if !defined(_WIN32)
+                        /* wait for the socket to have what `events` asks, or to have ended: 1, or 0 with
+                           ETIMEDOUT when that takes more than `limit` milliseconds */
+                        static int z_net_ready(int64_t s, short events, int64_t limit) {
+                            int64_t start = z_time_monotonicNanos();
+                            for (;;) {
+                                int64_t left = limit - (z_time_monotonicNanos() - start) / 1000000;
+                                if (left < 0) left = 0;
+                                struct pollfd p = { (int)s, events, 0 };
+                                int r = poll(&p, 1, left > 0x7fffffff ? 0x7fffffff : (int)left);
+                                if (r > 0) return 1;
+                                if (r < 0 && errno != EINTR) return 0;
+                                if (r == 0 && left <= 0x7fffffff) {
+                                    errno = ETIMEDOUT;
+                                    return 0;
+                                }
+                            }
+                        }
+                        #endif
+                        """
+                )
+                (
+                    c.piece
+                    name: "net_cancel"
+                    demand: list { "@net_cancel" }
+                    text: """
+                        #if defined(_WIN32) && defined(__TINYC__)
+                        /* tcc's headers have no declaration of it */
+                        WINBASEAPI WINBOOL WINAPI CancelIoEx(HANDLE h, LPOVERLAPPED call);
+                        #endif
+                        """
+                )
+                (
+                    c.piece
+                    name: "net_within"
+                    demand: list { "@net_within" }
+                    needs: list { "@net_cancel" }
                     text: """
                         #if defined(_WIN32)
-                        static int64_t z_net_recv(int64_t s, void* b, uint64_t n) {
-                            return recv((SOCKET)s, (char*)b, n > INT_MAX ? INT_MAX : (int)n, 0);
+                        /* one recv or send that ends after `limit` milliseconds, with WSAETIMEDOUT. The
+                           socket's own limits (SO_RCVTIMEO) can lose what arrives as the time runs out;
+                           here the system says what became of the call after it was cancelled */
+                        static int64_t z_net_within(int64_t s, void* b, uint64_t n, int64_t limit, int reading) {
+                            WSABUF w;
+                            w.buf = (char*)b;
+                            /* a send in parts, as the limit is for the other side to take anything */
+                            ULONG most = reading ? INT_MAX : 65536;
+                            w.len = n > most ? most : (ULONG)n;
+                            WSAOVERLAPPED o;
+                            memset(&o, 0, sizeof o);
+                            o.hEvent = WSACreateEvent();
+                            if (o.hEvent == WSA_INVALID_EVENT) return -1;
+                            DWORD flags = 0;
+                            int e = 0;
+                            if ((reading ? WSARecv((SOCKET)s, &w, 1, NULL, &flags, &o, NULL) : WSASend((SOCKET)s, &w, 1, NULL, 0, &o, NULL)) != 0) {
+                                e = WSAGetLastError();
+                            }
+                            DWORD moved = 0;
+                            if (e == 0 || e == WSA_IO_PENDING) {
+                                int late = 1;
+                                do {
+                                    DWORD part = limit > INT_MAX ? INT_MAX : (DWORD)limit;
+                                    late = WaitForSingleObject(o.hEvent, part) != WAIT_OBJECT_0;
+                                    limit -= part;
+                                } while (late && limit > 0);
+                                if (late) CancelIoEx((HANDLE)s, &o);
+                                e = WSAGetOverlappedResult((SOCKET)s, &o, &moved, TRUE, &flags) ? 0 : WSAGetLastError();
+                                if (late && e == WSA_OPERATION_ABORTED) e = WSAETIMEDOUT;
+                            }
+                            WSACloseEvent(o.hEvent);
+                            WSASetLastError(e);
+                            return e == 0 ? (int64_t)moved : -1;
+                        }
+                        #endif
+                        """
+                )
+                (
+                    c.piece
+                    name: "net_recv"
+                    demand: list { "@net_recv" }
+                    needs: list { "net.@net_ready" "net.@net_within" }
+                    text: """
+                        /* read what there is, waiting for it no longer than `limit` milliseconds; -1 for
+                           as long as it takes */
+                        #if defined(_WIN32)
+                        static int64_t z_net_recv(int64_t s, void* b, uint64_t n, int64_t limit) {
+                            int64_t got = limit < 0 ? recv((SOCKET)s, (char*)b, n > INT_MAX ? INT_MAX : (int)n, 0) : z_net_within(s, b, n, limit, 1);
+                            if (got >= 0) return got;
+                            /* `stop` ended the connection, before this call or while it waited: the end */
+                            int e = WSAGetLastError();
+                            return e == WSAESHUTDOWN || e == WSA_OPERATION_ABORTED ? 0 : -1;
                         }
                         #else
-                        static int64_t z_net_recv(int64_t s, void* b, uint64_t n) {
-                            return recv((int)s, b, n, 0);
+                        static int64_t z_net_recv(int64_t s, void* b, uint64_t n, int64_t limit) {
+                            if (limit < 0) return recv((int)s, b, n, 0);
+                            for (;;) {
+                                int64_t got = recv((int)s, b, n, MSG_DONTWAIT);
+                                if (got >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) return got;
+                                if (!z_net_ready(s, POLLIN, limit)) return -1;
+                            }
                         }
                         #endif
                         """
@@ -174,18 +382,30 @@ implementation: (
                     c.piece
                     name: "net_send"
                     demand: list { "@net_send" }
+                    needs: list { "net.@net_ready" "net.@net_within" }
                     text: """
+                        /* write some of the bytes, waiting no longer than `limit` milliseconds for the
+                           other side to take any; -1 for as long as it takes */
                         #if defined(_WIN32)
-                        static int64_t z_net_send(int64_t s, const void* b, uint64_t n) {
-                            return send((SOCKET)s, (const char*)b, n > INT_MAX ? INT_MAX : (int)n, 0);
+                        static int64_t z_net_send(int64_t s, const void* b, uint64_t n, int64_t limit) {
+                            int64_t put = limit < 0 ? send((SOCKET)s, (const char*)b, n > INT_MAX ? INT_MAX : (int)n, 0) : z_net_within(s, (void*)(uintptr_t)b, n, limit, 0);
+                            /* `stop` ended the connection while this call waited */
+                            if (put < 0 && WSAGetLastError() == WSA_OPERATION_ABORTED) WSASetLastError(WSAESHUTDOWN);
+                            return put;
                         }
                         #else
-                        static int64_t z_net_send(int64_t s, const void* b, uint64_t n) {
+                        static int64_t z_net_send(int64_t s, const void* b, uint64_t n, int64_t limit) {
                         #ifdef MSG_NOSIGNAL
-                            return send((int)s, b, n, MSG_NOSIGNAL);
+                            int quiet = MSG_NOSIGNAL;
                         #else
-                            return send((int)s, b, n, 0);
+                            int quiet = 0;
                         #endif
+                            if (limit < 0) return send((int)s, b, n, quiet);
+                            for (;;) {
+                                int64_t put = send((int)s, b, n, quiet | MSG_DONTWAIT);
+                                if (put >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) return put;
+                                if (!z_net_ready(s, POLLOUT, limit)) return -1;
+                            }
                         }
                         #endif
                         """
@@ -253,25 +473,20 @@ implementation: (
                 )
                 (
                     c.piece
-                    name: "net_port"
-                    demand: list { "@net_port" }
+                    name: "net_bound"
+                    demand: list { "@net_bound" }
+                    needs: list { "net.@net_raw" }
                     text: """
+                        /* where the socket is, on this side, in `a`: 0, or -1 */
+                        static int z_net_bound(int64_t s, struct sockaddr_storage* a) {
                         #if defined(_WIN32)
-                        /* the port a bound socket holds, or -1 */
-                        static int32_t z_net_port(int64_t s) {
-                            struct sockaddr_in a;
-                            int n = sizeof a;
-                            if (getsockname((SOCKET)s, (struct sockaddr*)&a, &n) != 0) return -1;
-                            return ntohs(a.sin_port);
-                        }
+                            int n = sizeof *a;
                         #else
-                        static int32_t z_net_port(int64_t s) {
-                            struct sockaddr_in a;
-                            socklen_t n = sizeof a;
-                            if (getsockname((int)s, (struct sockaddr*)&a, &n) != 0) return -1;
-                            return ntohs(a.sin_port);
-                        }
+                            socklen_t n = sizeof *a;
                         #endif
+                            memset(a, 0, sizeof *a);
+                            return getsockname(Z_NET_RAW(s), (struct sockaddr*)a, &n);
+                        }
                         """
                 )
                 (
@@ -290,7 +505,33 @@ implementation: (
                         #endif
                         """
                 )
-                (c.piece text: "")
+                (
+                    c.piece
+                    name: "net_gone_early"
+                    demand: list { "@net_gone_early" }
+                    text: """
+                        /* whether accept failed for the one client only, or for a signal */
+                        static int z_net_gone_early(int e) {
+                        #if defined(_WIN32)
+                            return e == WSAEINTR || e == WSAECONNRESET || e == WSAECONNABORTED;
+                        #else
+                            return e == EINTR || e == ECONNABORTED || e == EPROTO;
+                        #endif
+                        }
+                        """
+                )
+                (
+                    c.piece
+                    name: "net_limit"
+                    demand: list { "@net_limit" }
+                    needs: list { "time.@wait_millis" }
+                    text: """
+                        /* a Conn's limit in milliseconds, -1 for none */
+                        static int64_t z_net_limit(z_@optionval_duration@_t limit) {
+                            return limit.tag == @ARM_optionval_duration.some@ ? z_time_wait_millis(limit.data.@MEMBER_optionval_duration.some@) : -1;
+                        }
+                        """
+                )
                 (
                     c.piece
                     name: "net_boxed_error"
@@ -307,80 +548,74 @@ implementation: (
         )
         (
             c.row
-            key: "listen"
+            key: "listenAt"
             needs: list {
-                "prelude.@xmalloc" "net.@net_raw" "net.@net_boxed_error" "net.@net_close"
-                "net.@net_error" "net.@net_exclusive" "net.@net_port" "net.@net_socket"
+                "net.@net_raw" "net.@net_bound" "net.@net_close" "net.@net_error"
+                "net.@net_exclusive" "net.@net_from_system" "net.@net_socket" "net.@net_to_system"
             }
             fragments: list {
                 """
-                /* net.listen — bind + listen a TCP socket on 127.0.0.1:port; backlog 16. Port
-                   0 takes a free port, read back with getsockname. A port another socket holds
-                   is refused (z_net_exclusive). */
-                static z_@Result_Listener_IoError@_t z_net_listen(uint16_t port) {
-                    z_@Result_Listener_IoError@_t result = {0};
-                    int64_t s = z_net_socket();
+                /* net.listenAt -- a socket that listens at `at`. With port 0 the system chooses one,
+                   which the answer has. `::` takes IPv4 clients too, whatever the system's own
+                   default for that is. */
+                static z_@opened@_t z_net_listenAt(z_@endpoint@_t at) {
+                    z_@opened@_t r = {0};
+                    struct sockaddr_storage a;
+                    int n = z_net_to_system(at, &a);
+                    int64_t s = z_net_socket(a.ss_family);
+                    r.@MEMBER_opened.sock@ = s;
                     if (s < 0) {
-                        result.tag = @ARM_Result_Listener_IoError.err@;
-                        result.data = z_net_boxed_error(z_net_error());
-                        return result;
+                        r.@MEMBER_opened.code@ = z_net_error();
+                        return r;
                     }
                     z_net_exclusive(s);
-                    struct sockaddr_in addr;
-                    memset(&addr, 0, sizeof addr);
-                    addr.sin_family = AF_INET;
-                    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-                    addr.sin_port = htons(port);
-                    int32_t bound = -1;
-                    if (bind(Z_NET_RAW(s), (struct sockaddr*)&addr, sizeof(addr)) != 0 || listen(Z_NET_RAW(s), 16) != 0
-                        || (bound = z_net_port(s)) < 0) {
-                        int e = z_net_error();
-                        z_net_close(s);
-                        result.tag = @ARM_Result_Listener_IoError.err@;
-                        result.data = z_net_boxed_error(e);
-                        return result;
+                    if (a.ss_family == AF_INET6) {
+                #ifndef IPV6_V6ONLY
+                #define IPV6_V6ONLY 27
+                #endif
+                        int no = 0;
+                        setsockopt(Z_NET_RAW(s), IPPROTO_IPV6, IPV6_V6ONLY, (const char*)&no, sizeof no);
                     }
-                    z_@Listener@_t* boxed = (z_@Listener@_t*)z_xmalloc(sizeof(z_@Listener@_t));
-                    boxed->@MEMBER_Listener.sock@ = s;
-                    boxed->@MEMBER_Listener.port@ = (uint16_t)bound;
-                    boxed->@MEMBER_Listener.open@ = true;
-                    result.tag = @ARM_Result_Listener_IoError.ok@;
-                    result.data = boxed;
-                    return result;
+                    if (bind(Z_NET_RAW(s), (struct sockaddr*)&a, n) != 0 || listen(Z_NET_RAW(s), SOMAXCONN) != 0
+                        || z_net_bound(s, &a) != 0) {
+                        r.@MEMBER_opened.code@ = z_net_error();
+                        z_net_close(s);
+                        r.@MEMBER_opened.sock@ = -1;
+                        return r;
+                    }
+                    r.@MEMBER_opened.at@ = z_net_from_system((struct sockaddr*)&a);
+                    return r;
                 }
                 """
             }
         )
         (
             c.row
-            key: "Listener.accept"
-            demand: list { "listener_accept" }
+            key: "acceptFrom"
             needs: list {
-                "prelude.@xmalloc" "net.@net_accept" "net.@net_boxed_error" "net.@net_error"
-                "net.@net_interrupted"
+                "net.@net_accept" "net.@net_at_once" "net.@net_error" "net.@net_from_system"
+                "net.@net_gone_early"
             }
             fragments: list {
                 """
-                /* listener.accept — block for one connection; an interrupted wait retries.
-                   The connection is never inherited by a child (z_net_accept). */
-                static z_@Result_Conn_IoError@_t z_@Listener@_accept(z_@Listener@_t* l) {
-                    z_@Result_Conn_IoError@_t result = {0};
-                    int64_t s;
+                /* net.acceptFrom -- wait for a client of the listening socket `l`. A wait that a
+                   signal interrupts goes on, and so does one whose client left before it was
+                   accepted. */
+                static z_@opened@_t z_net_acceptFrom(int64_t l) {
+                    z_@opened@_t r = {0};
+                    struct sockaddr_storage a;
                     for (;;) {
-                        s = z_net_accept(l->@MEMBER_Listener.sock@);
-                        if (s >= 0) break;
+                        memset(&a, 0, sizeof a);
+                        r.@MEMBER_opened.sock@ = z_net_accept(l, &a);
+                        if (r.@MEMBER_opened.sock@ >= 0) break;
                         int e = z_net_error();
-                        if (z_net_interrupted(e)) continue;
-                        result.tag = @ARM_Result_Conn_IoError.err@;
-                        result.data = z_net_boxed_error(e);
-                        return result;
+                        if (z_net_gone_early(e)) continue;
+                        r.@MEMBER_opened.code@ = e;
+                        return r;
                     }
-                    z_@Conn@_t* boxed = (z_@Conn@_t*)z_xmalloc(sizeof(z_@Conn@_t));
-                    boxed->@MEMBER_Conn.sock@ = s;
-                    boxed->@MEMBER_Conn.open@ = true;
-                    result.tag = @ARM_Result_Conn_IoError.ok@;
-                    result.data = boxed;
-                    return result;
+                    z_net_at_once(r.@MEMBER_opened.sock@);
+                    r.@MEMBER_opened.at@ = z_net_from_system((struct sockaddr*)&a);
+                    return r;
                 }
                 """
             }
@@ -453,41 +688,281 @@ implementation: (
         )
         (
             c.row
-            key: "connect"
+            key: "beginConnect"
             needs: list {
-                "prelude.@xmalloc" "net.@net_raw" "net.@net_boxed_error" "net.@net_close"
-                "net.@net_error" "net.@net_interrupted" "net.@net_socket"
+                "net.@net_raw" "net.@net_close" "net.@net_error" "net.@net_socket"
+                "net.@net_to_system" "net.@net_waits"
             }
             fragments: list {
                 """
-                /* net.connect — open a client connection to 127.0.0.1:port. */
-                static z_@Result_Conn_IoError@_t z_net_connect(uint16_t port) {
-                    z_@Result_Conn_IoError@_t result = {0};
-                    int64_t s = z_net_socket();
-                    if (s >= 0) {
-                        struct sockaddr_in addr;
-                        memset(&addr, 0, sizeof addr);
-                        addr.sin_family = AF_INET;
-                        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-                        addr.sin_port = htons(port);
-                        int rc;
-                        for (;;) {
-                            rc = connect(Z_NET_RAW(s), (struct sockaddr*)&addr, sizeof(addr));
-                            if (rc == 0 || !z_net_interrupted(z_net_error())) break;
-                        }
-                        if (rc == 0) {
-                            z_@Conn@_t* boxed = (z_@Conn@_t*)z_xmalloc(sizeof(z_@Conn@_t));
-                            boxed->@MEMBER_Conn.sock@ = s;
-                            boxed->@MEMBER_Conn.open@ = true;
-                            result.tag = @ARM_Result_Conn_IoError.ok@;
-                            result.data = boxed;
-                            return result;
+                /* net.beginConnect -- a socket that is being connected to `to`; `settled` waits for
+                   what becomes of it */
+                static z_@opened@_t z_net_beginConnect(z_@endpoint@_t to) {
+                    z_@opened@_t r = {0};
+                    struct sockaddr_storage a;
+                    int n = z_net_to_system(to, &a);
+                    int64_t s = z_net_socket(a.ss_family);
+                    r.@MEMBER_opened.at@ = to;
+                    r.@MEMBER_opened.sock@ = s;
+                    if (s >= 0 && z_net_waits(s, 0) == 0) {
+                        if (connect(Z_NET_RAW(s), (struct sockaddr*)&a, n) == 0) return r;
+                        int e = z_net_error();
+                #if defined(_WIN32)
+                        if (e == WSAEWOULDBLOCK) return r;
+                #else
+                        if (e == EINPROGRESS || e == EINTR) return r;
+                #endif
+                        r.@MEMBER_opened.code@ = e;
+                    } else {
+                        r.@MEMBER_opened.code@ = z_net_error();
+                    }
+                    if (s >= 0) z_net_close(s);
+                    r.@MEMBER_opened.sock@ = -1;
+                    return r;
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "settled"
+            needs: list { "net.@net_raw" "time.@wait_millis" "prelude.@xmalloc" }
+            fragments: list {
+                """
+                /* net.settled -- the place in `socks` of a socket that is connected now, or has
+                   failed; -1 when there is none within `limit`, or a signal came. Windows tells a
+                   failure apart from a connection, and only select does so on every version of it */
+                static int64_t z_net_settled(const z_@ListVal_socket@_t* socks, z_@duration@_t limit) {
+                    int64_t left = z_time_wait_millis(limit);
+                    int part = left > 0x7fffffff ? 0x7fffffff : (int)left;
+                    int64_t found = -1;
+                #if defined(_WIN32)
+                    fd_set connected;
+                    fd_set failed;
+                    FD_ZERO(&connected);
+                    FD_ZERO(&failed);
+                    for (uint64_t i = 0; i < socks->length && i < FD_SETSIZE; i++) {
+                        FD_SET((SOCKET)socks->data[i], &connected);
+                        FD_SET((SOCKET)socks->data[i], &failed);
+                    }
+                    struct timeval tv;
+                    tv.tv_sec = part / 1000;
+                    tv.tv_usec = part % 1000 * 1000;
+                    if (select(0, NULL, &connected, &failed, &tv) <= 0) return -1;
+                    for (uint64_t i = 0; i < socks->length && i < FD_SETSIZE && found < 0; i++) {
+                        if (FD_ISSET((SOCKET)socks->data[i], &connected) || FD_ISSET((SOCKET)socks->data[i], &failed)) found = (int64_t)i;
+                    }
+                #else
+                    struct pollfd* p = (struct pollfd*)z_xmalloc(socks->length * sizeof *p);
+                    for (uint64_t i = 0; i < socks->length; i++) {
+                        p[i].fd = (int)socks->data[i];
+                        p[i].events = POLLOUT;
+                        p[i].revents = 0;
+                    }
+                    if (poll(p, (nfds_t)socks->length, part) > 0) {
+                        for (uint64_t i = 0; i < socks->length && found < 0; i++) {
+                            if (p[i].revents != 0) found = (int64_t)i;
                         }
                     }
+                    free(p);
+                #endif
+                    return found;
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "outcome"
+            needs: list { "net.@net_raw" "net.@net_at_once" "net.@net_error" "net.@net_waits" }
+            fragments: list {
+                """
+                /* net.outcome -- 0 when the socket is connected, and its calls wait from now on; or
+                   the error it failed with */
+                static int32_t z_net_outcome(int64_t s) {
+                    int e = 0;
+                #if defined(_WIN32)
+                    int n = sizeof e;
+                #else
+                    socklen_t n = sizeof e;
+                #endif
+                    if (getsockopt(Z_NET_RAW(s), SOL_SOCKET, SO_ERROR, (char*)&e, &n) != 0) return z_net_error();
+                    if (e != 0) return e;
+                    if (z_net_waits(s, 1) != 0) return z_net_error();
+                    z_net_at_once(s);
+                    return 0;
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "discard"
+            needs: list { "net.@net_close" }
+            fragments: list {
+                """
+                /* net.discard -- close a socket that no Conn has */
+                static void z_net_discard(int64_t s) {
+                    z_net_close(s);
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "endWays"
+            needs: list { "net.@net_cancel" "net.@net_error" }
+            fragments: list {
+                """
+                /* net.endWays -- end the connection for writing, or both ways, on every handle of
+                   it; 0, or the error. One that has ended already is no error, as systems differ in
+                   that */
+                static int32_t z_net_endWays(int64_t s, bool both) {
+                #if defined(_WIN32)
+                    int e = shutdown((SOCKET)s, both ? SD_BOTH : SD_SEND) == 0 ? 0 : z_net_error();
+                    /* a call that waits on another thread goes on waiting after shutdown */
+                    if (both) CancelIoEx((HANDLE)s, NULL);
+                    if (e == 0) return 0;
+                    return e == WSAENOTCONN || e == WSAECONNRESET || e == WSAECONNABORTED || e == WSAESHUTDOWN ? 0 : e;
+                #else
+                    if (shutdown((int)s, both ? SHUT_RDWR : SHUT_WR) == 0) return 0;
                     int e = z_net_error();
-                    if (s >= 0) z_net_close(s);
-                    result.tag = @ARM_Result_Conn_IoError.err@;
-                    result.data = z_net_boxed_error(e);
+                    return e == ENOTCONN ? 0 : e;
+                #endif
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "another"
+            needs: list { "net.@net_error" "net.@wsa_flag_no_handle_inherit" }
+            fragments: list {
+                """
+                /* net.another -- one more handle to the same connection, which ends when the last of
+                   them is closed */
+                static z_@opened@_t z_net_another(int64_t s) {
+                    z_@opened@_t r = {0};
+                #if defined(_WIN32)
+                    WSAPROTOCOL_INFOW info;
+                    SOCKET n = INVALID_SOCKET;
+                    if (WSADuplicateSocketW((SOCKET)s, GetCurrentProcessId(), &info) == 0) {
+                        n = WSASocketW(FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, &info, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+                    }
+                    r.@MEMBER_opened.sock@ = n == INVALID_SOCKET ? -1 : (int64_t)n;
+                #else
+                    r.@MEMBER_opened.sock@ = fcntl((int)s, F_DUPFD_CLOEXEC, 0);
+                #endif
+                    if (r.@MEMBER_opened.sock@ < 0) r.@MEMBER_opened.code@ = z_net_error();
+                    return r;
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "here"
+            needs: list { "net.@net_bound" "net.@net_from_system" }
+            fragments: list {
+                """
+                /* net.here -- this side's endpoint of a connection */
+                static z_@endpoint@_t z_net_here(int64_t s) {
+                    struct sockaddr_storage a;
+                    z_net_bound(s, &a);
+                    return z_net_from_system((struct sockaddr*)&a);
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "failure"
+            needs: list { "prelude.@StringView_t" "io.@errno" }
+            fragments: list {
+                """
+                /* net.failure -- the IoError of the system's error `code`, about `path` */
+                static z_@IoError@_t z_net_failure(int32_t code, z_@StringView@_t path) {
+                    z_@IoError@_t* boxed = z_io_os_error(code, path);
+                    z_@IoError@_t e = *boxed;
+                    free(boxed);
+                    return e;
+                }
+                """
+            }
+        )
+        (
+            c.row
+            key: "lookup"
+            needs: list {
+                "prelude.@xrealloc" "io.@sv_cstr?posix" "io.@error_boxed" "io.@errno" "net.@net_error"
+                "net.@net_from_system" "net.@net_started?win32" "prelude.zwin32"
+                "prelude.@win_wide?win32"
+            }
+            fragments: list {
+                """
+                /* net.lookup -- append the addresses of `host`, in the order that the system would
+                   try them */
+                static z_@Result_null_IoError@_t z_net_lookup(z_@StringView@_t host, z_@ListVal_address@_t* into) {
+                    z_@Result_null_IoError@_t result = {0};
+                    int unknown = 0;
+                    int code = 0;
+                    const char* why = NULL;
+                #if defined(_WIN32)
+                    ADDRINFOW hints;
+                    ADDRINFOW* found = NULL;
+                    memset(&hints, 0, sizeof hints);
+                    hints.ai_socktype = SOCK_STREAM;
+                    if (!z_net_started()) {
+                        code = z_net_error();
+                    } else {
+                        wchar_t* name = z_win_wide(host.data, (int64_t)host.size);
+                        code = GetAddrInfoW(name, NULL, &hints, &found);
+                        free(name);
+                        unknown = code == WSAHOST_NOT_FOUND || code == WSANO_DATA;
+                    }
+                    for (ADDRINFOW* a = found; a != NULL; a = a->ai_next) {
+                #else
+                    struct addrinfo hints;
+                    struct addrinfo* found = NULL;
+                    memset(&hints, 0, sizeof hints);
+                    hints.ai_socktype = SOCK_STREAM;
+                    char* name = z_sv_to_cstr(host);
+                    code = getaddrinfo(name, NULL, &hints, &found);
+                    if (code == EAI_SYSTEM) {
+                        code = errno;
+                    } else if (code != 0) {
+                        /* -5 and -9: a name without an address, which glibc says only to _GNU_SOURCE */
+                        unknown = code == EAI_NONAME || code == -5 || code == -9;
+                        why = gai_strerror(code);
+                    }
+                    free(name);
+                    for (struct addrinfo* a = found; a != NULL; a = a->ai_next) {
+                #endif
+                        if (a->ai_family != AF_INET && a->ai_family != AF_INET6) continue;
+                        if (into->length == into->capacity) {
+                            into->capacity = into->capacity == 0 ? 8 : into->capacity * 2;
+                            into->data = (z_@address@_t*)z_xrealloc(into->data, into->capacity * sizeof *into->data);
+                        }
+                        into->data[into->length++] = z_net_from_system(a->ai_addr).@MEMBER_endpoint.address@;
+                    }
+                #if defined(_WIN32)
+                    if (found != NULL) FreeAddrInfoW(found);
+                #else
+                    if (found != NULL) freeaddrinfo(found);
+                #endif
+                    if (code == 0) {
+                        result.tag = @ARM_Result_null_IoError.ok@;
+                        return result;
+                    }
+                    result.tag = @ARM_Result_null_IoError.err@;
+                    if (unknown || why != NULL) {
+                        z_@ioerrorkind@_t kind = {0};
+                        kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.other@;
+                        if (unknown) kind@TAG_ioerrorkind@ = @ARM_ioerrorkind.notfound@;
+                        result.data = z_io_error_boxed(kind, host, (z_@StringView@_t){0}, unknown ? NULL : why);
+                    } else {
+                        result.data = z_io_os_error(code, host);
+                    }
                     return result;
                 }
                 """
@@ -498,7 +973,7 @@ implementation: (
             key: "Conn.read"
             needs: list {
                 "@unit" "io.@wrap_u64" "prelude.@xrealloc" "net.@net_error" "net.@net_interrupted"
-                "net.@net_recv"
+                "net.@net_limit" "net.@net_recv"
             }
             fragments: list {
                 """
@@ -512,9 +987,10 @@ implementation: (
                         buf->data = (uint8_t*)z_xrealloc(buf->data, newcap);
                         buf->capacity = newcap;
                     }
+                    int64_t limit = z_net_limit(c->@MEMBER_Conn.readLimit@);
                     int64_t n;
                     for (;;) {
-                        n = z_net_recv(c->@MEMBER_Conn.sock@, buf->data + buf->length, max);
+                        n = z_net_recv(c->@MEMBER_Conn.sock@, buf->data + buf->length, max, limit);
                         if (n >= 0) break;
                         int e = z_net_error();
                         if (!z_net_interrupted(e)) return z_io_u64_err(e);
@@ -529,7 +1005,8 @@ implementation: (
             c.row
             key: "Conn.write"
             needs: list {
-                "@unit" "io.@wrap_u64" "net.@net_error" "net.@net_interrupted" "net.@net_send"
+                "@unit" "io.@wrap_u64" "net.@net_error" "net.@net_interrupted"
+                "net.@net_limit" "net.@net_send"
             }
             fragments: list {
                 """
@@ -538,9 +1015,10 @@ implementation: (
                 static z_@ResultVR_u64_IoError@_t z_@Conn@_write(
                     z_@Conn@_t* c, z_@ListViewVal_u8@_t src
                 ) {
+                    int64_t limit = z_net_limit(c->@MEMBER_Conn.writeLimit@);
                     uint64_t total = 0;
                     while (total < src.length) {
-                        int64_t n = z_net_send(c->@MEMBER_Conn.sock@, src.data + total, src.length - total);
+                        int64_t n = z_net_send(c->@MEMBER_Conn.sock@, src.data + total, src.length - total, limit);
                         if (n < 0) {
                             int e = z_net_error();
                             if (z_net_interrupted(e)) continue;
@@ -636,19 +1114,13 @@ implementation: (
             }
         )
     }
-    classes: list {
-        # the socket holders: live once listen, accept or connect minted their Result; a
-        # Conn's read and write also dereference the byte-buffer monos
-        (c.classRow key: "Listener" live: list { "Result_Listener_IoError" })
-        (
-            c.classRow
-            key: "Conn"
-            live: list { "Result_Conn_IoError" "ListVal_u8" "ListViewVal_u8" }
-        )
-    }
+    classes: list {}
     canons: list {
         (c.canon stem: "Result_Listener_IoError" spec: list { "Result" "net.Listener" "IoError" })
         (c.canon stem: "Result_Conn_IoError" spec: list { "Result" "net.Conn" "IoError" })
+        (c.canon stem: "optionval_duration" spec: list { "optionval" "time.duration" })
+        (c.canon stem: "ListVal_socket" spec: list { "ListVal" "net.socket" })
+        (c.canon stem: "ListVal_address" spec: list { "ListVal" "net.address" })
     }
     links: list {
         # net -- each fragment on its own demand, as io's are: a fragment names the

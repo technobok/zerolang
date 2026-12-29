@@ -1,10 +1,11 @@
-# net -- TCP sockets on localhost plus readiness polling: the transport
-# for tool daemons (zls --listen). The v1 surface is deliberately small:
-# a loopback listener, accept/connect producing bidirectional
-# connections that satisfy the io Reader/Writer protocols, and readiness
-# polling with a millisecond timeout (each handle's pollReadable). A
-# connection or listener closes when its owner goes out of scope; `close`
-# ends it early, and a second close is a safe no-op.
+# net -- connections between programs over TCP, on one computer or between two. A server
+# listens at an address and accepts connections; a client connects by a name or an address. A
+# connection is a stream, a Reader and a Writer, so what reads and writes files reads and
+# writes connections. Every call waits until it is done, so a server that has several clients
+# at once gives each a thread.
+#
+# A connection and a listener close when their owner goes out of scope; `close` ends one
+# earlier, and says whether that worked.
 
 # Public interface -- the definitions other units may reference; all other
 # top-level definitions are private to this unit.
@@ -17,7 +18,10 @@ public: unit {
     :Listener
     :Conn
     :listen
+    :listenOn
     :connect
+    :connectWithin
+    :resolve
 }
 
 # address -- the address of a computer, IPv4 or IPv6
@@ -32,24 +36,37 @@ addresserror: addresses.addresserror
 # addressproblem -- what a text has wrong that writes no address, or no endpoint
 addressproblem: addresses.addressproblem
 
+# bits128 -- the bits of an address, for the C of this unit
+bits128: addresses.bits128
+
 # socket -- the operating system's socket: a descriptor on POSIX, a SOCKET on
 # Windows, which is a 64-bit handle. Opaque: nothing but the runtime reads it.
 socket: typedef i64
 
-# Listener -- a bound, listening TCP socket on 127.0.0.1.
+# Listener -- a socket that listens for clients
 Listener: class {
     # the bound, listening socket that accept takes connections from
     sock: socket
-    # the port it listens on: the one asked for, or the one the system chose
-    # when listen was asked for port 0
-    port: u16
+    # where it listens: the address it was given, and the port, which the system chose when
+    # it was asked for port 0
+    at: endpoint
     # whether it holds its socket: false once close has run, and in the zeroed
     # storage of a Listener that moved out
     open: bool
 } as {
-    # block until a peer connects, answering the connection. Each call answers a
-    # DIFFERENT one; the listener stays open
-    accept: function {t: this} out (Result Conn E: IoError) is native
+    # the port it listens on
+    port: function {t: this.view} out u16 is { return t.at.port }
+    # wait for a client, and answer the connection to it. The listener stays open for the next
+    accept: function {t: this} out (Result Conn E: IoError) is {
+        o: acceptFrom listener: t.sock
+        if o.code != 0 then return (
+            (Result Conn E: IoError).err
+            (failure code: o.code path: "")
+        )
+        # a client that came by IPv4 to a listener at `::` has an address inside an IPv6 one
+        peer: endpoint address: o.at.address.unmap port: o.at.port
+        return ((Result Conn E: IoError).ok (connOf :o :peer))
+    }
     # stop listening, release the socket and end the Listener
     close: function {t: this.drop} out (Result null E: IoError) is native
     # release the socket, unless close did
@@ -63,12 +80,20 @@ Listener: class {
     ) is native
 }
 
-# Conn -- one bidirectional TCP connection. `read` appends up to `max`
-# bytes (0 read = the peer closed); `write` loops until every byte is
-# out.
+# Conn -- a connection. `read` appends up to `max` bytes, 0 when the other side has ended
+# the connection; `write` sends every byte, at once.
 Conn: class {
     # the socket for this connection
     sock: socket
+    # the other side's address and port
+    peer: endpoint
+    # the longest that a `read` waits for the other side; none, as long as it takes. A read that
+    # has waited so long is an error of kind `timedout`. Nothing is lost: another can follow
+    readLimit: optionval time.duration
+    # the longest that a `write` waits for the other side to take anything; none, as long as it
+    # takes. A write that has waited so long is an error of kind `timedout`. A part of the bytes
+    # can have been sent, so the connection is of no more use
+    writeLimit: optionval time.duration
     # whether it holds its socket: false once close has run, and in the zeroed
     # storage of a Conn that moved out
     open: bool
@@ -83,7 +108,34 @@ Conn: class {
     write: function {t: this from: ByteView} out (ResultVR u64 E: IoError) is native
     # push anything buffered to the peer
     flush: function {t: this} out (Result null E: IoError) is native
-    # shut the connection, release the socket and end the Conn
+    # this side's address and port
+    local: function {t: this.view} out endpoint is {
+        at: here sock: t.sock
+        return (endpoint address: at.address.unmap port: at.port)
+    }
+    # say that nothing more is written: the other side reads what was sent, and then the end. It
+    # can still write, and this side read
+    closeWrite: function {t: this} out (Result null E: IoError) is {
+        return (ended c: t both: false)
+    }
+    # end the connection both ways at once, for every handle of it: a `read` that waits on
+    # another thread answers 0
+    stop: function {t: this} out (Result null E: IoError) is { return (ended c: t both: true) }
+    # another handle to this connection, so that one thread can read and another write. It has
+    # the same limits, and from then on its own. The connection ends when the last handle is
+    # closed, or with `stop`
+    share: function {t: this} out (Result Conn E: IoError) is {
+        o: another sock: t.sock
+        if o.code != 0 then return (
+            (Result Conn E: IoError).err
+            (failure code: o.code path: "")
+        )
+        c: connOf :o peer: t.peer
+        c.readLimit = t.readLimit
+        c.writeLimit = t.writeLimit
+        return ((Result Conn E: IoError).ok c.take)
+    }
+    # release the socket and end the Conn
     close: function {t: this.drop} out (Result null E: IoError) is native
     # release the socket, unless close did
     final: function {t: this} is native
@@ -97,11 +149,321 @@ Conn: class {
     ) is native
 }
 
-# listen -- bind + listen on 127.0.0.1:<port>, backlog 16. Port 0 asks the
-# system for a free port; the Listener's `port` says which it chose. A port
-# another socket holds is refused (on Windows SO_EXCLUSIVEADDRUSE says so;
-# POSIX's SO_REUSEADDR only lets a port in TIME_WAIT be taken again).
-listen: function {port: u16} out (Result Listener E: IoError) is native
+# listen -- listen on `port` for clients on this computer. With port 0 the system chooses a free
+# one, which the Listener's `port` says. A port that another program listens on is an error of
+# kind `addressinuse`
+listen: function {port: u16} out (Result Listener E: IoError) is {
+    return (listenOn address: address.localhost :port)
+}
 
-# connect -- open a client connection to 127.0.0.1:<port>.
-connect: function {port: u16} out (Result Conn E: IoError) is native
+# listenOn -- listen on `port` of one of this computer's addresses, for clients on other
+# computers too: `address.any` is all of its IPv4 addresses, and `address.anyIpv6` all of both
+# kinds
+listenOn: function {:address port: u16} out (Result Listener E: IoError) is {
+    at: endpoint :address :port
+    o: listenAt :at
+    if o.code != 0 then return (
+        (Result Listener E: IoError).err
+        (failure code: o.code path: at.string.stringView)
+    )
+    return ((Result Listener E: IoError).ok (Listener sock: o.sock at: o.at open: true))
+}
+
+# ---- connecting ----
+
+# connect -- a connection to `port` of `host`, which is a name such as `example.com` or an
+# address. A name can have several addresses. They are tried in turn, IPv4 and IPv6 ones
+# alternately, each a quarter of a second after the one before or as soon as that has failed,
+# and the first that answers is used (RFC 8305). When none does, the error is the first one's
+connect: function as { T: StringLike.generic } in {host: T.view port: u16} out (
+    Result
+    Conn
+    E: IoError
+) is {
+    found: addressesOf host: host.stringView
+    if found.err then return ((Result Conn E: IoError).err found.take)
+    return (connected host: host.stringView :port :found deadline: (optionval time.instant).none)
+}
+
+# connectWithin -- `connect` for no longer than `limit`, which the lookup of the name and all
+# the addresses share; after that it is an error of kind `timedout`
+connectWithin: function as { T: StringLike.generic } in {
+    host: T.view port: u16 limit: time.duration
+} out (Result Conn E: IoError) is {
+    deadline: time.instant.now + limit
+    found: addressesWithin host: host.stringView :deadline
+    if found.err then return ((Result Conn E: IoError).err found.take)
+    return (connected host: host.stringView :port :found deadline: optionval.some deadline)
+}
+
+# resolve -- the addresses of the name `host`, in the order to try them. A name that has none is
+# an error of kind `notfound`. For an address in text it is that address
+resolve: function as { T: StringLike.generic } in {host: T.view} out (
+    Result
+    (ListVal address)
+    E: IoError
+) is {
+    return (addressesOf host: host.stringView)
+}
+
+# connected -- a connection to `port` of `host`, whose addresses are `found`, made before `deadline`
+connected: function {
+    host: StringView.view
+    port: u16
+    found: (ListVal address).view
+    deadline: optionval time.instant
+} out (Result Conn E: IoError) is {
+    race: (
+        Race
+        addresses: (inTurn l: found)
+        :port
+        next: 0
+        mayStart: time.instant.now
+        socks: ListVal socket
+        ends: ListVal endpoint
+        code: 0
+    )
+    for true loop {
+        for race.isDue loop race.start
+        if race.socks.length == 0 then return (
+            (Result Conn E: IoError).err
+            (failure code: race.code path: (place :host :port).stringView)
+        )
+        left: time.seconds 3600
+        if deadline.some then left = deadline - time.instant.now
+        if left <= (time.seconds 0) then return (
+            (Result Conn E: IoError).err
+            (IoError kind: ioerrorkind.timedout path: (place :host :port).stringView)
+        )
+        won: race.wait limit: left
+        if won.some then return ((Result Conn E: IoError).ok (connOf o: won peer: won.at))
+    }
+}
+
+# Race -- the connections being made to the addresses of one host, of which the first that is
+# there is used. The others are closed with the race
+Race: class {
+    # the addresses in the order to try them, and the port
+    addresses: ListVal address
+    port: u16
+    # the index of the next address, and when it may start
+    next: u64
+    mayStart: time.instant
+    # the sockets that are being connected, and where to
+    socks: ListVal socket
+    ends: ListVal endpoint
+    # the system's error for the first address that failed, 0 while none has
+    code: i32
+} as {
+    # whether an address can start now
+    isDue: function {r: this.view} out bool is {
+        if r.next >= r.addresses.length then return false
+        return (r.socks.length == 0) or (time.instant.now >= r.mayStart)
+    }
+    # start the next address
+    start: function {r: this} is {
+        o: beginConnect to: (endpoint address: (r.addresses.get i: r.next) port: r.port)
+        r.next = r.next + 1
+        if o.code != 0 then {
+            r.failed code: o.code
+            return
+        }
+        r.socks.append o.sock
+        r.ends.append o.at
+        r.mayStart = time.instant.now + (time.milliseconds 250)
+    }
+    # an address has failed, so the next may start
+    failed: function {r: this code: i32} is {
+        if r.code == 0 then r.code = code
+        r.mayStart = time.instant.now
+    }
+    # wait until a connection is there, and answer it; or until one has failed, the next address
+    # can start, or `limit` is up
+    wait: function {r: this limit: time.duration} out optionval opened is {
+        length: limit
+        if r.next < r.addresses.length then {
+            start: r.mayStart - time.instant.now
+            if start < length then length = start
+        }
+        i: settled socks: r.socks limit: length
+        if i < 0 then return (optionval opened).none
+        sock: r.socks.removeAt i: i.u64.orPanic
+        at: r.ends.removeAt i: i.u64.orPanic
+        code: outcome :sock
+        if code == 0 then return (optionval.some (opened :sock :code :at))
+        discard :sock
+        r.failed :code
+        return (optionval opened).none
+    }
+    # close the sockets that are left
+    final: function {r: this} is { for each sock: r.socks loop discard :sock }
+}
+
+# place -- `port` of `host` as an error names it
+place: function {host: StringView.view port: u16} out String is {
+    r: host.string
+    # an IPv6 address is in brackets, so that its last part is not read as the port
+    if (host.contains needle: ":") then r = "[\{host}]"
+    r.append s: ":"
+    r.append s: "\{port}"
+    return r
+}
+
+# inTurn -- the addresses with IPv4 and IPv6 ones alternately, each kind in the order it has;
+# the kind of the first comes first
+inTurn: function {l: (ListVal address).view} out ListVal address is {
+    r: ListVal address
+    others: ListVal address
+    first: (l.get i: 0).isIpv6
+    for each a: l loop if a.isIpv6 == first then r.append a else others.append a
+    at: 1.u64
+    for each a: others loop {
+        if at < r.length then r.insert from: a :at else r.append a
+        at = at + 2
+    }
+    return r
+}
+
+# connOf -- the connection to `peer` over the socket of `o`
+connOf: function {o: opened peer: endpoint} out Conn is {
+    none: (optionval time.duration).none
+    return (Conn sock: o.sock :peer readLimit: none writeLimit: none open: true)
+}
+
+# ended -- end the connection of `c` for writing, or both ways
+ended: function {c: Conn both: bool} out (Result null E: IoError) is {
+    code: endWays sock: c.sock :both
+    if code != 0 then return ((Result null E: IoError).err (failure :code path: ""))
+    return ((Result null E: IoError).ok null)
+}
+
+# ---- names ----
+
+# addressesOf -- the addresses of `host`, at least one
+addressesOf: function {host: StringView.view} out (Result (ListVal address) E: IoError) is {
+    all: ListVal address
+    a: address.parse host
+    if a.ok then {
+        all.append a
+        return ((Result (ListVal address) E: IoError).ok all.take)
+    }
+    why: ""
+    if host.length == 0 then why = "a host needs a name"
+    # Windows would translate such a name and other systems not
+    for each b: host.byteView loop {
+        if (
+            b >= 0x80
+        ) then why = "a name with letters outside ASCII is written in its form with \"xn--\""
+        if b == 0 then why = "a name has no zero byte"
+    }
+    if why.length > 0 then return (
+        (Result (ListVal address) E: IoError).err
+        (IoError kind: ioerrorkind.invalidpath path: host.string.stringView reason: why)
+    )
+    r: lookup :host into: all
+    if r.err then return ((Result (ListVal address) E: IoError).err r.take)
+    if all.length == 0 then return (
+        (Result (ListVal address) E: IoError).err
+        (IoError kind: ioerrorkind.notfound path: host.string.stringView)
+    )
+    return ((Result (ListVal address) E: IoError).ok all.take)
+}
+
+# addressesWithin -- addressesOf, known before `deadline`. The system's lookup can't be ended, so
+# a thread does it, which is left to itself when the time is up
+addressesWithin: function {host: StringView.view deadline: time.instant} out (
+    Result
+    (ListVal address)
+    E: IoError
+) is {
+    if (address.parse host).ok then return (addressesOf :host)
+    shared: sync.Mutex value: Option.none Answer
+    ready: sync.Condvar
+    (
+        thread.spawnDetached
+        task: (Lookup host: host.string shared: shared.share ready: ready.share)
+        name: "net lookup"
+    )
+    g: shared.lock
+    for g.value.none loop {
+        left: deadline - time.instant.now
+        if left <= (time.seconds 0) then return (
+            (Result (ListVal address) E: IoError).err
+            (IoError kind: ioerrorkind.timedout path: host.string.stringView)
+        )
+        g.waitTimeout cond: ready timeout: left
+    }
+    a: g.set value: Option.none Answer
+    match (
+        a
+    ) case some then return a.take case none then panic msg: "a lookup without an answer"
+}
+
+# Answer -- what a lookup finds
+Answer: (Result (ListVal address) E: IoError)
+
+# Lookup -- addressesOf on a thread of its own
+Lookup: class {
+    host: String
+    shared: sync.Mutex (Option Answer)
+    ready: sync.Condvar
+} as {
+    task: (thread.Task null).implement
+    # look the host up, and hand over what was found
+    call: function {t: this} is {
+        r: addressesOf host: t.host.stringView
+        g: t.shared.lock
+        g.set value: Option.some r.take
+        t.ready.notifyOne
+    }
+}
+
+# ---- the system ----
+
+# opened -- what the system answers for a socket it was asked for
+opened: record {
+    # the socket, -1 when there is none
+    sock: socket
+    # the system's error, 0 for none
+    code: 0.i32
+    # the listener's own endpoint, or the other side's
+    at: endpoint
+}
+
+# listenAt -- a socket that listens at `at`; the answer has the port the system chose
+listenAt: function {at: endpoint} out opened is native
+
+# acceptFrom -- wait for a client of the listening socket `listener`
+acceptFrom: function {listener: socket} out opened is native
+
+# beginConnect -- a socket that is being connected to `to`
+beginConnect: function {to: endpoint} out opened is native
+
+# settled -- the index in `socks` of a socket that is connected now, or has failed; -1 when there
+# is none within `limit`, or when a signal ends the wait
+settled: function {socks: (ListVal socket).view limit: time.duration} out i64 is native
+
+# outcome -- 0 when a socket that has settled is connected, or its error
+outcome: function {sock: socket} out i32 is native
+
+# discard -- close a socket that no Conn has
+discard: function {sock: socket} is native
+
+# endWays -- end a connection for writing, or both ways; the error, 0 for none
+endWays: function {sock: socket both: bool} out i32 is native
+
+# another -- one more handle to a connection
+another: function {sock: socket} out opened is native
+
+# here -- this side's endpoint of a connection
+here: function {sock: socket} out endpoint is native
+
+# failure -- the error `code` of the system as an IoError about `path`
+failure: function {code: i32 path: StringView.view} out IoError is native
+
+# lookup -- append the addresses of the name `host`, in the order the system would try them
+lookup: function {host: StringView.view into: ListVal address} out (
+    Result
+    null
+    E: IoError
+) is native

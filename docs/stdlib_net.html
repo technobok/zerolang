@@ -89,9 +89,21 @@
 </li>
 </ul>
 </li>
+<li><a href="#connecting">Connecting</a>
+<ul>
+<li><a href="#names">Names</a>
+</li>
+</ul>
+</li>
 <li><a href="#listening">Listening</a>
 </li>
 <li><a href="#connections">Connections</a>
+<ul>
+<li><a href="#ending-a-connection">Ending a Connection</a>
+</li>
+<li><a href="#reading-and-writing-at-the-same-time">Reading and Writing at the Same Time</a>
+</li>
+</ul>
 </li>
 <li><a href="#waiting-with-a-limit">Waiting With a Limit</a>
 </li>
@@ -101,26 +113,44 @@
 </nav>
 <main id="content">
 <h2 id="overview"><a href="#overview">1. Overview</a></h2>
-<p>The unit <code>net</code> connects two programs on the same computer over TCP. A tool that runs in the background uses it to talk to its clients. Connections to
-other computers are not possible with it.</p>
-<p>A server listens on a port and accepts connections:</p>
-<pre><code class="language-zerolang">lr: net.listen port: 0
-match (
-    lr
-) case ok then {
-    print "listening on \{lr.port}"
-    ar: lr.accept
+<p>The unit <code>net</code> connects programs over TCP, on one computer or between computers. A server listens on a port, and clients connect to it. Both sides then
+have a <code>Conn</code>, which they read from and write to.</p>
+<p>A client gives the name of the other computer, or its address:</p>
+<pre><code class="language-zerolang">main: function is {
+    c: net.connect host: "example.com" port: 80
     match (
-        ar
+        c
     ) case ok then {
-        print "client connected"
+        print "connected to \{c.peer.string}"
     } case err then {
-        io.eprintln "accept failed"
+        io.eprintln c.text
     }
-} case err then {
-    io.eprintln "listen failed"
 }</code></pre>
-<p>A client connects with <code>net.connect port: p</code>. Both sides then have a <code>Conn</code>, which they read from and write to.</p>
+<p>A server accepts one client after another. Every call waits until it is done, so a server that has several clients at once gives each a
+<a href="./stdlib_thread.html">thread</a>:</p>
+<pre><code class="language-zerolang"># sends back what the client sends, until the client ends the connection
+Echo: class { c: net.Conn } as {
+    task: (thread.Task null).implement
+    call: function {t: this} is {
+        for true loop {
+            part: Bytes
+            n: t.c.read into: part max: 4096
+            if n.err then return
+            if n == 0 then return
+            if (t.c.write from: part.byteView).err then return
+        }
+    }
+}
+
+main: function is {
+    l: net.listen port: 7000
+    if l.err then panic msg: l.text
+    for true loop {
+        c: l.accept
+        if c.err then panic msg: c.text
+        thread.spawnDetached task: (Echo c: c.take)
+    }
+}</code></pre>
 <p>All functions that can fail return a result with an <code>io.IoError</code>. Its <a href="./stdlib_io.html#errors">kind</a> says what has happened, for example
 <code>refused</code> if nothing listens on the port, and <code>disconnected</code> if the other side is gone.</p>
 <p>A connection and a listener close when they end, as a <code>File</code> does. Call <code>close</code> to close one earlier, and to learn whether that worked.</p>
@@ -139,7 +169,7 @@ on it. Both are small values. They can be copied, compared with <code>==</code>,
     here: net.endpoint address: net.address.localhost port: 8080
     print here.string
 }</code></pre>
-<p>No function on this page looks up a name, so <code>parse</code> refuses <code>localhost</code> and <code>example.com</code>.</p>
+<p><code>parse</code> does not look up names, so it refuses <code>localhost</code> and <code>example.com</code>. See <a href="#names">Names</a>.</p>
 <table>
 <colgroup>
 <col style="width: 37%">
@@ -244,10 +274,66 @@ number 2. <code>a.zone</code> is that number, or 0 if the address has none. Only
 <p>An <code>addresserror</code> has the field <code>at</code>, the byte of the text where the problem is, and the field <code>problem</code>, an <code>addressproblem</code>. <code>string</code> gives both in
 words. Each number of an IPv4 address is written in full and without a 0 in front, so <code>127.1</code> and <code>192.168.01.1</code> are refused. Some programs read such a
 number as octal, and so as another address.</p>
-<h2 id="listening"><a href="#listening">3. Listening</a></h2>
-<p><code>net.listen port: p</code> returns a <code>Listener</code>. It accepts connections from this computer only (127.0.0.1). An error means that the port can't be used. Its kind
-is <code>addressinuse</code> if another program has the port.</p>
-<p>With the port 0, the system chooses a free one. The field <code>port</code> of the listener says which. Tests that run at the same time should use this.</p>
+<h2 id="connecting"><a href="#connecting">3. Connecting</a></h2>
+<p><code>net.connect host: h port: p</code> returns a <code>Conn</code> to the port <code>p</code> of the computer <code>h</code>, which is a name such as <code>example.com</code> or an address such as
+<code>192.168.1.10</code> or <code>::1</code>.</p>
+<p>A name can have several addresses. <code>connect</code> tries them one after another, IPv4 and IPv6 addresses in turn. If an address has not answered after a quarter of
+a second, the next one is tried beside it. The first address that answers is used, and <code>c.peer</code> says which it was. If none answers, the error is that of the
+first address that failed.</p>
+<p>An address that does not answer can keep <code>connect</code> waiting for some minutes. <code>net.connectWithin host: h port: p limit: d</code> waits no longer than the
+<a href="./stdlib_time.html#duration">duration</a> <code>d</code>. The limit is for the whole: finding the addresses of the name, and trying them. After that, the result is
+an error of the kind <code>timedout</code>.</p>
+<pre><code class="language-zerolang">main: function is {
+    c: net.connectWithin host: "example.com" port: 80 limit: time.seconds 10
+    match (
+        c
+    ) case ok then {
+        print "connected"
+    } case err then {
+        if c.kind.timedout then print "no answer in 10 seconds" else print c.text
+    }
+}</code></pre>
+<h3 id="names"><a href="#names">3.1. Names</a></h3>
+<p><code>net.resolve host: h</code> returns the addresses of a name in a list, in the order in which to try them. A name that has none is an error of the kind
+<code>notfound</code>. The system finds them, so a name can come from a file of the computer, from the local network or from DNS.</p>
+<p>A name with letters outside ASCII, such as <code>bücher.example</code>, is refused. Write it in the form that DNS uses, <code>xn--bcher-kva.example</code>.</p>
+<h2 id="listening"><a href="#listening">4. Listening</a></h2>
+<p><code>net.listen port: p</code> returns a <code>Listener</code> that accepts connections from this computer only. Use it for a tool that runs in the background and serves the
+programs of its user.</p>
+<p><code>net.listenOn address: a port: p</code> accepts connections from other computers too. The address says where they can come from:</p>
+<table>
+<colgroup>
+<col style="width: 37%">
+<col style="width: 62%">
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left">Address</th>
+<th style="text-align: left">Who can connect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>net.address.any</code></td>
+<td>every computer that can reach this one with IPv4</td>
+</tr>
+<tr>
+<td><code>net.address.anyIpv6</code></td>
+<td>every computer that can reach this one with IPv6 or IPv4</td>
+</tr>
+<tr>
+<td>one of this computer's addresses</td>
+<td>every computer that can reach this address</td>
+</tr>
+<tr>
+<td><code>net.address.localhost</code></td>
+<td>this computer only, as with <code>net.listen</code></td>
+</tr>
+</tbody>
+</table>
+<p>An error means that the port can't be used. Its kind is <code>addressinuse</code> if another program has the port, and <code>permissiondenied</code> if the system keeps the port
+for others: many systems do so with the ports below 1024.</p>
+<p>With the port 0, the system chooses a free one. <code>l.port</code> says which. Tests that run at the same time should use this.</p>
 <table>
 <colgroup>
 <col style="width: 37%">
@@ -269,6 +355,10 @@ is <code>addressinuse</code> if another program has the port.</p>
 <td>whether a client is waiting: see <a href="#waiting-with-a-limit">Waiting With a Limit</a></td>
 </tr>
 <tr>
+<td><code>l.at</code></td>
+<td>the endpoint that it listens at</td>
+</tr>
+<tr>
 <td><code>l.port</code></td>
 <td>the port</td>
 </tr>
@@ -278,7 +368,7 @@ is <code>addressinuse</code> if another program has the port.</p>
 </tr>
 </tbody>
 </table>
-<h2 id="connections"><a href="#connections">4. Connections</a></h2>
+<h2 id="connections"><a href="#connections">5. Connections</a></h2>
 <p>A <code>Conn</code> implements <code>Reader</code> and <code>Writer</code>, so it can be used wherever a stream is expected.</p>
 <table>
 <colgroup>
@@ -294,7 +384,7 @@ is <code>addressinuse</code> if another program has the port.</p>
 <tbody>
 <tr>
 <td><code>c.read into: buf max: n</code></td>
-<td>appends up to <code>n</code> bytes to <code>buf</code>, and returns their number. 0 means that the other side has closed the connection.</td>
+<td>waits until there is something to read, appends up to <code>n</code> bytes to <code>buf</code>, and returns their number. 0 means that the other side has ended the connection.</td>
 </tr>
 <tr>
 <td><code>c.write from: bytes</code></td>
@@ -305,8 +395,32 @@ is <code>addressinuse</code> if another program has the port.</p>
 <td>does nothing, because <code>write</code> sends at once</td>
 </tr>
 <tr>
+<td><code>c.peer</code></td>
+<td>the address and port of the other side</td>
+</tr>
+<tr>
+<td><code>c.local</code></td>
+<td>the address and port of this side</td>
+</tr>
+<tr>
+<td><code>c.readLimit</code>, <code>c.writeLimit</code></td>
+<td>the longest that a call waits: see <a href="#waiting-with-a-limit">Waiting With a Limit</a></td>
+</tr>
+<tr>
 <td><code>c.pollReadable timeout: d</code></td>
 <td>whether there is something to read</td>
+</tr>
+<tr>
+<td><code>c.closeWrite</code></td>
+<td>says that this side writes nothing more: see <a href="#ending-a-connection">Ending a Connection</a></td>
+</tr>
+<tr>
+<td><code>c.stop</code></td>
+<td>ends the connection at once, also for the other handles to it</td>
+</tr>
+<tr>
+<td><code>c.share</code></td>
+<td>another handle to the same connection: see <a href="#reading-and-writing-at-the-same-time">Reading and Writing at the Same Time</a></td>
 </tr>
 <tr>
 <td><code>c.close</code></td>
@@ -314,6 +428,8 @@ is <code>addressinuse</code> if another program has the port.</p>
 </tr>
 </tbody>
 </table>
+<p>One <code>read</code> can give fewer bytes than one <code>write</code> of the other side has sent, or the bytes of several. TCP keeps the order of the bytes, and not where one
+<code>write</code> ended. Both sides have to agree on how to find the end of a message, for example by a line end or by its length in front.</p>
 <pre><code class="language-zerolang">readSome: function {c: net.Conn} is {
     buf: Bytes
     nr: c.read into: buf max: 4096
@@ -325,23 +441,39 @@ is <code>addressinuse</code> if another program has the port.</p>
         io.eprintln "read failed"
     }
 }</code></pre>
-<pre><code class="language-zerolang">sayHi: function {c: net.Conn} is {
-    msg: Bytes
-    msg.append from: 104.u8    # 'h'
-    msg.append from: 105.u8    # 'i'
-    bv: msg.byteView
-    wr: c.write from: bv
-    match (
-        wr
-    ) case ok then {
-        print "wrote \{wr} bytes"
-    } case err then {
-        io.eprintln "write failed"
+<h3 id="ending-a-connection"><a href="#ending-a-connection">5.1. Ending a Connection</a></h3>
+<p><code>c.closeWrite</code> tells the other side that nothing more comes. It reads what was sent, and then gets the end, a <code>read</code> of 0 bytes. It can still answer. Use
+this if the other side needs the whole question before it answers:</p>
+<pre><code class="language-zerolang">ask: function {c: net.Conn question: StringView.view} out (Result Bytes E: IoError) is {
+    w: c.write from: question.byteView
+    if w.err then return ((Result Bytes E: IoError).err w.take)
+    e: c.closeWrite
+    if e.err then return ((Result Bytes E: IoError).err e.take)
+    answer: Bytes
+    for true loop {
+        n: c.read into: answer max: 4096
+        if n.err then return ((Result Bytes E: IoError).err n.take)
+        if n == 0 then return ((Result Bytes E: IoError).ok answer.take)
     }
 }</code></pre>
-<h2 id="waiting-with-a-limit"><a href="#waiting-with-a-limit">5. Waiting With a Limit</a></h2>
-<p><code>accept</code> and <code>read</code> wait until something happens. <code>pollReadable timeout: d</code> waits no longer than the <a href="./stdlib_time.html#duration">duration</a>
-<code>d</code>, and returns whether the next <code>accept</code> or <code>read</code> would find something. A closed connection counts too. With a duration of 0, it returns at once.</p>
+<p>If a program closes a connection while there are bytes that it has not read, the other side can get an error of the kind <code>disconnected</code>, and lose what was
+sent to it last. Read to the end before you close.</p>
+<h3 id="reading-and-writing-at-the-same-time"><a href="#reading-and-writing-at-the-same-time">5.2. Reading and Writing at the Same Time</a></h3>
+<p><code>c.share</code> returns another handle to the same connection. One thread can then read with one handle while another thread writes with the other. The connection
+ends when all its handles are closed.</p>
+<p><code>c.stop</code> ends the connection for all of them. A <code>read</code> that waits on another thread returns 0.</p>
+<h2 id="waiting-with-a-limit"><a href="#waiting-with-a-limit">6. Waiting With a Limit</a></h2>
+<p>The fields <code>readLimit</code> and <code>writeLimit</code> of a <code>Conn</code> say how long one call waits for the other side. After that, the result is an error of the kind
+<code>timedout</code>. They are <code>none</code> at first, which is as long as it takes. A server on the internet should set both, because a client can stop answering without
+ending the connection.</p>
+<pre><code class="language-zerolang">setLimits: function {c: net.Conn} is {
+    c.readLimit = optionval.some (time.seconds 30)
+    c.writeLimit = optionval.some (time.seconds 30)
+}</code></pre>
+<p>A <code>read</code> that has run out of time has lost nothing, and another one can follow. A <code>write</code> can have sent a part of its bytes, so the connection should be
+closed after it. Each handle that <code>share</code> gives has limits of its own.</p>
+<p><code>pollReadable timeout: d</code> waits no longer than the <a href="./stdlib_time.html#duration">duration</a> <code>d</code>, and returns whether the next <code>accept</code> or
+<code>read</code> would find something. A closed connection counts too. With a duration of 0, it returns at once.</p>
 <p>An <code>io.File</code> has the method too, so that a program can wait for its standard input. A file on a disk is always ready.</p>
 <pre><code class="language-zerolang">waiting: function {c: net.Conn} is {
     pr: c.pollReadable timeout: time.milliseconds 100

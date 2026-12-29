@@ -1,0 +1,132 @@
+# net_limits -- a read and a write that wait no longer than their limit; ending one direction
+# of a connection; and two handles to one connection, on two threads
+public: unit {
+    :main
+}
+
+# Answers -- reads until the client ends its direction, and answers after that
+Answers: class { c: net.Conn } as {
+    task: (thread.Task null).implement
+    call: function {t: this} is {
+        n: length9 c: t.c
+        t.c.write from: "got \{n} bytes".byteView
+    }
+}
+
+# Reads -- reads to the end, and says how many bytes there were
+Reads: class { c: net.Conn } as {
+    task: (thread.TaskVal i64).implement
+    call: function {t: this} out i64 is { return (length9 c: t.c) }
+}
+
+# length9 -- the number of bytes until the end, -1 for an error
+length9: function {c: net.Conn} out i64 is {
+    total: 0.i64
+    for true loop {
+        into: Bytes
+        n: c.read :into max: 100
+        if n.err then return -1
+        if n == 0 then return total
+        total = total + into.length.i64.orPanic
+    }
+}
+
+# client -- a connection to `l`
+client: function {l: net.Listener} out net.Conn is {
+    r: net.connect host: "127.0.0.1" port: l.port
+    if r.err then panic msg: r.text
+    return r.take
+}
+
+# served -- the other end of a connection to `l`
+served: function {l: net.Listener} out net.Conn is {
+    r: l.accept
+    if r.err then panic msg: r.text
+    return r.take
+}
+
+main: function is {
+    l: net.listen port: 0
+    if l.err then panic msg: l.text
+    limits :l
+    halves :l
+    handles :l
+}
+
+limits: function {l: net.Listener} is {
+    c: client :l
+    s: served :l
+    into: Bytes
+    c.readLimit = optionval.some (time.milliseconds 50)
+    began: time.instant.now
+    n: c.read :into max: 10
+    # Windows counts such waits in steps of 16 ms
+    if n.err then print "read: \{n.text}, \{n.kind.timedout}, waited \{began.elapsed >= (time.milliseconds 30
+    )}"
+    # nothing is lost, and what is there comes at once
+    s.write from: "late".byteView
+    print "arrived \{(c.pollReadable timeout: time.seconds 60).orPanic}"
+    c.readLimit = optionval.some (time.seconds 0)
+    n = c.read :into max: 10
+    print "then \{into.byteView.stringView.orPanic}, \{n.orPanic} bytes"
+    n = c.read :into max: 10
+    if n.err then print "no more: \{n.text}"
+
+    # the other side takes nothing, until no more fits
+    c.writeLimit = optionval.some (time.milliseconds 50)
+    big: Bytes
+    for each i: 1000000.times loop big.append 0x61
+    for each i: 1000.times loop {
+        w: c.write from: big.byteView
+        if w.err then {
+            print "write: \{w.text}, \{w.kind.timedout}"
+            return
+        }
+    }
+    print "a write that never waits"
+}
+
+halves: function {l: net.Listener} is {
+    c: client :l
+    h: thread.spawn task: (Answers c: (served :l))
+    c.write from: "hello".byteView
+    print "ended \{c.closeWrite.ok}, again \{c.closeWrite.ok}"
+    w: c.write from: "more".byteView
+    if w.err then print "write after it: \{w.text}, \{w.kind.disconnected}"
+    answer: Bytes
+    for true loop if (c.read into: answer max: 100).orPanic == 0 then break
+    print answer.byteView.stringView.orPanic
+    h.join
+}
+
+handles: function {l: net.Listener} is {
+    c: client :l
+    s: served :l
+    c.readLimit = optionval.some (time.seconds 60)
+    other: c.share
+    if other.err then panic msg: other.text
+    print "the same limits \{other.readLimit == c.readLimit}, the same ends \{(
+        other.local == c.local
+    ) and (other.peer == c.peer)}"
+    t: thread.spawnVal task: (Reads c: other.take)
+    s.write from: "12345".byteView
+    c.write from: "abc".byteView
+    into: Bytes
+    print "wrote beside a read: \{(s.read :into max: 100).orPanic}"
+    c.close
+    s.write from: "678".byteView
+    s.closeWrite
+    print "the other handle read \{t.join}"
+
+    # `stop` ends the wait of another thread
+    a: client :l
+    b: served :l
+    waits: a.share
+    if waits.err then panic msg: waits.text
+    u: thread.spawnVal task: (Reads c: waits.take)
+    time.sleep length: time.milliseconds 50
+    print "it waits \{u.isFinished.not}, stopped \{a.stop.ok}, again \{a.stop.ok}"
+    print "it read \{u.join}"
+    into = Bytes
+    print "the other side reads \{(b.read :into max: 100).orPanic}"
+}
