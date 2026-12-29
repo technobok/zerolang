@@ -4401,6 +4401,7 @@ Analysis: class {
                 if dataFile.not then t.reportUnusedDefs :prog :lu :st
                 t.reportUnusedVars :prog :lu :st
                 t.reportViewableLocals :prog :lu :st
+                t.reportNumberReads :prog :lu :st
                 if t.opts.arch then t.reportArch :prog :lu :st :srcdirs :systemdir
             }
         }
@@ -5185,6 +5186,97 @@ Analysis: class {
         }
     }
 
+    # reportNumberReads -- L036. A read of a template's number `n` in a function that has a
+    # variable of type `n` in reach. The variable has the same value, and a function that
+    # reads only it comes out the same for every number, so its instances are one function
+    # in the C.
+    reportNumberReads: function {
+        t: this prog: Ast.view lu: LintedUnit.view st: zenv.ZSymbolTable.view
+    } is {
+        if st.typing.singletons.length == 0 then return
+        fnOps: collectFnOps :prog mainOp: lu.op
+        for each fop: fnOps loop {
+            held: HeldNumbers params: ListVal zast.nameid names: ListVal zast.nameid
+            paramIds: fnParamIds :prog :fop
+            for each pid: paramIds loop {
+                site: zast.namedSiteAt ast: prog nid: pid
+                holdNumber :st :held nid: site.operation name: site.name
+            }
+            fd: prog.nodes.getView i: fop
+            if fd.functiondef then t.numberReadsIn :prog :st :held nid: fd.body
+        }
+    }
+
+    # numberReadsIn -- L036 for each read under `nid`. The locals that a node declares are
+    # in reach until it ends, except that an assignment's is the enclosing block's.
+    numberReadsIn: function {
+        t: this
+        prog: Ast.view
+        st: zenv.ZSymbolTable.view
+        held: HeldNumbers
+        nid: zast.nodeid
+    } is {
+        if nid.isZero then return
+        n: prog.nodes.getView i: nid
+        if n.statementline then {
+            t.numberReadsIn :prog :st :held nid: n.statementline
+            return
+        }
+        if n.assignment then {
+            # `x: n` makes the variable that the other reads can use
+            if (isBareNumber :prog :st nid: n.value).not then (
+                t.numberReadsIn
+                :prog
+                :st
+                :held
+                nid: n.value
+            )
+            holdNumber :st :held :nid name: n.name
+            return
+        }
+        if n.atomid then {
+            t.reportNumberRead :st :held :nid names: prog.names line: n.lineno col: n.colno
+            return
+        }
+        outer: held.names.length
+        count: zast.childCount ast: prog :n
+        i: u64
+        for i < count loop {
+            kid: zast.childAt ast: prog :n :i
+            decided: (isTestAt :n :i) and (readsOnlyNumbers :prog :st nid: kid)
+            if decided.not then t.numberReadsIn :prog :st :held nid: kid
+            i = i + 1
+        }
+        held.endAt length: outer
+    }
+
+    # reportNumberRead -- L036 for the name `nid`, when it reads a number that a variable
+    # in reach has.
+    reportNumberRead: function {
+        t: this
+        st: zenv.ZSymbolTable.view
+        held: HeldNumbers.view
+        nid: zast.nodeid
+        names: zast.StringPool.view
+        line: u32
+        col: u32
+    } is {
+        param: st.typing.numericParamRead.get key: nid
+        if param.none then return
+        variable: held.variableOf :param
+        if variable.isZero then return
+        pnm: zast.poolTextAt pool: names ref: param
+        vnm: zast.poolTextAt pool: names ref: variable
+        (
+            t.info
+            code: "L036"
+            msg: "'\{pnm}' is read where '\{vnm}' has the same value -- read `\{vnm}`, so that all numbers can share one function in the C"
+            :line
+            :col
+            width: pnm.length
+        )
+    }
+
     # srcIsFieldRead -- the conversion's source is a FIELD read (`ctx.mainName`)
     # rather than a local, a call, or a method chain. A field holds its bytes only
     # until something rebinds it, and any call in the local's live range may do
@@ -5574,6 +5666,96 @@ unitMemberIsWalkable: function {
     if hasPub.not then return true
     if (pubSet.has item: site.name) then return true
     return site.name == zast.wellKnown.slot.wkMain
+}
+
+# ---- L036 number-read helpers ----
+
+# HeldNumbers -- the variables in reach whose type is a number of the template, in the
+# order they are declared: the number and the variable's name, side by side
+HeldNumbers: class {
+    # the number whose type each has
+    params: ListVal zast.nameid
+    # each variable's own name
+    names: ListVal zast.nameid
+} as {
+    # variableOf -- the variable declared last that has the number `param`; 0 for none
+    variableOf: function {h: this.view param: zast.nameid} out zast.nameid is {
+        i: h.params.length
+        for i > 0 loop {
+            i = i - 1
+            if (h.params.get :i) == param then return (h.names.get :i)
+        }
+        return zast.nameid
+    }
+
+    # endAt -- the variables after the first `length` go out of reach
+    endAt: function {h: this length: u64} is {
+        for h.names.length > length loop {
+            h.names.pop
+            h.params.pop
+        }
+    }
+}
+
+# holdNumber -- add the variable `name`, which the node `nid` defines, to those in reach
+# when its type is a number of the template that is read here, and not of an instance.
+holdNumber: function {
+    st: zenv.ZSymbolTable.view held: HeldNumbers nid: zast.nodeid name: zast.nameid
+} is {
+    vid: (st.typing.defVariableId.get key: nid).or d: ztypes.vid
+    if vid.isZero then return
+    row: st.typing.singletons.get key: (st.reg.variableTypeOf id: vid)
+    if row.none then return
+    if row.instance.notZero then return
+    held.params.append row.param
+    held.names.append name
+}
+
+# isBareNumber -- the node `nid` is the name of a number and nothing else
+isBareNumber: function {prog: Ast.view st: zenv.ZSymbolTable.view nid: zast.nodeid} out bool is {
+    n: prog.nodes.getView i: nid
+    return n.atomid and (st.typing.numericParamRead.has key: nid)
+}
+
+# isTestAt -- the child at `i` of `n` is a test: a condition of an `if` or a loop, or the
+# subject of a `match`
+isTestAt: function {n: astnode.view i: u64} out bool is {
+    match (
+        n
+    ) case ifclause then {
+        return i < n.conditions.count
+    } case forexpr then {
+        # the body stands between the conditions and those after it
+        return n.body.isZero or (i != n.conditions.count)
+    } case caseexpr then {
+        return i == 0
+    } else {
+        return false
+    }
+}
+
+# readsOnlyNumbers -- everything that the test `nid` reads is a number of the template, a
+# variable of such a type, or a constant: an instance decides it at compile time
+readsOnlyNumbers: function {
+    prog: Ast.view st: zenv.ZSymbolTable.view nid: zast.nodeid
+} out bool is {
+    if (st.typing.nodeConst.has key: nid) or (st.typing.numericParamRead.has key: nid) then {
+        return true
+    }
+    tid: ztyping.nodeTypeAt tbl: st.typing.nodeType :nid
+    if (st.typing.isSingletonType :tid) then return true
+    n: prog.nodes.getView i: nid
+    if (isNumericLiteralNode ast: prog :n) then return true
+    if n.atomid then return (operatorKind ast: prog :nid) != 0
+    # a member that takes no argument is decided as what it is read from
+    if n.dottedpath then return (readsOnlyNumbers :prog :st nid: n.parent)
+    count: zast.childCount ast: prog :n
+    i: u64
+    for i < count loop {
+        if (readsOnlyNumbers :prog :st nid: (zast.childAt ast: prog :n :i)).not then return false
+        i = i + 1
+    }
+    return count > 0
 }
 
 # ---- L013 / L014 unused-variable helpers ----
