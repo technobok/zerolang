@@ -1,0 +1,630 @@
+# sharing -- what is generic over a number is checked and generated for each number it is
+# used with, and the C is often the same: the number was only the value of a variable, or
+# a test on it chose the same code. Such C is written once. The candidates are the
+# instances that a number was given to. Two instances of one template are the same when
+# giving them one name makes no two definitions of that name that differ, where the
+# numbers of locals and labels, and the names of candidates that are the same too, are no
+# difference. An implementation subunit of zemitterc.
+
+# localword -- how the C spells a name that each function numbers anew: the stem, then
+# digits; `label` where they number a loop's label, and no variable
+localword: data { stem: text label: bool }
+
+localWords: list {
+    (localword stem: "z_v" label: false)
+    (localword stem: "__borrow_z_v" label: false)
+    (localword stem: "__zbrk_" label: true)
+    (localword stem: "__zcont_" label: true)
+} out staticlist localword
+
+# cpiece -- one piece of C text, as pieceAt cuts it
+cpiece: variant {
+    # a name, a keyword or a number
+    word: null
+    # a text or a character, with its quotes
+    quoted: null
+    comment: null
+    # a byte that is none of these
+    mark: null
+} as { tag: u8.tag }
+
+# cspan -- a piece of C text, and where it ends
+cspan: record { kind: cpiece to: u64 }
+
+# idStem -- how the C name of a type or a function begins; its id follows, and what the
+# name is of
+idStem: list { name: "z_t" constant: "Z_T" } out staticlist StringView
+
+# noNames -- the words of C that stand where the name of an item does and are none
+noNames: list { "struct" "union" "enum" "__attribute__" } out staticlist StringView
+
+# Candidates -- the instances that may be the same as another one of their template. A
+# candidate is known by its place here
+Candidates: class {
+    # the type or function: its C names are `z_t`, this id, and what follows it
+    tids: ListVal ztypes.tid
+    # what each one is an instance of
+    templates: ListVal zast.nameid
+    # each one's place, by its id
+    places: (IdMapV ztypes.tid v: u64)
+}
+
+# Item -- a top-level item of the C that defines or declares a name of a candidate
+Item: class {
+    # where it stands, with the comment before it
+    from: u64
+    to: u64
+    # the candidate
+    owner: u64
+    # what it is and what follows the candidate's id in its name
+    name: zast.nameid
+    # its text, with a mark for each candidate it names, and those in order
+    text: zast.nameid
+    named: ListVal u64
+}
+
+# candref -- a candidate that a word of the C names, and where its id ends in the word
+candref: record { cand: u64 to: u64 }
+
+# cform -- the forms of a top-level item of the C
+cform: variant {
+    # a preprocessor's line
+    directive: null
+    # a function's declaration, without its body
+    declared: null
+    # any other item with no braces and no value
+    plain: null
+    defined: null
+} as { tag: u8.tag }
+
+# cextent -- a top-level item of the C, as extentAt reads it
+cextent: record {
+    # where it begins, after the blanks and comments before it
+    start: u64
+    to: u64
+    form: cform
+    # the name it defines or declares; empty where none was found
+    nameAt: u64
+    nameTo: u64
+}
+
+# shareEqual -- the program's C `c`, with what is the same for several numbers written
+# once. Under a readable name nothing is shared, as such a name says its number.
+shareEqual: function {
+    prog: Program.view ctx: Ctx.view readableNames: bool c: String.take
+} out String is {
+    if readableNames then return c
+    cands: candidates :prog :ctx
+    if cands.tids.length == 0 then return c
+    items: itemsOf c: c.stringView :cands
+    return (writeOnce c: c.stringView :items :cands classes: (sameClasses :items :cands))
+}
+
+# candidates -- the functions written that a number was given to and that are one of
+# several of their template.
+candidates: function {prog: Program.view ctx: Ctx.view} out Candidates is {
+    all: ListVal ztypes.tid
+    templates: ListVal zast.nameid
+    names: zast.StringPool.createEmpty
+    for each j: ctx.plan.fnJobs loop {
+        if j.written when (numbered :prog tid: j.fid) or (numbered :prog tid: j.mono) then {
+            all.append j.fid
+            templates.append (names.set s: (placeText :prog nid: j.nid).stringView)
+        }
+    }
+    # how many instances each template has
+    count: ListVal u64 i: zast.nameid
+    for count.length <= names.length loop count.append 0
+    for each t: templates loop count.set i: t item: (count.get i: t) + 1
+    cands: (
+        Candidates
+        tids: ListVal ztypes.tid
+        templates: ListVal zast.nameid
+        places: (IdMapV ztypes.tid v: u64)
+    )
+    i: u64
+    for each tid: all loop {
+        t: templates.get :i
+        i = i + 1
+        if (count.get i: t) < 2 then continue
+        cands.places.set key: tid value: cands.tids.length
+        cands.tids.append tid
+        cands.templates.append t
+    }
+    return cands
+}
+
+# numbered -- the type or function `tid` was given a number: as an argument, in one of
+# its arguments, or as a member of one that was.
+numbered: function {prog: Program.view tid: ztypes.tid} out bool is {
+    if tid.isZero then return false
+    if (prog.typing.isSingletonType :tid) then return true
+    if (prog.reg.hasValueArg specId: tid) then return true
+    i: u64
+    for i < (prog.reg.genericArgCount specId: tid) loop {
+        if (numbered :prog tid: (prog.reg.genericTypeArgAt specId: tid ordinal: i)) then return true
+        i = i + 1
+    }
+    return (numbered :prog tid: (prog.reg.ownerTidOf :tid))
+}
+
+# placeText -- where in the program the node `nid` is written, which all instances of a
+# function have in common.
+placeText: function {prog: Program.view nid: zast.nodeid} out String is {
+    pos: zast.posOf n: (prog.ast.nodes.getView i: nid)
+    return "\{(prog.ast.fsnoForNode nodeid: nid).u64} \{pos.line} \{pos.col}"
+}
+
+# sameClasses -- the class of each of `cands`, as the place of its first one. The
+# instances of a template begin as one class, which is split until none has two
+# definitions of one name that differ: functions that call each other are the same when
+# nothing tells them apart.
+sameClasses: function {items: (List Item).view cands: Candidates.view} out ListVal u64 is {
+    # the items of each candidate
+    own: List (ListVal u64)
+    for own.length < cands.tids.length loop own.append (ListVal u64)
+    i: u64
+    for each it: items loop {
+        (own.getMut i: it.owner).append i
+        i = i + 1
+    }
+    classes: ListVal u64
+    firsts: IdMapV zast.nameid v: u64
+    for each t: cands.templates loop {
+        first: (firsts.get key: t).or d: classes.length
+        firsts.set key: t value: first
+        classes.append first
+    }
+    known: u64
+    # a class is only ever split: as many as before are the same ones
+    for (countOf :classes) != known loop {
+        known = countOf :classes
+        classes = splitClasses :items :own :classes
+    }
+    return classes
+}
+
+# countOf -- how many `classes` there are.
+countOf: function {classes: (ListVal u64).view} out u64 is {
+    n: u64
+    i: u64
+    for each c: classes loop {
+        if c == i then n = n + 1
+        i = i + 1
+    }
+    return n
+}
+
+# splitClasses -- `classes`, each split into those whose definitions of a name are the
+# same, by the classes there were.
+splitClasses: function {
+    items: (List Item).view
+    # the items of each candidate
+    own: (List (ListVal u64)).view
+    classes: (ListVal u64).view
+} out ListVal u64 is {
+    split: ListVal u64
+    # the item that defines each name of a class
+    defs: MapVV u64 v: u64
+    for split.length < classes.length loop {
+        c: split.length
+        class9: u64
+        # the first class made of the one that `c` was in which it fits, else its own
+        for class9 < c loop {
+            made: (
+                ((split.get i: class9) == class9) and
+                ((classes.get i: class9) == (classes.get i: c))
+            )
+            if made when (joins :items own: (own.get i: c) :classes :defs :class9) then break
+            class9 = class9 + 1
+        }
+        split.append class9
+        for each k: (own.get i: c) loop {
+            key: defKey :class9 name: (items.get i: k).name
+            if (defs.get :key).none then defs.set :key value: k
+        }
+    }
+    return split
+}
+
+# defKey -- the key of the definition of `name` in the class `class9`.
+defKey: function {class9: u64 name: zast.nameid} out u64 is {
+    return class9 * 0x1_0000_0000 + name.u64
+}
+
+# joins -- whether each item of `own` that defines a name which the class `class9` has a
+# definition of is the same as that one.
+joins: function {
+    items: (List Item).view
+    own: (ListVal u64).view
+    classes: (ListVal u64).view
+    defs: (MapVV u64 v: u64).view
+    class9: u64
+} out bool is {
+    for each k: own loop {
+        it: items.get i: k
+        def: defs.get key: (defKey :class9 name: it.name)
+        if def.some when (sameItem a: it b: (items.get i: def) :classes).not then return false
+    }
+    return true
+}
+
+# sameItem -- the items `a` and `b` have the same text and name candidates of the same
+# classes.
+sameItem: function {a: Item.view b: Item.view classes: (ListVal u64).view} out bool is {
+    if (a.text != b.text) or (a.named.length != b.named.length) then return false
+    i: u64
+    for each c: a.named loop {
+        if (classes.get i: c) != (classes.get i: (b.named.get :i)) then return false
+        i = i + 1
+    }
+    return true
+}
+
+# writeOnce -- the C `c` with one name for each of `classes`, that of its first, and
+# without the items that define or declare a name of it again.
+writeOnce: function {
+    c: StringView.view
+    items: (List Item).view
+    cands: Candidates.view
+    classes: (ListVal u64).view
+} out String is {
+    res: String
+    res.reserve n: c.length
+    # who defines each name of a class
+    defs: MapVV u64 v: u64
+    from: u64
+    for each it: items loop {
+        key: defKey class9: (classes.get i: it.owner) name: it.name
+        first: (defs.get :key).or d: it.owner
+        if first == it.owner then {
+            defs.set :key value: first
+            continue
+        }
+        respell c: (c.substring :from to: it.from) :cands :classes dst: res
+        from = it.to
+    }
+    respell c: (c.substring :from to: c.length) :cands :classes dst: res
+    return res
+}
+
+# respell -- write the C `c` to `dst` with each candidate under the name of the first of
+# its class.
+respell: function {
+    c: StringView.view
+    cands: Candidates.view
+    classes: (ListVal u64).view
+    dst: String.borrow
+} is {
+    copied: u64
+    i: u64
+    for i < c.length loop {
+        piece: pieceAt :c from: i
+        if piece.kind.word then {
+            t: c.substring from: i to: piece.to
+            w: candidateIn :t :cands
+            if w.some when (classes.get i: w.cand) != w.cand then {
+                dst.append (c.substring from: copied to: i + idStem.name.length)
+                dst.append "\{(cands.tids.get i: (classes.get i: w.cand)).u64}"
+                copied = i + w.to
+            }
+        }
+        i = piece.to
+    }
+    dst.append (c.substring from: copied to: c.length)
+}
+
+# candidateIn -- the candidate that the word `t` names: `z_t12`, `z_t12_get`,
+# `Z_T12_TAG_0`. none for any other word.
+candidateIn: function {t: StringView cands: Candidates.view} out optionval candref is {
+    named: (t.startsWith prefix: idStem.name) or (t.startsWith prefix: idStem.constant)
+    if named.not then return (optionval.none candref)
+    k: idStem.name.length
+    id: u64
+    for k < t.length loop {
+        b: byteIn c: t at: k
+        if (ascii.isDigit :b).not then break
+        id = id * 10 + (b - 0c0)
+        k = k + 1
+    }
+    if k < t.length when (byteIn c: t at: k) != 0c_ then return (optionval.none candref)
+    place: cands.places.get key: ztypes.tid id
+    if place.none then return (optionval.none candref)
+    return (optionval.some (candref cand: place to: k))
+}
+
+# itemsOf -- the items of the C `c` that define or declare a name of one of `cands`, in
+# order.
+itemsOf: function {c: StringView.view cands: Candidates.view} out List Item is {
+    items: List Item
+    texts: zast.StringPool.createEmpty
+    # the open conditionals: what one of them holds is an item of its own
+    conds: List String
+    from: u64
+    for from < c.length loop {
+        e: extentAt :c :from
+        t: c.substring from: e.start to: e.to
+        if e.form.directive then noteConditional :t :conds
+        named: candidateIn t: (c.substring from: e.nameAt to: e.nameTo) :cands
+        if named.some then {
+            it: (
+                Item
+                :from
+                to: e.to
+                owner: named.cand
+                name: zast.nameid
+                text: zast.nameid
+                named: ListVal u64
+            )
+            it.text = texts.set s: (plainText c: t :cands named: it.named).stringView
+            key: "\{e.form.tag.u64}\{c.substring from: e.nameAt + named.to to: e.nameTo}"
+            # a function may be declared in several ways, which its definition agrees with
+            if e.form.declared then key.append " \{it.text.u64}"
+            for each cond: conds loop key.append cond
+            it.name = texts.set s: key.stringView
+            items.append from: it.take
+        }
+        from = e.to
+    }
+    return items
+}
+
+# noteConditional -- keep `conds`, the conditionals open in the C, over the preprocessor's
+# line `t`.
+noteConditional: function {t: StringView conds: List String} is {
+    d: (t.substring from: 1 to: t.length).trimStart
+    if (d.startsWith prefix: "if") then {
+        conds.append t.string
+    } else if (d.startsWith prefix: "el") when conds.length > 0 then {
+        last: conds.pop
+        last.append t
+        conds.append from: last.take
+    } else if (d.startsWith prefix: "endif") when conds.length > 0 then conds.pop
+}
+
+# plainText -- the text of the item `c` as it is compared: each number of a local by its
+# first use, no comments, and a mark for the id of each candidate, which goes to `named`.
+plainText: function {
+    c: StringView.view cands: Candidates.view named: (ListVal u64).borrow
+} out String is {
+    text: String
+    text.reserve n: c.length
+    locals: zast.StringPool.createEmpty
+    i: u64
+    for i < c.length loop {
+        piece: pieceAt :c from: i
+        t: c.substring from: i to: piece.to
+        i = piece.to
+        if piece.kind.comment then continue
+        if piece.kind.word.not then {
+            text.append t
+            continue
+        }
+        w: candidateIn :t :cands
+        if w.some then {
+            named.append w.cand
+            text.append (t.substring from: 0 to: idStem.name.length)
+            text.append "@"
+            text.append (t.substring from: w.to to: t.length)
+            continue
+        }
+        row: localRowOf :t
+        if row.none then {
+            text.append t
+            continue
+        }
+        l: localWords.get i: row
+        number: "\{l.label} \{t.substring from: l.stem.length to: t.length}"
+        text.append l.stem.stringView
+        text.append "#\{(locals.set s: number.stringView).u64}"
+    }
+    return text
+}
+
+# localRowOf -- the row of localWords that the word `t` is spelled by. none for any
+# other word.
+localRowOf: function {t: StringView} out optionval u64 is {
+    i: u64
+    for each w: localWords loop {
+        k: w.stem.length
+        if t.length > k when (t.startsWith prefix: w.stem.stringView) then {
+            for k < t.length while (ascii.isDigit b: (byteIn c: t at: k)) loop k = k + 1
+            if k == t.length then return (optionval.some i)
+        }
+        i = i + 1
+    }
+    return (optionval.none u64)
+}
+
+# extentAt -- the top-level item of the C `c` that the bytes from `from` on hold next.
+extentAt: function {c: StringView.view from: u64} out cextent is {
+    start: blanksEnd :c :from
+    if (byteIn :c at: start) != ascii.hash then return (codeAt :c :start)
+    e: cextent :start to: (directiveEnd :c from: start) form: cform.directive nameAt: 0 nameTo: 0
+    define9: "#define "
+    if ((c.substring from: start to: e.to).startsWith prefix: define9) then {
+        e.nameAt = start + define9.length
+        e.nameTo = (pieceAt :c from: e.nameAt).to
+    }
+    return e
+}
+
+# codeAt -- the item of the C `c` that begins at `start` and is no preprocessor's line,
+# with the rest of its last line, and the end of its region under --line-marks. It ends
+# with a `;` outside braces, or with the `}` of a function.
+codeAt: function {c: StringView.view start: u64} out cextent is {
+    e: cextent :start to: c.length form: cform.plain nameAt: 0 nameTo: 0
+    depth: u64
+    # the braces open are a function's, whose `)` stands before them
+    ofFunction: false
+    # the piece before
+    prevAt: u64
+    prev: cspan kind: cpiece.mark to: 0
+    at: start
+    for at < c.length loop {
+        b: byteIn :c :at
+        if depth == 0 then {
+            e = headRead :c :at item: e :prevAt :prev
+            if b == ascii.braceOpen then ofFunction = (byteIn :c at: prevAt) == ascii.parenClose
+        }
+        depth = depthAfter :c :at :depth
+        ends: (b == ascii.semicolon) or (ofFunction and (b == ascii.braceClose))
+        if ends when depth == 0 then {
+            e.to = lineRest :c from: at + 1
+            break
+        }
+        prevAt = at
+        prev = pieceAt :c from: at
+        at = codeFrom :c from: prev.to
+        if b == ascii.braceOpen when depth == 1 then at = bodyEnd :c from: prev.to or9: at
+    }
+    return e
+}
+
+# headRead -- `item` with what the byte at `at` tells of it, which stands outside all
+# brackets, after the piece `prev` at `prevAt`: its name ends there, or its form shows.
+headRead: function {
+    c: StringView.view at: u64 item: cextent prevAt: u64 prev: cspan
+} out cextent is {
+    b: byteIn :c :at
+    if item.nameTo == 0 when prev.kind.word when (
+        endsName
+        :c
+        :at
+        from: prevAt
+        to: prev.to
+    ) then {
+        item.nameAt = prevAt
+        item.nameTo = prev.to
+        if b == ascii.parenOpen then item.form = cform.declared
+    }
+    if (b == ascii.braceOpen) or (b == 0c=) then item.form = cform.defined
+    return item
+}
+
+# bodyEnd -- where the `}` stands that closes what the `{` before `from` opens at the end
+# of its line: it begins a line. `or9` where the C goes on after the `{`.
+bodyEnd: function {c: StringView.view from: u64 or9: u64} out u64 is {
+    if (byteIn :c at: from) != ascii.lf then return or9
+    close: (c.substring :from to: c.length).indexOf needle: "\n}"
+    if close.none then return c.length
+    return from + close + 1
+}
+
+# codeFrom -- where the C goes on after `from`, past blanks, comments and the
+# preprocessor's lines.
+codeFrom: function {c: StringView.view from: u64} out u64 is {
+    i: blanksEnd :c :from
+    for (byteIn :c at: i) == ascii.hash while (beginsLine :c at: i) loop {
+        i = blanksEnd :c from: (directiveEnd :c from: i)
+    }
+    return i
+}
+
+# endsName -- the mark of the C `c` at `at` stands where the name ends that an item
+# defines or declares: ahead of its parameters, its value, its size or its body, or at
+# the end; the word from `from` to `to` stands before it. The `(` of a pointer to a
+# function follows its result.
+endsName: function {c: StringView.view at: u64 from: u64 to: u64} out bool is {
+    word: c.substring :from :to
+    for each w: noNames loop if w == word then return false
+    b: byteIn :c :at
+    if b == ascii.parenOpen then return (byteIn :c at: (blanksEnd :c from: at + 1)) != 0c*
+    return (
+        (b == ascii.semicolon) or (b == 0c=) or (b == ascii.bracketOpen) or (b == ascii.braceOpen)
+    )
+}
+
+# depthAfter -- how many brackets are open after the mark at `at`, where `depth` were
+# ahead of it. A `}` that begins a line closes them all, as the branches of an `#if` can
+# each open what they share the end of.
+depthAfter: function {c: StringView.view at: u64 depth: u64} out u64 is {
+    b: byteIn :c :at
+    if (b == ascii.parenOpen) or (b == ascii.bracketOpen) or (b == ascii.braceOpen) then return (
+        depth + 1
+    )
+    if b == ascii.braceClose when (beginsLine :c :at) then return 0
+    closes: (b == ascii.parenClose) or (b == ascii.bracketClose) or (b == ascii.braceClose)
+    if closes when depth > 0 then return depth - 1
+    return depth
+}
+
+# beginsLine -- the byte at `at` is the first one of its line.
+beginsLine: function {c: StringView.view at: u64} out bool is {
+    return (at == 0) or ((byteIn :c at: at - 1) == ascii.lf)
+}
+
+# blanksEnd -- where the blanks and comments end that the bytes from `from` on hold.
+blanksEnd: function {c: StringView.view from: u64} out u64 is {
+    i: from
+    for i < c.length loop {
+        piece: pieceAt :c from: i
+        if piece.kind.comment.not when (ascii.isSpace b: (byteIn :c at: i)).not then break
+        i = piece.to
+    }
+    return i
+}
+
+# lineRest -- `from`, an item's end, moved past the end of its line where nothing else
+# stands on that, and past the line that ends its region under --line-marks.
+lineRest: function {c: StringView.view from: u64} out u64 is {
+    i: from
+    for i < c.length while (ascii.isBlank b: (byteIn :c at: i)) loop i = i + 1
+    if (byteIn :c at: i) != ascii.lf then return from
+    i = i + 1
+    shut: linemarks.markWord.close
+    if ((c.substring from: i to: c.length).startsWith prefix: shut) then return i + shut.length + 1
+    return i
+}
+
+# directiveEnd -- where the preprocessor's line ends that begins at `from`, with those it
+# goes on in.
+directiveEnd: function {c: StringView.view from: u64} out u64 is {
+    i: from
+    for i < c.length loop {
+        b: byteIn :c at: i
+        i = i + 1
+        if b == 0c\\ then {
+            i = i + 1
+        } else if b == ascii.lf then break
+    }
+    return (if i < c.length then i else c.length)
+}
+
+# pieceAt -- the piece of `c` that begins at `from`.
+pieceAt: function {c: StringView.view from: u64} out cspan is {
+    b: byteIn :c at: from
+    i: from + 1
+    if (ascii.isWord :b) then {
+        for i < c.length while (ascii.isWord b: (byteIn :c at: i)) loop i = i + 1
+        return (cspan kind: cpiece.word to: i)
+    }
+    if (b == ascii.doubleQuote) or (b == 0c') then {
+        return (cspan kind: cpiece.quoted to: (quoteEnd :c from: i quote: b))
+    }
+    if (b == 0c/) and ((byteIn :c at: i) == 0c*) then {
+        rest: c.substring from: i + 1 to: c.length
+        close: rest.indexOf needle: "*/"
+        if close.none then return (cspan kind: cpiece.comment to: c.length)
+        return (cspan kind: cpiece.comment to: i + close + 3)
+    }
+    return (cspan kind: cpiece.mark to: i)
+}
+
+# quoteEnd -- where the text or the character ends whose opening `quote` stands before
+# `from`: after the closing one, or after its line where that has none.
+quoteEnd: function {c: StringView.view from: u64 quote: u8} out u64 is {
+    i: from
+    for i < c.length loop {
+        b: byteIn :c at: i
+        i = i + 1
+        if (b == quote) or (b == ascii.lf) then return i
+        if b == 0c\\ then i = i + 1
+    }
+    return c.length
+}
+
+# byteIn -- the byte of `c` at `at`; 0 past its end.
+byteIn: function {c: StringView.view at: u64} out u8 is {
+    return ((c.byteAt i: at).or d: 0)
+}
