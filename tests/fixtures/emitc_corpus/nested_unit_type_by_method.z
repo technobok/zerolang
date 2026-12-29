@@ -1,0 +1,54 @@
+# A type of a nested unit that only a member of another type there gives out. The body of that
+# member is walked before the type is resolved, and the type's own methods must still be: here
+# `read`, which the program reaches through the protocol alone.
+parts: unit {
+    Doubled: class {
+        source: io.Reader.borrow
+    } as {
+        reader: io.Reader.implement
+        read: function {:this into: Bytes max: u64} out (ResultVR u64 E: io.IoError) is {
+            raw: Bytes
+            n: this.source.read into: raw max: max / 2
+            for each b: raw loop {
+                into.append b
+                into.append b
+            }
+            if n.err then return ((ResultVR u64 E: io.IoError).err n.take)
+            return ((ResultVR u64 E: io.IoError).ok n * 2)
+        }
+    }
+    way: variant {
+        plain: null
+        twice: null
+    } as {
+        over: function {w: this.view from: io.Reader.borrow} outx Doubled is {
+            return (Doubled source: from)
+        }
+    }
+    kind: record { n: 0 } as {
+        over: function {k: this.view from: io.Reader.borrow} outx Doubled is {
+            return (Doubled source: from)
+        }
+    }
+}
+
+path: "z_nested_unit_type_by_method.txt"
+
+# show -- the file at `path`, each byte four times
+show: function is {
+    f: (io.open :path mode: io.openmode.read).orPanic
+    d: parts.way.twice.over from: f
+    k: parts.kind
+    e: k.over from: d
+    got: Bytes
+    n: (e.read into: got max: 64).orPanic
+    print "\{n} \{got.byteView.stringView.orPanic}"
+}
+
+main: function is {
+    text: Bytes
+    text.extendView from: "ab".byteView
+    (io.writeBytes :path content: text.byteView).orPanic
+    show
+    (io.remove :path).orPanic
+}

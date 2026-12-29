@@ -681,12 +681,12 @@ scanMemberSignatures: function {
 }
 
 # maybeWalkMethods -- the resolution-time method-walk trigger: the first time
-# a body walk resolves a main-unit definition's name, scan the signature
-# typerefs (recursing per name) at the current scope position, then body-check
-# the type's methods. The early mark stops re-entry (a method constructing its
-# own type). The declaring node comes from the DECL, which is keyed by (unit,
-# name) and records the node that declared it, so any unit's definition can be
-# walked at the point something demands it.
+# a body walk resolves the name of a definition of the file unit `unitDecl`,
+# scan the signature typerefs (recursing per name) at the current scope
+# position, then body-check the type's methods. The early mark stops re-entry (a
+# method constructing its own type). The declaring node comes from the DECL, which
+# is keyed by (unit, name) and records the node that declared it, so any unit's
+# definition can be walked at the point something demands it.
 maybeWalkMethods: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
@@ -695,7 +695,7 @@ maybeWalkMethods: function {
     nameId: zast.nameid
 } is {
     if nameId.isZero then return
-    dd: resolve.declOfUnitDefIds typing: st.typing :unitDecl :nameId
+    dd: resolve.declOfUnitDefFrom typing: st.typing :unitDecl :scope :nameId
     if dd.isZero then return
     if (st.typing.declIsWalked declId: dd) then return
     walkDeclaredDef :st :scope :ast :unitDecl declId: dd
@@ -1289,11 +1289,8 @@ checkFunctionBodyIn: function {
     # bodies reference, and those must be resolved before those bodies are
     # walked, exactly as the early ones were.
     resolve.resolveDemandedDefs :st :ast
-    # Claim this definition BEFORE the trigger runs. The trigger now walks
-    # a free function's body, and the body it would walk here is the one
-    # already being walked -- checkFunctionBody calls it with its OWN name.
-    # Claiming first turns the self-call into the signature scan it was
-    # always there for, and leaves the body walk to this rf.
+    # Claim this definition: its body is walked here, so nothing that names
+    # it on the way walks it again. The first claim scans the signature.
     {
         sfId: defNameId
         if sfId.notZero then {
@@ -1311,7 +1308,6 @@ checkFunctionBodyIn: function {
             }
         }
     }
-    maybeWalkMethods :st :unitDecl scope: rf :ast nameId: defNameId
     hasBody: fn.body.notZero
     isGenDef: false
     # the function's own tid, off the Decl the caller passed
