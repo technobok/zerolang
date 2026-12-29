@@ -1489,8 +1489,6 @@ refusePerInstanceDefault: function {
 } out bool is {
     ownerDecl: st.typing.declIdOfType typeId: ownerTid
     if (defaultReadsNumericParam :st :ast :ownerDecl node: dm.operation).not then return false
-    # an alias (`SAME: cap`) names a type, which declares the member
-    if (memberaccess.namesAsAlias :st :ast scope: ownerDecl node: dm.operation) then return false
     pn: zast.nameTextAt :ast ref: dm.name
     what: "field"
     how: "set it in a `create`"
@@ -1518,20 +1516,20 @@ refusePerInstanceDefault: function {
 # numeric generic parameter of `ownerDecl` or of a definition enclosing it: an
 # expression or a constant over one (constReadsNumericParam), or a member read
 # off one (`cap.u64`). A bare parameter declares a slot of its singleton type,
-# and a type built from one (`(array t: i64 to: cap)`) is a type.
+# and a type built from one (`(array t: i64 to: cap)`) is a type, as is an alias of
+# either (`SAME: cap`), which declares the member.
 defaultReadsNumericParam: function {
-    st: zenv.ZSymbolTable.view
-    ast: Ast.view
+    st: zenv.ZSymbolTable
+    ast: Ast
     ownerDecl: ztypes.declid
     node: zast.nodeid
 } out bool is {
-    n: ast.nodes.getView i: node
-    an: zast.atomNameIdOf :n
+    an: zast.atomNameIdOf n: (ast.nodes.getView i: node)
     if an.notZero when (numericParamOwnerFrom :st scope: ownerDecl nameId: an).notZero then {
         return false
     }
-    leaf: memberaccess.dottedChildNameId :ast :n
-    root: rootNameIdOf :ast :n
+    leaf: memberaccess.dottedChildNameId :ast n: (ast.nodes.getView i: node)
+    root: rootNameIdOf :ast n: (ast.nodes.getView i: node)
     if leaf.notZero when (isStripMarkerId nameId: leaf).not when (
         numericParamOwnerFrom
         :st
@@ -1541,7 +1539,8 @@ defaultReadsNumericParam: function {
     if (
         (valueDeclares :ast :node) or (constantAtPath :st :ast scope: ownerDecl nid: node).notZero
     ).not then return false
-    return (constReadsNumericParam :st :ast owner: ownerDecl opId: node)
+    if (constReadsNumericParam :st :ast owner: ownerDecl opId: node).not then return false
+    return (memberaccess.namesAsAlias :st :ast scope: ownerDecl :node).not
 }
 
 # singletonMemberType -- a type's field, or a function's parameter, declared by a
@@ -3128,8 +3127,8 @@ nameNamesType: function {
 # so refused (refusedParamCopies). A refusal is always reported, so a program
 # with no errors has none.
 memberRefusedForNumericParam: function {
-    st: zenv.ZSymbolTable.view
-    ast: Ast.view
+    st: zenv.ZSymbolTable
+    ast: Ast
     owner: ztypes.tid
     nameId: zast.nameid
 } out bool is {

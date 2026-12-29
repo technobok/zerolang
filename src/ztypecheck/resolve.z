@@ -357,6 +357,20 @@ nodeRefused: function {st: zenv.ZSymbolTable.view nid: zast.nodeid} out bool is 
     return (st.typing.refusedValues.has item: nid)
 }
 
+# chainAliasTid -- the type that the alias `declId` names: another name's, or an
+# instance's (`Row: (ListVal t)`). 0 for any other declaration, and for none.
+chainAliasTid: function {st: zenv.ZSymbolTable ast: Ast declId: ztypes.declid} out ztypes.tid is {
+    if declId.isZero then return ztypes.tid
+    if (st.typing.decls.get i: declId).kind.reexportDecl then return (
+        resolveAliasKey
+        :st
+        :ast
+        :declId
+    )
+    if (statics.instantiatedAliasFold :ast :st :declId).not then return ztypes.tid
+    return (st.typing.declTypeOf :declId)
+}
+
 # resolveNamedTypeId -- resolve a bare type NAME, by its id, to its canonical id
 # via the declare-before-bind index (definingSiteForId -> declareCanonicalTypeId),
 # minting a RECORD shell only for a numeric-literal default or an
@@ -399,12 +413,11 @@ resolveNamedTypeId: function {
         e7: envTypeIdOf :st :scope :nameId
         if e7.notZero then return e7
         # an alias the chain reaches before it resolved -- a generic unit's
-        # `elem: t`, read by a sibling's signature -- is followed to its target
+        # `elem: t` or `Row: (ListVal t)`, read by a sibling's signature or field --
+        # is followed to its target
         eh7: envLookup typing: st.typing :scope :nameId
-        if eh7.declId.notZero when (st.typing.decls.get i: eh7.declId).kind.reexportDecl then {
-            ea7: resolveAliasKey :st :ast declId: eh7.declId
-            if ea7.notZero then return ea7
-        }
+        ea7: chainAliasTid :st :ast declId: eh7.declId
+        if ea7.notZero then return ea7
         nameText: zast.nameTextAt :ast ref: nameId
         return (st.reg.newType name: nameText.stringView typetype: ztypes.ztypetype.recordType)
     }
