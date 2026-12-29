@@ -669,23 +669,27 @@ iterWrapperElem: function {
     st: zenv.ZSymbolTable
     wid: ztypes.tid
 } out optionval ztypes.tid is {
-    origin: ztypes.tid
-    goo: st.reg.genericOriginOf tid: wid
-    if goo.notZero then origin = goo
-    if origin.isZero then return (optionval.none ztypes.tid)
-    isWrapper: false
-    oo: stdTidOpt :ast :st wk: zast.wellKnown.slot.tyOption
-    if oo.some when origin == oo then isWrapper = true
-    vo: stdTidOpt :ast :st wk: zast.wellKnown.slot.tyOptionval
-    if vo.some when origin == vo then isWrapper = true
-    if (isViewUnionOrigin :ast :st :origin) then isWrapper = true
+    if (st.reg.genericOriginOf tid: wid).isZero then return (optionval.none ztypes.tid)
+    wraps: isIterWrapper :ast :st :wid
     forceMemberOf :st :ast parentTypeId: wid nameId: zast.wellKnown.slot.wkSome
-    if isWrapper then return (
+    if wraps then return (
         st.typing.declChildOfId
         parentTypeId: wid
         nameId: zast.wellKnown.slot.wkSome
     )
     return (optionval.none ztypes.tid)
+}
+
+# isIterWrapper -- a type is an instance of Option, of optionval or of one of the view
+# unions (isViewUnionOrigin).
+isIterWrapper: function {ast: Ast st: zenv.ZSymbolTable wid: ztypes.tid} out bool is {
+    origin: st.reg.genericOriginOf tid: wid
+    if origin.isZero then return false
+    oo: stdTidOpt :ast :st wk: zast.wellKnown.slot.tyOption
+    if oo.some when origin == oo then return true
+    vo: stdTidOpt :ast :st wk: zast.wellKnown.slot.tyOptionval
+    if vo.some when origin == vo then return true
+    return (isViewUnionOrigin :ast :st :origin)
 }
 
 # isViewUnionMono -- true when a type is an instance of a view union whose
@@ -906,6 +910,7 @@ forOptionElementOf: function {
 # loop cannot call with its receiver alone (refuseUnwalkableBinding says which).
 forIteratorElementOf: function {
     st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
     ast: Ast
     vt: ztypes.tid
 } out forelem is {
@@ -925,18 +930,19 @@ forIteratorElementOf: function {
         }
     }
     if fe.elem.isZero when (st.reg.isPartialOf tid: vt) then {
-        return (partialForElement :st :ast :vt)
+        return (partialForElement :st :unitDecl :ast :vt)
     }
     return fe
 }
 
-# partialForElement -- a template walk's iterator over its own type parameter
-# (`ListIter_T` of `(List T).view`): the partial instance carries no members,
-# so the element is read off its TEMPLATE's `call` -- the parameter its option
-# wraps -- and taken from the partial's type arguments. The instance walk
-# checks the loop on the concrete iterator.
+# partialForElement -- a template walk's iterator that a parameter of the
+# template is an argument of (`ListIter_T` of `(List T).view`): the partial
+# instance carries no members, so the element is read off its TEMPLATE's `call`,
+# with the partial's own arguments put back. The instance walk checks the loop
+# on the concrete iterator.
 partialForElement: function {
     st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
     ast: Ast
     vt: ztypes.tid
 } out forelem is {
@@ -947,17 +953,11 @@ partialForElement: function {
     c1: objectCallOf :st :ast t: og
     if c1.isZero then return fe
     rv: (conform.methodReturnOf reg: st.reg typing: st.typing mid: c1).or d: ztypes.tid
-    if rv.isZero or ((st.reg.genericArgCount specId: rv) == 0) then return fe
+    if (isIterWrapper :ast :st wid: rv).not then return fe
     et: st.reg.genericTypeArgAt specId: rv ordinal: 0
-    if (st.reg.typetypeOf typeId: et) != ztypes.ztypetype.genericParam then return fe
-    otd: st.typing.declIdOfType typeId: og
-    pn: st.reg.genericParamNameOfTid tdecl: otd ptid: et
-    ordo: st.reg.paramOrdinalOf tdecl: otd paramName: pn
-    if ordo.some then {
-        fe.elem = st.reg.genericTypeArgAt specId: vt ordinal: ordo
-        fe.wrapper = rv
-        fe.isView = isViewUnionMono :ast :st wid: rv
-    }
+    fe.elem = memberaccess.partialSubstituted :st :ast :unitDecl partial: vt tid: et
+    fe.wrapper = rv
+    fe.isView = isViewUnionMono :ast :st wid: rv
     return fe
 }
 
@@ -997,7 +997,7 @@ bindForIteration: function {
         if (isCallNode n: (ast.nodes.getView i: cond.operation)) then {
             probeForCallIteration :st :ast :vt
         }
-        fe = forIteratorElementOf :st :ast :vt
+        fe = forIteratorElementOf :st :unitDecl :ast :vt
     } else {
         fe = forOptionElementOf :st :ast :vt
     }
