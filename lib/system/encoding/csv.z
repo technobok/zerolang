@@ -1,6 +1,9 @@
 # csv -- rows of fields as text, as spreadsheets exchange them (RFC 4180).
 #
 #     for each r: (csv.rows text: t.stringView) loop { ... }
+#     for each r: (csv.read from: br) loop { ... }
+#
+# The second reads a file in pieces, so that it need not fit in memory.
 #
 # Fields are parted by a comma and a row ends with its line. A field in quotes
 # holds commas, line ends and, written twice, quotes.
@@ -9,6 +12,8 @@
 public: unit {
     :rows
     :Rows
+    :read
+    :RowReader
     :appendRow
     :rowerror
     :rowproblem
@@ -32,11 +37,23 @@ rows: function {
     checkSeparator :separator :at
     from: u64
     if text.startsWith "\u00feff" then from = 3
-    return (Rows :text at: from line: 1 width: 0 :separator :ragged done: false)
+    return (Rows walk: (Walk :text at: from line: 1 width: 0 :separator :ragged done: false))
 }
 
 # Rows -- a walk over the rows of a text
 Rows: class {
+    walk: Walk
+} as {
+    public: unit { :call }
+
+    # the next row, or what is wrong with it; none at the end
+    call: function {r: this} out Option (ResultRV (List String) e: rowerror) is {
+        return r.walk.next
+    }
+}
+
+# Walk -- the walk itself, of Rows and, over one row at a time, of RowReader
+Walk: class {
     # the whole text
     text: StringView.view
     # the byte the next row starts at
@@ -52,10 +69,8 @@ Rows: class {
     # nothing follows: the text or a row's error ended the walk
     done: bool
 } as {
-    public: unit { :call }
-
     # the next row, or what is wrong with it; none at the end
-    call: function {r: this} out Option (ResultRV (List String) e: rowerror) is {
+    next: function {r: this} out Option (ResultRV (List String) e: rowerror) is {
         r.skipEmptyLines
         if r.done or (r.at >= r.text.length) then {
             return (Option.none (ResultRV (List String) e: rowerror))
@@ -146,6 +161,107 @@ Rows: class {
     }
 }
 
+# read -- the rows that `from` gives, one at a time, as `rows` gives those of a text. The text
+# must be UTF-8; charsets.charset.reader makes it so. When it can't be read on, that is an error
+# in the place of a row, and the last. Only the row being read is in memory
+read: function {
+    # a file's, for example
+    from: io.BufReader.borrow
+    separator: ascii.comma
+    ragged: false
+    at: system.callerPlace
+} outx RowReader is {
+    checkSeparator :separator :at
+    return (RowReader lines: (io.TextReader.create :from) :separator :ragged)
+}
+
+# RowReader -- a walk over the rows of a text that is read in pieces
+RowReader: class {
+    lines: io.TextReader
+    # the number of the next line, the first being 1
+    line: 1.u32
+    # as for Rows
+    width: 0.u64
+    separator: u8
+    ragged: bool
+    done: false
+} as {
+    public: unit { :call }
+
+    # the next row, or what is wrong with it; none at the end
+    call: function {r: this} out Option (ResultRV (List String) e: rowerror) is {
+        text: String
+        count: u32
+        open: r.done.not
+        for open loop {
+            l: r.lines.readLine
+            match (
+                l
+            ) case ok then {
+                from: if (r.line == 1) and (l.startsWith "\u00feff") then 3.u64 else 0.u64
+                part: l.substring :from to: l.length
+                # an empty line between rows is no row
+                if (count == 0) and ((part == "") or (part == "\x0d")) then r.line = (
+                    r.line + 1
+                ) else {
+                    text.append part
+                    text.append "\n"
+                    open = endsInQuotes line: part separator: r.separator open: count > 0
+                    count = count + 1
+                }
+            } case err then {
+                r.done = true
+                if l.kind != io.ioerrorkind.eof then return (
+                    Option.some
+                    (
+                        (ResultRV (List String) e: rowerror).err
+                        (rowerror line: r.line + count problem: rowproblem.unreadable l.kind)
+                    )
+                )
+                open = false
+            }
+        }
+        if text.isEmpty then return (Option.none (ResultRV (List String) e: rowerror))
+        one: (
+            Walk
+            text: text.stringView
+            at: 0
+            line: r.line
+            width: r.width
+            separator: r.separator
+            ragged: r.ragged
+            done: false
+        )
+        row: one.next
+        r.line = one.line
+        r.width = one.width
+        r.done = r.done or one.done
+        return row
+    }
+}
+
+# endsInQuotes -- whether a field in quotes goes on after `line`, which starts in one when
+# `open`. After a mistake in the row none does: the row is as long as it needs to be to tell
+endsInQuotes: function {line: StringView separator: u8 open: bool} out bool is {
+    inside: open
+    # at the start of a field, and right after a quote that ended one or is the first of two
+    start: open.not
+    closed: false
+    for each b: line.byteView loop {
+        if b == ascii.doubleQuote then {
+            if (inside or start or closed).not then return false
+            closed = inside
+            inside = inside.not
+            start = false
+        } else if inside.not then {
+            if closed and (b != separator) then return false
+            closed = false
+            start = b == separator
+        }
+    }
+    return inside
+}
+
 # appendRow -- add the row `fields` to `to`, and `\r\n` after it. A field is written
 # in quotes where it needs them. Panics when `separator` is a quote or a line's end
 appendRow: function {
@@ -189,6 +305,8 @@ rowproblem: variant {
     afterQuote: null
     # the row has more or fewer fields than the first one
     otherLength: null
+    # the text can't be read on, or is not UTF-8
+    unreadable: io.ioerrorkind
 }
 
 # rowerror -- why a text is not rows, and where
@@ -215,16 +333,20 @@ problemText: function {p: rowproblem} out StringView is {
         return "text follows a field's closing quote"
     } case otherLength then {
         return "the row has not as many fields as the first one"
+    } case unreadable then {
+        if p == io.ioerrorkind.badencoding then return "the text is not UTF-8"
+        return "the text cannot be read on"
     }
 }
 
 # lineEndAt -- how many bytes the line end at the byte `at` of `text` has: 0 when
-# there is none
+# there is none. A `\r` that the text ends with is one too
 lineEndAt: function {text: StringView at: u64} out u64 is {
     b: (text.byteAt at).or d: 0
     if b == 0c\n then return 1
-    if b == ascii.cr when ((text.byteAt at + 1).or d: 0) == 0c\n then return 2
-    return 0
+    if b != ascii.cr then return 0
+    if (at + 1) == text.length then return 1
+    return (if ((text.byteAt at + 1).or d: 0) == 0c\n then 2 else 0)
 }
 
 # needsQuotes -- `field` holds a byte that means something else outside quotes

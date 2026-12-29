@@ -1,0 +1,66 @@
+# csv.read gives the rows of a file, read in pieces, as csv.rows gives those of a text.
+csv: encoding.csv
+charset: encoding.charsets.charset
+path: "z_encoding_csv_read.txt"
+
+# write -- the row, or what is wrong with it, as text
+line: function {r: (ResultRV (List String) e: csv.rowerror).view} out String is {
+    out9: String
+    match (
+        r
+    ) case ok then { for each f: r loop out9.append "[\{f}]" } case err then out9.append r.string
+    return out9
+}
+
+# show -- the rows of `text` read from a file, and whether csv.rows gives the same
+show: function {text: StringView separator: ascii.comma ragged: false} is {
+    (io.writeText :path content: text).orPanic
+    print "--- \{text.length}"
+    whole: List String
+    for each r: (csv.rows :text :separator :ragged) loop whole.append (line :r)
+    f: (io.open :path mode: io.openmode.read).orPanic
+    n: u64
+    same: true
+    for each r: (
+        csv.read
+        from: (io.BufReader.create from: f capacity: 4)
+        :separator
+        :ragged
+    ) loop {
+        l: line :r
+        print l
+        if n >= whole.length then same = false else if (whole.get i: n) != l then same = false
+        n = n + 1
+    }
+    print "\{same and (n == whole.length)}"
+}
+
+# showBytes -- the rows of a file with the content `raw`, in hex
+showBytes: function {raw: StringView c: charset} is {
+    (io.writeBytes :path content: (encoding.hex.decode raw).orPanic.byteView).orPanic
+    f: (io.open :path mode: io.openmode.read).orPanic
+    d: c.reader from: f
+    print "--- \{c.string}"
+    for each r: (csv.read from: (io.BufReader.create from: d capacity: 16)) loop print (line :r)
+}
+
+main: function is {
+    show text: "a,b,c\x0d\n1,2,3\x0d\n"
+    show text: "a,b\n\n\"x, y\",\"he said \"\"hi\"\"\"\n\"two\n\nlines\",\nlast,row"
+    show text: "\u00feffname;city\nAda;London" separator: ascii.semicolon
+    show text: "\x0d\n\n\u00feffa\n"
+    show text: ""
+    show text: "\"\"\n"
+    show text: "a,b\n1\n2,3"
+    show text: "a,b\n1\n2,3,4" ragged: true
+    show text: "a\n\"x\ny"
+    show text: "a\nx\"y\nb"
+    show text: "\"a\nb\"c\n\"d"
+    show text: ","
+    show text: "a\x0db,c\x0d"
+    # `caf\xe9,1` and a second row
+    showBytes raw: "636166e92c310a622c320a" c: charset.windows1252
+    showBytes raw: "636166e92c310a622c320a" c: charset.utf8
+    showBytes raw: "612c310a636166e92c310a622c320a" c: charset.utf8
+    (io.remove :path).orPanic
+}
