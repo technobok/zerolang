@@ -1,0 +1,74 @@
+# A loop over the lines of a TextReader gives a result for each: a line that is not UTF-8 is
+# an error, not the end of the file, and it is the last thing the loop gives.
+
+path: "z_textreader_loop_errors.txt"
+
+# write -- `bytes` in hex as the content of the file
+write: function {bytes: StringView} is {
+    b: (encoding.hex.decode bytes).orPanic
+    (io.writeBytes :path content: b.byteView).orPanic
+}
+
+# show -- what a loop over the lines of the file gives, by a plain `for` and by `for each`
+show: function {name: StringView} is {
+    print "-- \{name}"
+    f: (io.open :path mode: io.openmode.read).orPanic
+    br: io.BufReader.create from: f capacity: 4
+    tr: io.TextReader.create from: br
+    for line: tr loop {
+        match (
+            line
+        ) case ok then print "line `\{line}`" case err then print "error: \{line.stringView}"
+    }
+    after: tr
+    print "\{after.none}"
+    g: (io.open :path mode: io.openmode.read).orPanic
+    n: 0
+    bad: 0
+    for each line: (
+        io.TextReader.create
+        from: (io.BufReader.create from: g capacity: 4096)
+    ) loop if line.ok then n = n + 1 else bad = bad + 1
+    print "\{n} lines, \{bad} errors"
+}
+
+# Broken -- a source that gives a line and a half, and then fails
+Broken: class {
+    reads: u64
+} as {
+    reader: io.Reader.implement
+    read: function {:this into: Bytes max: u64} out (ResultVR u64 E: io.IoError) is {
+        this.reads = this.reads + 1
+        if this.reads > 1 then return (
+            (ResultVR u64 E: io.IoError).err
+            (io.IoError.create kind: io.ioerrorkind.other reason: "the line is dead")
+        )
+        for each b: "one\ntw".byteView loop into.append from: b
+        return ((ResultVR u64 E: io.IoError).ok 6)
+    }
+}
+
+main: function is {
+    write bytes: "6f6e650a74776f0a"
+    show name: "every line ends"
+    write bytes: "6f6e650a0a74776f"
+    show name: "the last line does not end, and one is empty"
+    write bytes: "6f6e650a436166e90a74776f0a"
+    show name: "the second line is not UTF-8"
+    write bytes: "6f6e650a436166e9"
+    show name: "nor is one without an end"
+    write bytes: ""
+    show name: "an empty file"
+    print "-- a source that fails after its first bytes"
+    s: Broken reads: 0
+    for each line: (
+        io.TextReader.create
+        from: (io.BufReader.create from: s capacity: 64)
+    ) loop {
+        match (
+            line
+        ) case ok then print "line `\{line}`" case err then print "error: \{line.stringView}"
+    }
+    print "read \{s.reads} times"
+    (io.remove :path).orPanic
+}

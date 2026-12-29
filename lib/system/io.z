@@ -748,6 +748,8 @@ TextReader: class {
     # the partial line carried between reads, since a line rarely ends where a
     # buffer does
     buf: Bytes
+    # an error or the end of the input ended the walk over the lines
+    done: false
 } as {
     # a TextReader over `from`, adding UTF-8 decoding and line splitting to the
     # bytes beneath
@@ -755,19 +757,16 @@ TextReader: class {
     # the next line WITHOUT its terminator. Invalid UTF-8 surfaces as
     # badencoding, and the end of input as eof
     readLine: function {:this} out (Result String E: IoError) is native
-    # `call` makes textreader directly iterable: `for line: tr loop { ... }`
-    # yields each line (LF stripped) until the stream drains. Every
-    # non-ok `readLine` result -- including `badencoding` and any I/O
-    # failure -- collapses to `option.none` and terminates the loop
-    # silently; callers who need to distinguish the error cause must
-    # call `readLine` directly rather than iterate.
-    call: function {:this} out Option String is {
+    # `call` makes a TextReader directly iterable: `for line: tr loop { ... }`
+    # gives each line as `readLine` does, and none at the end of the input. An
+    # error is the last thing it gives
+    call: function {:this} out Option (Result String E: IoError) is {
+        if this.done then return (Option.none (Result String E: IoError))
         r: this.readLine
-        match (
-            r
-        ) case ok then {
-            return (Option.some r.take)
-        } else null
-        return (Option.none String)
+        if r.err then {
+            this.done = true
+            if r.kind == ioerrorkind.eof then return (Option.none (Result String E: IoError))
+        }
+        return (Option.some r.take)
     }
 }
