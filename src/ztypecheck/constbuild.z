@@ -706,6 +706,39 @@ constructionRefusal: function {
     return "a constant can't be of type '\{tn}': \{reason}"
 }
 
+# constructionHint -- the hint for the constant `defNameId`, refused because its value builds
+# something no constant is: it is built where a function runs.
+constructionHint: function {ast: Ast.view defNameId: zast.nameid} out String is {
+    dn: zast.nameTextCopy :ast ref: defNameId
+    return "construct it inside a function, or make '\{dn}' a function that returns the value"
+}
+
+# ownConstantHint -- the hint for the constant `defNameId`, refused because its value is
+# `built`. A record that writes its own `create` can give the constant itself; that is
+# said of one in the constant's own unit, which is the reader's to change, and
+# of none that is generic, whose constant is an instance's. Any other value has
+# constructionHint.
+ownConstantHint: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    scope: ztypes.declid
+    built: zast.nodeid
+    defNameId: zast.nameid
+} out String is {
+    tid: typeBuilt :st :ast :scope nid: built
+    td: st.typing.declIdOfType typeId: tid
+    writes: (ast.nodes.get i: (writtenCreate :st :ast :tid)).functiondef
+    isRecord: (st.reg.typetypeOf typeId: tid) == ztypes.ztypetype.recordType
+    home: unitRootOfDecl typing: st.typing declId: scope
+    here: (unitRootOfDecl typing: st.typing declId: td) == home
+    if (writes and isRecord and here).not or (inTemplate :st declId: td) then {
+        return (constructionHint :ast :defNameId)
+    }
+    dn: zast.nameTextCopy :ast ref: defNameId
+    tn: specWrittenName :st :ast :tid
+    return "'\{tn}' can give it: write `\{dn}: (meta.create ...)` in its `as` section, and read it off the type"
+}
+
 # refuseBuiltDefinition -- the definition `defNameId: defn` builds a value of a type no
 # constant is: refused for what the type is. Any other says itself why its value
 # is none (statics.constOfStaticFields).
@@ -741,7 +774,7 @@ refuseBuiltDefinition: function {
         colno: defn.colno
         width: 1
         msg: refusal
-        hint: (statics.constructionHint :ast :defNameId)
+        hint: (ownConstantHint :st :ast :scope built: defn.nid :defNameId)
     )
 }
 

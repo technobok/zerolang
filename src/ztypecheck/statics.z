@@ -2970,6 +2970,15 @@ numericGenericArgRead: function {
     v: ztypes.noConst
     if nameId.notZero when (isNumericLiteralNameAt :ast ref: nameId) then {
         lt: zast.nameTextAt :ast ref: nameId
+        ln: ast.nodes.getView i: argOp
+        if (
+            refuseMalformedLiteral
+            :st
+            nid: argOp
+            lineno: (nodeLine n: ln)
+            colno: (nodeCol n: ln)
+            lex: lt.stringView
+        ) then return refused
         v = consteval.constLiteralValue :st name: lt.stringView
     } else {
         fold: numericArgFold :ast :st :unitDecl :scope :tdecl :param :argOp :nameId :inBody
@@ -7340,7 +7349,7 @@ constOfNamedBase: function {
             lit: ztypes.noConst
             # the literal is parsed from its spelling, read through a borrow
             ptT: zast.nameTextAt :ast ref: ptId
-            lit = consteval.constLiteralValue :st name: ptT.stringView
+            lit = literalConstValue :st :ast nid: atNid lex: ptT.stringView
             ptT.drop
             return (
                 consteval.constOfConversion
@@ -7992,30 +8001,33 @@ evalConstViaDottedParent: function {
     return (constOfAliasedType :st :scope :ast :parentId :ncId)
 }
 
-# literalConstValue -- the value of the numeric literal `lex` at `nid`; one no
-# constant holds (past 512 bits) records why, where it is written, in the
-# words a body uses (noteWideLiteral).
+# literalConstValue -- the value of the numeric literal `lex` at `nid`; one that is no
+# number, or that no constant holds (past 512 bits), records why, where it is
+# written, in the words a body uses (checkLiteralAtom).
 literalConstValue: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
     nid: zast.nodeid
     lex: StringView
 } out ztypes.cval is {
-    v: consteval.constLiteralValue :st name: lex
-    if v.kind.none when (memberaccess.literalPastWide :lex) then {
-        ln: ast.nodes.getView i: nid
-        (
-            consteval.constFailRecord
-            :st
-            kind: ztypes.constfailkind.wideLiteral
-            nodeid: nid
-            lineno: (nodeLine n: ln)
-            colno: (nodeCol n: ln)
-            width: lex.length
-            strId: (consteval.constInternString :st text: lex)
-        )
+    why: ztypes.constfailkind.malformedLiteral
+    if (ztypes.literalShapeError :lex).length == 0 then {
+        v: consteval.constLiteralValue :st name: lex
+        if v.isConst then return v
+        why = ztypes.constfailkind.wideLiteral
     }
-    return v
+    ln: ast.nodes.getView i: nid
+    (
+        consteval.constFailRecord
+        :st
+        kind: why
+        nodeid: nid
+        lineno: (nodeLine n: ln)
+        colno: (nodeCol n: ln)
+        width: lex.length
+        strId: (consteval.constInternString :st text: lex)
+    )
+    return ztypes.noConst
 }
 
 # evalConstNode -- the compile-time value of a node, or `none` when the node is
@@ -8266,13 +8278,6 @@ listDeclRow: function {ast: Ast st: zenv.ZSymbolTable declId: ztypes.declid} out
     return v.aggId
 }
 
-# constructionHint -- the hint a unit-level constant written as a construction
-# gets: build the value where a function runs, or make the constant one
-constructionHint: function {ast: Ast.view defNameId: zast.nameid} out String is {
-    dn: zast.nameTextAt :ast ref: defNameId
-    return "construct it inside a function, or make '\{dn}' a function that returns the value"
-}
-
 # reportNoConstantMember -- the member `leafId` a definition's path `dp` names is there and
 # has no value when the program is compiled: a field, a method or a parameter.
 reportNoConstantMember: function {
@@ -8307,7 +8312,8 @@ refuseBuiltValue: function {
 } is {
     if (resolve.nodeRefused :st nid: defn.nid) then return
     dm: constbuild.constructionRefusal :st :ast :scope :built
-    dh: constructionHint :ast :defNameId
+    dh: constbuild.constructionHint :ast :defNameId
+    if built == defn.nid then dh = constbuild.ownConstantHint :st :ast :scope :built :defNameId
     (
         reportUnitConstantShape
         :st
@@ -8613,24 +8619,6 @@ resolveDottedConstantDef: function {
             width: sfLit.length
         )
     }
-    if (isNumericLiteralName name: sfLit) then {
-        # THE SAME FIT CHECK A BODY PERFORMS. Without it `big: 300.u8` at unit
-        # level was accepted, emitted `uint8_t z_v1 = 300;` and printed 44 --
-        # gcc's -Woverflow was the only thing that noticed, and warn-check
-        # covers only the four emitted drivers.
-        (
-            consteval.checkLiteralFits
-            :st
-            nodeid: defn.nid
-            lineno: defn.lineno
-            colno: defn.colno
-            lit: sfLit
-            target: sfTy
-        )
-        # A suffix that names no numeric type is no conversion: it is a member
-        # read on the literal's materialised type, which the shape check asks
-        # about as a body does (constantMemberTid)
-    }
 }
 
 # resolveBinopConstantDef -- a unit-level constant whose value is a binary
@@ -8768,6 +8756,7 @@ refuseAppliedConstruction: function {
     if (constbuild.buildsConstants :st :ast tid: tpl) then return false
     if (foldsAlone :st :scope :ast :unitDecl :nid) then return false
     refusal: constbuild.constructionRefusal :st :ast :scope built: nid
+    hint: constbuild.ownConstantHint :st :ast :scope built: nid :defNameId
     n: ast.nodes.getView i: nid
     (
         reportUnitConstantShape
@@ -8777,7 +8766,7 @@ refuseAppliedConstruction: function {
         colno: (nodeCol :n)
         width: 1
         msg: refusal
-        hint: (constructionHint :ast :defNameId)
+        :hint
     )
     st.walk.consts.shapesReported.add item: nid
     st.typing.refusedValues.add item: nid
@@ -8948,7 +8937,7 @@ resolveCalledConstantDef: function {
         ) then cbu = true
         if cbu.not then {
             cm: constbuild.constructionRefusal :st :ast :scope built: defn.nid
-            ch: constructionHint :ast :defNameId
+            ch: constbuild.ownConstantHint :st :ast :scope built: defn.nid :defNameId
             (
                 reportUnitConstantShape
                 :st

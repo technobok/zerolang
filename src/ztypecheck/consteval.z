@@ -51,9 +51,9 @@ numericArgStandsIn: function {
 # declaration can say which conversions exist but not that 300 is too big for a
 # u8, so this stays even though dispatch moved to the declared surface.
 #
-# Shared by the two places a suffixed literal is resolved -- inside a body and
-# at unit level -- because a constant that skipped the check emitted a
-# truncated value and only gcc's -Woverflow noticed.
+# Asked wherever a literal lands in a type and is not folded: with a conversion in
+# a body or as a default, and at a typed destination (checkNumericCoercion). A
+# constant's fold answers for itself (constOfConversion).
 checkLiteralFits: function {
     st: zenv.ZSymbolTable
     nodeid: zast.nodeid
@@ -62,6 +62,7 @@ checkLiteralFits: function {
     lit: StringView
     target: StringView
 } is {
+    if (statics.refuseMalformedLiteral :st nid: nodeid :lineno :colno lex: lit) then return
     m: literalFitsMessage :st :lit :target
     if m.length > 0 then addError :st :nodeid :lineno :colno e: zast.err.typeError msg: m
 }
@@ -75,18 +76,14 @@ literalFitsMessage: function {
     # one past the 512 bits has no value at all: that is its reason, whatever
     # the target (a float holds 10^160, but no constant holds the literal)
     if (memberaccess.literalPastWide lex: lit) then return "integer literal \{lit} overflows"
-    # a literal with a value is settled by it, as every landing is; the lexeme
-    # path below reads what has none -- a hex, octal or binary one past i64
-    v: constLiteralValue :st name: lit
-    if v.isConst then {
-        tk: ztypes.numkindByName name: target
-        return (constFitsKindMessage :st :v k: tk.kind spelling: lit)
-    }
-    kind: ztypes.numkindByName name: target
-    parsed: ztypes.parseNumberAs numstr: lit k: kind.kind
-    if parsed.err.length > 0 then return parsed.err.copy
-    if (ztypes.isFloatKind k: parsed.kind).not then return "".string
-    return "Value \{lit} overflows \{target}: its nearest \{target} is an infinity"
+    tk: ztypes.numkindByName name: target
+    return (
+        constFitsKindMessage
+        :st
+        v: (constLiteralValue :st name: lit)
+        k: tk.kind
+        spelling: lit
+    )
 }
 
 # cmpop -- the comparison operators, as the folder applies them
@@ -519,6 +516,17 @@ renderOwnReport: function {st: zenv.ZSymbolTable f: ztypes.constfail.view} out b
         )
         return true
     }
+    if f.kind.malformedLiteral then {
+        ml: constStringAt :st id: f.strId
+        return (
+            statics.refuseMalformedLiteral
+            :st
+            nid: f.nodeid
+            lineno: f.lineno
+            colno: f.colno
+            lex: ml.stringView
+        )
+    }
     if f.kind.unnamedSubject then {
         (
             addErrorWithHint
@@ -710,9 +718,13 @@ floatLiteralRat: function {lex: StringView.view} out Option math.BigRat is {
         if lex.startsWith "-" then return (Option math.BigRat).none
         return ((Option math.BigRat).some (math.BigRat.fromInt from: (math.BigInt from: 0)))
     }
-    if (decimalExponentPast :lex limit: (fracExponentLimit :lex)) then return (Option math.BigRat
-    ).none
-    r: math.BigRat.parse text: lex
+    if (
+        ztypes.decimalExponentPast
+        :lex
+        limit: (fracExponentLimit :lex)
+    ) then return (Option math.BigRat).none
+    digits: ztypes.withoutSeparators :lex
+    r: math.BigRat.parse text: digits.stringView
     match (
         r
     ) case ok then {
@@ -725,7 +737,8 @@ floatLiteralRat: function {lex: StringView.view} out Option math.BigRat is {
 # floatLiteralFloat -- a float literal's value as a 512-bit binary float, its
 # zero's sign kept; none past even that float's exponent
 floatLiteralFloat: function {lex: StringView.view} out Option math.BigFloat is {
-    f: math.BigFloat.parse text: lex prec: constFloatPrec
+    digits: ztypes.withoutSeparators :lex
+    f: math.BigFloat.parse text: digits.stringView prec: constFloatPrec
     match f case ok then return ((Option math.BigFloat).some f.take) case err then null
     return (Option math.BigFloat).none
 }
@@ -734,9 +747,9 @@ floatLiteralFloat: function {lex: StringView.view} out Option math.BigFloat is {
 # fraction has a part wider than constFracBits however its digits fall: 4096
 # bits hold 1,233 decimal digits, and the mantissa's digits cancel at most as
 # many powers of ten as there are of them
-fracExponentLimit: function {lex: StringView.view} out i64 is {
+fracExponentLimit: function {lex: StringView.view} out u64 is {
     e: (lex.indexOf "e").or d: ((lex.indexOf "E").or d: lex.length)
-    digits: i64
+    digits: u64
     i: u64
     for i < e loop {
         c: (lex.byteAt :i).or d: 0
@@ -744,20 +757,6 @@ fracExponentLimit: function {lex: StringView.view} out i64 is {
         i = i + 1
     }
     return 1234 + digits
-}
-
-# decimalExponentPast -- a float lexeme's decimal exponent lies beyond
-# +-`limit`, where its fraction would outgrow what one holds anyway. A
-# prefixed lexeme has none: its `e` is a digit, and its `p` exponent is bounded by
-# BigRat.parse
-decimalExponentPast: function {lex: StringView.view limit: i64} out bool is {
-    if (ztypes.isDecimalLexeme numstr: lex).not then return false
-    e: (lex.indexOf "e").or d: ((lex.indexOf "E").or d: lex.length)
-    if e >= lex.length then return false
-    digits: lex.substring from: e + 1 to: lex.length
-    v: i64.parse digits
-    match v case ok then return (v > limit) or (v < (0 - limit)) case err then null
-    return true
 }
 
 # constOfWideLiteral -- an integer literal outside i64, exactly, in any radix,

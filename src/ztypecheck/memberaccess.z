@@ -1396,17 +1396,14 @@ checkParamTypeShape: function {
     } else {
         pdcnId: dottedChildNameId :ast n: (ast.nodes.getView i: pm.operation)
         if pdcnId.notZero when (isStripMarkerId nameId: pdcnId).not then {
-            prn: (
-                zast.nameTextAt
-                :ast
-                ref: (rootNameIdOf :ast n: (ast.nodes.getView i: pm.operation))
-            )
+            rootId: rootNameIdOf :ast n: (ast.nodes.getView i: pm.operation)
             # a dotted numeric literal (0.u64) is a typed numeric
             # default, not a variant arm (mirrors the field
             # classifiers' rootNameOf guard)
-            if (statics.isNumericLiteralName name: prn.stringView) then {
+            if (isNumericLiteralNameAt :ast ref: rootId) then {
                 # a refused default keeps its place, so the member is not
                 # reported as required as well
+                refuseUnfitDefault :st :ast nid: pm.operation
                 refuseLiteralMember :st :ast nid: pm.operation
                 (
                     st.typing.declSetDefaultId
@@ -1791,7 +1788,7 @@ registerValueParam: function {
         recordFoldedDefault :st :ast ownerTid: fid dm: pm
     }
     if (isNumericLiteralNameAt :ast ref: ptn) then {
-        refuseWideDefault :st :ast nid: pm.operation
+        refuseUnfitDefault :st :ast nid: pm.operation
         (
             st.typing.declSetDefaultId
             parentTypeId: fid
@@ -2168,9 +2165,9 @@ attachDeclaredField: function {
         nid: fm.operation
     )
     dcn1Id: dottedChildNameId :ast n: (ast.nodes.getView i: fm.operation)
-    rdnr: zast.nameTextAt :ast ref: (rootNameIdOf :ast n: (ast.nodes.getView i: fm.operation))
-    if (statics.isNumericLiteralName name: rdnr.stringView) then {
-        refuseWideDefault :st :ast nid: fm.operation
+    rootId: rootNameIdOf :ast n: (ast.nodes.getView i: fm.operation)
+    if (isNumericLiteralNameAt :ast ref: rootId) then {
+        refuseUnfitDefault :st :ast nid: fm.operation
         refuseLiteralMember :st :ast nid: fm.operation
         (
             st.typing.declSetDefault
@@ -2546,11 +2543,17 @@ refuseLiteralMember: function {st: zenv.ZSymbolTable ast: Ast.view nid: zast.nod
     )
 }
 
-# refuseWideDefault -- a default written as a bare integer literal is an i64, as
-# the declaration's own type is, so one outside i64 is refused where it is
-# written, as every untyped value is where it lands: a decimal past i64 needs
-# its conversion written (`18446744073709551615.u64`).
-refuseWideDefault: function {st: zenv.ZSymbolTable ast: Ast.view nid: zast.nodeid} is {
+# refuseUnfitDefault -- a default written as a numeric literal that is no value of its type.
+# One with a conversion (`300.u8`) is judged as a body judges it. A bare integer
+# is an i64, as the declaration's own type is, so one outside i64 is refused
+# where it is written, as every untyped value is where it lands: a decimal past
+# i64 needs its conversion written (`18446744073709551615.u64`).
+refuseUnfitDefault: function {st: zenv.ZSymbolTable ast: Ast.view nid: zast.nodeid} is {
+    dp: statics.dpRefAt :ast :nid
+    if dp.nid.notZero then {
+        refuseUnfitConversion :st :ast :dp
+        return
+    }
     isAtom: false
     {
         da: ast.nodes.getView i: nid
@@ -2583,6 +2586,26 @@ refuseWideDefault: function {st: zenv.ZSymbolTable ast: Ast.view nid: zast.nodei
     )
 }
 
+# refuseUnfitConversion -- the literal conversion `dp`, `300.u8` written as a default, is to a
+# type that its value does not fit. Nothing is said of a member that is no
+# conversion: refuseLiteralMember judges that one.
+refuseUnfitConversion: function {st: zenv.ZSymbolTable ast: Ast.view dp: dpref} is {
+    litId: atomNameId :ast n: (ast.nodes.getView i: dp.parent)
+    childId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
+    if (isNumericLiteralNameAt :ast ref: litId).not or (isScalarNameId id: childId).not then return
+    lit: zast.nameTextAt :ast ref: litId
+    target: zast.nameTextAt :ast ref: childId
+    (
+        consteval.checkLiteralFits
+        :st
+        nodeid: dp.nid
+        lineno: dp.lineno
+        colno: dp.colno
+        lit: lit.stringView
+        target: target.stringView
+    )
+}
+
 # recordFieldDefault -- record the default a field declares: a numeric literal
 # folds to the field's own type, a named one waits for the type it references
 # to resolve, and a marker-suffixed one is not a default at all.
@@ -2596,9 +2619,9 @@ recordFieldDefault: function {
     fm: argref
 } is {
     dcn0Id: dottedChildNameId :ast n: (ast.nodes.getView i: fm.operation)
-    rdnc: zast.nameTextAt :ast ref: (rootNameIdOf :ast n: (ast.nodes.getView i: fm.operation))
-    if (statics.isNumericLiteralName name: rdnc.stringView) then {
-        refuseWideDefault :st :ast nid: fm.operation
+    rootId: rootNameIdOf :ast n: (ast.nodes.getView i: fm.operation)
+    if (isNumericLiteralNameAt :ast ref: rootId) then {
+        refuseUnfitDefault :st :ast nid: fm.operation
         refuseLiteralMember :st :ast nid: fm.operation
         (
             st.typing.declSetDefault

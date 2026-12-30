@@ -26,8 +26,9 @@ public: unit {
     :constraintkind
     :cval
     :isFloatLexeme
-    :isDecimalLexeme
     :floatMantissaIsZero
+    :decimalExponentPast
+    :withoutSeparators
     :literalShapeError
     :absI64
     :bitsI64
@@ -55,7 +56,6 @@ public: unit {
     :deftarget
     :noDefTarget
     :parseNumber
-    :parseNumberAs
     :rangeErr
     :rangeOf
     :suffixInfoOf
@@ -321,6 +321,9 @@ constfailkind: variant {
     # an integer literal past the 512 bits an untyped integer holds; strId holds
     # its lexeme. The body reports it where it is written (noteWideLiteral)
     wideLiteral: null
+    # a literal that is no number; strId holds its lexeme. It is reported in the
+    # body's words (statics.refuseMalformedLiteral)
+    malformedLiteral: null
 } as { tag: u8.tag }
 
 # One recorded evaluation failure. A VALTYPE for the reason cval is: it copies
@@ -2916,29 +2919,14 @@ isFloatLexeme: function {numstr: StringView.view} out bool is {
     return (hasDecimalExponent mag: (numstr.substring :from to: numstr.length))
 }
 
-# isDecimalLexeme -- a numeric lexeme, its sign aside, is written in base 10: no
-# `0b`, `0o`, `0x` or `0c` prefix, so an `e` in it is an exponent, not a digit
-isDecimalLexeme: function {numstr: StringView.view} out bool is {
-    from: u64
-    if (numstr.startsWith "-") or (numstr.startsWith "+") then from = 1
-    r: lexemeRadix numstr: (numstr.substring :from to: numstr.length)
-    return (r.base == 10) and r.isChar.not
-}
-
-# floatMantissaIsZero -- every digit of a float lexeme before its exponent is 0,
-# the exponent an `e` in base 10 and a `p` past a prefix: the lexeme spells 0
-# whatever its exponent
+# floatMantissaIsZero -- every digit of a float lexeme before its exponent is 0: the lexeme
+# spells 0 whatever its exponent
 floatMantissaIsZero: function {numstr: StringView.view} out bool is {
-    from: u64
-    if (numstr.startsWith "-") or (numstr.startsWith "+") then from = 1
-    mag: numstr.substring :from to: numstr.length
-    r: lexemeRadix numstr: mag
-    if r.isChar then return false
-    i: r.startIdx
-    for i < mag.length loop {
-        b: (mag.byteAt :i).or d: 0.u8
-        if r.base == 10 when (b == 0ce) or (b == 0cE) then return true
-        if r.base != 10 when (b == 0cp) or (b == 0cP) then return true
+    i: u64
+    if (numstr.startsWith "-") or (numstr.startsWith "+") then i = 1
+    for i < numstr.length loop {
+        b: (numstr.byteAt :i).or d: 0.u8
+        if (b == 0ce) or (b == 0cE) then return true
         if (b != 0c0) and (b != ascii.dot) and (b != 0c_) then return false
         i = i + 1
     }
@@ -3023,8 +3011,9 @@ simpleEscapeValue: function {b: u8} out optionval u64 is {
 # literalShapeError -- why a numeric lexeme is no literal at all, "" when it is
 # one: a sign before a base prefix, a digit its base does not have, a prefix
 # with no digits, a float the parser cannot read, or a character literal that
-# is not one character. How
-# large a value is, is a range question, answered where the literal lands.
+# is not one character. How large a value is, is a range question, answered where
+# the literal lands; but an exponent that no type comes near is refused here,
+# since working its value out could take minutes.
 literalShapeError: function {lex: StringView} out String is {
     signed: (lex.startsWith "-") or (lex.startsWith "+")
     magFrom: u64
@@ -3044,6 +3033,9 @@ literalShapeError: function {lex: StringView} out String is {
     if (isFloatLexeme numstr: mag) then {
         if r.base != 10 then return ("Base must be 10 for float: ".concat lex)
         if (isFloatShape numstr: mag).not then return ("Invalid numeric literal: ".concat lex)
+        if (decimalExponentPast lex: mag limit: maxLiteralExponent) then {
+            return "the exponent of \{lex} is outside -\{maxLiteralExponent} to \{maxLiteralExponent}"
+        }
         return "".string
     }
     dv: digitsRadix numstr: mag startIdx: r.startIdx coreLen: mag.length base: r.base
@@ -3053,9 +3045,33 @@ literalShapeError: function {lex: StringView} out String is {
     return "".string
 }
 
+# withoutSeparators -- the number `lex` without its `_`, which mean nothing wherever a number
+# may have them; C and the library's parsers take none, or some only
+withoutSeparators: function {lex: StringView.view} out String is {
+    if (lex.contains "_").not then return lex.string
+    return (lex.replace needle: "_" replacement: "")
+}
+
+# maxLiteralExponent -- the largest power of ten a float literal may name, up or down:
+# twenty times what an f128 reaches
+maxLiteralExponent: 100000
+
+# decimalExponentPast -- a float lexeme's exponent lies beyond +-`limit`
+decimalExponentPast: function {lex: StringView.view limit: u64} out bool is {
+    i: (lex.indexOf "e").or d: ((lex.indexOf "E").or d: lex.length)
+    v: u64
+    for i < lex.length loop {
+        b: (lex.byteAt :i).or d: 0
+        if (ascii.isDigit :b) then v = v * 10 + (b - 0c0)
+        if v > limit then return true
+        i = i + 1
+    }
+    return false
+}
+
 # isFloatShape -- a decimal float lexeme is digits, then `.` and digits, then
 # `e` or `E`, an optional sign and digits, each part but the first optional
-# and `_` allowed among digits. How large the value is, is not asked here.
+# and `_` allowed after a digit. How large the value is, is not asked here.
 isFloatShape: function {numstr: StringView} out bool is {
     i: digitRunEnd :numstr from: 0
     if i == 0 then return false
@@ -3069,9 +3085,9 @@ isFloatShape: function {numstr: StringView} out bool is {
         i = i + 1
         sb: (numstr.byteAt i).or d: 0.u8
         if (sb == 0c+) or (sb == 0c-) then i = i + 1
-        j: digitRunEnd :numstr from: i
-        if j == i then return false
-        i = j
+        first: (numstr.byteAt i).or d: 0.u8
+        if (ascii.isDigit b: first).not then return false
+        i = digitRunEnd :numstr from: i
     }
     return i == numstr.length
 }
@@ -3167,52 +3183,32 @@ digitsRadix: function {numstr: StringView startIdx: u64 coreLen: u64 base: u64} 
     return (digitscan value: acc bad: false :over)
 }
 
-# Parse a numeric literal lexeme into (kind, value, error) against an
-# optional required kind (the dot-form conversion target). The lexeme is
-# consumed in its ENTIRETY -- the language has no inline type suffixes,
-# so any non-literal tail is an invalid literal. A float lexeme
-# (isFloatLexeme: a decimal point or a decimal `e` exponent) selects the
-# float path.
-parseNumberWith: function {numstr: StringView hasK: bool k: numkind} out ParsedNumber is {
-    coreLen: numstr.length
-    hasKind: hasK
-    kind: k
-    hasDot: isFloatLexeme :numstr
-    if hasDot when hasKind when (isFloatKind kind).not then {
-        return (
-            ParsedNumber
-            :kind
-            isFloat: false
-            ival: 0
-            fval: 0.0
-            err: (floatLiteralErr lit: numstr target: (numkindName k: kind).stringView)
-        )
-    }
-    if hasDot when hasKind.not then {
-        kind = numkind.f64Type
-        hasKind = true
-    }
+# parseNumber -- a numeric literal lexeme as (kind, value, error). The kind comes from the
+# literal's own shape: f64 for a float (isFloatLexeme: a decimal point or a
+# decimal `e` exponent), c32 for a character, else i64. The lexeme is consumed in
+# its ENTIRETY -- the language has no inline type suffixes, so any non-literal
+# tail is an invalid literal.
+parseNumber: function {numstr: StringView} out ParsedNumber is {
     r: lexemeRadix :numstr
-    if hasKind.not then {
-        kind = numkind.i64Type
-        if r.isChar then kind = numkind.c32Type
-        hasKind = true
+    if (isFloatLexeme :numstr) then {
+        return (floatLiteralNumber :numstr kind: numkind.f64Type base: r.base)
     }
-    if r.isChar then return (charLiteralNumber :numstr :kind :coreLen)
-    if isFloatKind kind then return (floatLiteralNumber :numstr :kind base: r.base)
-    dv: digitsRadix :numstr startIdx: r.startIdx :coreLen base: r.base
+    if r.isChar then {
+        return (charLiteralNumber :numstr kind: numkind.c32Type coreLen: numstr.length)
+    }
+    dv: digitsRadix :numstr startIdx: r.startIdx coreLen: numstr.length base: r.base
     if dv.bad then {
         return (
             ParsedNumber
-            :kind
+            kind: numkind.i64Type
             isFloat: false
             ival: 0
             fval: 0.0
             err: "Invalid numeric literal: ".concat numstr
         )
     }
-    if dv.over then return (beyondU64Number :numstr :kind)
-    return (inRangeNumber value: dv.value :kind)
+    if dv.over then return (beyondU64Number :numstr kind: numkind.i64Type)
+    return (inRangeNumber value: dv.value kind: numkind.i64Type)
 }
 
 # beyondU64Number -- a literal whose magnitude passes u64, where every literal
@@ -3221,19 +3217,6 @@ parseNumberWith: function {numstr: StringView hasK: bool k: numkind} out ParsedN
 beyondU64Number: function {numstr: StringView kind: numkind} out ParsedNumber is {
     em: rangeErr value: numstr k: numkind.u64Type r: (rangeOf k: numkind.u64Type)
     return (ParsedNumber :kind isFloat: false ival: 0 fval: 0.0 err: em beyond: true)
-}
-
-# Parse a numeric literal lexeme into (kind, value, error); the kind
-# comes from the literal's own shape (float -> f64, 0c -> c32, else i64).
-parseNumber: function {numstr: StringView} out ParsedNumber is {
-    return (parseNumberWith :numstr hasK: false k: numkind.i64Type)
-}
-
-# parseNumberAs -- parse a complete literal against a required kind (the
-# dot-form conversion target): range-checks integers and chars, requires
-# a float kind for dotted literals.
-parseNumberAs: function {numstr: StringView k: numkind} out ParsedNumber is {
-    return (parseNumberWith :numstr hasK: true :k)
 }
 
 # Parse a literal to its unbounded value, ignoring range errors so a
