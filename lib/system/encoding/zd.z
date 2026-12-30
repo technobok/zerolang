@@ -2,7 +2,7 @@
 # program runs. A file reads as a tree of entries: every value sits in an Entry
 # that says where it was written, under which name and path, with which type,
 # and holds a Node -- a union, so a consumer that matches one names every arm.
-# Field and arm names are checked against the file's own `data` and `choice`
+# Field and arm names are checked against the file's own `record` and `variant`
 # declarations, and defaults applied, with no compiler in the program: what
 # needs one -- another unit's type, a reference to another definition, an
 # operator, an interpolation -- is refused at read, naming it. `zc data` stays
@@ -22,7 +22,7 @@
 public: unit {
     :where
     :Node
-    :ChoiceValue
+    :VariantValue
     :Entry
     :Error
     :read
@@ -54,15 +54,15 @@ Node: union {
     listValue: List Entry
     # `(T f: v ...)`: every field of T in its declaration's order, a field the
     # value leaves out holding its default
-    dataValue: List Entry
+    recordValue: List Entry
     # `T.arm`, or `T.arm (payload)`
-    choiceValue: ChoiceValue
+    variantValue: VariantValue
     # `unit { ... }`, and the file itself: the definitions, in order
     unitValue: List Entry
 }
 
-# ChoiceValue -- the arm a choice value is, and what it carries
-ChoiceValue: class {
+# VariantValue -- the arm a variant value is, and what it carries
+VariantValue: class {
     arm: String
     # none only for an arm declared `null`
     payload: Option Entry
@@ -84,7 +84,7 @@ Entry: class {
     node: Node
 } as {
     # entryAt -- the entry `path` names below this one: a definition of a unit
-    # or a field of a data value by name, an item of a list by `[n]` or by its
+    # or a field of a record value by name, an item of a list by `[n]` or by its
     # label, steps joined by `.` (`failures[3].stage`); "" is this entry
     entryAt: function {e: this.view path: StringView.view} outx (ResultView Entry E: Error) is {
         f: locate :e path: path.string
@@ -140,7 +140,7 @@ Entry: class {
         }
     }
 
-    # armAt -- the arm of the choice value at `path`
+    # armAt -- the arm of the variant value at `path`
     armAt: function {e: this.view path: StringView.view} outx (ResultView String E: Error) is {
         f: locate :e path: path.string
         match (
@@ -151,17 +151,17 @@ Entry: class {
             n: f.node
             match (
                 n
-            ) case choiceValue then {
+            ) case variantValue then {
                 a: n.arm
                 return ((ResultView String E: Error).ok from: a)
             } else {
-                er: wrongKind found: f want: "a choice value"
+                er: wrongKind found: f want: "a variant value"
                 return ((ResultView String E: Error).err er)
             }
         }
     }
 
-    # payloadAt -- what the choice value at `path` carries
+    # payloadAt -- what the variant value at `path` carries
     payloadAt: function {e: this.view path: StringView.view} outx (ResultView Entry E: Error) is {
         f: locate :e path: path.string
         match (
@@ -172,7 +172,7 @@ Entry: class {
             n: f.node
             match (
                 n
-            ) case choiceValue then {
+            ) case variantValue then {
                 p: n.payload
                 match (
                     p
@@ -189,7 +189,10 @@ Entry: class {
                     return ((ResultView Entry E: Error).err er)
                 }
             } else {
-                return ((ResultView Entry E: Error).err (wrongKind found: f want: "a choice value"))
+                return (
+                    (ResultView Entry E: Error).err
+                    (wrongKind found: f want: "a variant value")
+                )
             }
         }
     }
@@ -334,7 +337,7 @@ childOf: function {e: Entry.view step: String.take} outx OptionView Entry is {
             if ix.none when it.name == step then return ((OptionView Entry).some from: it)
             k = k + 1
         }
-    } case dataValue then {
+    } case recordValue then {
         for each fd: n loop {
             if fd.name == step then return ((OptionView Entry).some from: fd)
         }
@@ -342,8 +345,8 @@ childOf: function {e: Entry.view step: String.take} outx OptionView Entry is {
         for each d: n loop {
             if d.name == step then return ((OptionView Entry).some from: d)
         }
-    } case choiceValue then {
-        # a step below a choice value is a step into what its arm carries
+    } case variantValue then {
+        # a step below a variant value is a step into what its arm carries
         p: n.payload
         match (
             p
@@ -431,10 +434,10 @@ kindOf: function {n: Node.view} out String is {
         return "true or false".string
     } case listValue then {
         return "a list".string
-    } case dataValue then {
-        return "a data value".string
-    } case choiceValue then {
-        return "a choice value".string
+    } case recordValue then {
+        return "a record value".string
+    } case variantValue then {
+        return "a variant value".string
     } case unitValue then {
         return "a unit".string
     }
@@ -442,7 +445,7 @@ kindOf: function {n: Node.view} out String is {
 
 # ---- reading --------------------------------------------------------------
 
-# FieldDecl -- one field of a `data` declaration: its type, or its default
+# FieldDecl -- one field of a `record` declaration: its type, or its default
 FieldDecl: class {
     name: String
     # the type it was declared with, "" when a default gives it
@@ -451,21 +454,21 @@ FieldDecl: class {
     default: zast.nodeid
 }
 
-# DataDecl -- a `data` declaration of the file
-DataDecl: class {
+# RecordDecl -- a `record` declaration of the file
+RecordDecl: class {
     name: String
     fields: List FieldDecl
 }
 
-# ArmDecl -- one arm of a `choice` declaration
+# ArmDecl -- one arm of a `variant` declaration
 ArmDecl: class {
     name: String
     # the type of what it carries, "" for an arm declared `null`
     payload: String
 }
 
-# ChoiceDecl -- a `choice` declaration of the file
-ChoiceDecl: class {
+# VariantDecl -- a `variant` declaration of the file
+VariantDecl: class {
     name: String
     arms: List ArmDecl
 }
@@ -497,12 +500,12 @@ zdWord: list {
     f128Type: "f128"
 } out staticlist StringView
 
-# Schema -- what a read reads with: the parsed file, its `data` and `choice`
+# Schema -- what a read reads with: the parsed file, its `record` and `variant`
 # declarations, and the words it knows
 Schema: class {
     p: zparser.Parser
-    datas: List DataDecl
-    choices: List ChoiceDecl
+    records: List RecordDecl
+    variants: List VariantDecl
     words: zast.Vocab
 }
 
@@ -540,8 +543,8 @@ parse: function {source: String.take file: StringView} out (Result Entry E: Erro
     sc: (
         Schema
         p: p.take
-        datas: List DataDecl
-        choices: List ChoiceDecl
+        records: List RecordDecl
+        variants: List VariantDecl
         words: (zast.Vocab.create block: zdWord)
     )
     syntaxRefusal :rd ast: sc.p.ast
@@ -686,7 +689,7 @@ isFloatType: function {w: u64} out bool is {
     return (w >= zdWord.slot.f16Type) and (w <= zdWord.slot.f128Type)
 }
 
-# collectDecls -- the `data` and `choice` declarations of the file's top level;
+# collectDecls -- the `record` and `variant` declarations of the file's top level;
 # their names are gathered first, so a field can name a type declared after it
 collectDecls: function {sc: Schema body: (ListVal zast.nodeid).view} is {
     names: List String
@@ -697,25 +700,25 @@ collectDecls: function {sc: Schema body: (ListVal zast.nodeid).view} is {
             nid: id
         )
     }
-    for each id: body loop recordDecl :sc :id :names
+    for each id: body loop noteDecl :sc :id :names
 }
 
 # declkind -- what a definition of the file declares, when it declares a type
 declkind: variant {
     none: null
-    dataDecl: null
-    choiceDecl: null
+    recordDef: null
+    variantDef: null
 }
 
-# declKindOf -- the type definition `id` is, a `data` or a `choice`; none for
+# declKindOf -- the type definition `id` is, a `record` or a `variant`; none for
 # a value
 declKindOf: function {ast: zast.Ast.view id: zast.nodeid} out declkind is {
     v: ast.nodes.get i: (valueNode :ast nid: id)
     match (
         v
     ) case objectdef then {
-        if v.kind.dataDef then return declkind.dataDecl
-        if v.kind.choiceDef then return declkind.choiceDecl
+        if v.kind.recordDef or v.kind.dataDef then return declkind.recordDef
+        if v.kind.variantDef or v.kind.choiceDef then return declkind.variantDef
     } else null
     return declkind.none
 }
@@ -732,8 +735,8 @@ isItemsOf: function {ast: zast.Ast.view nid: zast.nodeid} out zast.kidspan is {
     }
 }
 
-# recordDecl -- definition `id` recorded on `sc` when it declares a type
-recordDecl: function {sc: Schema id: zast.nodeid names: (List String).view} is {
+# noteDecl -- definition `id` recorded on `sc` when it declares a type
+noteDecl: function {sc: Schema id: zast.nodeid names: (List String).view} is {
     k: declKindOf ast: sc.p.ast :id
     if k == declkind.none then return
     nm: nodeName ast: sc.p.ast nid: id
@@ -742,10 +745,10 @@ recordDecl: function {sc: Schema id: zast.nodeid names: (List String).view} is {
         ast: sc.p.ast
         span: (isItemsOf ast: sc.p.ast nid: (valueNode ast: sc.p.ast nid: id))
     )
-    if k == declkind.dataDecl then {
+    if k == declkind.recordDef then {
         fields: List FieldDecl
         for each it: items loop fields.append (fieldDeclOf :sc nid: it :names)
-        sc.datas.append (DataDecl name: nm.take fields: fields.take)
+        sc.records.append (RecordDecl name: nm.take fields: fields.take)
     } else {
         arms: List ArmDecl
         for each it: items loop {
@@ -753,11 +756,11 @@ recordDecl: function {sc: Schema id: zast.nodeid names: (List String).view} is {
             if (wordOf :sc text: t.stringView) == zdWord.slot.nullWord then t = "".string
             arms.append (ArmDecl name: (nodeName ast: sc.p.ast nid: it) payload: t.take)
         }
-        sc.choices.append (ChoiceDecl name: nm.take arms: arms.take)
+        sc.variants.append (VariantDecl name: nm.take arms: arms.take)
     }
 }
 
-# fieldDeclOf -- field `nid` of a `data` declaration: written with a type's
+# fieldDeclOf -- field `nid` of a `record` declaration: written with a type's
 # name it has that type, written with any other value that value is its default
 fieldDeclOf: function {
     sc: Schema.view nid: zast.nodeid names: (List String).view
@@ -813,7 +816,7 @@ definitionsOf: function {
                 ast: sc.p.ast
                 nid: id
                 path: prefix
-                what: "zd reads data and choice declarations at the top of the file"
+                what: "zd reads record and variant declarations at the top of the file"
             )
             return defs
         }
@@ -915,7 +918,7 @@ valueAsWritten: function {
             ast: sc.p.ast
             :nid
             :path
-            what: "a data file holds values, data and choice declarations and units"
+            what: "a data file holds values, record and variant declarations and units"
         )
         return (placeholder :rd)
     }
@@ -1094,8 +1097,8 @@ dottedValue: function {
         ) then {
             return (numberValue :rd :sc :nid :name :path text: pt.stringView type: ct.stringView)
         }
-        if (choiceNamed :sc name: (pathText ast: sc.p.ast nid: n.parent).stringView).some then {
-            return (choiceValueOf :rd :sc :nid :name :path armNid: nid payload: zast.nodeid)
+        if (variantNamed :sc name: (pathText ast: sc.p.ast nid: n.parent).stringView).some then {
+            return (variantValueOf :rd :sc :nid :name :path armNid: nid payload: zast.nodeid)
         }
     } else null
     what: "'\{(
@@ -1119,30 +1122,30 @@ pathText: function {ast: zast.Ast.view nid: zast.nodeid} out String is {
     }
 }
 
-# choiceNamed -- the index of the choice declaration named `name`, or none
-choiceNamed: function {sc: Schema.view name: StringView} out optionval u64 is {
+# variantNamed -- the index of the variant declaration named `name`, or none
+variantNamed: function {sc: Schema.view name: StringView} out optionval u64 is {
     k: u64
-    for each c: sc.choices loop {
+    for each c: sc.variants loop {
         if c.name.stringView == name then return (optionval.some k)
         k = k + 1
     }
     return (optionval.none u64)
 }
 
-# dataNamed -- the index of the data declaration named `name`, or none
-dataNamed: function {sc: Schema.view name: StringView} out optionval u64 is {
+# recordNamed -- the index of the record declaration named `name`, or none
+recordNamed: function {sc: Schema.view name: StringView} out optionval u64 is {
     k: u64
-    for each d: sc.datas loop {
+    for each d: sc.records loop {
         if d.name.stringView == name then return (optionval.some k)
         k = k + 1
     }
     return (optionval.none u64)
 }
 
-# choiceValueOf -- the choice value `armNid` names (`stage.paid`), carrying the
+# variantValueOf -- the variant value `armNid` names (`stage.paid`), carrying the
 # value node `payload` (0 for none): the arm must be declared, and carry a value
 # exactly when it is declared with a type
-choiceValueOf: function {
+variantValueOf: function {
     rd: Reader
     sc: Schema.view
     nid: zast.nodeid
@@ -1160,17 +1163,17 @@ choiceValueOf: function {
         tn = pathText ast: sc.p.ast nid: an.parent
         arm = nodeName ast: sc.p.ast nid: an.child
     } else null
-    k: (choiceNamed :sc name: tn.stringView).or d: 0
-    decl: sc.choices.get i: k
+    k: (variantNamed :sc name: tn.stringView).or d: 0
+    decl: sc.variants.get i: k
     for each a: decl.arms loop {
         if a.name == arm then {
             if a.payload.length > 0 when payload.isZero then {
-                what: "arm '\{arm}' of choice '\{tn}' carries a \{a.payload}; write it with the value it carries"
+                what: "arm '\{arm}' of variant '\{tn}' carries a \{a.payload}; write it with the value it carries"
                 refuse :rd ast: sc.p.ast :nid :path what: what.stringView
                 return (placeholder :rd)
             }
             if a.payload.length == 0 when payload.notZero then {
-                what: "arm '\{arm}' of choice '\{tn}' is declared null and carries nothing"
+                what: "arm '\{arm}' of variant '\{tn}' is declared null and carries nothing"
                 refuse :rd ast: sc.p.ast :nid :path what: what.stringView
                 return (placeholder :rd)
             }
@@ -1188,7 +1191,7 @@ choiceValueOf: function {
                 )
                 po = Option.some pe.take
             }
-            cv: ChoiceValue arm: arm.copy payload: po.take
+            cv: VariantValue arm: arm.copy payload: po.take
             return (
                 entryOf
                 :rd
@@ -1197,11 +1200,11 @@ choiceValueOf: function {
                 :name
                 :path
                 type: tn.stringView
-                node: Node.choiceValue cv.take
+                node: Node.variantValue cv.take
             )
         }
     }
-    what: "choice '\{tn}' has no arm '\{arm}'"
+    what: "variant '\{tn}' has no arm '\{arm}'"
     refuse :rd ast: sc.p.ast :nid :path what: what.stringView
     return (placeholder :rd)
 }
@@ -1296,7 +1299,7 @@ typeText: function {ast: zast.Ast.view nid: zast.nodeid} out String is {
     }
 }
 
-# callValue -- `(T f: v ...)`, a data value, or `T.arm (payload)`, a choice
+# callValue -- `(T f: v ...)`, a record value, or `T.arm (payload)`, a variant
 # value carrying one
 callValue: function {
     rd: Reader sc: Schema.view nid: zast.nodeid name: StringView path: StringView
@@ -1312,41 +1315,41 @@ callValue: function {
     } else null
     cn: sc.p.ast.nodes.get i: callable
     if cn.dottedpath when (
-        choiceNamed
+        variantNamed
         :sc
         name: (pathText ast: sc.p.ast nid: cn.parent).stringView
     ).some then {
         if args.length != 1 then {
-            refuse :rd ast: sc.p.ast :nid :path what: "a choice value carries one value"
+            refuse :rd ast: sc.p.ast :nid :path what: "a variant value carries one value"
             return (placeholder :rd)
         }
         pv: valueNode ast: sc.p.ast nid: (args.get i: 0)
-        return (choiceValueOf :rd :sc :nid :name :path armNid: callable payload: pv)
+        return (variantValueOf :rd :sc :nid :name :path armNid: callable payload: pv)
     }
     tn: pathText ast: sc.p.ast nid: callable
-    ddo: dataNamed :sc name: tn.stringView
+    ddo: recordNamed :sc name: tn.stringView
     match (
         ddo
     ) case some then {
-        return (dataValueOf :rd :sc :nid :name :path decl: (sc.datas.get i: ddo) written: args)
+        return (recordValueOf :rd :sc :nid :name :path decl: (sc.records.get i: ddo) written: args)
     } case none then {
-        what: "'\{tn}' is no data type this file declares; zd reads the file's own types"
+        what: "'\{tn}' is no record this file declares; zd reads the file's own types"
         refuse :rd ast: sc.p.ast :nid :path what: what.stringView
         return (placeholder :rd)
     }
 }
 
-# dataValueOf -- data value of `decl` with the arguments `written`: every
+# recordValueOf -- record value of `decl` with the arguments `written`: every
 # field in the declaration's order, the written ones as written and the others
 # their default; a field written twice, one the type does not declare and a
 # missing one with no default are refused
-dataValueOf: function {
+recordValueOf: function {
     rd: Reader
     sc: Schema.view
     nid: zast.nodeid
     name: StringView
     path: StringView
-    decl: DataDecl.view
+    decl: RecordDecl.view
     written: (ListVal zast.nodeid).view
 } out Entry is {
     if (writtenFieldsKnown :rd ast: sc.p.ast :path :decl :written).not then return (placeholder :rd)
@@ -1357,7 +1360,7 @@ dataValueOf: function {
         src: argumentFor ast: sc.p.ast :written field: f.name.stringView
         if src.isZero then src = f.default
         if src.isZero then {
-            what: "data '\{decl.name}' needs field '\{f.name}', which has no default"
+            what: "record '\{decl.name}' needs field '\{f.name}', which has no default"
             refuse :rd ast: sc.p.ast :nid :path what: what.stringView
             return (placeholder :rd)
         }
@@ -1379,28 +1382,28 @@ dataValueOf: function {
         :name
         :path
         type: decl.name.stringView
-        node: Node.dataValue fields.take
+        node: Node.recordValue fields.take
     )
 }
 
-# writtenFieldsKnown -- every argument `written` of a data value of `decl`
+# writtenFieldsKnown -- every argument `written` of a record value of `decl`
 # names one of its fields, once; the first that does not is refused
 writtenFieldsKnown: function {
     rd: Reader
     ast: zast.Ast.view
     path: StringView
-    decl: DataDecl.view
+    decl: RecordDecl.view
     written: (ListVal zast.nodeid).view
 } out bool is {
     seen: List String
     for each aid: written loop {
         lbl: nodeName :ast nid: aid
         if lbl.length == 0 then {
-            refuse :rd :ast nid: aid :path what: "a data value names each field it writes"
+            refuse :rd :ast nid: aid :path what: "a record value names each field it writes"
             return false
         }
         if (fieldDeclared :decl name: lbl.stringView).not then {
-            what: "data '\{decl.name}' has no field '\{lbl}'"
+            what: "record '\{decl.name}' has no field '\{lbl}'"
             refuse :rd :ast nid: aid :path what: what.stringView
             return false
         }
@@ -1415,7 +1418,7 @@ writtenFieldsKnown: function {
 }
 
 # fieldDeclared -- `decl` declares a field `name`
-fieldDeclared: function {decl: DataDecl.view name: StringView} out bool is {
+fieldDeclared: function {decl: RecordDecl.view name: StringView} out bool is {
     for each f: decl.fields loop {
         if f.name.stringView == name then return true
     }
@@ -1484,9 +1487,9 @@ kindAdmits: function {entry: Entry.view want: StringView w: u64} out bool is {
         return (isNumericType :w)
     } case float then {
         return (isFloatType :w)
-    } case dataValue then {
+    } case recordValue then {
         return entry.type.stringView == want
-    } case choiceValue then {
+    } case variantValue then {
         return entry.type.stringView == want
     } else {
         return true
@@ -1597,7 +1600,7 @@ appendValue: function {t: String e: Entry.view indent: u64} is {
         pad :t n: indent
         t.append "}"
         if e.type.length > 0 then t.append " out \{e.type}"
-    } case dataValue then {
+    } case recordValue then {
         one: String
         one.append "(\{e.type}"
         for each f: n loop {
@@ -1621,7 +1624,7 @@ appendValue: function {t: String e: Entry.view indent: u64} is {
         }
         pad :t n: indent
         t.append ")"
-    } case choiceValue then {
+    } case variantValue then {
         t.append "\{e.type}.\{n.arm}"
         p: n.payload
         match (
