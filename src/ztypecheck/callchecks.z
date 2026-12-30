@@ -1110,9 +1110,9 @@ suspensionField: function {ast: Ast.view name: zast.nameid} out bool is {
 }
 
 # mayBeRefusedDefault -- the field/param `pnId` of `effId`, of type `pcid`, is
-# declared by a call that was refused (`k: (make n: 2)`): a call there is a type
-# application or a default, and which was meant is not known, so that it is
-# given no value is no second error. One declared by an unknown name takes a
+# declared by a call that was refused (`k: (make n: 2)`, `k: point.create`): a call
+# there is a type application or a default, and which was meant is not known, so
+# that it is given no value is no second error. One declared by an unknown name takes a
 # value: the name was a type's.
 mayBeRefusedDefault: function {
     st: zenv.ZSymbolTable.view
@@ -1124,8 +1124,8 @@ mayBeRefusedDefault: function {
     if (memberaccess.isPlaceholder :st tid: pcid).not then return false
     md: memberaccess.declMemberOf :st ownerTid: effId nameId: pnId
     field: argRefAt :ast nid: (st.typing.decls.get i: md).node
-    op: ast.nodes.getView i: field.operation
-    return op.call
+    if (ast.nodes.get i: field.operation).call then return true
+    return (constbuild.createOwnerAt :ast head: field.operation).notZero
 }
 
 # walkDefaultedFnField -- a construction that leaves a FUNCTION-typed field to
@@ -2322,8 +2322,10 @@ checkTypedCallArg: function {
     if ownCtor.not when isRecvArg.not then {
         markValtypeBorrowArg :st :ast funcId: ownFn :pnId :vt :arg
         vow: valtypeArgOwn :st funcId: ownFn :pnId :vt
-        if vow == ztypes.zparamownership.borrowMode then valByPointer = true
-        if vow == ztypes.zparamownership.viewMode then valByPointer = true
+        valByPointer = (
+            (vow == ztypes.zparamownership.borrowMode) or (vow == ztypes.zparamownership.viewMode)
+        )
+        if (constplaces.refuseLent :st :ast param: pnId own: vow :arg) then return
     }
     # a field handed to a taking parameter or to a field a construction fills is
     # refused as a borrowed value
@@ -5885,8 +5887,8 @@ lockGenericValueArg: function {
     # a valtype takes the lock, and an `outx` result's pin, only when its
     # parameter takes it by pointer; the TEMPLATE's marker answers, as below
     vow: valtypeArgOwn :st :funcId :pnId :vt
-    valByPtr: vow == ztypes.zparamownership.borrowMode
-    if vow == ztypes.zparamownership.viewMode then valByPtr = true
+    if (constplaces.refuseLent :st :ast param: pnId own: vow :arg) then return
+    valByPtr: (vow == ztypes.zparamownership.borrowMode) or (vow == ztypes.zparamownership.viewMode)
     if (st.reg.isReftypeOf tid: vt).not when valByPtr.not then {
         endDroppedArg :st :ast :arg
         return

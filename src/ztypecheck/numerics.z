@@ -438,23 +438,47 @@ instancesReached: function {st: zenv.ZSymbolTable.view root: ztypes.tid} out Lis
     seen: IdSet ztypes.tid
     found: ListVal ztypes.tid
     work: ListVal ztypes.tid
-    heldInto :st tid: root dst: work
+    heldInto :st tid: root instancesOnly: true dst: work
     for work.length > 0 loop {
         cur: work.pop
         if (seen.has item: cur) then continue
         seen.add item: cur
         if (instanceHeldByValue :st tid: cur) then found.append from: cur
-        heldInto :st tid: cur dst: work
+        heldInto :st tid: cur instancesOnly: true dst: work
     }
     return found
 }
 
+# holdsByValue -- the type `root` holds `owner` by value, directly or through what it
+# holds, or a type whose fields are being declared around `owner`
+# (ZTyping.declSetContaining)
+holdsByValue: function {st: zenv.ZSymbolTable.view root: ztypes.tid owner: ztypes.tid} out bool is {
+    seen: IdSet ztypes.tid
+    work: ListVal ztypes.tid
+    work.append root
+    for work.length > 0 loop {
+        cur: work.pop
+        if cur == owner then return true
+        if (seen.has item: cur) then continue
+        seen.add item: cur
+        if (
+            st.typing.declIsOnContainmentPath
+            declId: (st.typing.declIdOfType typeId: cur)
+        ) then return true
+        heldInto :st tid: cur instancesOnly: false dst: work
+    }
+    return false
+}
+
 # heldInto -- the types `tid` holds by value, appended to `dst`: a typedef its
-# base, an array its element, an instance of a generic record its fields (a
-# function reference is a pointer), of a generic variant its arms' payloads.
-# Anything else is not walked: a reference type is a pointer, a native its own
-# C, and a definition's own fields are checked where it resolves.
-heldInto: function {st: zenv.ZSymbolTable.view tid: ztypes.tid dst: ListVal ztypes.tid} is {
+# base, an array its element, a record its fields (a function reference is a
+# pointer), a variant its arms' payloads. Nothing else holds any: a reference
+# type is a pointer, and a native its own C. `instancesOnly` leaves out a record
+# and a variant that are no instance of a generic one, whose own fields are
+# checked where they resolve.
+heldInto: function {
+    st: zenv.ZSymbolTable.view tid: ztypes.tid instancesOnly: bool dst: ListVal ztypes.tid
+} is {
     tb: st.typing.typedefBaseTidOf :tid
     if tb.notZero then {
         dst.append from: tb
@@ -464,7 +488,8 @@ heldInto: function {st: zenv.ZSymbolTable.view tid: ztypes.tid dst: ListVal ztyp
         dst.append from: (conform.arrayElemTid reg: st.reg :tid)
         return
     }
-    if (instanceHeldByValue :st :tid).not then return
+    if instancesOnly when (instanceHeldByValue :st :tid).not then return
+    if (constbuild.holdsParts :st :tid).not or (st.reg.isStaticOf :tid) then return
     if (st.reg.typetypeOf typeId: tid) == ztypes.ztypetype.recordType then {
         ids: ListVal ztypes.tid
         nameIds: ListVal zast.nameid

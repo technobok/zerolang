@@ -1,0 +1,171 @@
+# constplaces -- a constant never changes, and neither do the elements of a static
+# list: a write of a part of one, and a call that may write through it, are
+# refused. An implementation subunit of ztypecheck.
+#
+# A place that owns its value -- a local, a plain parameter, a field -- is given
+# a copy, which can be changed. A `.view` parameter reads the constant itself.
+
+# constplace -- what a path reads: the constant `nid` spells, or the element of a
+# static list the loop's name `nid` is. No `nid` for any other value.
+constplace: record {
+    nid: zast.nodeid
+    isElement: bool
+}
+
+# placeAt -- the constant or the element of a static list that the path `nid` is, or
+# is a part of (`origin`, `here.origin.x`, `row.count`), any marker left out. A
+# value written in place (`5`, `(point x: 1)`, `shape.dot`) and a call's result
+# are neither.
+placeAt: function {st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid} out constplace is {
+    none: constplace nid: zast.nodeid isElement: false
+    root: nid
+    dp: statics.dpRefAt :ast :nid
+    for dp.nid.notZero loop {
+        root = dp.parent
+        dp = statics.dpRefAt :ast nid: root
+    }
+    name: zast.atomNameIdOf n: (ast.nodes.getView i: root)
+    if name.isZero then return none
+    vo: st.lookupVarId nameId: name
+    if vo.some then {
+        if (st.reg.variableOriginOf id: vo) != ztypes.zvarorigin.element then return none
+        return (constplace nid: root isElement: true)
+    }
+    if (isNumericLiteralNameAt :ast ref: name) then return none
+    return (constplace nid: (constantNamed :st :ast :nid) isElement: false)
+}
+
+# constantNamed -- the constant that the path `nid` reads or reads a part of: the shortest
+# path in it with a value. An element of a constant list is named itself, as a
+# copy of the list has the same ones. 0 when the path reads none.
+constantNamed: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid
+} out zast.nodeid is {
+    found: zast.nodeid
+    cur: nid
+    # the path one part longer than `cur`
+    longer: nid
+    for cur.notZero loop {
+        if (readsConstant :st :ast nid: cur) then {
+            found = cur
+            if (isStaticList :st nid: cur) then found = longer
+        }
+        longer = cur
+        cur = (statics.dpRefAt :ast nid: cur).parent
+    }
+    return found
+}
+
+# readsConstant -- the path `nid` reads a declared constant or a part of one; an arm
+# written in place (`shape.dot`) is a value, not a constant's name
+readsConstant: function {st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid} out bool is {
+    v: st.typing.nodeConstAt :nid
+    if v.kind.none then return false
+    if v.kind.armKind.not then return true
+    dp: statics.dpRefAt :ast :nid
+    if dp.nid.isZero then return true
+    return (atomNameId :ast n: (ast.nodes.getView i: dp.child)) != v.armName
+}
+
+# isStaticList -- the node `nid` is of a static list's type
+isStaticList: function {st: zenv.ZSymbolTable.view nid: zast.nodeid} out bool is {
+    return (
+        numerics.valIsMonoOf
+        reg: st.reg
+        typing: st.typing
+        tid: (walkTypeOf :st :nid)
+        wk: zast.wellKnown.slot.tyStaticlist
+    )
+}
+
+# mayBeKept -- a constant or an element of a static list can be of the type of `nid`, which
+# is about to be changed: no reference type. Nor a data type, whose values refuse a write
+# themselves (memberaccess.refuseStaticWrite).
+mayBeKept: function {st: zenv.ZSymbolTable.view nid: zast.nodeid} out bool is {
+    t: walkTypeOf :st :nid
+    return ((st.reg.isReftypeOf tid: t) or (st.reg.isStaticOf tid: t)).not
+}
+
+# placeKept -- the place that never changes which the path `nid`, about to be changed, is in
+# (placeAt), when there is one
+placeKept: function {st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid} out constplace is {
+    if (mayBeKept :st :nid) then return (placeAt :st :ast :nid)
+    return (constplace nid: zast.nodeid isElement: false)
+}
+
+# refuseChange -- report at `at` that `place` (placeKept) can't be changed, with `note`
+# saying by what it would be
+refuseChange: function {
+    st: zenv.ZSymbolTable ast: Ast.view place: constplace at: argref note: String
+} is {
+    path: statics.typeExprText :ast nid: place.nid
+    what: "'\{path}' is a constant and can't be changed"
+    if place.isElement then what = "'\{path}' is an element of a static list and can't be changed"
+    (
+        addErrorWithHint
+        :st
+        nodeid: at.nid
+        lineno: at.lineno
+        colno: at.colno
+        e: zast.err.ownerError
+        msg: what
+        :note
+        hint: "copy it to a local and change that: `copy: \{path}`"
+        width: 1
+    )
+}
+
+# refuseWrite -- refuse to change the target `target` of a reassignment or a swap, a place
+# that never changes (placeKept). An element's own name is the loop's, which may be
+# given another value. True when it reported.
+refuseWrite: function {st: zenv.ZSymbolTable ast: Ast.view target: zast.nodeid} out bool is {
+    place: placeKept :st :ast nid: target
+    if place.nid.isZero then return false
+    if place.isElement when place.nid == target then return false
+    refuseChange :st :ast :place at: (nodeAt :ast nid: target) note: String
+    return true
+}
+
+# nodeAt -- the node `nid` as the place of a report
+nodeAt: function {ast: Ast.view nid: zast.nodeid} out argref is {
+    n: ast.nodes.getView i: nid
+    return (argref :nid name: zast.nameid operation: nid lineno: (nodeLine :n) colno: (nodeCol :n))
+}
+
+# refuseReceiver -- refuse a place that never changes (placeKept) as the receiver `recv` of
+# the method `mid`, read or called at `at`, which may write it: one not declared
+# `.view`. True when it reported.
+refuseReceiver: function {
+    st: zenv.ZSymbolTable ast: Ast.view recv: zast.nodeid mid: ztypes.tid at: argref
+} out bool is {
+    if recv.isZero or (mayBeKept :st nid: recv).not then return false
+    if (moves.methodReceiverIsView :st :mid) then return false
+    place: placeAt :st :ast nid: recv
+    if place.nid.isZero then return false
+    if (moves.methodHasThisReceiver :st :mid).not then return false
+    method: st.reg.nameOf tid: mid
+    why: "'\{method}' may change what it is called on; a method that only reads declares it `this.view`"
+    refuseChange :st :ast :place :at note: why
+    return true
+}
+
+# refuseLent -- refuse a place that never changes (placeKept) as the argument `arg` of the
+# parameter `param`, declared `own`: a `.borrow` one may write it. True when it reported.
+refuseLent: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    param: zast.nameid
+    own: ztypes.zparamownership
+    arg: argref
+} out bool is {
+    if own != ztypes.zparamownership.borrowMode then return false
+    place: placeKept :st :ast nid: arg.operation
+    if place.nid.isZero then return false
+    why: "parameter '\{(
+        zast.nameTextAt
+        :ast
+        ref: param
+    )}' is `.borrow`, so the call may change what it is given"
+    refuseChange :st :ast :place at: arg note: why
+    return true
+}

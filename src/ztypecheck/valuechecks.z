@@ -1538,6 +1538,19 @@ noteBareReturn: function {st: zenv.ZSymbolTable ast: Ast.view node: atomref fid:
     )
 }
 
+# valueNameType -- the type of the bare name `node` (bareNameTypeLookup), or of the walked
+# instance's own constant, which the template has none for
+valueNameType: function {
+    st: zenv.ZSymbolTable unitDecl: ztypes.declid ast: Ast node: atomref
+} out optionval ztypes.tid is {
+    named: bareNameTypeLookup :st :unitDecl :ast nameId: node.name nid: node.nid
+    if named.none then {
+        own: memberaccess.instanceConstantTid :st :ast nameId: node.name
+        if own.notZero then return (optionval.some own)
+    }
+    return named
+}
+
 # typeOfBareName -- a bare name that is not a local: it names a TYPE, a unit, or a
 # function. A no-arg non-generic FUNCTION name in value position is a call, and
 # an aliased container name resolves through its twin. 0 when it names nothing.
@@ -1548,7 +1561,7 @@ typeOfBareName: function {
     node: atomref
 } out ztypes.tid is {
     result: ztypes.tid
-    named: bareNameTypeLookup :st :unitDecl :ast nameId: node.name nid: node.nid
+    named: valueNameType :st :unitDecl :ast :node
     # `type` in a type's members names that type, in a body as in a signature,
     # and in a generic type's members the instance being checked (spec, type):
     # `type.make` is the type's own `make`
@@ -3635,6 +3648,13 @@ walkSwapSide: function {
     return (armplaces.writtenType :st nid: side vt: t)
 }
 
+# refuseFixedWrite -- the target `target` of a write never changes: a constant, an element
+# of a static list, or a slot of a singleton type. True when it reported.
+refuseFixedWrite: function {st: zenv.ZSymbolTable ast: Ast target: zast.nodeid} out bool is {
+    if (constplaces.refuseWrite :st :ast :target) then return true
+    return (refuseSingletonWrite :st :ast :target)
+}
+
 # checkSwapSide -- the target checks of one walked swap side, in a
 # reassignment's order: a name nothing declares, a location that is not
 # storage, a lock, a borrowed name. Answers the side's DECLARED type -- a
@@ -3663,7 +3683,7 @@ checkSwapSide: function {
         reportNotAddressable :st :ast target: side write: "swap"
         return none
     }
-    if (refuseSingletonWrite :st :ast target: side) then return none
+    if (refuseFixedWrite :st :ast target: side) then return none
     errW: st.typing.reportCount
     (
         moves.checkWriteLock
@@ -3799,6 +3819,7 @@ reportNotAddressable: function {
     # the write, as the message names it: `reassignment` or `swap`
     write: StringView
 } is {
+    if (constplaces.refuseWrite :st :ast :target) then return
     tp: ListVal zast.nameid
     moves.appendWrittenTuple :ast n: (ast.nodes.getView i: target) dst: tp
     what: "this expression".string

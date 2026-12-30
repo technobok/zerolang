@@ -2306,8 +2306,7 @@ attachedWithoutFold: function {
 }
 
 # instanceOnlyAsConstant -- the `as` constant `item` of the template
-# `parentId` reads one of the template's numeric generic parameters, which
-# only an instance has a value for.
+# `parentId` has a value in an instance alone (statics.constNeedsInstance).
 instanceOnlyAsConstant: function {
     st: zenv.ZSymbolTable.view
     ast: Ast.view
@@ -2316,13 +2315,13 @@ instanceOnlyAsConstant: function {
 } out bool is {
     if (st.reg.genericOriginOf tid: parentId).notZero then return false
     tdecl: st.typing.declIdOfType typeId: parentId
-    if (st.reg.genericNumericParamCountOf :tdecl) == 0 then return false
-    return (statics.constReadsNumericParam :st :ast owner: tdecl opId: item.operation)
+    if (st.reg.genericParamCountOf :tdecl) == 0 then return false
+    return (statics.constNeedsInstance :st :ast owner: tdecl opId: item.operation)
 }
 
-# reportAsConstruction -- an `as` item whose value constructs a type (`origin: (Pt
-# x: 0)`): no type application, which is an alias, and no constant either, since
-# only a data value is built outside a function. True when it reported.
+# reportAsConstruction -- an `as` item whose value constructs a type (`names: (List t:
+# String)`) that no constant is of: no type application, which is an alias, and no
+# constant either. True when it reported.
 reportAsConstruction: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -2355,6 +2354,7 @@ reportAsConstruction: function {
     headId: atomNameId :ast n: (ast.nodes.getView i: headNid)
     if htpl.isZero and (headId == zast.wellKnown.slot.wkMeta) then htpl = parentId
     if (st.reg.typetypeOf typeId: htpl).isUserFamily.not then return false
+    refusal: constbuild.constructionRefusal :st :ast scope: td built: item.operation
     nm: zast.nameTextCopy :ast ref: item.name
     (
         addErrorWithHint
@@ -2363,7 +2363,7 @@ reportAsConstruction: function {
         lineno: item.lineno
         colno: item.colno
         e: zast.err.typeError
-        msg: "a type constant takes a constant value, not a construction".string
+        msg: refusal
         note: "".string
         hint: "construct it inside a function, or make '\{nm}' a function that returns the value"
         width: nm.length
@@ -3770,7 +3770,6 @@ attachRecordField: function {
     refuseSelfNamedMember :st :ast ownerTid: rid :fm
     memberaccess.refuseMarkedFunctionType :st :ast :unitDecl :scope typeNid: fm.operation
     refuseDropMarker :st :ast nid: fm.operation what: "a field"
-    memberaccess.refuseBuiltArm :st :ast what: "field" ownerTid: rid dm: fm
     ftnR: fieldHeadNameId :ast n: (ast.nodes.getView i: fm.operation)
     # a field's type-ref can name a SIBLING function (an fn-ptr
     # slot defaulting to it), which is a member like any other

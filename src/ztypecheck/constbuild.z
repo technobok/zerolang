@@ -1,0 +1,868 @@
+# constbuild -- a constant that is built: `(point x: 1 y: 2)`, `point.create`,
+# `(shape.circle 5)`. An implementation subunit of ztypecheck.
+#
+# A record or a variant built only from constants is a constant. BUILT means by
+# the `create` the compiler makes, or by an arm: a `create` the type writes runs
+# code, so its value is known only when the program runs. What the type is comes
+# from here; the value is a row of ztyping.constAggs (statics.constOfStaticFields,
+# statics.constOfStaticChoice).
+
+# constcall -- a value a constant builds, as it is written: `(head args)`
+constcall: record {
+    # the whole value, a call, or the path `point.create`
+    nid: zast.nodeid
+    # what is called: a type, its `create`, or an arm
+    head: zast.nodeid
+    lineno: u32
+    colno: u32
+}
+
+# constCallAt -- the value `nid` taken apart: a call, or a path to a `create`, which
+# is called with no arguments. No head for any other value, an operation included.
+constCallAt: function {ast: Ast.view nid: zast.nodeid} out constcall is {
+    n: ast.nodes.getView i: nid
+    head: zast.nodeid
+    if n.call when n.infix.not then head = n.callable
+    if n.dottedpath when (createOwnerAt :ast head: nid).notZero then head = nid
+    if head.isZero then return (constcall nid: head :head lineno: 0 colno: 0)
+    return (constcall :nid :head lineno: (nodeLine :n) colno: (nodeCol :n))
+}
+
+# createOwnerAt -- the type written before the `create` the path `head` ends in; 0 for
+# any other head.
+createOwnerAt: function {ast: Ast.view head: zast.nodeid} out zast.nodeid is {
+    dp: statics.dpRefAt :ast nid: head
+    if dp.nid.isZero then return zast.nodeid
+    leaf: atomNameId :ast n: (ast.nodes.getView i: dp.child)
+    if leaf != zast.wellKnown.slot.wkCreate then return zast.nodeid
+    return dp.parent
+}
+
+# buildsValue -- the value `nid`, written in `scope`, builds a value of a type: a record,
+# a class or a typedef given its values, a `create`, or an arm given one. Read
+# off the declarations, so nothing resolves to answer. A type given only type
+# arguments (`(box t: i64)`), or a type where a value belongs (`(point x: i64)`),
+# is an application, and builds nothing.
+buildsValue: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid nid: zast.nodeid
+} out bool is {
+    c: constCallAt :ast :nid
+    if c.head.isZero then return false
+    if (memberaccess.armDeclAt :st :ast ownerDecl: scope nid: c.head).notZero then return true
+    if (misnamesArm :st :ast :scope head: c.head) then return true
+    td: typeGivenValues :st :ast :scope :c
+    if td.isZero then return false
+    if (namesMeta :ast nid: (createOwnerAt :ast head: c.head)) then return true
+    given: statics.callRefAt :ast nid: c.nid
+    return (givesTypeAsValue :st :ast :scope typeDecl: td call: given).not
+}
+
+# typeGivenValues -- the type that `c`, written in `scope`, builds a value of through its
+# `create`, `meta.create` being that of the type it is written in. 0 for an arm, and for
+# a generic type given nothing but type arguments.
+typeGivenValues: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid c: constcall
+} out ztypes.declid is {
+    owner: createOwnerAt :ast head: c.head
+    if (namesMeta :ast nid: owner) then return (callchecks.enclosingTypeDecl :st :scope)
+    of: c.head
+    if owner.notZero then of = owner
+    td: statics.typeDeclAtPath :st :ast :scope nid: of
+    if td.isZero then return td
+    # a `create`, or an application given values (`(box t: u8) v: 4`)
+    if owner.notZero or (ast.nodes.get i: of).call then return td
+    given: statics.callRefAt :ast nid: c.nid
+    if (memberaccess.givesTypeArgs :st :ast typeDecl: td call: given) then return ztypes.declid
+    return td
+}
+
+# givesTypeAsValue -- `call`, written in `scope`, gives the type that `typeDecl` declares a
+# type under a label that is none of its generic parameters
+givesTypeAsValue: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    scope: ztypes.declid
+    typeDecl: ztypes.declid
+    call: callref
+} out bool is {
+    k: u64
+    for k < call.nargs loop {
+        arg: argRefAt :ast nid: (zast.callArgAt :ast nid: call.nid i: k)
+        k = k + 1
+        if (st.reg.isGenericParamOf tdecl: typeDecl name: arg.name) then continue
+        if (statics.typeDeclAtPath :st :ast :scope nid: arg.operation).notZero then return true
+    }
+    return false
+}
+
+# builtForInstance -- the value `nid`, written in `owner`, builds a value of a type that an
+# instance of a template has: one declared in a template, one given a type
+# parameter (`(box t: t v: 3)`), or, in a constant of the template itself, any
+# instance of it, which has its fields once the template has.
+builtForInstance: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view owner: ztypes.declid nid: zast.nodeid
+} out bool is {
+    if (buildsValue :st :ast scope: owner :nid).not then return false
+    c: constCallAt :ast :nid
+    head: c.head
+    maker: createOwnerAt :ast :head
+    if (namesMeta :ast nid: maker) then return (
+        inTemplate
+        :st
+        declId: (callchecks.enclosingTypeDecl :st scope: owner)
+    )
+    if maker.notZero then head = maker
+    arm: memberaccess.armDeclAt :st :ast ownerDecl: owner nid: head
+    if arm.notZero then head = (statics.dpRefAt :ast nid: head).parent
+    td: statics.typeDeclAtPath :st :ast scope: owner nid: head
+    # a typedef's value is its base's, the same in every instance
+    if (statics.typedefBaseNodeOf :st :ast typeDecl: td).notZero then return false
+    if (inTemplate :st declId: (st.typing.declParentOf declId: td)) then return true
+    if (memberaccess.scopeIsWithin typing: st.typing scope: owner root: td) then return (
+        inTemplate
+        :st
+        declId: td
+    )
+    if (givesTypeParam :st :ast :owner nid: head) then return true
+    return (givesTypeParam :st :ast :owner nid: c.nid)
+}
+
+# typedByInstance -- the type of the constant value `nid`, written in `owner`, is one each
+# instance of a template has (builtForInstance): built there, by a branch, or by
+# the constant a name reads
+typedByInstance: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    owner: ztypes.declid
+    nid: zast.nodeid
+    hops: 16.u64
+} out bool is {
+    if nid.isZero or (hops == 0) then return false
+    if (builtForInstance :st :ast :owner :nid) then return true
+    d: instantiate.declAtPath :st :ast scope: owner :nid
+    if d.notZero then return (
+        typedByInstance
+        :st
+        :ast
+        owner: (st.typing.declParentOf declId: d)
+        nid: (statics.declOperationOf :st :ast declId: d)
+        hops: hops - 1
+    )
+    if (statics.operatorPartsAt :ast :nid).found or (ast.nodes.get i: nid).call then return false
+    parts: ListVal zast.nodeid
+    statics.appendConstantParts :ast :nid :parts
+    for each part: parts loop {
+        if (typedByInstance :st :ast :owner nid: part hops: hops - 1) then return true
+    }
+    return false
+}
+
+# inTemplate -- the declaration `declId` is a generic template or is written in one; an
+# instance has its own declarations
+inTemplate: function {st: zenv.ZSymbolTable.view declId: ztypes.declid} out bool is {
+    cur: declId
+    for cur.notZero loop {
+        if (
+            st.reg.genericOriginOf
+            tid: (st.typing.declTypeOf declId: cur)
+        ).notZero then return false
+        if (st.reg.genericParamCountOf tdecl: cur) > 0 then return true
+        cur = st.typing.declParentOf declId: cur
+    }
+    return false
+}
+
+# inBody -- `scope` is one of a function's body, where a value is built when the program
+# runs, from its locals as from anything else
+inBody: function {st: zenv.ZSymbolTable.view scope: ztypes.declid} out bool is {
+    return (st.typing.decls.get i: scope).kind.scopeDecl
+}
+
+# awaitsInstance -- the value `nid`, written in `scope` in a template, needs an instance
+# (statics.constNeedsInstance), and the constant is worked out for none
+awaitsInstance: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid nid: zast.nodeid
+} out bool is {
+    cur: scope
+    for cur.notZero while (st.reg.genericParamCountOf tdecl: cur) == 0 loop {
+        cur = st.typing.declParentOf declId: cur
+    }
+    if cur.isZero or (statics.activeConstMono :st ownerDecl: cur).notZero then return false
+    return (statics.constNeedsInstance :st :ast owner: scope opId: nid)
+}
+
+# givesTypeParam -- the call `nid`, written in `owner`, gives a type parameter of `owner`, or
+# of a definition enclosing it, as an argument
+givesTypeParam: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view owner: ztypes.declid nid: zast.nodeid
+} out bool is {
+    call: statics.callRefAt :ast :nid
+    k: u64
+    for k < call.nargs loop {
+        arg: argRefAt :ast nid: (zast.callArgAt :ast nid: call.nid i: k)
+        k = k + 1
+        if (namesTypeParam :st :ast :owner nid: arg.operation) then return true
+        if (givesTypeParam :st :ast :owner nid: arg.operation) then return true
+    }
+    return false
+}
+
+# namesTypeParam -- the name `nid`, written in `owner`, is a type parameter of `owner` or
+# of a definition enclosing it
+namesTypeParam: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view owner: ztypes.declid nid: zast.nodeid
+} out bool is {
+    name: zast.atomNameIdOf n: (ast.nodes.getView i: nid)
+    cur: owner
+    for cur.notZero while name.notZero loop {
+        if (typeargs.genericParamIsType :st tdecl: cur :name) then return true
+        cur = st.typing.declParentOf declId: cur
+    }
+    return false
+}
+
+# overInstance -- the type `tid`, named in `scope`, as the instance a constant is worked out
+# for has it; `tid` itself outside a template
+overInstance: function {
+    st: zenv.ZSymbolTable ast: Ast scope: ztypes.declid tid: ztypes.tid
+} out ztypes.tid is {
+    if (inTemplate :st declId: (st.typing.declIdOfType typeId: tid)) then {
+        # whether a type is over its unit's parameters shows once its members are read
+        conform.forceAllMembers :st :ast :tid
+    } else if (st.reg.genericOriginOf :tid).isZero then return tid
+    ofType: statics.activeConstMono :st ownerDecl: (callchecks.enclosingTypeDecl :st :scope)
+    t: instantiate.overUnitArgs :st :ast mono: ofType :tid
+    uscope: resolve.unitScopeOf typing: st.typing declId: scope
+    within: statics.activeConstMono :st ownerDecl: uscope
+    return (instantiate.overUnitArgs :st :ast mono: within tid: t)
+}
+
+# namesMeta -- the name `nid` is `meta`, whose `create` builds the type it is written in
+# from its fields.
+namesMeta: function {ast: Ast.view nid: zast.nodeid} out bool is {
+    if nid.isZero then return false
+    return (atomNameId :ast n: (ast.nodes.getView i: nid)) == zast.wellKnown.slot.wkMeta
+}
+
+# misnamesArm -- the path `head`, written in `scope`, reads off a variant a member it does
+# not declare: an arm by a wrong name.
+misnamesArm: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid head: zast.nodeid
+} out bool is {
+    dp: statics.dpRefAt :ast nid: head
+    if dp.nid.isZero then return false
+    td: statics.typeDeclAtPath :st :ast :scope nid: dp.parent
+    op: ast.nodes.getView i: (statics.declOperationOf :st :ast declId: td)
+    if op.objectdef.not then return false
+    if (op.kind.variantDef or op.kind.choiceDef).not then return false
+    leaf: atomNameId :ast n: (ast.nodes.getView i: dp.child)
+    if leaf == zast.wellKnown.slot.wkCreate then return false
+    return (st.typing.declFindChild parentDeclId: td nameId: leaf).isZero
+}
+
+# isOfConstants -- a constant may be of the type `tid`: a record or a variant, one that
+# writes its own `create` too, whose type may build some with `meta.create`.
+# Whether its parts can be constants is asked of each value
+# (statics.staticFieldValue), not here.
+isOfConstants: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} out bool is {
+    if tid.isZero then return false
+    if (st.reg.isStaticOf :tid) then return true
+    if (holdsParts :st :tid).not then return false
+    return (memberaccess.isPlaceholder :st :tid).not
+}
+
+# buildsConstants -- a constant may be built of the type `tid` by its name (isOfConstants):
+# a record the compiler makes the `create` of, or a variant
+buildsConstants: function {st: zenv.ZSymbolTable.view ast: Ast.view tid: ztypes.tid} out bool is {
+    if (isOfConstants :st :tid).not then return false
+    if (st.reg.isStaticOf :tid) then return true
+    if (st.reg.typetypeOf typeId: tid) == ztypes.ztypetype.variantType then return true
+    return (writtenCreate :st :ast :tid).isZero
+}
+
+# holdsParts -- `tid` is a record or a variant of its own fields or arms: neither one that
+# C implements nor a typedef.
+holdsParts: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} out bool is {
+    tt: st.reg.typetypeOf typeId: tid
+    if (
+        (tt != ztypes.ztypetype.recordType) and (tt != ztypes.ztypetype.variantType)
+    ) then return false
+    return ((st.reg.isNativeOf :tid) or (st.typing.isTypedef :tid)).not
+}
+
+# writtenCreate -- what the type `tid` writes for its `create`, read off its declaration:
+# a function, or the `null` that strikes it off. 0 when the compiler makes it.
+writtenCreate: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view tid: ztypes.tid
+} out zast.nodeid is {
+    td: templateDeclOf reg: st.reg typing: st.typing :tid
+    md: st.typing.declFindChild parentDeclId: td nameId: zast.wellKnown.slot.wkCreate
+    # one the compiler makes stands at the type's own definition
+    if (st.typing.decls.get i: md).node == (st.typing.decls.get i: td).node then return zast.nodeid
+    return (statics.declOperationOf :st :ast declId: md)
+}
+
+# typeAtHead -- the type `head`, written in `scope`, names: a record or a variant, bare or
+# through a unit, or an application of one (`(box t: u8)`). A generic one is its
+# template, whose instance the values decide (instanceOf). `typeDecl` is the type's
+# declaration, as the declarations have it (statics.typeDeclAtPath).
+typeAtHead: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    typeDecl: ztypes.declid
+    head: zast.nodeid
+} out ztypes.tid is {
+    if (ast.nodes.get i: head).call.not then return (
+        statics.namedTypeAtHead
+        :st
+        :scope
+        :ast
+        :unitDecl
+        :typeDecl
+        headId: head
+    )
+    return (
+        resolve.resolveMonoRefInline
+        :st
+        :ast
+        :unitDecl
+        :scope
+        thisName: zast.nameid
+        enclDecl: ztypes.declid
+        opNid: head
+        nid: zast.nodeid
+    )
+}
+
+# constrecord -- the record a value of constants is of, and whether its type arguments
+# are written among the values (`(box t: u8 v: 4)`) or left to them
+constrecord: record {
+    tid: ztypes.tid.zero
+    inferred: false
+}
+
+# recordBuilt -- the record the call or path `c` builds from constants, an instance of it
+# when it is generic; none when it builds none.
+recordBuilt: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    c: constcall
+} out constrecord is {
+    none: constrecord
+    if c.head.isZero or (inBody :st :scope) then return none
+    # read off the declarations first: the value of a call (`(f 3).max`) names no type
+    typeDecl: typeGivenValues :st :ast :scope :c
+    if typeDecl.isZero then return none
+    if (awaitsInstance :st :ast :scope nid: c.nid) then return none
+    head: c.head
+    owner: createOwnerAt :ast :head
+    if (namesMeta :ast nid: owner) then {
+        own: statics.activeConstMono :st ownerDecl: typeDecl
+        if own.isZero then own = st.typing.declTypeOf declId: typeDecl
+        if (st.reg.typetypeOf typeId: own) != ztypes.ztypetype.recordType then return none
+        if (
+            (holdsParts :st tid: own).not or (instantiate.ownsTypeParams :st tid: own)
+        ) then return none
+        return (constrecord tid: own)
+    }
+    if owner.notZero then head = owner
+    t: overInstance :st :ast :scope tid: (typeAtHead :st :scope :ast :unitDecl :typeDecl :head)
+    if (st.reg.typetypeOf typeId: t) != ztypes.ztypetype.recordType then return none
+    if (buildsConstants :st :ast tid: t).not then return none
+    if (instantiate.ownsTypeParams :st tid: t).not then return (constrecord tid: t)
+    inst: instanceOf :st :scope :ast :unitDecl tplId: t :c armId: zast.nameid
+    return (constrecord tid: inst inferred: true)
+}
+
+# valueArgs -- the arguments of a call that give the generic record `r` its values, less the
+# type arguments written among them
+valueArgs: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view r: constrecord args: (ListVal zast.nodeid).view
+} out ListVal zast.nodeid is {
+    tdecl: templateDeclOf reg: st.reg typing: st.typing tid: r.tid
+    kept: ListVal zast.nodeid
+    for each a: args loop {
+        label: (argRefAt :ast nid: a).name
+        if (st.reg.isGenericParamOf :tdecl name: label) then continue
+        kept.append a
+    }
+    return kept
+}
+
+# variantAt -- the variant whose arm the path `head` names, bare, through a unit or
+# through an application (`(optionval i64).some`); its template when no
+# arguments are written. 0 when it names no arm of a variant. `built` is the whole
+# value.
+variantAt: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    head: zast.nodeid
+    built: zast.nodeid
+} out ztypes.tid is {
+    dp: statics.dpRefAt :ast nid: head
+    if dp.nid.isZero or (ast.nodes.get i: dp.child).atomid.not then return ztypes.tid
+    if (inBody :st :scope) then return ztypes.tid
+    typeDecl: statics.typeDeclAtPath :st :ast :scope nid: dp.parent
+    if typeDecl.isZero then return ztypes.tid
+    if (awaitsInstance :st :ast :scope nid: built) then return ztypes.tid
+    t: (
+        overInstance
+        :st
+        :ast
+        :scope
+        tid: (typeAtHead :st :scope :ast :unitDecl :typeDecl head: dp.parent)
+    )
+    if (st.reg.typetypeOf typeId: t) != ztypes.ztypetype.variantType then return ztypes.tid
+    return t
+}
+
+# typemember -- a type and the one of its members that is meant: a field, or an arm
+typemember: record {
+    tid: ztypes.tid
+    # 0 when none is
+    name: zast.nameid
+}
+
+# instanceOf -- the instance of the generic record or variant `tplId` that the
+# constants given to `c` make: a type argument is taken as it is written, and a
+# value gives the parameters its field's type names, or the type of the arm
+# `armId`, as it does where a body builds one (instantiate.inferGenericConstruction).
+# 0 once refused.
+instanceOf: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    tplId: ztypes.tid
+    c: constcall
+    armId: zast.nameid
+} out ztypes.tid is {
+    call: statics.callRefAt :ast nid: c.nid
+    # a path (`box.create`) is a call with no arguments
+    if call.nid.isZero then {
+        call.nid = c.nid
+        call.callable = c.head
+        call.lineno = c.lineno
+        call.colno = c.colno
+    }
+    if (instantiate.refuseInheritedLabel :st :ast :tplId :call) then return ztypes.tid
+    tdecl: st.typing.declIdOfType typeId: tplId
+    subs: IdMapV zast.nameid v: ztypes.tid
+    valSubs: IdMapV zast.nameid v: u64
+    if (
+        instantiate.bindInheritedParams
+        :st
+        :ast
+        :unitDecl
+        :scope
+        :tplId
+        typeSubs: subs
+        :valSubs
+        at: c.head
+    ).not then return ztypes.tid
+    # a type argument is looked up from the scope the walk is in
+    prevScope: st.curScope
+    st.curScope = scope
+    built: typemember tid: tplId name: armId
+    bound: bindConstantArgs :st :scope :ast :built :call :subs :valSubs
+    st.curScope = prevScope
+    if bound.not then return ztypes.tid
+    if (instantiate.fillGenericDefaults :st :ast :tdecl :subs :valSubs).not then return ztypes.tid
+    boundParams: IdSet zast.nameid
+    if (
+        typeargs.constructionParamMissing
+        :st
+        :ast
+        :call
+        :tdecl
+        :subs
+        valueSubs: valSubs
+        :boundParams
+        tname: (specWrittenName :st :ast tid: tplId).stringView
+        reportMissing: true
+    ) then return ztypes.tid
+    mono: (
+        instantiate.getOrMintSpec
+        :st
+        :scope
+        :ast
+        :unitDecl
+        templateId: tplId
+        :subs
+        :valSubs
+        fallbackArg: ztypes.tid
+    )
+    instantiate.noteMonoSite :st :mono :call :unitDecl
+    return (overInstance :st :ast :scope tid: mono)
+}
+
+# bindConstantArgs -- the parameters of the template `built`, or of its arm, that the
+# arguments of `call` give (instanceOf), into `subs` and `valSubs`. False once an
+# argument was refused, or has no value.
+bindConstantArgs: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    built: typemember
+    call: callref
+    subs: (IdMapV zast.nameid v: ztypes.tid)
+    valSubs: (IdMapV zast.nameid v: u64)
+} out bool is {
+    before: st.typing.reportCount
+    tdecl: st.typing.declIdOfType typeId: built.tid
+    unitDecl: unitRootOfDecl typing: st.typing declId: scope
+    typeOnly: false
+    if built.name.notZero then typeOnly = (
+        memberaccess.armCarriesPayload
+        :st
+        armTid: built.tid
+        armName: built.name
+    ).not
+    boundParams: IdSet zast.nameid
+    k: u64
+    for k < call.nargs loop {
+        arg: argRefAt :ast nid: (zast.callArgAt :ast nid: call.nid i: k)
+        k = k + 1
+        param: arg.name
+        # an arm that carries nothing is given the type of a variant that has one
+        if param.isZero when typeOnly then {
+            param = instantiate.firstGenericParamId :st templateId: built.tid
+        }
+        if (st.reg.isGenericParamOf :tdecl name: param) then {
+            (
+                typeargs.bindTypeArgSub
+                :st
+                :unitDecl
+                :ast
+                :arg
+                pk: param
+                :subs
+                valueSubs: valSubs
+                :boundParams
+                tk: tdecl
+            )
+            continue
+        }
+        given: built
+        if built.name.isZero then given.name = arg.name
+        if (bindConstantArg :st :scope :ast :given :arg :subs :valSubs).not then return false
+    }
+    return st.typing.reportCount == before
+}
+
+# bindConstantArg -- the parameters the constant `arg`, given to the field or the arm
+# `given` of a template, gives by its type: one the member is of, or
+# those the member's type is over (`c: (cell t: t)`). An untyped string is text,
+# as a record's field is. False when the argument has no value, which is said.
+bindConstantArg: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    given: typemember
+    arg: argref
+    subs: (IdMapV zast.nameid v: ztypes.tid)
+    valSubs: (IdMapV zast.nameid v: u64)
+} out bool is {
+    declared: (
+        (
+            st.typing.declChildOfId
+            parentTypeId: given.tid
+            nameId: given.name
+        ).or
+        d: ztypes.tid
+    )
+    tdecl: st.typing.declIdOfType typeId: given.tid
+    unitDecl: unitRootOfDecl typing: st.typing declId: scope
+    param: st.reg.genericParamNameOfTid :tdecl ptid: declared
+    over: st.reg.isPartialOf tid: declared
+    # one of a type of its own gives nothing, and is fitted to it later
+    if param.isZero and over.not then return true
+    v: statics.evalConstNode :st :scope :ast :unitDecl nid: arg.operation
+    if v.kind.none then {
+        visiting: ListVal zast.nodeid
+        if (
+            statics.unfoldedPartWhy
+            :st
+            :scope
+            :ast
+            :unitDecl
+            nid: arg.operation
+            :visiting
+        ) then return false
+        (
+            statics.refuseNoConstantPart
+            :st
+            :ast
+            name: given.name
+            at: arg.nid
+            ln: arg.lineno
+            co: arg.colno
+        )
+        return false
+    }
+    vt: statics.constValueTid :st :scope :ast :v
+    if vt == st.reg.literalTextTid then vt = stdTid :ast :st wk: zast.wellKnown.slot.tyText
+    if param.notZero then {
+        if (subs.has key: param).not then subs.set key: param value: vt
+        return true
+    }
+    found: IdMapV zast.nameid v: numarg
+    gparams: st.reg.genericParamNamesOf :tdecl
+    typeargs.bindPartialParamSubs :st :ast :gparams paramTid: declared argTid: vt :subs :found
+    typeargs.takeFoundNumbers :st :found :valSubs
+    return true
+}
+
+# constOfTypedArm -- the arm `armId` of the generic variant `tplId`, which carries nothing,
+# with the type written after it (`(optionval.none i64)`): that arm of the
+# instance the type makes. noConst once refused.
+constOfTypedArm: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    tplId: ztypes.tid
+    c: constcall
+    armId: zast.nameid
+} out ztypes.cval is {
+    inst: instanceOf :st :scope :ast :unitDecl :tplId :c :armId
+    if inst.isZero then return ztypes.noConst
+    return (ztypes.makeArmConst armTid: inst armName: armId)
+}
+
+# refuseDefault -- the member `dm` of `ownerDecl` is declared by a value it builds, which is
+# no constant: refused for what the type is, unless the fold reported since
+# `from`. Nothing for any other declaration.
+refuseDefault: function {
+    st: zenv.ZSymbolTable ast: Ast ownerDecl: ztypes.declid dm: argref from: u64
+} is {
+    if st.typing.reportCount > from then return
+    if (buildsValue :st :ast scope: ownerDecl nid: dm.operation).not then return
+    tid: typeBuilt :st :ast scope: ownerDecl nid: dm.operation
+    # one a constant may be of is refused for the part that is none
+    if tid.isZero or (buildsConstants :st :ast :tid) then return
+    refusal: constructionRefusal :st :ast scope: ownerDecl built: dm.operation
+    name: zast.nameTextAt :ast ref: dm.name
+    (
+        addErrorWithHint
+        :st
+        nodeid: dm.nid
+        lineno: dm.lineno
+        colno: dm.colno
+        e: zast.err.typeError
+        msg: refusal
+        note: String
+        hint: "declare '\{name}' by its type, and give it the value where it is used"
+        width: name.length
+    )
+}
+
+# typeBuilt -- the type the value `nid`, written in `scope`, builds (buildsValue), whether
+# or not a constant can be of it; a generic one is its template.
+typeBuilt: function {
+    st: zenv.ZSymbolTable ast: Ast scope: ztypes.declid nid: zast.nodeid
+} out ztypes.tid is {
+    c: constCallAt :ast :nid
+    arm: memberaccess.armDeclAt :st :ast ownerDecl: scope nid: c.head
+    if arm.notZero then {
+        vd: st.typing.declParentOf declId: arm
+        resolve.resolveDemandedDecl :st :ast declId: vd
+        return (st.typing.declTypeOf declId: vd)
+    }
+    head: c.head
+    owner: createOwnerAt :ast :head
+    if (namesMeta :ast nid: owner) then return (
+        st.typing.declTypeOf
+        declId: (callchecks.enclosingTypeDecl :st :scope)
+    )
+    if owner.notZero then head = owner
+    td: statics.typeDeclAtPath :st :ast :scope nid: head
+    resolve.resolveDemandedDecl :st :ast declId: td
+    return (st.typing.declTypeOf declId: td)
+}
+
+# constructionRefusal -- the words refusing a constant or a default whose value builds
+# `built`, written in `scope`: what the type is.
+constructionRefusal: function {
+    st: zenv.ZSymbolTable ast: Ast scope: ztypes.declid built: zast.nodeid
+} out String is {
+    tid: typeBuilt :st :ast :scope nid: built
+    if tid.isZero then {
+        text: statics.typeExprText :ast nid: (constCallAt :ast nid: built).head
+        return "'\{text}' is no type that a constant is built of"
+    }
+    tn: specWrittenName :st :ast :tid
+    number: (
+        (statics.typeIsNumberOf :st :tid float: false) or
+        (statics.typeIsNumberOf :st :tid float: true)
+    )
+    if number and (st.typing.isTypedef :tid).not then {
+        return "'\{tn}' is no type that a constant builds: write the value itself, as in `1.\{tn}`"
+    }
+    reason: noConstantReason :st :ast :tid
+    return "a constant can't be of type '\{tn}': \{reason}"
+}
+
+# refuseBuiltDefinition -- the definition `defNameId: defn` builds a value of a type no
+# constant is: refused for what the type is. Any other says itself why its value
+# is none (statics.constOfStaticFields).
+refuseBuiltDefinition: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    defNameId: zast.nameid
+    defn: callref
+} is {
+    # the fold says whether it is a constant, and may say why it is none
+    from: st.typing.reportCount
+    v: (
+        statics.constValueOfMemberId
+        :st
+        :scope
+        :ast
+        unitDecl: (unitRootOfDecl typing: st.typing declId: scope)
+        nameId: defNameId
+    )
+    if v.isConst or (st.typing.reportCount > from) or st.walk.consts.fail.failed then return
+    # an arm written by a wrong name is refused for that (statics.constOfStaticChoice)
+    if (misnamesArm :st :ast :scope head: defn.callable) then return
+    tid: typeBuilt :st :ast :scope nid: defn.nid
+    if (buildsConstants :st :ast :tid) then return
+    if (namesMeta :ast nid: (createOwnerAt :ast head: defn.callable)) then return
+    refusal: constructionRefusal :st :ast :scope built: defn.nid
+    (
+        statics.reportUnitConstantShape
+        :st
+        nodeid: defn.nid
+        lineno: defn.lineno
+        colno: defn.colno
+        width: 1
+        msg: refusal
+        hint: (statics.constructionHint :ast :defNameId)
+    )
+}
+
+# refuseHeldType -- the constant built at `at` gives its member `given` a value of the type
+# `ftid`, which no constant is.
+refuseHeldType: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    given: typemember
+    ftid: ztypes.tid
+    at: zast.nodeid
+    ln: u32
+    co: u32
+} is {
+    # refused where a data type declares it (memberaccess.refuseNonStaticMember), and
+    # a reference type where any value type does
+    if (st.reg.isStaticOf tid: given.tid) or (st.reg.isReftypeOf tid: ftid) then return
+    if (memberaccess.isPlaceholder :st tid: ftid) then return
+    owner: specWrittenName :st :ast tid: given.tid
+    held: specWrittenName :st :ast tid: ftid
+    reason: noConstantReason :st :ast tid: ftid
+    pn: zast.nameTextAt :ast ref: given.name
+    (
+        addError
+        :st
+        nodeid: at
+        lineno: ln
+        colno: co
+        e: zast.err.typeError
+        msg: "this '\{owner}' can't be a constant: '\{pn}' is of type '\{held}', and \{reason}"
+    )
+}
+
+# refuseUndeclaredFields -- a value of the type `tid` is built at `at` for the default of a
+# field of `tid` itself, whose fields are not all declared yet: the value would
+# hold itself. True when it reported.
+refuseUndeclaredFields: function {
+    st: zenv.ZSymbolTable ast: Ast tid: ztypes.tid at: zast.nodeid ln: u32 co: u32
+} out bool is {
+    td: templateDeclOf reg: st.reg typing: st.typing :tid
+    if (st.typing.declIsResolving declId: td).not then return false
+    own: st.typing.declTypeOf declId: td
+    def: declare.objRefAt :ast nid: (statics.declOperationOf :st :ast declId: td)
+    open: false
+    k: u64
+    for k < def.nis loop {
+        field: argRefAt :ast nid: (zast.objIsItemAt :ast nid: def.nid i: k)
+        k = k + 1
+        if (st.typing.declChildOfId parentTypeId: own nameId: field.name).none then open = true
+    }
+    if open.not then return false
+    tn: specWrittenName :st :ast tid: own
+    (
+        addErrorWithHint
+        :st
+        nodeid: at
+        lineno: ln
+        colno: co
+        e: zast.err.typeError
+        msg: "the default of a field of '\{tn}' can't be a value of type '\{tn}': it would hold itself"
+        note: String
+        hint: "declare the field by its type, and give it a value where '\{tn}' is built"
+        width: 1
+    )
+    return true
+}
+
+# refuseHoldingOwner -- the field `dm` of the record or variant `ownerTid` is declared by a
+# value of the type `tid`, which holds `ownerTid` by value: no such type can be
+# laid out. True when it reported.
+refuseHoldingOwner: function {
+    st: zenv.ZSymbolTable ast: Ast.view ownerTid: ztypes.tid dm: argref tid: ztypes.tid
+} out bool is {
+    if (holdsParts :st tid: ownerTid).not or (st.reg.isStaticOf tid: ownerTid) then return false
+    if (numerics.holdsByValue :st root: tid owner: ownerTid).not then return false
+    tn: specWrittenName :st :ast tid: ownerTid
+    (
+        addErrorWithHint
+        :st
+        nodeid: dm.nid
+        lineno: dm.lineno
+        colno: dm.colno
+        e: zast.err.typeError
+        msg: "containment cycle: value type '\{tn}' contains itself by value"
+        note: String
+        hint: "box the field behind a class, a union or Option".string
+        width: (zast.nameTextAt :ast ref: dm.name).length
+    )
+    return true
+}
+
+# noConstantReason -- why no constant is of the type `tid`, as the report's sentence
+# goes on: "a constant can't be of type 'Point': ...".
+noConstantReason: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view tid: ztypes.tid
+} out String is {
+    tt: st.reg.typetypeOf typeId: tid
+    if (
+        tt == ztypes.ztypetype.classType
+    ) then return "it is a class, and a constant is built of records and variants".string
+    if (
+        tt == ztypes.ztypetype.unionType
+    ) then return "it is a union, and a constant is built of records and variants".string
+    if (
+        numerics.valIsMonoOf
+        reg: st.reg
+        typing: st.typing
+        :tid
+        wk: zast.wellKnown.slot.tyArray
+    ) then return "its elements are set when the program runs: a constant's are a `staticlist`".string
+    own: writtenCreate :st :ast :tid
+    if own.notZero when (
+        ast.nodes.get
+        i: own
+    ).functiondef then return "it writes its own `create`, which runs only when the program runs".string
+    if (
+        st.typing.isTypedef
+        :tid
+    ) then return "it is a typedef of a type with parts, and a constant is built of that type itself".string
+    return "a constant is built of records and variants".string
+}

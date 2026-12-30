@@ -2185,6 +2185,7 @@ At the top level of a file or in a unit, what follows the name decides what is d
   Written                                       |Defines
   [~ "point: record { x: i64 }"]                |a type, a function or a unit
   [~ "limit: 64"], [~ "full: limit * 2"], [~ "title: \"a\" + name"] |a constant: a literal or a [> to: compile-time-operations constant expression]
+  [~ "corner: (point x: 4 y: 3)"], [~ "small: shape.circle 1"] |a constant [> to: constants-with-parts with parts]
   [~ "primes: list { 2 3 5 }"]                  |[> to: static-data static data]
   [~ "Text: String"], [~ "node: zast.Node"]     |another name for a type
   [~ "Names: (List String)"], [~ "ints: (mathops t: i64)"] |a name for an instance of a generic type or unit
@@ -2192,12 +2193,70 @@ At the top level of a file or in a unit, what follows the name decides what is d
 
 [ul]:
   [* The order of the definitions doesn't matter. Two that need each other's value are refused.]
-  [* A constant has no place in memory; its value is put where it is used. A record or an object can't be one (E0100): make it in a function.
-    A typedef over a number can: [~ "none: rid 0"].]
+  [* A constant is a number, a text, an arm, a record or a variant built from constants, or static data. A typedef over a number can be one too:
+    [~ "none: rid 0"]. An object, such as a [~ String] or a value of a class, can't (E0100): make it in a function.]
   [* Another name for a type is the same type, everywhere.]
   [* What is named has to exist (E0100, E0023). A mistake in a definition that nothing uses is reported by [~ zc check].]
   [* A label starts the next definition, even on the same line. A call with labelled arguments therefore needs parentheses:
     [~ "head: (title.substring from: 0 to: 4)"].]
+
+[==== Constants with parts]
+
+A value of a record or a variant is a constant if everything it is built from is a constant:
+
+[code language: zerolang body: """
+  point: record { x: 0 y: 0 } as {
+      origin: point.create
+      sum: function {p: this.view} out i64 is { return p.x + p.y }
+  }
+
+  shape: variant { dot: null circle: i64 at: point }
+
+  corner: (point x: 4 y: 3)
+  small: shape.circle 1
+  marks: list { shape.dot small (shape.at corner) }
+
+  main: function is {
+      print "\{corner.sum} \{point.origin.x} \{marks.length}"
+      p: corner
+      p.x = 10
+      print "\{p.x} \{corner.x}"
+  }
+  """ expect: """
+  7 0 3
+  10 4
+  """]
+
+[ul]:
+  [* A value with labelled arguments is written in parentheses. One with only defaults is written with [~ .create].]
+  [* A part is a number, a [~ bool], an arm, a [~ text], a function, a static list, or another constant with parts (E0100).]
+  [* The type is built by the [~ create] that the compiler makes. If the type writes its own, a value built with it is no constant (E0100), since that
+    function runs only when the program runs. Such a type gives its constants itself: inside it, [~ (meta.create x: 0)] is one.]
+  [* A class, a union, an [~ array] and a typedef of a type with fields can't be constants (E0100).]
+  [* The parts of a constant are constants too, such as [~ corner.x].]
+  [* A generic type takes its type from the values, [~ (box v: 4)], or has it written: [~ (optionval.none i64)]. In a generic unit, each
+    instance has its own constant.]
+
+A constant never changes. A variable, a field, or a parameter without a marker gets a copy, and the copy can be changed. A [~ .view] parameter
+reads the constant itself. These are refused (E0200): to write a part of a constant, to give it to a [~ .borrow] parameter, and to call a method on
+it whose receiver is not [~ this.view]. The same is true for the elements of a static list, also in a [~ for each].
+
+[code language: zerolang error: E0200 """
+  point: record { x: 0 y: 0 } as {
+      bump: function {:this} is { this.x = this.x + 1 }
+  }
+
+  corner: (point x: 4 y: 3)
+  shift: function {p: point.borrow} is { p.x = p.x + 1 }
+
+  main: function is {
+      corner.x = 5  # error E0200: corner is a constant
+      shift p: corner  # error E0200: shift may change what it is given
+      corner.bump  # error E0200: bump may change what it is called on
+      own: corner
+      own.bump  # a copy can be changed
+  }
+  """]
 
 [=== Predefined Types and Definitions]
 
@@ -3457,15 +3516,21 @@ A default is a constant. It is one of these:
 
 [ul]:
   [* a number or a [~ bool], also as an expression of constants;]
-  [* a text, which makes a [~ StringView];]
+  [* a value of a typedef of a number, [~ (rid 5)];]
+  [* a text, which makes a [~ StringView], and a [~ text] for the field of a record;]
   [* a [> to: static-lists static list];]
   [* a function. A field can have a method of its own type as its default;]
   [* an arm that carries nothing, by its name ([~ depth.low]) or by an alias of it ([~ false]);]
+  [* a record or a variant [> to: constants-with-parts built from constants], such as [~ (point x: 1)], or the name of such a constant. Everything that
+    leaves it out gets a copy of its own;]
   [* the place of the call, [~ z.callerPlace], for a parameter only.]
 
 Something that has to be built while the program runs, such as a [~ String], a list or an object, isn't a default (E0100). The caller builds it and
-passes it. A marker after a default is refused as well (E0100): a marker belongs to a type. A value that depends on a numeric generic parameter
-is no default either (E0100). A [~ create] can set such a field.
+passes it. A marker after a default is refused as well (E0100): a marker belongs to a type.
+
+A default is the same for every instance of a generic type or unit. A value that depends on a generic parameter, or that is of a type declared in the
+generic unit, is therefore no default (E0100). A [~ create] can set such a field. A field can't have a value of its own type as its default either
+(E0100), since that value would hold itself.
 
 [p [b The place of the call.]]
 
@@ -3786,7 +3851,7 @@ reads it, and never changes it, moves it or frees it. There are three kinds:
   save 0 true
   """]
 
-Static data is written at unit level, as a constant of a type, or inside other static data. In a function's body it is refused: E0100 for a list,
+Static data is written at unit level, as a constant of a type, or inside another constant. In a function's body it is refused: E0100 for a list,
 and E0300 for a data or choice value.
 
 A static value can be used like any valtype: bound to a name, passed, returned, and held in a record or a list. Binding it copies a
@@ -3826,8 +3891,8 @@ A text in static data has the type [~ text]. Its [~ .stringView] is the [~ Strin
   [* The elements are stored in the order they are written. An element is read by its position, [~ primes.0], or by its label, [~ codes.tab].]
   [* A label can be a number. It names the element, and doesn't move it.]
   [* Each label is unique (E0017), and can't be the name of a member of the list, such as [~ length] (E0100).]
-  [* All elements are of one type (E0100): whole numbers, floats, texts, arms of one variant, lists of one type, or values of one data or choice
-  type.]
+  [* All elements are of one type (E0100): whole numbers, floats, texts, arms of one variant, lists of one type, or constants of one record,
+  variant, data or choice type.]
   [* A list without elements needs its type: [~ list {} out staticlist u8] (E0034). A list inside other static data gets its type from there.]
 
 [p [b The element's type.]]
@@ -3891,7 +3956,7 @@ At unit level, each label begins a new definition. A value with labelled argumen
 written with [~ create].
 
 A field holds one of these (E0100): a number, a [~ bool] or an arm of another enumeration, a [~ text], a [~ staticlist], a reference to a function,
-or a value of a data or choice type. A field typed [~ intliteral] or [~ floatliteral] holds a plain number with its full value. It becomes an
+or a constant of a record, variant, data or choice type. A field typed [~ intliteral] or [~ floatliteral] holds a plain number with its full value. It becomes an
 [~ i64] or [~ f64] when the program uses it, and has to fit (E0100).
 
 A function is written by its name, without [~ .copy]: [~ (rule check: isEmpty)]. A generic function, a native function and a method aren't accepted
@@ -4103,7 +4168,8 @@ These are computed:
   [* [~ and], [~ or] and [~ .not] of [~ bool] values, and comparisons of arms;]
   [* the methods of a text that neither change it nor walk over it, such as [~ length], [~ contains], [~ trim], [~ replace] and [~ +]. Methods that return an
   option, such as [~ indexOf], give an option that is a constant;]
-  [* the length, the elements and the fields of [> to: static-data static data];]
+  [* the length, the elements and the fields of [> to: static-data static data], and the parts of a [> to: constants-with-parts constant with
+  parts];]
   [* [> if] and [> match] where the condition or the subject is a constant;]
   [* the facts about the build in [~ z.build], such as [~ z.build.os] and [~ z.build.arch]. They describe the platform that the program is compiled for.]
 

@@ -2233,6 +2233,10 @@ tests: unit {
 <td>a constant: a literal or a <a href="#compile-time-operations">constant expression</a></td>
 </tr>
 <tr>
+<td><code>corner: (point x: 4 y: 3)</code>, <code>small: shape.circle 1</code></td>
+<td>a constant <a href="#constants-with-parts">with parts</a></td>
+</tr>
+<tr>
 <td><code>primes: list { 2 3 5 }</code></td>
 <td><a href="#static-data">static data</a></td>
 </tr>
@@ -2252,13 +2256,61 @@ tests: unit {
 </table>
 <ul>
 <li>The order of the definitions doesn't matter. Two that need each other's value are refused.</li>
-<li>A constant has no place in memory; its value is put where it is used. A record or an object can't be one (E0100): make it in a function.
-    A typedef over a number can: <code>none: rid 0</code>.</li>
+<li>A constant is a number, a text, an arm, a record or a variant built from constants, or static data. A typedef over a number can be one too:
+    <code>none: rid 0</code>. An object, such as a <code>String</code> or a value of a class, can't (E0100): make it in a function.</li>
 <li>Another name for a type is the same type, everywhere.</li>
 <li>What is named has to exist (E0100, E0023). A mistake in a definition that nothing uses is reported by <code>zc check</code>.</li>
 <li>A label starts the next definition, even on the same line. A call with labelled arguments therefore needs parentheses:
     <code>head: (title.substring from: 0 to: 4)</code>.</li>
 </ul>
+<h4 id="constants-with-parts"><a href="#constants-with-parts">5.3.1. Constants with parts</a></h4>
+<p>A value of a record or a variant is a constant if everything it is built from is a constant:</p>
+<pre><code class="language-zerolang">point: record { x: 0 y: 0 } as {
+    origin: point.create
+    sum: function {p: this.view} out i64 is { return p.x + p.y }
+}
+
+shape: variant { dot: null circle: i64 at: point }
+
+corner: (point x: 4 y: 3)
+small: shape.circle 1
+marks: list { shape.dot small (shape.at corner) }
+
+main: function is {
+    print "\{corner.sum} \{point.origin.x} \{marks.length}"
+    p: corner
+    p.x = 10
+    print "\{p.x} \{corner.x}"
+}</code></pre>
+<pre class="expect"><code>7 0 3
+10 4</code></pre>
+<ul>
+<li>A value with labelled arguments is written in parentheses. One with only defaults is written with <code>.create</code>.</li>
+<li>A part is a number, a <code>bool</code>, an arm, a <code>text</code>, a function, a static list, or another constant with parts (E0100).</li>
+<li>The type is built by the <code>create</code> that the compiler makes. If the type writes its own, a value built with it is no constant (E0100), since that
+    function runs only when the program runs. Such a type gives its constants itself: inside it, <code>(meta.create x: 0)</code> is one.</li>
+<li>A class, a union, an <code>array</code> and a typedef of a type with fields can't be constants (E0100).</li>
+<li>The parts of a constant are constants too, such as <code>corner.x</code>.</li>
+<li>A generic type takes its type from the values, <code>(box v: 4)</code>, or has it written: <code>(optionval.none i64)</code>. In a generic unit, each
+    instance has its own constant.</li>
+</ul>
+<p>A constant never changes. A variable, a field, or a parameter without a marker gets a copy, and the copy can be changed. A <code>.view</code> parameter
+reads the constant itself. These are refused (E0200): to write a part of a constant, to give it to a <code>.borrow</code> parameter, and to call a method on
+it whose receiver is not <code>this.view</code>. The same is true for the elements of a static list, also in a <code>for each</code>.</p>
+<pre><code class="language-zerolang">point: record { x: 0 y: 0 } as {
+    bump: function {:this} is { this.x = this.x + 1 }
+}
+
+corner: (point x: 4 y: 3)
+shift: function {p: point.borrow} is { p.x = p.x + 1 }
+
+main: function is {
+    corner.x = 5  # error E0200: corner is a constant
+    shift p: corner  # error E0200: shift may change what it is given
+    corner.bump  # error E0200: bump may change what it is called on
+    own: corner
+    own.bump  # a copy can be changed
+}</code></pre>
 <h3 id="predefined-types-and-definitions"><a href="#predefined-types-and-definitions">5.4. Predefined Types and Definitions</a></h3>
 <p>The names in this section are defined for every program. <code>generic</code> and <code>private</code> are <a href="#keywords">keywords</a>. The others are
 ordinary names: a program can declare a name of its own that hides one, and then reaches the library's as <code>system.null</code>.</p>
@@ -3357,15 +3409,20 @@ main: function is {
 <p>A default is a constant. It is one of these:</p>
 <ul>
 <li>a number or a <code>bool</code>, also as an expression of constants;</li>
-<li>a text, which makes a <code>StringView</code>;</li>
+<li>a value of a typedef of a number, <code>(rid 5)</code>;</li>
+<li>a text, which makes a <code>StringView</code>, and a <code>text</code> for the field of a record;</li>
 <li>a <a href="#static-lists">static list</a>;</li>
 <li>a function. A field can have a method of its own type as its default;</li>
 <li>an arm that carries nothing, by its name (<code>depth.low</code>) or by an alias of it (<code>false</code>);</li>
+<li>a record or a variant <a href="#constants-with-parts">built from constants</a>, such as <code>(point x: 1)</code>, or the name of such a constant. Everything that
+    leaves it out gets a copy of its own;</li>
 <li>the place of the call, <code>z.callerPlace</code>, for a parameter only.</li>
 </ul>
 <p>Something that has to be built while the program runs, such as a <code>String</code>, a list or an object, isn't a default (E0100). The caller builds it and
-passes it. A marker after a default is refused as well (E0100): a marker belongs to a type. A value that depends on a numeric generic parameter
-is no default either (E0100). A <code>create</code> can set such a field.</p>
+passes it. A marker after a default is refused as well (E0100): a marker belongs to a type.</p>
+<p>A default is the same for every instance of a generic type or unit. A value that depends on a generic parameter, or that is of a type declared in the
+generic unit, is therefore no default (E0100). A <code>create</code> can set such a field. A field can't have a value of its own type as its default either
+(E0100), since that value would hold itself.</p>
 <p><strong>The place of the call.</strong></p>
 <p>A parameter <code>at: z.callerPlace</code> has the type <code>z.place</code>. It holds the file, line and column of the call that left it out. A function that ends
 the program because of what its caller did can report the caller's place:</p>
@@ -3629,7 +3686,7 @@ main: function is {
 <pre class="expect"><code>open
 open 2 false
 save 0 true</code></pre>
-<p>Static data is written at unit level, as a constant of a type, or inside other static data. In a function's body it is refused: E0100 for a list,
+<p>Static data is written at unit level, as a constant of a type, or inside another constant. In a function's body it is refused: E0100 for a list,
 and E0300 for a data or choice value.</p>
 <p>A static value can be used like any valtype: bound to a name, passed, returned, and held in a record or a list. Binding it copies a
 reference to the same data, and locks nothing. No marker applies to it (E0100). There is no zero value, so it can't be an <code>array</code>'s
@@ -3658,8 +3715,8 @@ main: function is {
 <li>The elements are stored in the order they are written. An element is read by its position, <code>primes.0</code>, or by its label, <code>codes.tab</code>.</li>
 <li>A label can be a number. It names the element, and doesn't move it.</li>
 <li>Each label is unique (E0017), and can't be the name of a member of the list, such as <code>length</code> (E0100).</li>
-<li>All elements are of one type (E0100): whole numbers, floats, texts, arms of one variant, lists of one type, or values of one data or choice
-  type.</li>
+<li>All elements are of one type (E0100): whole numbers, floats, texts, arms of one variant, lists of one type, or constants of one record,
+  variant, data or choice type.</li>
 <li>A list without elements needs its type: <code>list {} out staticlist u8</code> (E0034). A list inside other static data gets its type from there.</li>
 </ul>
 <p><strong>The element's type.</strong></p>
@@ -3705,7 +3762,7 @@ nut</code></pre>
 <p>At unit level, each label begins a new definition. A value with labelled arguments is therefore written in parentheses. A value with only defaults is
 written with <code>create</code>.</p>
 <p>A field holds one of these (E0100): a number, a <code>bool</code> or an arm of another enumeration, a <code>text</code>, a <code>staticlist</code>, a reference to a function,
-or a value of a data or choice type. A field typed <code>intliteral</code> or <code>floatliteral</code> holds a plain number with its full value. It becomes an
+or a constant of a record, variant, data or choice type. A field typed <code>intliteral</code> or <code>floatliteral</code> holds a plain number with its full value. It becomes an
 <code>i64</code> or <code>f64</code> when the program uses it, and has to fit (E0100).</p>
 <p>A function is written by its name, without <code>.copy</code>: <code>(rule check: isEmpty)</code>. A generic function, a native function and a method aren't accepted
 (E0100).</p>
@@ -3857,7 +3914,8 @@ ZEROLANG</code></pre>
 <li><code>and</code>, <code>or</code> and <code>.not</code> of <code>bool</code> values, and comparisons of arms;</li>
 <li>the methods of a text that neither change it nor walk over it, such as <code>length</code>, <code>contains</code>, <code>trim</code>, <code>replace</code> and <code>+</code>. Methods that return an
   option, such as <code>indexOf</code>, give an option that is a constant;</li>
-<li>the length, the elements and the fields of <a href="#static-data">static data</a>;</li>
+<li>the length, the elements and the fields of <a href="#static-data">static data</a>, and the parts of a <a href="#constants-with-parts">constant with
+  parts</a>;</li>
 <li><a href="#if">if</a> and <a href="#match">match</a> where the condition or the subject is a constant;</li>
 <li>the facts about the build in <code>z.build</code>, such as <code>z.build.os</code> and <code>z.build.arch</code>. They describe the platform that the program is compiled for.</li>
 </ul>

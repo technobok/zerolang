@@ -1134,6 +1134,7 @@ refuseStaticMarker: function {
 # one, at any depth of the target's path, is refused. Rebinding a name that
 # holds a data value is no write to it. True when it reported.
 refuseStaticWrite: function {st: zenv.ZSymbolTable ast: Ast target: zast.nodeid} out bool is {
+    if (constplaces.refuseWrite :st :ast :target) then return true
     cur: target
     for true loop {
         parentId: zast.nodeid
@@ -1827,7 +1828,6 @@ registerValueParam: function {
 } is {
     if (declare.refuseDefaultForm :st :ast what: "parameter" nameId: pm.name fm: pm) then return
     refuseMarkedFunctionType :st :ast :unitDecl scope: rf typeNid: pm.operation
-    refuseBuiltArm :st :ast what: "parameter" ownerTid: fid dm: pm
     cid: partialTid
     # THE VALUE DECLARES THE TYPE, on a parameter exactly as on a field: one
     # declared by a value is a constant declaration, so it takes the same door
@@ -1934,8 +1934,8 @@ paramStampsTyperef: function {
 }
 
 # instanceOnlyConstantNamed -- member `cnId` of `bt` (a template, or an
-# instance of one) is the template's constant over one of its numeric generic
-# parameters (foldInstanceConstant). Read with no type, it is an instance's
+# instance of one) is the template's constant that has a value in an instance
+# alone (foldInstanceConstant). Read with no type, it is an instance's
 # whose fold failed and said why, or the template's own, which only an
 # instance has a value for.
 instanceOnlyConstantNamed: function {
@@ -1949,7 +1949,7 @@ instanceOnlyConstantNamed: function {
     org: st.reg.genericOriginOf tid: bt
     if org.notZero then tpl = org
     tdecl: st.typing.declIdOfType typeId: tpl
-    if tdecl.isZero or ((st.reg.genericNumericParamCountOf :tdecl) == 0) then return false
+    if tdecl.isZero or ((st.reg.genericParamCountOf :tdecl) == 0) then return false
     md: st.typing.declFindChild parentDeclId: tdecl nameId: cnId
     if md.isZero then return false
     dnode: zast.nodeid
@@ -1966,11 +1966,11 @@ instanceOnlyConstantNamed: function {
         dn: ast.nodes.getView i: dnode
         if dn.namedoperation then opId = dn.operation
     }
-    return (statics.constReadsNumericParam :st :ast owner: tdecl :opId)
+    return (statics.constNeedsInstance :st :ast owner: tdecl :opId)
 }
 
 # foldReadInstanceConstant -- a read of member `cnId` of `bt`: when it is a
-# template's constant over a numeric parameter, read through an instance or in
+# template's constant that needs an instance, read through an instance or in
 # an instance's walk, the instance folds it first (foldInstanceConstant),
 # since the member's type is the value's.
 foldReadInstanceConstant: function {
@@ -1984,7 +1984,7 @@ foldReadInstanceConstant: function {
     tpl: bt
     if org.notZero then tpl = org
     tdecl: st.typing.declIdOfType typeId: tpl
-    if tdecl.isZero or ((st.reg.genericNumericParamCountOf :tdecl) == 0) then return
+    if tdecl.isZero or ((st.reg.genericParamCountOf :tdecl) == 0) then return
     mono: bt
     if org.isZero then mono = statics.activeConstMono :st ownerDecl: tdecl
     if mono.isZero or (st.reg.isPartialOf tid: mono) then return
@@ -1995,6 +1995,26 @@ foldReadInstanceConstant: function {
         :mono
         declId: (st.typing.declFindChild parentDeclId: tdecl nameId: cnId)
     )
+}
+
+# instanceConstantTid -- the type of the constant `nameId`, declared by the generic unit a
+# body is in or by one enclosing that, in the instance being walked, which
+# folds it first; 0 when the name is no constant that needs an instance.
+instanceConstantTid: function {
+    st: zenv.ZSymbolTable ast: Ast nameId: zast.nameid
+} out ztypes.tid is {
+    if st.walk.consts.mono.isZero when (statics.walkOwnerMono :st).isZero then return ztypes.tid
+    owner: st.curScope
+    for owner.notZero while (
+        st.typing.declFindChild
+        parentDeclId: owner
+        :nameId
+    ).isZero loop owner = st.typing.declParentOf declId: owner
+    bt: st.typing.declTypeOf declId: owner
+    if (instanceOnlyConstantNamed :st :ast :bt cnId: nameId).not then return ztypes.tid
+    foldReadInstanceConstant :st :ast :bt cnId: nameId
+    mono: statics.activeConstMono :st ownerDecl: owner
+    return ((st.typing.declChildOfId parentTypeId: mono :nameId).or d: ztypes.tid)
 }
 
 # typeExprHasPrivate -- does a field's type expression carry a `.private` marker
@@ -2883,24 +2903,28 @@ refuseArmDefaultPayload: function {
     armName: zast.nameid
 } out bool is {
     if (armCarriesPayload :st :armTid :armName).not then return false
-    reportArmDefaultPayload :st :ast :what :fname :fm :armName
+    reportArmDefaultPayload :st :ast :what :fname :fm :armTid :armName
     return true
 }
 
-# reportArmDefaultPayload -- the member `fm` defaults to the arm `armName`, which
-# carries a payload
+# reportArmDefaultPayload -- the member `fm` defaults to the arm `armName` of `armTid`,
+# which carries a value the default does not give
 reportArmDefaultPayload: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
     what: StringView
     fname: StringView
     fm: argref
+    armTid: ztypes.tid
     armName: zast.nameid
 } is {
     an: zast.nameTextAt :ast ref: armName
-    ma: "\{what} '\{fname}' defaults to arm '\{an}', which carries a payload -- a default names an arm, and cannot supply what the arm holds"
+    # a union's value is built at run time only
     ha: "default to an arm that carries nothing, or drop the default and pass the value in".string
-    na: String
+    if (st.reg.typetypeOf typeId: armTid) == ztypes.ztypetype.variantType then {
+        path: statics.typeExprText :ast nid: fm.operation
+        ha = "give the value with the arm: `(\{path} value)`"
+    }
     (
         addErrorWithHint
         :st
@@ -2908,51 +2932,10 @@ reportArmDefaultPayload: function {
         lineno: fm.lineno
         colno: fm.colno
         e: zast.err.typeError
-        msg: ma
-        note: na
+        msg: "\{what} '\{fname}' defaults to arm '\{an}' without the value it carries"
+        note: String
         hint: ha
         width: 1
-    )
-}
-
-# refuseBuiltArm -- the member `dm` of `ownerTid` declared by a construction of an arm
-# (`w: (Where.file "x".string)`): it is no type, and a value built at run time is no
-# default, so it is refused as the arm's bare name is. A use of the member is no
-# second error. An arm that carries nothing takes no argument, and the call of one
-# is judged as a type's application.
-refuseBuiltArm: function {
-    st: zenv.ZSymbolTable
-    ast: Ast
-    what: StringView
-    ownerTid: ztypes.tid
-    dm: argref
-} is {
-    call: statics.callRefAt :ast nid: dm.operation
-    if call.nid.isZero then return
-    ownerDecl: st.typing.declIdOfType typeId: ownerTid
-    arm: armDeclAt :st :ast :ownerDecl nid: call.callable
-    if arm.isZero then return
-    payload: zast.atomNameIdOf n: (
-        ast.nodes.getView
-        i: (statics.declOperationOf :st :ast declId: arm)
-    )
-    if (
-        declare.namesNullType
-        :st
-        :ast
-        ownerDecl: (st.typing.declParentOf declId: arm)
-        nameId: payload
-    ) then return
-    st.typing.refusedValues.add item: dm.operation
-    fname: zast.nameTextCopy :ast ref: dm.name
-    (
-        reportArmDefaultPayload
-        :st
-        :ast
-        :what
-        fname: fname.stringView
-        fm: dm
-        armName: (st.typing.declNameOf declId: arm)
     )
 }
 
@@ -3051,8 +3034,9 @@ valueStampsTyperef: function {
 # expression (`n: LIMIT`, `n: 2 * 3`, `n: CAP + 1`), a string that folds (a
 # literal, a unit string constant, a list element): a StringView of static
 # memory, re-emitted at every call and construction as its `_zcsN`, or a static
-# list (`tags: list { "core" }`), passed as the view of its array. A literal
-# number and an arm keep their own kinds of default.
+# list (`tags: list { "core" }`), passed as the view of its array, or a record's or
+# a variant's value (`from: origin`). A literal number and an arm keep their own
+# kinds of default.
 recordFoldedDefault: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
@@ -3065,9 +3049,7 @@ recordFoldedDefault: function {
     if (isNumericLiteralNameAt :ast ref: rootName) then return
     fdc: st.typing.declMemberIdOf parentTypeId: ownerTid nameId: dm.name
     cv: statics.constValueOfDecl :st declId: fdc
-    isList: false
-    if cv.kind.aggKind then isList = (st.typing.constAggs.get i: cv.aggId.u64).kind.staticList
-    if cv.kind.ivalKind or cv.kind.fvalKind or cv.kind.svalKind or isList then {
+    if cv.kind.ivalKind or cv.kind.fvalKind or cv.kind.svalKind or cv.kind.aggKind then {
         (
             st.typing.declSetDefaultId
             parentTypeId: ownerTid
@@ -3075,23 +3057,9 @@ recordFoldedDefault: function {
             value: ztyping.defaultval.constant fdc
         )
     }
-    # a call that leaves the member out reads the list at run time; the
+    # a call that leaves the member out reads the value at run time; the
     # emitter writes it only where C spells it
-    if isList then markAggReached :ast :st id: cv.aggId at: dm.nid
-    # a data value types the member but is no default: it would be dropped, and
-    # each use would then be told the member is required
-    if cv.kind.aggKind when isList.not then {
-        nm: zast.nameTextCopy :ast ref: dm.name
-        (
-            addError
-            :st
-            nodeid: dm.nid
-            lineno: dm.lineno
-            colno: dm.colno
-            e: zast.err.typeError
-            msg: "'\{nm}' defaults to a data value: a default is a number, a string, a static list, an arm or a function"
-        )
-    }
+    if cv.kind.aggKind then markAggReached :ast :st id: cv.aggId at: dm.nid
 }
 
 # recordFoldedArmDefault -- record the default a declaration's folded value
@@ -3146,7 +3114,6 @@ resolveNamedFieldSlot: function {
     if (refuseParamAmongFields :st :ast :fm kind: "class") then return needsDtor
     refuseMarkedFunctionType :st :ast :unitDecl :scope typeNid: fm.operation
     declare.refuseDropMarker :st :ast nid: fm.operation what: "a field"
-    refuseBuiltArm :st :ast what: "field" ownerTid: cid dm: fm
     fieldOwn: declare.pathOwnership :ast n: (ast.nodes.getView i: fm.operation)
     # THE VALUE DECLARES THE TYPE, when the declaration is a value. A field
     # declared by one is a constant declaration in the same sense a unit-level
@@ -3474,6 +3441,7 @@ pathNamesType: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid} out bo
     # a re-export carrying a compile-time value -- one naming an arm (`k:
     # kind.a`) or a constant -- is a VALUE alias, as nameNamesType reads a bare
     # one, so `u.k.b` is the arm predicate and not a construction of `kind.b`
+    if (statics.aliasOfConstant :st :ast declId: rd) then return false
     pcv: (
         statics.constValueOfMemberId
         :st
@@ -5067,7 +5035,7 @@ refuseTemplateOnlyConstant: function {
     if dn.namedoperation then opId = dn.operation
     cdo.drop
     if opId.isZero then return false
-    if (statics.constReadsNumericParam :st :ast owner: tdecl :opId).not then return false
+    if (statics.constNeedsInstance :st :ast owner: tdecl :opId).not then return false
     cn: zast.nameTextAt :ast ref: cnId
     tn: specWrittenName :st :ast tid: bt
     (
@@ -6450,9 +6418,8 @@ aggSourceKey: function {st: zenv.ZSymbolTable.view id: u32 at: zast.nodeid} out 
 
 # markAggItemsReached -- the aggregates row `id` holds are reached with it. A
 # data value or a list is held by its object's address, so its object is
-# reached. A choice value is written inside its holder, in braces
-# (staticChoiceInit), so it has no object of its own there: only what it holds
-# is reached.
+# reached. A record's or a variant's value is written inside its holder, in
+# braces, so it has no object of its own there: only what it holds is reached.
 markAggItemsReached: function {
     ast: Ast.view
     st: zenv.ZSymbolTable
@@ -6473,7 +6440,7 @@ markAggItemsReached: function {
         v: st.typing.constAggItems.get i: start + k
         k = k + 1
         if v.kind.aggKind then {
-            if (st.typing.constAggs.get i: v.aggId.u64).kind.staticChoice then {
+            if (aggIsInline :st id: v.aggId) then {
                 markAggItemsReached :ast :st id: v.aggId :at :check
             } else {
                 markAggReached :ast :st id: v.aggId :at
@@ -6481,6 +6448,14 @@ markAggItemsReached: function {
         }
         if check then consteval.refuseWideAggItem :ast :st :v :at
     }
+}
+
+# aggIsInline -- the value of row `id` is a record's or a variant's, which its
+# holder contains: neither a list nor a data value, which it points at.
+aggIsInline: function {st: zenv.ZSymbolTable.view id: u32} out bool is {
+    g: st.typing.constAggs.get i: id.u64
+    if g.kind.staticChoice then return true
+    return g.kind.staticData and (st.reg.isStaticOf tid: g.tid).not
 }
 
 # aggHasNoValue -- row `id` is a generic unit's own list over its parameters,
