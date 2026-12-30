@@ -2247,22 +2247,38 @@ attachAsConstant: function {
     errs: st.typing.reportCount
     statics.constFoldDecl :ast :st declId: md
     folded: statics.constValueOfDecl :st declId: md
-    if folded.kind.none then {
-        reported: st.typing.reportCount > errs
-        if reported.not then reported = reportAsMemberNotConstant :st :ast :parentId :item
-        if reported.not then reported = statics.reportUnknownAsHead :st :ast :parentId :item
-        if reported.not then reported = reportAsConstruction :st :ast :parentId :item
-        # a bare name or a path that names a type and is no alias -- the item's
-        # own name, say -- is attachMarkers' to refuse
-        if reported.not when (
-            instantiate.valueMayNameType
-            :st
-            :ast
-            :parentId
-            node: item.operation
-        ) then return
-    }
+    if folded.kind.none when st.typing.reportCount == errs when (
+        unfoldedMayNameType
+        :st
+        :ast
+        :parentId
+        :item
+    ) then return
     st.typing.markAsConstDecl declId: md
+}
+
+# unfoldedMayNameType -- the `as` item `item`, whose value has not folded and said nothing,
+# is refused for what its value is. True when nothing is wrong with it so far: a
+# bare name or a path that names a type and is no alias -- the item's own name,
+# say -- is attachMarkers' to refuse.
+unfoldedMayNameType: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    parentId: ztypes.tid
+    item: argref
+} out bool is {
+    if (reportAsMemberNotConstant :st :ast :parentId :item) then return false
+    if (statics.reportUnknownAsHead :st :ast :parentId :item) then return false
+    if (reportAsConstruction :st :ast :parentId :item) then return false
+    if (
+        instantiate.valueMayNameType
+        :st
+        :ast
+        :parentId
+        node: item.operation
+    ) then return true
+    reportAsCall :st :ast :parentId :item
+    return false
 }
 
 # attachedWithoutFold -- the `as` item `item`, whose member is `md`, has no value to
@@ -2335,6 +2351,9 @@ reportAsConstruction: function {
         unitDecl: (unitRootOfDecl typing: st.typing declId: td)
         callableNid: headNid
     )
+    # `meta.create` builds the type itself
+    headId: atomNameId :ast n: (ast.nodes.getView i: headNid)
+    if htpl.isZero and (headId == zast.wellKnown.slot.wkMeta) then htpl = parentId
     if (st.reg.typetypeOf typeId: htpl).isUserFamily.not then return false
     nm: zast.nameTextCopy :ast ref: item.name
     (
@@ -2350,6 +2369,31 @@ reportAsConstruction: function {
         width: nm.length
     )
     return true
+}
+
+# reportAsCall -- an `as` item whose value is a call that names no type and that
+# nothing refused before: its callee is a member the type before the dot does not
+# have, or a function or method, which runs only at run time.
+reportAsCall: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    parentId: ztypes.tid
+    item: argref
+} is {
+    call: statics.callRefAt :ast nid: item.operation
+    if call.nid.isZero then return
+    td: st.typing.declIdOfType typeId: parentId
+    unitDecl: unitRootOfDecl typing: st.typing declId: td
+    if (
+        typeref.reportMissingTypeMember
+        :st
+        scope: td
+        :ast
+        :unitDecl
+        op: call.callable
+    ) then return
+    visiting: ListVal zast.nodeid
+    statics.unfoldedWhy :ast :st :unitDecl scope: td nid: item.operation :visiting
 }
 
 # reportAsMemberNotConstant -- an `as` item whose value is a bare name the type's
