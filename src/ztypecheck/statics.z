@@ -505,7 +505,7 @@ staticListElemValue: function {
 
 # staticListKindsAgree -- a list holds one kind of element: all integers, all
 # floats, all strings, or all values of one other type -- arms of one enum,
-# data values of one type, lists of one type -- and a list of strings is a
+# values of one record, lists of one type -- and a list of strings is a
 # StringView one. An element of another kind or type than the first, or one
 # its `out` cannot hold, is refused where it is written. An integer in a float
 # list is refused too: a float list's elements are written as floats. False
@@ -573,7 +573,7 @@ staticListElemMismatch: function {
     firstTyped: staticListKindHasType kind: first
     kt: staticListKindText :kind
     if typed then kt = specWrittenName :st :ast tid: vt
-    # an arm and a value of one choice are elements of one type
+    # an arm and a value of one variant are elements of one type
     sameKind: (kind == first) or (typed and firstTyped)
     if sameKind.not or (vt != firstTid) then {
         ft: staticListKindText kind: first
@@ -617,7 +617,7 @@ staticListKindHasType: function {kind: ztypes.zconstkind} out bool is {
 }
 
 # unnamedElemTid -- the element type of a list that names none: its first element's
-# for arms, data values and lists (staticListFirstValueTid), else the one `etId`
+# for arms, records and lists (staticListFirstValueTid), else the one `etId`
 # names. An element's suffix (`0.u8`) and the untyped default name the prelude's
 # type whatever the unit declares, as a literal's suffix does in a body.
 # `litId`, untyped, for a name that is none.
@@ -700,7 +700,7 @@ refuseUnnamedInstanceElem: function {
 }
 
 # staticListFirstValueTid -- the type of a list's first element with a value
-# when that is an arm, a data value or a list: the type a list naming none has
+# when that is an arm, a record's value or a list: the type a list naming none has
 # as its element type. 0 for a list of numbers or strings, or of no value.
 staticListFirstValueTid: function {
     ast: Ast st: zenv.ZSymbolTable scope: ztypes.declid vals: (ListVal ztypes.cval).view
@@ -1080,7 +1080,7 @@ resolveStaticListInto: function {
     tplId: ztypes.tid
     # the instance's substitutions (buildUnitMono's)
     subs: (IdMapV zast.nameid v: ztypes.tid).view
-    # the list type the place it lands in takes (a data field's), 0 for none:
+    # the list type the place it lands in takes (a field's), 0 for none:
     # a list with no `out` is of it, and one with an `out` must agree
     want: ztypes.tid
 } out u32 is {
@@ -1413,15 +1413,15 @@ typeExprText: function {ast: Ast.view nid: zast.nodeid} out String is {
 }
 
 # staticMemberHolds -- `tid` satisfies `staticmember`, what a list holds: what
-# a data field holds, a function reference aside, and StringView.
+# a part of a constant may be, a function reference aside, and StringView.
 staticMemberHolds: function {st: zenv.ZSymbolTable ast: Ast tid: ztypes.tid} out bool is {
     if (st.reg.typetypeOf typeId: tid) == ztypes.ztypetype.functionType then return false
     if (isStaticStringTid :ast :st :tid) then return true
     return (isStaticMemberTid :st :ast :tid)
 }
 
-# isStaticMemberTid -- a type that a part of a constant may be of: a field of a record,
-# an arm of a variant, or a data field (refuseNonStaticMember).
+# isStaticMemberTid -- a type that a part of a constant may be of: a field of a record
+# or an arm of a variant.
 isStaticMemberTid: function {st: zenv.ZSymbolTable ast: Ast tid: ztypes.tid} out bool is {
     if (
         (typeIsNumberOf :st :tid float: false) or (typeIsNumberOf :st :tid float: true)
@@ -4109,10 +4109,31 @@ staticListRefAt: function {ast: Ast.view nid: zast.nodeid} out staticlistref is 
     return (staticlistref nid: zn nelems: 0 outType: zn lineno: 0 colno: 0)
 }
 
-# markFoldedFnFieldCall -- a call through a function field of a folded data
-# value names the function the field holds (the emitter's foldedFnRefC): the
-# value at the callable's base is read for that field alone and reaches
-# nothing.
+# heldFnTakesRecord -- the path `nid` ends in a function field whose function takes the
+# record it is read off as its receiver
+heldFnTakesRecord: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid
+} out bool is {
+    dp: dpRefAt :ast :nid
+    if dp.nid.isZero then return false
+    held: (
+        st.typing.declChildOfId
+        parentTypeId: (walkTypeOf :st nid: dp.parent)
+        nameId: (atomNameId :ast n: (ast.nodes.getView i: dp.child))
+    )
+    match (
+        held
+    ) case some then return (
+        conform.implementationTakesReceiver
+        :st
+        mid: held
+    ) case none then return false
+}
+
+# markFoldedFnFieldCall -- a call through a function field of a folded record
+# names the function the field holds (the emitter's foldedFnRefC): the value at
+# the callable's base is read for that field alone and reaches nothing, unless
+# the function takes it as its receiver.
 markFoldedFnFieldCall: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid} is {
     callable: zast.nodeid
     {
@@ -4134,8 +4155,9 @@ markFoldedFnFieldCall: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid
     mono: st.typing.curMonoStamp
     bv: st.typing.nodeConstAt nid: baseId
     if bv.kind.aggKind.not then return
-    if (st.typing.constAggs.get i: bv.aggId.u64).kind.staticData.not then return
+    if (st.typing.constAggs.get i: bv.aggId.u64).kind.staticRecord.not then return
     if (constAggField :st :ast v: bv nameId: field).kind.fnKind.not then return
+    if (heldFnTakesRecord :st :ast nid: callable) then return
     st.walk.consts.wideConstTaken.set key: (ztyping.monostamp :mono node: baseId) value: 1
 }
 
@@ -4620,7 +4642,7 @@ scalarTidOf: function {
 }
 
 # constOfMatch -- a compile-time `match`: the subject folds to an arm constant
-# or a choice value, and the value is the selected arm's, as an `if`'s is its
+# or a variant's value, and the value is the selected arm's, as an `if`'s is its
 # selected branch's, typed by that arm alone. Inside the arm the subject reads the
 # value the arm carries, as a body's narrowing does. The arms are checked as a
 # body checks them, and only
@@ -4861,7 +4883,7 @@ constDefIsComputed: function {
     # the definition's value
     nid: zast.nodeid
 } out bool is {
-    # `X: X + 1` computes, and so does a data value built from others (`a:
+    # `X: X + 1` computes, and so does a record built from others (`a:
     # (inner v: b.v)`), a list (`a: list { 1 a.0 }`) and a function's call
     callableId: zast.nodeid
     {
@@ -6152,7 +6174,7 @@ constOfOperation: function {
     )
 }
 
-# calleeFieldFnTid -- calleeFnTid, or the function a static data value holds
+# calleeFieldFnTid -- calleeFnTid, or the function a constant record holds
 # in the field the callee reads (`H.f`), which only its value says
 calleeFieldFnTid: function {
     st: zenv.ZSymbolTable
@@ -6167,7 +6189,7 @@ calleeFieldFnTid: function {
     if cn.dottedpath.not then return ztypes.tid.zero
     pv: evalConstNode :st :scope :ast :unitDecl nid: cn.parent
     if pv.kind.aggKind.not then return ztypes.tid.zero
-    if (st.typing.constAggs.get i: pv.aggId.u64).kind.staticData.not then return ztypes.tid.zero
+    if (st.typing.constAggs.get i: pv.aggId.u64).kind.staticRecord.not then return ztypes.tid.zero
     fv: constAggField :st :ast v: pv nameId: (atomNameId :ast n: (ast.nodes.get i: cn.child))
     if fv.kind.fnKind then return (constValueTid :st :scope :ast v: fv)
     return ztypes.tid.zero
@@ -6219,13 +6241,41 @@ calleeFnTid: function {
     return ft
 }
 
-# constOfStaticChoice -- `(form.template "x")` built of constants: the value of the
+# armTakesNoValue -- no value of the variant `tid` can be made as the call `c` of one
+# of its arms, declared by `ad`, writes it, which is reported: the variant has no such
+# arm (`ad` is 0), the arm carries nothing, or the call has not one argument.
+armTakesNoValue: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    tid: ztypes.tid
+    ad: ztypes.declid
+    c: constbuild.constcall
+    argCount: u64
+} out bool is {
+    leaf: (dpRefAt :ast nid: c.head).child
+    an: zast.nameTextCopy :ast ref: (atomNameId :ast n: (ast.nodes.getView i: leaf))
+    cnm: specWrittenName :st :ast :tid
+    path: typeExprText :ast nid: c.head
+    msg: String
+    if ad.isZero then {
+        msg = "variant '\{cnm}' has no arm '\{an}'"
+    } else if (st.typing.decls.get i: ad).typeId == st.typing.nullTypeId then {
+        msg = "arm '\{an}' of '\{cnm}' carries nothing: write it `\{path}`, without a value"
+    } else if argCount != 1 then {
+        msg = "arm '\{an}' of '\{cnm}' carries one value: `(\{path} value)`"
+    }
+    if msg.length == 0 then return false
+    addError :st nodeid: c.nid lineno: c.lineno colno: c.colno e: zast.err.callError :msg
+    return true
+}
+
+# constOfStaticVariant -- `(form.template "x")` built of constants: the value of the
 # arm the path names, carrying its one argument folded and fitted to the arm's
 # type as a record field's value is (staticFieldValue). noConst when the path
 # names no arm of a variant; an arm that carries nothing, or an argument count
 # other than one, is reported. The arm of a generic variant that carries nothing
 # is given the type (`(optionval.none i64)`).
-constOfStaticChoice: function {
+constOfStaticVariant: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
     ast: Ast
@@ -6259,23 +6309,9 @@ constOfStaticChoice: function {
         c: (constbuild.constCallAt :ast nid: at)
         :armId
     )
-    an: zast.nameTextCopy :ast ref: armId
-    cnm: specWrittenName :st :ast tid: ct
-    path: typeExprText :ast nid: callableId
-    msg: String
-    ptid: ztypes.tid
-    if ad.notZero then ptid = (st.typing.decls.get i: ad).typeId
-    if ad.isZero then {
-        msg = "variant '\{cnm}' has no arm '\{an}'"
-    } else if ptid == st.typing.nullTypeId then {
-        msg = "arm '\{an}' of '\{cnm}' carries nothing: write it `\{path}`, without a value"
-    } else if args.length != 1 then {
-        msg = "arm '\{an}' of '\{cnm}' carries one value: `(\{path} value)`"
-    }
-    if msg.length > 0 then {
-        addError :st nodeid: at lineno: ln colno: co e: zast.err.callError :msg
-        return ztypes.noConst
-    }
+    c: constbuild.constCallAt :ast nid: at
+    if (armTakesNoValue :st :ast tid: ct :ad :c argCount: args.length) then return ztypes.noConst
+    ptid: (st.typing.decls.get i: ad).typeId
     argNid: args.get i: 0
     av: argRefAt :ast nid: argNid
     if av.name.notZero then {
@@ -6316,6 +6352,10 @@ constOfStaticChoice: function {
         :co
     )
     if v.kind.none then return ztypes.noConst
+    if (memberaccess.isCompileTimeSum :st tid: ct) then {
+        memberaccess.reportCompileTimeSumValue :st :ast nid: c.nid t: ct ln: c.lineno co: c.colno
+        return ztypes.noConst
+    }
     items: ListVal ztypes.cval
     items.append v
     id: (
@@ -6323,7 +6363,7 @@ constOfStaticChoice: function {
         :st
         shape: (
             ztyping.aggshape
-            kind: ztyping.constaggkind.staticChoice
+            kind: ztyping.constaggkind.staticVariant
             tid: ct
             arm: armId
             elem: ztypes.tid.zero
@@ -6421,7 +6461,7 @@ constOfStaticCreate: function {
     )
 }
 
-# constOfStaticFields -- a record or a data value built from constants, `(row key:
+# constOfStaticFields -- a record built from constants, `(row key:
 # "a")` or `row.create`: each field, in declared order, is the argument that
 # names it (by label, or the one unlabelled argument the first field) or else
 # the field's default, fitted to
@@ -6470,7 +6510,7 @@ constOfStaticFields: function {
         :st
         shape: (
             ztyping.aggshape
-            kind: ztyping.constaggkind.staticData
+            kind: ztyping.constaggkind.staticRecord
             :tid
             arm: zast.nameid.zero
             elem: ztypes.tid.zero
@@ -6680,11 +6720,11 @@ staticArgValue: function {
     }
 }
 
-# constOfFnRef -- a function's name, bare or through a unit, where a static
-# value of a function type is taken: the reference to that function. A call is
-# never a static value, so the name is never called here. A spec has no body
+# constOfFnRef -- a function's name, bare or through a unit, where a constant
+# of a function type is taken: the reference to that function. A call is never
+# such a constant, so the name is never called here. A spec has no body
 # to refer to; a native function, a generic one and a method are no single
-# function a static value can hold. Each is reported; a name that is no
+# function a constant can hold. Each is reported; a name that is no
 # function is noConst, unreported, for the caller's own report.
 constOfFnRef: function {
     st: zenv.ZSymbolTable
@@ -6702,7 +6742,7 @@ constOfFnRef: function {
             lineno: (nodeLine n: cnn)
             colno: (nodeCol n: cnn)
             e: zast.err.typeError
-            msg: "a call is never a static value: a function-typed member takes the function itself, by its name".string
+            msg: "a call is no constant: a function-typed member takes the function itself, by its name".string
         )
         return ztypes.noConst
     }
@@ -6718,20 +6758,20 @@ constOfFnRef: function {
         if dn.namedoperation then fnode = dn.operation
     }
     if fnode.notZero when (declare.functiondefIsNative op: (ast.nodes.getView i: fnode)) then {
-        why = "'\{fname}' is a native function: it has no body a static value can refer to"
+        why = "'\{fname}' is a native function: it has no body a constant can refer to"
     } else if (memberaccess.declaresFunctionWithBody :st :ast declId: fd).not then {
-        why = "'\{fname}' is a spec: it has no body a static value can refer to"
+        why = "'\{fname}' is a spec: it has no body a constant can refer to"
     } else if (st.reg.isGenericOf tid: ft) then {
-        why = "'\{fname}' is generic: a static value refers to one function, and a generic one is many"
+        why = "'\{fname}' is generic: a constant refers to one function, and a generic one is many"
     } else if (
         instantiate.scopeInUnitTemplate
         :st
         :ast
         scope: (st.typing.declParentOf declId: fd)
     ) then {
-        why = "'\{fname}' is declared in a generic unit: a static value refers to one function, and each instance has its own"
+        why = "'\{fname}' is declared in a generic unit: a constant refers to one function, and each instance has its own"
     } else if (fnDeclIsMethod :st declId: fd) then {
-        why = "'\{fname}' is a method: a static value refers to a function, and a method is bound to its receiver"
+        why = "'\{fname}' is a method: a constant refers to a function, and a method is bound to its receiver"
     }
     if why.length > 0 then {
         n: ast.nodes.getView i: nid
@@ -6834,8 +6874,8 @@ constOfFieldDefault: function {
     return (ztypes.makeFnConst decl: fd)
 }
 
-# constAggField -- field `nameId` of the data value `v`, as its value was
-# folded, a list's member (staticListMemberValue), or a choice value's arm
+# constAggField -- field `nameId` of the constant `v`, as its value was
+# folded, a list's member (staticListMemberValue), or a variant's arm
 # predicate; noConst when the type declares no such member, which the read's
 # own check reports.
 constAggField: function {
@@ -6844,19 +6884,19 @@ constAggField: function {
     tid: ztypes.tid
     start: u64
     isList: false
-    isChoice: false
+    isVariant: false
     arm: zast.nameid
     {
         g: st.typing.constAggs.get i: v.aggId.u64
         tid = g.tid
         start = g.itemStart
         isList = g.kind.staticList
-        isChoice = g.kind.staticChoice
+        isVariant = g.kind.staticVariant
         arm = g.arm
     }
     if isList then return (staticListMemberValue :st :ast row: v.aggId :nameId)
-    # a choice value's arm name is its arm predicate, as on any variant value
-    if isChoice then {
+    # the name of a variant's arm is its arm predicate, as on any variant
+    if isVariant then {
         md: st.typing.declMemberIdOf parentTypeId: tid :nameId
         if md.isZero or (st.typing.decls.get i: md).kind.armDecl.not then return ztypes.noConst
         return (consteval.boolConst :ast :st v: arm == nameId)
@@ -6876,7 +6916,7 @@ constAggField: function {
 # dataFieldsOf -- `tid`'s data fields as its constructions read them, a run of
 # st.typing.fieldRows in dataFieldIds' order: made on the first ask, with every
 # member forced, and kept. A resolved type's fields, their types and whether a
-# data value may hold them do not change, so each construction reads the row
+# constant may hold them do not change, so each construction reads the row
 # rather than asking again.
 dataFieldsOf: function {st: zenv.ZSymbolTable ast: Ast tid: ztypes.tid} out ztyping.fieldspan is {
     known: st.typing.fieldsOf :tid
@@ -6937,13 +6977,11 @@ recordFieldRows: function {
     return span
 }
 
-# constFitToField -- the constant `v` as the value of a data field of type
-# `ftid`, or noConst with the reason reported at the argument, or left pending
-# when the fold recorded one: an untyped
-# number fits the field's number type (constFitsType) or stays untyped in an
-# intliteral or floatliteral field, an untyped string is text, and any other
-# value -- a typed number, an arm, a data value -- must already be of the
-# field's type.
+# constFitToField -- the constant `v` as the value of a field of type `ftid`, or
+# noConst with the reason reported at the argument, or left pending when the fold
+# recorded one: an untyped number fits the field's number type (constFitsType),
+# an untyped string is text, and any other value -- a typed number, an arm, a
+# record -- must already be of the field's type.
 constFitToField: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
@@ -6961,8 +6999,6 @@ constFitToField: function {
     }
     num: v.kind.ivalKind or v.kind.fvalKind
     untyped: v.numTid.isZero
-    if num when untyped when ftid == st.reg.literalIntTid when v.kind.ivalKind then return v
-    if num when untyped when ftid == st.reg.literalFloatTid then return v
     isNum: (typeIsNumberOf :st tid: ftid float: false) or (typeIsNumberOf :st tid: ftid float: true)
     if num when untyped when isNum then return (
         constFitNumber
@@ -7053,7 +7089,7 @@ refuseNoConstantPart: function {
 }
 
 # stampDeclaredSignature -- stamp the type-refs of the function type `fid`'s
-# signature, when a definition declares it. A data value is folded before
+# signature, when a definition declares it. A record is folded before
 # stampTyperefs runs, and functionSignaturesMatch reads a return type off its
 # node stamp: unstamped, a declared function had no return, so two functions
 # with returns of different types matched and a correct one was refused.
@@ -7155,7 +7191,7 @@ constInternAgg: function {
     shape: ztyping.aggshape
     items: (ListVal ztypes.cval).view
     # a list's labels, row for row with items (0 for an unlabelled element);
-    # empty for a data or choice value
+    # empty for a record's or a variant's value
     labels: (ListVal zast.nameid).view
     # where it is built; an equal value interned earlier keeps its own
     at: zast.nodeid
@@ -8277,7 +8313,7 @@ refuseBuiltValue: function {
 # builds a value of a user type that has no value at compile time and the path
 # reads a member of the value (`(Rec v: 3).v`, `(Rec v: 3).v.i64`). Zero for
 # none: an application of a generic type names one (callBuildsInstance), and a
-# data value or a typedef of a number built there is a constant.
+# record or a typedef of a number built there is a constant.
 constructionUnder: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -9097,8 +9133,7 @@ constRegisterValueType: function {
 }
 
 # defaultTextTid -- the type of the member `nameId` of `ownerDecl`, declared by a string:
-# text in the field of a record or of a data type, which holds no view, a
-# StringView elsewhere
+# text in the field of a record, which holds no view, a StringView elsewhere
 defaultTextTid: function {
     st: zenv.ZSymbolTable ast: Ast ownerDecl: ztypes.declid nameId: zast.nameid
 } out ztypes.tid is {
@@ -9108,12 +9143,7 @@ defaultTextTid: function {
         (st.reg.typetypeOf typeId: owner).isValueData and
         (memberaccess.asMemberIsAsItem :st :ast tdecl: ownerDecl :md).not
     )
-    if held or (st.reg.isStaticOf tid: owner) then return (
-        stdTid
-        :ast
-        :st
-        wk: zast.wellKnown.slot.tyText
-    )
+    if held then return (stdTid :ast :st wk: zast.wellKnown.slot.tyText)
     return (stdTid :ast :st wk: zast.wellKnown.slot.tyStringView)
 }
 
@@ -9319,9 +9349,8 @@ instantiatedAliasFold: function {
 
 # appliesNoTemplate -- a unit-level call that instantiates nothing, so the
 # constant channel folds it: a numeric typedef applied to one value (`NONE: rid
-# 0`), a head naming a user type that is not generic -- a data type's fields
-# (constOfStaticFields), or a record's, which is no constant at all -- or a
-# choice's arm (constOfStaticChoice). A
+# 0`), a head naming a user type that is not generic -- a record's fields
+# (constOfStaticFields) -- or a variant's arm (constOfStaticVariant). A
 # function head is a call, which the alias walk checks for cycles.
 appliesNoTemplate: function {
     st: zenv.ZSymbolTable
@@ -9338,7 +9367,7 @@ appliesNoTemplate: function {
         :scope
         callableId: call.callable
     ) then return true
-    # a value built through an arm (constOfStaticChoice) names no template
+    # a value built through an arm (constOfStaticVariant) names no template
     if (constbuild.buildsValue :st :scope :ast nid: call.nid) then return true
     htpl: typeargs.typeApplicationTemplate :st :scope :ast :unitDecl callableNid: call.callable
     if htpl.isZero or (st.reg.isGenericOf tid: htpl) then return false
@@ -10424,7 +10453,7 @@ unfoldedBinopWhy: function {
         nid: br.operator
         width: opn.length
         msg: "'\{opn}' has no compile-time value for \{lk} and \{rk}"
-        hint: "constants fold + - * / and comparisons on numbers, % & | ^ << >> on integers, + == != on strings, and == != and or on arms, == != on data values".string
+        hint: "constants fold + - * / and comparisons on numbers, % & | ^ << >> on integers, + == != on strings, and == != and or on arms, == != on records and variants".string
     )
     return true
 }

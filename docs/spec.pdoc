@@ -304,10 +304,8 @@ These words belong to the language, and can't be names:
   union           is              with            each
   facet           as              do
   protocol        if              swap
-  data            when            native
-  choice          then
-  list
-  generator
+  list            when            native
+  generator       then
   typedef
 
 The markers are keywords too. A marker stands after a dot, at the end of a path: [~ x.take], [~ "p: Ast.view"],
@@ -449,7 +447,7 @@ A string literal takes the type that its place asks for, as a number does:
   one that asks for a [~ text]                   |[~ text]: a valtype, for text that the program contains
   one that asks for a [~ StringView] or a [~ StringLike] |[~ StringView]
   a new name in a function: [~ "x: \"abc\""]     |[~ StringView]
-  the default of a [~ data] field, an element of a [~ list] |[~ text]
+  the default of a record's field, an element of a [~ list] |[~ text]
 
 The text is stored once, in the program. Nothing is allocated for it.
 
@@ -466,8 +464,8 @@ A conversion to the type that a value already has is refused (E0100): [~ .string
 [~ StringView]. A second [~ String] is made with [~ .copy].
 
 Until it has a type, a literal is a [~ textliteral], as a number is an [~ intliteral] or a [~ floatliteral]. A constant
-([~ "product: \"zero\""]) stays one. Only a field of a [~ data] or a [~ choice] and the [~ out] of a [~ list] can be declared
-with these types.
+([~ "product: \"zero\""]) stays one. Only the [~ out] of a [~ list] can be declared with these types, and an arm of a sum that no value
+is made of, such as [~ anyint].
 
 
 [== Definitions]
@@ -482,7 +480,7 @@ A definition is a name and what it stands for:
   [* a [> to: function function]]
   [* a type\: [> to: record record], [> to: class class], [> to: variant variant], [> to: union union],
     [> to: facet facet], [> to: protocol protocol]]
-  [* a constant, a [> to: static-lists static list] or [> to: static-data static data]]
+  [* a constant, or a [> to: static-lists static list]]
   [* a [> to: unit-types unit] inside the unit]
   [* another name for something, or an [> to: if-definition if] that chooses one of several]
 
@@ -979,7 +977,7 @@ another type: [~ return (if c then 2 else 3)] is fine for a [~ u8] result. In [~
   """]
 
 [ul]:
-  [* The subject stands after [~ match]. It is a name whose value is of a union, a variant or a [~ choice], or a path of names: a stored
+  [* The subject stands after [~ match]. It is a name whose value is of a union or a variant, or a path of names: a stored
     field such as [~ u.nick], or a constant of a unit such as [~ Paint.FIRST]. The arms read what was matched through it. Parentheses around it are optional, and [~ match on x] says the same.]
   [* A call, an operator, a [~ .take] and a value built in place are refused as the subject (E0100). Give the value a name first:
     [~ "r: next"], then [~ match r]. Or name it for the one statement: [~ "with r: next do match r"].]
@@ -2186,14 +2184,14 @@ At the top level of a file or in a unit, what follows the name decides what is d
   [~ "point: record { x: i64 }"]                |a type, a function or a unit
   [~ "limit: 64"], [~ "full: limit * 2"], [~ "title: \"a\" + name"] |a constant: a literal or a [> to: compile-time-operations constant expression]
   [~ "corner: (point x: 4 y: 3)"], [~ "small: shape.circle 1"] |a constant [> to: constants-with-parts with parts]
-  [~ "primes: list { 2 3 5 }"]                  |[> to: static-data static data]
+  [~ "primes: list { 2 3 5 }"]                  |a [> to: static-lists static list]
   [~ "Text: String"], [~ "node: zast.Node"]     |another name for a type
   [~ "Names: (List String)"], [~ "ints: (mathops t: i64)"] |a name for an instance of a generic type or unit
   [~ "quick: mode.fast"]                        |another name for an arm that carries nothing
 
 [ul]:
   [* The order of the definitions doesn't matter. Two that need each other's value are refused.]
-  [* A constant is a number, a text, an arm, a record or a variant built from constants, or static data. A typedef over a number can be one too:
+  [* A constant is a number, a text, an arm, a record or a variant built from constants, or a static list. A typedef over a number can be one too:
     [~ "none: rid 0"]. An object, such as a [~ String] or a value of a class, can't (E0100): make it in a function.]
   [* Another name for a type is the same type, everywhere.]
   [* What is named has to exist (E0100, E0023). A mistake in a definition that nothing uses is reported by [~ zc check].]
@@ -2230,6 +2228,8 @@ A value of a record or a variant is a constant if everything it is built from is
 [ul]:
   [* A value with labelled arguments is written in parentheses. One with only defaults is written with [~ .create].]
   [* A part is a number, a [~ bool], an arm, a [~ text], a function, a static list, or another constant with parts (E0100).]
+  [* A function is written by its name, without [~ .copy]: [~ (rule check: isEmpty)]. A generic function, a native function, a method and a function of
+    a generic unit aren't accepted (E0100).]
   [* The type is built by the [~ create] that the compiler makes. If the type writes its own, a value built with it is no constant (E0100), since that
     function runs only when the program runs. Such a type gives its constants itself: inside it, [~ (meta.create x: 0)] is one.]
   [* A class, a union, an [~ array] and a typedef of a type with fields can't be constants (E0100).]
@@ -2728,7 +2728,8 @@ Everything else is an ordinary method, declared in the library or by the program
 [=== array]
 
 [~ (array t: i64 to: 4)] is a valtype that holds four [~ i64]. The element type is a valtype, and the length is part of the type: arrays of
-different lengths have different types. An array is copied when it is assigned or passed.
+different lengths have different types. An array is copied when it is assigned or passed. Its elements start as zero values, and a function has none.
+So the element type can't be a record that holds a function (E0100).
 
 [code language: zerolang body: """
   main: function is {
@@ -3325,13 +3326,11 @@ An [_* object definition] declares a type. These are its kinds:
   [~ union]         |reftype    |one of its arms
   [~ facet]         |valtype    |a copy of a value that implements it
   [~ protocol]      |reftype    |a value that implements it, or a reference to one
-  [~ data]          |valtype    |its fields, set when the program is compiled
-  [~ choice]        |valtype    |one of its arms, set when the program is compiled
 
 A definition has two sections. [~ is] declares what each value holds, and [~ as] what belongs to the type. The word [~ is] can be left out when
 its section comes first, as it does in the examples.
 
-A record, a class and a data type have at least one field (E0100). Functions without data belong in a [> to: unit unit].
+A record and a class have at least one field (E0100). Functions without data belong in a [> to: unit unit].
 
 [=== record]
 
@@ -3823,18 +3822,14 @@ The arms are numbered from 0 in the order they are written, as [~ u8]. A [> to: 
 
 [=== Static Data]
 
-[_* Static data] is data that is part of the compiled program, such as a table or a list of names. It is written as constants. The program
-reads it, and never changes it, moves it or frees it. There are three kinds:
-
-[ul]:
-  [* a [_* list], which holds elements of one type;]
-  [* a value of a [_* data] type, which has fields like a record;]
-  [* a value of a [_* choice] type, which has arms like a variant.]
+[_* Static data] is data that is part of the compiled program, such as a table or a list of names. The program reads it, and never changes it,
+moves it or frees it. It is written with constants: a [_* static list] holds elements of one type, and an element with several facts is a
+[> to: constants-with-parts constant with parts].
 
 [code language: zerolang body: """
-  layout: choice { plain: null template: text }
+  layout: variant { plain: null template: text }
 
-  command: data { name: text form: layout.plain aliases: staticlist text hidden: false }
+  command: record { name: text form: layout.plain aliases: staticlist text hidden: false }
 
   commands: list {
       (command name: "open" aliases: list { "o" "load" })
@@ -3851,13 +3846,6 @@ reads it, and never changes it, moves it or frees it. There are three kinds:
   save 0 true
   """]
 
-Static data is written at unit level, as a constant of a type, or inside another constant. In a function's body it is refused: E0100 for a list,
-and E0300 for a data or choice value.
-
-A static value can be used like any valtype: bound to a name, passed, returned, and held in a record or a list. Binding it copies a
-reference to the same data, and locks nothing. No marker applies to it (E0100). There is no zero value, so it can't be an [~ array]'s
-element (E0100).
-
 A read that is known when the program is compiled, such as [~ commands.0.name], is a constant. Data that is only read in this way takes no space
 in the program.
 
@@ -3865,7 +3853,8 @@ A text in static data has the type [~ text]. Its [~ .stringView] is the [~ Strin
 
 [==== Static lists]
 
-[~ list { … }] makes a list of constants of one type. Its type is [~ staticlist] with the element's type.
+[~ list { … }] makes a list of constants of one type. Its type is [~ staticlist] with the element's type. It is written at unit level, in the
+[~ as] section of a type, as a default, or inside another constant. In a function's body it is refused (E0100).
 
 [code language: zerolang body: """
   primes: list { 2 3 5 7 }
@@ -3891,9 +3880,9 @@ A text in static data has the type [~ text]. Its [~ .stringView] is the [~ Strin
   [* The elements are stored in the order they are written. An element is read by its position, [~ primes.0], or by its label, [~ codes.tab].]
   [* A label can be a number. It names the element, and doesn't move it.]
   [* Each label is unique (E0017), and can't be the name of a member of the list, such as [~ length] (E0100).]
-  [* All elements are of one type (E0100): whole numbers, floats, texts, arms of one variant, lists of one type, or constants of one record,
-  variant, data or choice type.]
-  [* A list without elements needs its type: [~ list {} out staticlist u8] (E0034). A list inside other static data gets its type from there.]
+  [* All elements are of one type (E0100): whole numbers, floats, texts, arms of one variant, lists of one type, or constants of one record
+  or variant.]
+  [* A list without elements needs its type: [~ list {} out staticlist u8] (E0034). A list inside a constant record gets its type from the field.]
 
 [p [b The element's type.]]
 
@@ -3902,6 +3891,11 @@ fit the type is refused (E0100).
 
 Without either, the numbers of a list are read as plain numbers are: [~ primes.0] becomes the type of the place it is used in. As a value, the list
 is a [~ staticlist i64], or a [~ staticlist f64].
+
+[p [b A list as a value.]]
+
+A list can be bound to a name, passed, returned, and held in a record or another list, as any valtype can. The copy refers to the same elements, and
+locks nothing. No marker applies to the name of a list (E0100). The zero value of [~ staticlist] has no elements.
 
 [p [b Members.]]
 
@@ -3930,78 +3924,15 @@ A list can name the type of its index. The type is a typedef of [~ u64], for exa
   Save file
   """]
 
-[==== data]
-
-[~ data] declares a type of static values with fields.
-
-[code language: zerolang body: """
-  part: data { name: "nut" count: 1 }
-
-  bolt: (part name: "bolt" count: 40)
-  washer: part "washer"
-  blank: part.create
-
-  main: function is {
-      print "\{bolt.name} \{bolt.count}"
-      print "\{washer.name} \{washer.count}"
-      print "\{blank.name}"
-  }
-  """ expect: """
-  bolt 40
-  washer 1
-  nut
-  """]
-
-At unit level, each label begins a new definition. A value with labelled arguments is therefore written in parentheses. A value with only defaults is
-written with [~ create].
-
-A field holds one of these (E0100): a number, a [~ bool] or an arm of another enumeration, a [~ text], a [~ staticlist], a reference to a function,
-or a constant of a record, variant, data or choice type. A field typed [~ intliteral] or [~ floatliteral] holds a plain number with its full value. It becomes an
-[~ i64] or [~ f64] when the program uses it, and has to fit (E0100).
-
-A function is written by its name, without [~ .copy]: [~ (rule check: isEmpty)]. A generic function, a native function and a method aren't accepted
-(E0100).
-
-A data type can have methods. Their receiver is [~ this], and they only read it. A data type has no generic parameters (E0100), and is not declared in a
-generic unit (E0100).
-
-[==== choice]
-
-[~ choice] declares a type of static values with arms. An arm carries nothing, or a value that a data field could hold.
-
-[code language: zerolang body: """
-  form: choice { plain: null template: text }
-
-  heading: form.template "<h1>%</h1>"
-
-  main: function is {
-      f: heading
-      match (
-          f
-      ) case template then {
-          print f.stringView
-      } case plain then {
-          print "plain"
-      }
-      g: form.plain
-      if g == form.plain then print "no template"
-  }
-  """ expect: """
-  <h1>%</h1>
-  no template
-  """]
-
-A value is used as one of a variant is. An arm that carries nothing can be named anywhere. A value whose arm carries something is written where static
-data is written.
-
 [==== From static data to run-time data]
 
-A program that needs a changeable copy makes it with a function of its own:
+A constant record is copied where a variable takes it, and the copy can be changed. Data that has to grow, or that holds a [~ String], needs
+another type. The record has a method that makes it:
 
 [code language: zerolang body: """
-  setting: data { key: text active: false } as {
-      editable: function {:this} out Setting is {
-          return (Setting key: this.key.string active: this.active)
+  setting: record { key: text active: false } as {
+      editable: function {s: this.view} out Setting is {
+          return (Setting key: s.key.string active: s.active)
       }
   }
 
@@ -4168,7 +4099,7 @@ These are computed:
   [* [~ and], [~ or] and [~ .not] of [~ bool] values, and comparisons of arms;]
   [* the methods of a text that neither change it nor walk over it, such as [~ length], [~ contains], [~ trim], [~ replace] and [~ +]. Methods that return an
   option, such as [~ indexOf], give an option that is a constant;]
-  [* the length, the elements and the fields of [> to: static-data static data], and the parts of a [> to: constants-with-parts constant with
+  [* the length and the elements of a [> to: static-lists static list], and the parts of a [> to: constants-with-parts constant with
   parts];]
   [* [> if] and [> match] where the condition or the subject is a constant;]
   [* the facts about the build in [~ z.build], such as [~ z.build.os] and [~ z.build.arch]. They describe the platform that the program is compiled for.]

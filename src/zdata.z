@@ -1,8 +1,8 @@
 # zdata -- a data file (`.zd`, docs/zdata.pdoc) as zc reads one. The file is a
 # unit, checked as zerolang checks any unit (zcheck.check with the `.zd`
 # extension, which also refuses what a data file may not hold); its values are
-# read off the checked symbol table: the folded constants, a data value's
-# fields with their defaults applied, a list's elements, a choice value's arm.
+# read off the checked symbol table: the folded constants, a record's
+# fields with their defaults applied, a list's elements, a variant's arm.
 # The reader hands out the file's top-level unit, through which every
 # definition is reached.
 
@@ -164,15 +164,15 @@ definition: function {f: DataFile.view name: StringView} out ztypes.cval is {
     return ztypes.noConst
 }
 
-# fieldOf -- field `name` of data value `v`, its default where the
-# construction left it out; none when `v` is no data value with that field
+# fieldOf -- field `name` of the record `v`, its default where the
+# construction left it out; none when `v` is no record with that field
 fieldOf: function {f: DataFile.view v: ztypes.cval name: StringView} out ztypes.cval is {
     if v.kind.aggKind.not then return ztypes.noConst
     o: f.check.st
     if o.some then {
         nid: zast.poolFind pool: f.check.prog.names text: name
         g: o.typing.constAggs.get i: v.aggId.u64
-        if g.kind.staticData.not then return ztypes.noConst
+        if g.kind.staticRecord.not then return ztypes.noConst
         nameIds: fieldNameIds st: o tid: g.tid
         k: u32
         for k < g.itemCount while k.u64 < nameIds.length loop {
@@ -236,14 +236,14 @@ itemsOf: function {f: DataFile.view v: ztypes.cval} out ListVal ztypes.cval is {
     return r
 }
 
-# armOf -- the name of the arm a choice value is, "" for any other value
+# armOf -- the name of the arm a variant's value is, "" for any other value
 armOf: function {f: DataFile.view v: ztypes.cval} out String is {
     if v.kind.armKind then return (zast.poolTextCopy pool: f.check.prog.names ref: v.armName)
     if v.kind.aggKind.not then return "".string
     o: f.check.st
     if o.some then {
         g: o.typing.constAggs.get i: v.aggId.u64
-        if g.kind.staticChoice then return (zast.poolTextCopy pool: f.check.prog.names ref: g.arm)
+        if g.kind.staticVariant then return (zast.poolTextCopy pool: f.check.prog.names ref: g.arm)
     }
     return "".string
 }
@@ -264,7 +264,7 @@ placeOf: function {f: DataFile.view v: ztypes.cval} out String is {
     return "".string
 }
 
-# isOfType -- whether `v` is a data value of type `typeName` that unit
+# isOfType -- whether `v` is a value of type `typeName` that unit
 # `unitName` declares (a schema's type, `toolchain.project`)
 isOfType: function {
     f: DataFile.view v: ztypes.cval unitName: StringView typeName: StringView
@@ -284,7 +284,7 @@ isOfType: function {
 }
 
 # dumpText -- every value the file defines, written back as zdata: one line per
-# definition, a nested unit as a `unit { }` block, each data value with all its
+# definition, a nested unit as a `unit { }` block, each record with all its
 # fields (defaults included). Types are the file's schema, not its values, and
 # are left out.
 dumpText: function {f: DataFile.view} out String is {
@@ -377,12 +377,12 @@ pathText: function {type: String leaf: StringView} out String is {
     return t
 }
 
-# aggText -- a list, a data value or a choice value, whole
+# aggText -- a list, a record's or a variant's value, whole
 aggText: function {st: zenv.ZSymbolTable.view ast: Ast.view row: u64} out String is {
     g: st.typing.constAggs.get i: row
     if g.kind.staticList then return (listText :st :ast :row)
-    if g.kind.staticChoice then return (choiceText :st :ast :row)
-    return (dataText :st :ast :row)
+    if g.kind.staticVariant then return (variantText :st :ast :row)
+    return (recordText :st :ast :row)
 }
 
 # listText -- a static list: `list { a b }`, each label written before its
@@ -408,9 +408,9 @@ listText: function {st: zenv.ZSymbolTable.view ast: Ast.view row: u64} out Strin
     return t
 }
 
-# choiceText -- a choice value: its arm, and in parentheses with its value
+# variantText -- a variant's value: its arm, and in parentheses with its value
 # when the arm carries one
-choiceText: function {st: zenv.ZSymbolTable.view ast: Ast.view row: u64} out String is {
+variantText: function {st: zenv.ZSymbolTable.view ast: Ast.view row: u64} out String is {
     g: st.typing.constAggs.get i: row
     arm: (
         pathText
@@ -426,7 +426,7 @@ choiceText: function {st: zenv.ZSymbolTable.view ast: Ast.view row: u64} out Str
     return t
 }
 
-# fieldNameIds -- the field names of data type `tid`, in declared order: its
+# fieldNameIds -- the field names of the record `tid`, in declared order: its
 # run of rows the check recorded (ZTyping.fieldsOf)
 fieldNameIds: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} out ListVal zast.nameid is {
     nameIds: ListVal zast.nameid
@@ -439,9 +439,9 @@ fieldNameIds: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} out ListVal 
     return nameIds
 }
 
-# dataText -- a data value: `(type field: value ...)`, every field in declared
+# recordText -- a record's value: `(type field: value ...)`, every field in declared
 # order, its default where the construction left it out
-dataText: function {st: zenv.ZSymbolTable.view ast: Ast.view row: u64} out String is {
+recordText: function {st: zenv.ZSymbolTable.view ast: Ast.view row: u64} out String is {
     g: st.typing.constAggs.get i: row
     nameIds: fieldNameIds :st tid: g.tid
     t: "(".string

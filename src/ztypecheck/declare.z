@@ -403,10 +403,8 @@ indexDeclObjInner: function {
     objNodeId: zast.nodeid
 } is {
     ob: objRefAt :ast nid: objNodeId
-    if ob.kind.dataDef or ob.kind.choiceDef then st.typing.staticTypesSeen = true
-    if ob.kind.choiceDef then st.walk.choiceNames.add item: (st.typing.declNameOf :declId)
     if ob.nid.notZero then {
-        isArm: ob.kind.variantDef or ob.kind.unionDef or ob.kind.choiceDef
+        isArm: ob.kind.variantDef or ob.kind.unionDef
         kIit: u64
         for kIit < ob.nis loop {
             iId: zast.objIsItemAt :ast nid: ob.nid i: kIit
@@ -4087,17 +4085,6 @@ resolveRecord: function {
     asItems: objAsItemsOf :ast nid: rnode.nid
     isgen: zast.itemsHaveGenericParam :ast items: asItems
     unitTmpl: nestedTemplateUnit :st :ast :scope :unitDecl nameId: defNameId
-    if rnode.kind == zast.objectkind.dataDef then {
-        st.reg.setStatic typeId: rt value: true
-        (
-            refuseStaticShape
-            :st
-            defName: (zast.nameTextAt :ast ref: defNameId).stringView
-            :rnode
-            ownParams: isgen
-            inGenericUnit: unitTmpl.notZero
-        )
-    }
     if unitTmpl.notZero then isgen = true
     ridDecl: st.typing.declIdOfType typeId: rid
     # BOTH NAMES, INDEPENDENTLY (synthComparisonPair): asking about `==` alone
@@ -4499,10 +4486,6 @@ resolveVariant: function {
     pvGrants_vvid: ListVal zast.nameid
     scanVisibility :st :ast onode: vnode valtype: true grants: pvGrants_vvid
     st.reg.setValtype typeId: variantTid value: true
-    # a choice's values are static: set before its arms resolve, so an arm may
-    # carry an untyped number (fieldSlotTid)
-    isChoice: vnode.kind == zast.objectkind.choiceDef
-    if isChoice then st.reg.setStatic typeId: variantTid value: true
     vDecl: st.typing.declIdOfType typeId: variantTid
     isgen: false
     onIsgen: ast.nodes.get i: vnode.nid
@@ -4510,14 +4493,6 @@ resolveVariant: function {
         isgen = zast.itemsHaveGenericParam :ast items: onIsgen.asItems
     }
     unitTmplV: nestedTemplateUnit :st :ast :scope :unitDecl nameId: defNameId
-    if isChoice then (
-        refuseStaticShape
-        :st
-        defName: (zast.nameTextAt :ast ref: defNameId).stringView
-        rnode: vnode
-        ownParams: isgen
-        inGenericUnit: unitTmplV.notZero
-    )
     if unitTmplV.notZero then isgen = true
     vAsItems: zast.kidspan first: 0 count: 0
     vOn: ast.nodes.get i: vnode.nid
@@ -4581,9 +4556,7 @@ resolveVariant: function {
             # skip only the offending arm: aborting the whole definition would
             # leave every LATER arm unresolved and report each use of one as a
             # missing member, burying the real mistake under its own fallout
-            armPayloadV: "String"
-            if isChoice then armPayloadV = "text"
-            armBadV: refuseArmForm :st :ast ownerTid: variantTid :fm payload: armPayloadV
+            armBadV: refuseArmForm :st :ast ownerTid: variantTid :fm payload: "text"
             if armBadV then continue
             if (refuseSelfNamedMember :st :ast ownerTid: variantTid :fm) then continue
             # an arm over the variant's own parameter (`(Cell t: t)`) is a
@@ -4598,7 +4571,7 @@ resolveVariant: function {
                 oId: fm.operation
                 thisName: defNameId
             )
-            if (memberaccess.refuseArmPayload :st :ast :fm :defNameId :cid :isChoice) then continue
+            if (memberaccess.refuseArmPayload :st :ast :fm :defNameId :cid) then continue
             st.typing.setMemberType parentTypeId: variantTid nameId: fm.name childTypeId: cid
             (
                 typeref.recordArmPayload
@@ -4695,40 +4668,6 @@ unionCustomTagId: function {
         }
     }
     return (tagsource row: 0 decl: ztypes.declid)
-}
-
-# refuseStaticShape -- a data type or a choice declares its layout by its
-# fields or arms and is concrete: it cannot be native, take type parameters,
-# or be declared in a generic unit, since each instance of that unit would
-# need its own.
-refuseStaticShape: function {
-    st: zenv.ZSymbolTable
-    defName: StringView
-    rnode: objref
-    # whether it declares type parameters of its own
-    ownParams: bool
-    inGenericUnit: bool
-} is {
-    noun: "data type"
-    parts: "fields"
-    if rnode.kind == zast.objectkind.choiceDef then {
-        noun = "choice"
-        parts = "arms"
-    }
-    msg: String
-    if rnode.isNative then msg = "'\{defName}' is a \{noun}: its \{parts} declare its layout, so it cannot be native"
-    if ownParams then msg = "'\{defName}' is a \{noun}: a \{noun} cannot take type parameters"
-    if inGenericUnit then msg = "'\{defName}' is a \{noun}: a \{noun} cannot be declared in a generic unit"
-    if msg.length == 0 then return
-    (
-        addError
-        :st
-        nodeid: rnode.nid
-        lineno: rnode.lineno
-        colno: rnode.colno
-        e: zast.err.typeError
-        :msg
-    )
 }
 
 # refuseReftypeBounds -- a valtype template's parameter bound must admit
@@ -5176,7 +5115,7 @@ refuseArmForm: function {
     # the variant or union
     ownerTid: ztypes.tid
     fm: argref
-    # the payload type the hint offers: a choice carries text
+    # the payload type the hint offers: a variant carries text
     payload: "String"
 } out bool is {
     if (
@@ -5291,7 +5230,7 @@ refuseStringArmPayload: function {
     # the arm's declaration, whose root is tested and whose name the message
     # names
     fm: argref
-    # the payload type the hint offers: a choice carries text
+    # the payload type the hint offers: a variant carries text
     payload: "String"
 } out bool is {
     aop: ast.nodes.getView i: fm.operation
@@ -6213,20 +6152,14 @@ refuseEmptyObjectDef: function {
     if defn.nis > 0 then return
     if defn.isNative then return
     if defn.kind == zast.objectkind.protocolDef then return
-    holdsData: (
-        (defn.kind == zast.objectkind.recordDef) or
-        (defn.kind == zast.objectkind.classDef) or
-        (defn.kind == zast.objectkind.dataDef)
-    )
+    holdsData: (defn.kind == zast.objectkind.recordDef) or (defn.kind == zast.objectkind.classDef)
     if defn.nas > 0 when holdsData.not then return
     msg: "'\{defName}' is an empty object definition — it declares no fields and no members"
     hint: "give it a field, give it a member, or mark it `is native` when the runtime owns its layout".string
     if defn.nas > 0 then {
-        msg = "'\{defName}' declares no fields — a record, class or data type holds its data in fields"
+        msg = "'\{defName}' declares no fields — a record or class holds its data in fields"
         hint = "give it a field, or mark it `is native` when the runtime owns its layout".string
     }
-    # a data type cannot be native (refuseDataShape)
-    if defn.kind == zast.objectkind.dataDef then hint = "give it a field".string
     note: String
     (
         addErrorWithHint
@@ -6393,11 +6326,7 @@ refuseIdleAsItems: function {
 } is {
     n: ast.nodes.get i: defn.nid
     if n.objectdef.not then return
-    isSum: (
-        (defn.kind == zast.objectkind.unionDef) or
-        (defn.kind == zast.objectkind.variantDef) or
-        (defn.kind == zast.objectkind.choiceDef)
-    )
+    isSum: (defn.kind == zast.objectkind.unionDef) or (defn.kind == zast.objectkind.variantDef)
     owner: zast.nameTextAt :ast ref: nameId
     for each amId: (zast.kidsOf :ast span: n.asItems) loop {
         am: argRefAt :ast nid: amId
@@ -6441,7 +6370,7 @@ idleAsItemReason: function {
     isTag: am.name == zast.wellKnown.slot.wkTag
     mname: zast.nameTextAt :ast ref: am.name
     if isSum.not when readsTag or isTag then {
-        hint.append "only a union, a variant or a choice has a `tag` entry"
+        hint.append "only a union or a variant has a `tag` entry"
         return "'\{mname}' says how arms are numbered, and '\{owner}' has no arms"
     }
     # `tag: tag` names itself, which its reading reports
@@ -6528,11 +6457,7 @@ resolveObjectDef: function {
                 resolveRecord :st scope: rf :ast :unitDecl defNameId: nameId rnode: defn
             }
         }
-    } case dataDef then {
-        resolveRecord :st scope: rf :ast :unitDecl defNameId: nameId rnode: defn
     } case variantDef then {
-        resolveVariant :st scope: rf :ast :unitDecl defNameId: nameId vnode: defn
-    } case choiceDef then {
         resolveVariant :st scope: rf :ast :unitDecl defNameId: nameId vnode: defn
     } case unionDef then {
         resolveUnion :st scope: rf :ast :unitDecl defNameId: nameId vnode: defn

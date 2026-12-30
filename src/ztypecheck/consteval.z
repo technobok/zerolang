@@ -89,32 +89,6 @@ literalFitsMessage: function {
     return "Value \{lit} overflows \{target}: its nearest \{target} is an infinity"
 }
 
-# refuseWideAggItem -- an untyped number in a data value run time reaches is
-# an i64 or an f64 there: one outside it is refused at the use `at`.
-refuseWideAggItem: function {
-    ast: Ast.view st: zenv.ZSymbolTable v: ztypes.cval at: zast.nodeid
-} is {
-    if v.numTid.notZero or at.isZero then return
-    if v.bigId == 0 when (constPastF64 :st :v).not then return
-    tk: ztypes.numkind.i64Type
-    if v.kind.fvalKind then tk = ztypes.numkind.f64Type
-    m: constFitsKindMessage :st :v k: tk spelling: ""
-    if m.length == 0 then return
-    n: ast.nodes.getView i: at
-    (
-        addErrorWithHint
-        :st
-        nodeid: at
-        lineno: (nodeLine :n)
-        colno: (nodeCol :n)
-        e: zast.err.typeError
-        msg: m
-        note: String
-        hint: "a data value used at run time holds an untyped number as an i64 or an f64".string
-        width: 1
-    )
-}
-
 # cmpop -- the comparison operators, as the folder applies them
 cmpop: variant {
     # none of these
@@ -2458,7 +2432,7 @@ constTextPiece: function {
     return (constOptionNone :st :ast elem: txT)
 }
 
-# constOptionSome -- the option constant `some item`: a choice-shaped value of
+# constOptionSome -- the option constant `some item`: a variant's value of
 # the optionval over the item's own type, its arm `some`.
 constOptionSome: function {st: zenv.ZSymbolTable ast: Ast item: ztypes.cval} out ztypes.cval is {
     ot: optionvalOver :st :ast elem: (statics.constValueTid :ast :st scope: ztypes.declid v: item)
@@ -2469,7 +2443,7 @@ constOptionSome: function {st: zenv.ZSymbolTable ast: Ast item: ztypes.cval} out
         :st
         shape: (
             ztyping.aggshape
-            kind: ztyping.constaggkind.staticChoice
+            kind: ztyping.constaggkind.staticVariant
             tid: ot
             arm: zast.wellKnown.slot.wkSome
             elem: ztypes.tid.zero
@@ -2518,7 +2492,7 @@ optionPayloadTid: function {
 } out ztypes.tid is {
     t: ztypes.tid
     if v.kind.armKind then t = v.armTid
-    if v.kind.aggKind when (st.typing.constAggs.get i: v.aggId.u64).kind.staticChoice then {
+    if v.kind.aggKind when (st.typing.constAggs.get i: v.aggId.u64).kind.staticVariant then {
         t = (st.typing.constAggs.get i: v.aggId.u64).tid
     }
     if t.isZero then return t
@@ -2563,7 +2537,7 @@ constTextResult: function {
 
 # constOfBinopFold -- the folded value of `lv <op> rv`: two tags compare by
 # ARM IDENTITY, two strings by interned text (and `+` joins), integers and
-# floats by value, two data values field by field. noConst for anything else.
+# floats by value, two records field by field. noConst for anything else.
 constOfBinopFold: function {
     st: zenv.ZSymbolTable
     scope: ztypes.declid
@@ -2602,7 +2576,7 @@ constOfBinopFold: function {
         if cop.other.not then return (constCompareInt :st :ast op: cop :lv :rv)
         return (constArithInt :st nodeid: nid lineno: ln colno: co op: (arithOpOf :opnId) :lv :rv)
     }
-    # a choice arm that carries nothing is never a value that carries one
+    # an arm that carries nothing is never a value that carries one
     # two function references are equal when they name one function
     if lv.kind.fnKind when rv.kind.fnKind then {
         if cop.eq then return (boolConst :st :ast v: lv.fnDecl == rv.fnDecl)
@@ -2655,9 +2629,9 @@ constOfArmsFold: function {
     return ztypes.noConst
 }
 
-# constOfArmAggEq -- `==` or `!=` between a choice arm that carries nothing
-# and a choice value that carries one: never equal by the generated `==`.
-# noConst for another operator, another pair, and a choice whose `==` is
+# constOfArmAggEq -- `==` or `!=` between an arm that carries nothing
+# and a variant's value that carries one: never equal by the generated `==`.
+# noConst for another operator, another pair, and a variant whose `==` is
 # written (eqIsWritten).
 constOfArmAggEq: function {
     st: zenv.ZSymbolTable
@@ -2671,7 +2645,7 @@ constOfArmAggEq: function {
     ag: lv
     if rv.kind.aggKind then ag = rv
     agRow: st.typing.constAggs.get i: ag.aggId.u64
-    if agRow.kind.staticChoice.not then return ztypes.noConst
+    if agRow.kind.staticVariant.not then return ztypes.noConst
     if (eqIsWritten :ast :st tid: agRow.tid) then return ztypes.noConst
     return (boolConst :ast :st v: cop.ne)
 }
@@ -2692,8 +2666,8 @@ eqIsWritten: function {ast: Ast.view st: zenv.ZSymbolTable.view tid: ztypes.tid}
     return src.written or src.negated
 }
 
-# constOfAggEq -- `lv == rv` or `lv != rv` over two data or choice values,
-# folded. The generated `==` compares the fields in order (a choice value's
+# constOfAggEq -- `lv == rv` or `lv != rv` over two records or variants,
+# folded. The generated `==` compares the fields in order (a variant's
 # arm, then its one value), each with its own `==`, so each
 # pair folds as that comparison: an untyped number exactly, as written, where
 # run time compares the i64 or f64 it is emitted as. noConst for another
@@ -2712,7 +2686,7 @@ constOfAggEq: function {
 } out ztypes.cval is {
     cop: cmpOpOf :opnId
     if (cop.eq or cop.ne).not then return ztypes.noConst
-    isData: false
+    hasParts: false
     sameArm: false
     lt: ztypes.tid
     rt: ztypes.tid
@@ -2722,9 +2696,9 @@ constOfAggEq: function {
     {
         la: st.typing.constAggs.get i: lv.aggId.u64
         ra: st.typing.constAggs.get i: rv.aggId.u64
-        isData = la.kind.staticData and ra.kind.staticData
-        # a choice value: its arm, then the value it carries
-        if la.kind.staticChoice when ra.kind.staticChoice then isData = true
+        hasParts = la.kind.staticRecord and ra.kind.staticRecord
+        # a variant's value: its arm, then what it carries
+        if la.kind.staticVariant when ra.kind.staticVariant then hasParts = true
         sameArm = la.arm == ra.arm
         lt = la.tid
         rt = ra.tid
@@ -2732,7 +2706,7 @@ constOfAggEq: function {
         rs = ra.itemStart
         n = la.itemCount
     }
-    if isData.not or (lt != rt) then return ztypes.noConst
+    if hasParts.not or (lt != rt) then return ztypes.noConst
     eqSrc: (
         conform.valOpSource
         :ast
@@ -3008,7 +2982,7 @@ constOfCall: function {
         )
     }
     ch: (
-        statics.constOfStaticChoice
+        statics.constOfStaticVariant
         :st
         :scope
         :ast
@@ -3379,11 +3353,13 @@ stampConstAt: function {
     cv: statics.evalConstNode :st :unitDecl scope: st.curScope :ast :nid
     got: st.walk.consts.fail
     st.walk.consts.fail = held
-    # a function a static value holds is called where it is read in a body: the
+    # a function a constant holds is called where it is read in a body: the
     # read is the call, and its value is the call's, at run time. The call
-    # names the function (the emitter's foldedFnRefC), so a data value at the
-    # path's base is read for that field alone and reaches nothing
+    # names the function (the emitter's foldedFnRefC), so a record at the
+    # path's base is read for that field alone and reaches nothing, unless
+    # the function takes it as its receiver
     if cv.kind.fnKind then {
+        if (statics.heldFnTakesRecord :st :ast :nid) then return
         markOperandsTaken :st :ast mono: st.typing.curMonoStamp :nid
         return
     }
@@ -3584,7 +3560,7 @@ useSiteAsks: function {
     if plan.shape.dottedpath.not then return true
     if (foldedToString :st nid: plan.parentId) then return true
     if (foldedToNumber :st nid: plan.parentId) then return true
-    # `first.key` reads a field of a folded data value, `o.none` an arm
+    # `first.key` reads a field of a folded record, `o.none` an arm
     # predicate of a folded option
     {
         pv: st.typing.nodeConstAt nid: plan.parentId

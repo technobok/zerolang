@@ -3081,11 +3081,8 @@ typeKindTextOpt: function {
             result = "class".string
         } case recordType then {
             result = "record".string
-            # a static record is declared `data`, a static variant `choice`
-            if (o.reg.isStaticOf :tid) then result = "data".string
         } case variantType then {
             result = "variant".string
-            if (o.reg.isStaticOf :tid) then result = "choice".string
         } case unionType then {
             result = "union".string
         } case facetType then {
@@ -4714,9 +4711,9 @@ navResolve: function {
         owner: (declOwnerOf o: snap.st declId: ca)
         declId: ca
     )
-    # a unit-level static value is folded with no stamps on its nodes
+    # a constant with parts is folded with no stamps on its nodes
     if base.vid.isZero when base.tid.isZero when base.declId.isZero then {
-        sd: staticValuePartDecl :snap :sp :docRel row: hit
+        sd: constantPartDecl :snap :sp :docRel row: hit
         if sd.notZero then base = (
             navtarget
             vid: ztypes.vid
@@ -4750,13 +4747,13 @@ navResolve: function {
     return (optionval.some found)
 }
 
-# staticValuePartDecl -- the declaration a part of a unit-level static value
-# names, `form.template "x"` or `(row key: "k")`: the head a data type or a
-# choice, the member after a choice its arm, a label the data type's field.
+# constantPartDecl -- the declaration a part of a unit-level constant
+# names, `form.template "x"` or `(row key: "k")`: the head a variant or a
+# record, the member after a variant its arm, a label the record's field.
 # The checker folds such a value without stamping its nodes
 # (constOfStaticFields), so each is resolved by name in the document's unit,
 # as caseArmDecl resolves an arm. 0 for any other row.
-staticValuePartDecl: function {
+constantPartDecl: function {
     snap: zcheck.CheckResult sp: Spans.view docRel: StringView row: spanrow
 } out ztypes.declid is {
     ud: docUnitDecl r: snap rel: docRel
@@ -4786,7 +4783,7 @@ staticValuePartDecl: function {
     return (declChildOf :snap declId: td nameId: row.name)
 }
 
-# staticTypeDeclNamed -- the data type or choice `unitDecl` declares as
+# staticTypeDeclNamed -- the record or variant `unitDecl` declares as
 # `nameId`; 0 for a name that is none.
 staticTypeDeclNamed: function {
     snap: zcheck.CheckResult unitDecl: ztypes.declid nameId: zast.nameid
@@ -4796,8 +4793,10 @@ staticTypeDeclNamed: function {
     if o.some then {
         d: o.typing.declFindChild parentDeclId: unitDecl :nameId
         if d.isZero then return d
-        dt: (o.typing.decls.get i: d).typeId
-        if (o.reg.isStaticOf tid: dt) then return d
+        row: o.typing.decls.get i: d
+        if row.kind.typeDecl.not then return ztypes.declid.zero
+        tt: o.reg.typetypeOf typeId: row.typeId
+        if tt.recordType or tt.variantType then return d
     }
     return ztypes.declid.zero
 }
@@ -6544,8 +6543,6 @@ addKeywords: function {sink: (MapRV String v: u8)} is {
     addCand :sink name: "variant" kind: 14
     addCand :sink name: "protocol" kind: 14
     addCand :sink name: "facet" kind: 14
-    addCand :sink name: "data" kind: 14
-    addCand :sink name: "choice" kind: 14
     addCand :sink name: "list" kind: 14
     addCand :sink name: "if" kind: 14
     addCand :sink name: "then" kind: 14
@@ -7634,10 +7631,6 @@ placeOpenedBy: function {prev: zlexer.toktype decl: zlexer.toktype} out dotplace
         return dotplace.unmarked
     } case protocolTok then {
         return dotplace.unmarked
-    } case dataTok then {
-        return dotplace.unmarked
-    } case choiceTok then {
-        return dotplace.unmarked
     } case listTok then {
         return dotplace.unmarked
     } else {
@@ -7665,10 +7658,6 @@ isDeclaratorTok: function {tt: zlexer.toktype} out bool is {
     } case facetTok then {
         return true
     } case protocolTok then {
-        return true
-    } case dataTok then {
-        return true
-    } case choiceTok then {
         return true
     } case typedefTok then {
         return true

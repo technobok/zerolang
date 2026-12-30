@@ -5,7 +5,7 @@
 # the `create` the compiler makes, or by an arm: a `create` the type writes runs
 # code, so its value is known only when the program runs. What the type is comes
 # from here; the value is a row of ztyping.constAggs (statics.constOfStaticFields,
-# statics.constOfStaticChoice).
+# statics.constOfStaticVariant).
 
 # constcall -- a value a constant builds, as it is written: `(head args)`
 constcall: record {
@@ -254,7 +254,7 @@ misnamesArm: function {
     td: statics.typeDeclAtPath :st :ast :scope nid: dp.parent
     op: ast.nodes.getView i: (statics.declOperationOf :st :ast declId: td)
     if op.objectdef.not then return false
-    if (op.kind.variantDef or op.kind.choiceDef).not then return false
+    if op.kind.variantDef.not then return false
     leaf: atomNameId :ast n: (ast.nodes.getView i: dp.child)
     if leaf == zast.wellKnown.slot.wkCreate then return false
     return (st.typing.declFindChild parentDeclId: td nameId: leaf).isZero
@@ -265,9 +265,7 @@ misnamesArm: function {
 # Whether its parts can be constants is asked of each value
 # (statics.staticFieldValue), not here.
 isOfConstants: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} out bool is {
-    if tid.isZero then return false
-    if (st.reg.isStaticOf :tid) then return true
-    if (holdsParts :st :tid).not then return false
+    if tid.isZero or (holdsParts :st :tid).not then return false
     return (memberaccess.isPlaceholder :st :tid).not
 }
 
@@ -275,7 +273,6 @@ isOfConstants: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} out bool is
 # a record the compiler makes the `create` of, or a variant
 buildsConstants: function {st: zenv.ZSymbolTable.view ast: Ast.view tid: ztypes.tid} out bool is {
     if (isOfConstants :st :tid).not then return false
-    if (st.reg.isStaticOf :tid) then return true
     if (st.reg.typetypeOf typeId: tid) == ztypes.ztypetype.variantType then return true
     return (writtenCreate :st :ast :tid).isZero
 }
@@ -730,7 +727,7 @@ refuseBuiltDefinition: function {
         nameId: defNameId
     )
     if v.isConst or (st.typing.reportCount > from) or st.walk.consts.fail.failed then return
-    # an arm written by a wrong name is refused for that (statics.constOfStaticChoice)
+    # an arm written by a wrong name is refused for that (statics.constOfStaticVariant)
     if (misnamesArm :st :ast :scope head: defn.callable) then return
     tid: typeBuilt :st :ast :scope nid: defn.nid
     if (buildsConstants :st :ast :tid) then return
@@ -759,9 +756,8 @@ refuseHeldType: function {
     ln: u32
     co: u32
 } is {
-    # refused where a data type declares it (memberaccess.refuseNonStaticMember), and
-    # a reference type where any value type does
-    if (st.reg.isStaticOf tid: given.tid) or (st.reg.isReftypeOf tid: ftid) then return
+    # a reference type is refused where the type declares the member
+    if (st.reg.isReftypeOf tid: ftid) then return
     if (memberaccess.isPlaceholder :st tid: ftid) then return
     owner: specWrittenName :st :ast tid: given.tid
     held: specWrittenName :st :ast tid: ftid
@@ -793,6 +789,8 @@ refuseUndeclaredFields: function {
     for k < def.nis loop {
         field: argRefAt :ast nid: (zast.objIsItemAt :ast nid: def.nid i: k)
         k = k + 1
+        # a function's type is read when it is first asked for (declare.resolveMethodFnLazy)
+        if (ast.nodes.getView i: field.operation).functiondef then continue
         if (st.typing.declChildOfId parentTypeId: own nameId: field.name).none then open = true
     }
     if open.not then return false
@@ -818,7 +816,7 @@ refuseUndeclaredFields: function {
 refuseHoldingOwner: function {
     st: zenv.ZSymbolTable ast: Ast.view ownerTid: ztypes.tid dm: argref tid: ztypes.tid
 } out bool is {
-    if (holdsParts :st tid: ownerTid).not or (st.reg.isStaticOf tid: ownerTid) then return false
+    if (holdsParts :st tid: ownerTid).not then return false
     if (numerics.holdsByValue :st root: tid owner: ownerTid).not then return false
     tn: specWrittenName :st :ast tid: ownerTid
     (

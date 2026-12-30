@@ -643,9 +643,8 @@ cvalText: function {
     return "".string
 }
 
-# aggCvalText -- cvalText for an aggregate: a data value is the address of its
-# static object (writeDemandedAggs), a record's or a variant's value that object
-# itself, a list the view of its array.
+# aggCvalText -- cvalText for an aggregate: a record's or a variant's value is its
+# static object, read whole (writeDemandedAggs), a list the view of its array.
 aggCvalText: function {
     prog: Program.view ctx: Ctx v: ztypes.cval facts: exprfacts.borrow
 } out String is {
@@ -656,14 +655,7 @@ aggCvalText: function {
         text: (listValueC :prog :ctx row: v.aggId)
     )
     noteAggUse :ctx row: v.aggId
-    # a record or a variant is held by value: its static object, read whole
-    isHandle: (
-        argforms.isStaticHandle
-        :prog
-        tid: (prog.typing.constAggs.get i: v.aggId.u64).tid
-    )
-    text: if isHandle then "(&_zag\{v.aggId})" else "_zag\{v.aggId}"
-    return (stating :facts from: constFacts :text)
+    return (stating :facts from: constFacts text: "_zag\{v.aggId}")
 }
 
 # namesStaticObject -- the text `av` of the value `nid` is the static object of a constant
@@ -2008,9 +2000,9 @@ emitLiteralPools: function {
     }
 }
 
-# writeDemandedAggs -- each static value run time reaches (constagg.reached)
+# writeDemandedAggs -- each aggregate run time reaches (constagg.reached)
 # that written C spells (noteAggUse) and is not yet written, as the static
-# storage its handles point at: a record's or a variant's value as `static const
+# storage that is read: a record's or a variant's value as `static const
 # <type>_t _zag<row> = { ... };` (staticPartsInit), and a list as its array
 # (emitStaticListArray).
 # Each row's text is kept apart (appendWrittenAggs writes them in row order: a
@@ -2053,10 +2045,10 @@ writeDemandedAggs: function {prog: Program.view ctx: Ctx} out bool is {
 
 # staticPartsInit -- row `row`, a record's or a variant's value, as a constant
 # initializer: the braces of its fields (staticRecordInit) or of its arm
-# (staticChoiceInit).
+# (staticVariantInit).
 staticPartsInit: function {prog: Program.view ctx: Ctx row: u64} out String is {
-    if (prog.typing.constAggs.get i: row).kind.staticChoice then return (
-        staticChoiceInit
+    if (prog.typing.constAggs.get i: row).kind.staticVariant then return (
+        staticVariantInit
         :prog
         :ctx
         :row
@@ -2119,7 +2111,7 @@ emitStaticFnProtos: function {
     for k < count loop {
         v: prog.typing.constAggItems.get i: start + k
         k = k + 1
-        if v.kind.aggKind when (writtenInside :prog row: v.aggId) then (
+        if v.kind.aggKind when (prog.typing.constAggs.get i: v.aggId.u64).kind.staticList.not then (
             emitStaticFnProtos
             :prog
             :ctx
@@ -2161,7 +2153,6 @@ emitStaticListArray: function {
     buf: String.borrow
 } is {
     ect: nativerows.staticListElemCType :prog :ctx row: id
-    est: nativerows.staticListStoredC ect: ect.stringView
     elems: String
     k: u64
     for k < count loop {
@@ -2169,7 +2160,7 @@ emitStaticListArray: function {
         elems.append (listItemText :prog :ctx row: id slot: k)
         k = k + 1
     }
-    if count > 0 then buf.append "static const \{est} _zag\{id}[] = {\{elems}};\n\n"
+    if count > 0 then buf.append "static const \{ect} _zag\{id}[] = {\{elems}};\n\n"
 }
 
 # noteAggUse -- written C spells static aggregate row `row` (`_zag<row>`): it
@@ -2245,11 +2236,11 @@ staticListInit: function {prog: Program.view ctx: Ctx row: u64} out String is {
     return "{ .length = \{n}, .data = _zag\{row} }"
 }
 
-# staticChoiceInit -- choice row `row` as a constant initializer: its tag and
+# staticVariantInit -- variant row `row` as a constant initializer: its tag and
 # the value its arm carries, in the arm's member of the payload union, spelled
-# as a field of a static object is (staticAggItemText). A choice is held by
+# as a field of a static object is (staticAggItemText). A variant is held by
 # value, so this is the value itself wherever it lands.
-staticChoiceInit: function {
+staticVariantInit: function {
     prog: Program.view
     ctx: Ctx
     row: u64
@@ -2272,19 +2263,11 @@ staticChoiceInit: function {
     return "{ .tag = \{tg}, .data = { .\{mc} = \{it} } }"
 }
 
-# writtenInside -- the value of row `row`, a part of another, is written in it: a record or a
-# variant, where a list is an array of its own and a data value an object of its own
-writtenInside: function {prog: Program.view row: u64} out bool is {
-    if (prog.typing.constAggs.get i: row).kind.staticList then return false
-    return (argforms.isStaticHandle :prog tid: (prog.typing.constAggs.get i: row).tid).not
-}
-
-# staticAggItemText -- one field of a static object as a constant initializer:
-# a string as the bytes themselves (the pool's `_zcsN` view is no constant
-# expression), a data value as its object's address, a record's or a variant's
-# value as its braces (staticPartsInit), a function reference as the function, an arm as
-# its bool or its tag alone, and a number as cvalText spells it at the field's
-# type.
+# staticAggItemText -- one field of a static object as a constant initializer: a
+# string as the bytes themselves (the pool's `_zcsN` view is no constant
+# expression), a list as its view, a record's or a variant's value as its braces
+# (staticPartsInit), a function reference as the function, an arm as its bool or
+# its tag alone, and a number as cvalText spells it at the field's type.
 staticAggItemText: function {
     prog: Program.view
     ctx: Ctx
@@ -2295,12 +2278,7 @@ staticAggItemText: function {
     if v.kind.aggKind when (prog.typing.constAggs.get i: v.aggId.u64).kind.staticList then {
         return (staticListInit :prog :ctx row: v.aggId)
     }
-    if v.kind.aggKind when (writtenInside :prog row: v.aggId) then return (
-        staticPartsInit
-        :prog
-        :ctx
-        row: v.aggId
-    )
+    if v.kind.aggKind then return (staticPartsInit :prog :ctx row: v.aggId)
     # a function reference is the function itself, whose address is a constant
     if v.kind.fnKind then return (
         spelledCname

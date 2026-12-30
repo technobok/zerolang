@@ -1037,9 +1037,9 @@ memberWord: list {
 
 # nativeWord -- the words the rows and the runtime fragments spell that the
 # loader acts on: the demand a unit-wide row answers, the runtime units it
-# orders specially, the two type holes the emitter fills itself, and the arms
-# of a checked file's choices.
-# Read through a zast.Vocab (ctx.nativeWords), never compared as text.
+# orders specially, the two type holes the emitter fills itself, and the arms of
+# a checked file's variants. Read through a zast.Vocab (ctx.nativeWords), never
+# compared as text.
 nativeWord: list {
     unitDemand: "@unit"
     unitPrelude: "prelude"
@@ -1047,7 +1047,7 @@ nativeWord: list {
     holeStringView: "StringView"
     # the unit whose implementation file holds the foundation
     unitSystem: "system"
-    # the arms of a checked implementation file's choices, by name (checkedRow)
+    # the arms of a checked implementation file's variants, by name (checkedRow)
     armValue: "value"
     armSimple: "simple"
     armArgument: "argument"
@@ -1730,11 +1730,6 @@ Ctx: class {
     order: OrderState
     # the statement being written: its temporaries, labels and returns
     stmt: StatementState
-    # every variable holding a data value: a handle, read through with `->`
-    # (noteStaticVids, once per program)
-    staticVids: IdSet ztypes.vid
-    # every data type, so a variable narrowed to one reads through its handle
-    staticTids: IdSet ztypes.tid
     # what is known of a value in the branch being written
     narrow: NarrowState
     # the generator function being written
@@ -1789,10 +1784,6 @@ Ctx: class {
 # lasts.
 isPtrVid: function {ctx: Ctx.view vid: ztypes.vid} out bool is {
     if vid.isZero then return false
-    if (ctx.staticVids.has item: vid) then return true
-    # narrowed to a data value: the payload is a handle
-    nt: (narrowfacts.varTidGet xs: ctx.narrow.tid :vid).or d: ztypes.tid.zero
-    if nt.notZero when (ctx.staticTids.has item: nt) then return true
     if (ctx.stmt.ptrVids.contains item: vid).not then return false
     return (narrowfacts.varEntryHas xs: ctx.narrow.box :vid).not
 }
@@ -1805,9 +1796,6 @@ pathIsPointer: function {
     ctx: Ctx
     n: astnode.view
 } out bool is {
-    # a data value is a handle, however it is reached
-    nStamp: stampIdOf :prog nid: (zast.nodeIdOf :n)
-    if (argforms.isStaticHandle :prog tid: nStamp) then return true
     # a stored field's payload is spelled as the value it is
     if (narrowfacts.fieldAliasAt :prog narrow: ctx.narrow nid: (zast.nodeIdOf :n)) > 0 then {
         return false
@@ -2565,8 +2553,6 @@ typeRefC: function {
     if isUserStruct then {
         emitplan.noteTypeUse :ctx tid: cid
         rc: types.ctxCnameView :ctx tid: cid
-        # a data value is a handle to its static object
-        if (argforms.isStaticHandle :prog tid: cid) then return "const \{rc}_t*"
         rt: "\{rc}_t"
         return rt
     }
@@ -2749,6 +2735,8 @@ MonoWork: class {
     wUgUnion: ListVal ztypes.tid
     # the OptionView instances still owed emission
     wOptView: ListVal ztypes.tid
+    # the element types of the static lists run time walks (types.collectWalkedElems)
+    walkedElems: IdSet ztypes.tid
     # the arrays still owed emission
     wArr: ListVal ztypes.tid
     # the list views still owed emission

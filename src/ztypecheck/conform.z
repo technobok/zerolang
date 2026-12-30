@@ -54,17 +54,17 @@ isListViewMember: function {nameId: zast.nameid} out bool is {
     return nameId == zast.wellKnown.slot.wkByteView
 }
 
-# lacksZero -- the type has no zero value: a data type (a handle to a value the
-# compiler built), or a valtype whose zero holds one -- a record with such a
-# field, a variant whose first arm (its zero) carries one, an array of one, a
-# typedef over one.
+# lacksZero -- the type has no zero value: a function, or a valtype whose zero
+# holds one -- a record with such a field, a variant whose first arm (its zero)
+# carries one, an array of one, a typedef over one.
 lacksZero: function {
     st: zenv.ZSymbolTable.view tid: ztypes.tid seen: ListVal ztypes.tid
 } out bool is {
     if tid.isZero or (seen.contains item: tid) then return false
     seen.append tid
-    if (st.reg.isStaticOf :tid) then return true
-    if (st.reg.typetypeOf typeId: tid) == ztypes.ztypetype.variantType then {
+    tt: st.reg.typetypeOf typeId: tid
+    if tt == ztypes.ztypetype.functionType then return true
+    if tt == ztypes.ztypetype.variantType then {
         od: st.typing.declIdOfType typeId: tid
         if od.isZero or ((st.typing.declChildSlots declId: od) == 0) then return false
         a0: st.typing.declChildAt declId: od index: 0
@@ -3746,8 +3746,7 @@ valEqMissingPartSeen: function {
     parts: ListVal ztypes.tid
     valPartTids reg: st.reg typing: st.typing tid: owner :parts
     for each p: parts loop {
-        # an untyped number holds the i64 or f64 it is emitted as, and compares
-        # as that number does
+        # a literal type, the arm of a compile-time sum: no value has it
         if (isLiteralTypeId reg: st.reg tid: p) then continue
         if (opIsHidden :st :ast tid: p nameId: zast.wellKnown.slot.wkOpEq) then return p
         if (valEqMissingPartSeen :ast :st tid: p :seen).notZero then return p
@@ -3789,8 +3788,8 @@ valHashMissingPartSeen: function {
     parts: ListVal ztypes.tid
     valPartTids reg: st.reg typing: st.typing tid: owner :parts
     for each p: parts loop {
-        # an untyped number hashes as the i64 it is emitted as; a float has no
-        # hash, so neither has a floatliteral
+        # a literal type, the arm of a compile-time sum: it counts as the i64 or
+        # the f64 a number of it would be, and a float has no hash
         if p == st.reg.literalFloatTid then return p
         if p == st.reg.literalIntTid then continue
         if (opIsHidden :st :ast tid: p nameId: zast.wellKnown.slot.wkHash) then return p
@@ -3888,10 +3887,19 @@ refuseListMemberWithoutElemOp: function {
     return true
 }
 
+# elemLacksZero -- `tid`, the element type of a list or an array, has no zero value
+# (lacksZero). False for a function, which neither can hold: it is refused as the
+# type argument.
+elemLacksZero: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} out bool is {
+    if (st.reg.typetypeOf typeId: tid) == ztypes.ztypetype.functionType then return false
+    seen: ListVal ztypes.tid
+    return (lacksZero :st :tid :seen)
+}
+
 # refuseZeroFill -- `resize` read on a ListVal, or `clear` on a SpanVal, whose
-# element type has no zero (lacksZero): both write zeros, as an array starts with
-# them (valuechecks.refuseZerolessArray), and a static value's would be read through
-# as if it named data. A list's own members only shorten it. True when it reported.
+# element type has no zero (elemLacksZero): both write zeros, as an array starts with
+# them (valuechecks.refuseZerolessArray), and a call of a function that is zero would
+# crash. A list's own members only shorten it. True when it reported.
 refuseZeroFill: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
@@ -3899,11 +3907,10 @@ refuseZeroFill: function {
     bt: ztypes.tid
     cnId: zast.nameid
 } out bool is {
-    if st.typing.staticTypesSeen.not or (bt == st.typing.curMonoStamp) then return false
+    if bt == st.typing.curMonoStamp then return false
     if (writesZeros :st :ast :bt :cnId).not then return false
     elem: arrayElemTid reg: st.reg tid: bt
-    seen: ListVal ztypes.tid
-    if (lacksZero :st tid: elem :seen).not then return false
+    if (elemLacksZero :st tid: elem).not then return false
     cn: zast.nameTextAt :ast ref: cnId
     en: specWrittenName :st :ast tid: elem
     n: ast.nodes.getView i: dp.child
@@ -3919,7 +3926,7 @@ refuseZeroFill: function {
             :st
             :ast
             tid: bt
-        )}' is refused: it writes zero values, and a static value has no zero"
+        )}' is refused: it writes zero values, and a function has none"
         note: "".string
         hint: "write values of '\{en}': 'append' them to the list, or 'fill' the window"
         width: cn.length

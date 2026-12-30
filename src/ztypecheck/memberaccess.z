@@ -1089,79 +1089,6 @@ isStringViewMemberId: function {nameId: zast.nameid} out bool is {
     return nameId == zast.wellKnown.slot.wkStringView
 }
 
-# staticValueNoun -- a value of static type `tid` as a message names it: "a
-# data value", or "a choice value" for a static sum.
-staticValueNoun: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} out StringView is {
-    if (st.reg.typetypeOf typeId: tid) == ztypes.ztypetype.variantType then return "a choice value"
-    return "a data value"
-}
-
-# refuseStaticMarker -- a data value is copied by binding it and is never
-# moved, borrowed or freed, so no marker applies to it: `.take`, `.borrow`,
-# `.view`, `.hold` and `.copy` are refused. True when it reported.
-refuseStaticMarker: function {
-    st: zenv.ZSymbolTable
-    ast: Ast
-    dp: dpref
-    bt: ztypes.tid
-    cnId: zast.nameid
-} out bool is {
-    if (st.reg.isStaticOf tid: bt).not then return false
-    mk: zast.markerKindOfName id: cnId
-    isMarker: (
-        mk.takeMarker or
-        mk.borrowMarker or
-        mk.viewMarker or
-        mk.holdMarker or
-        (cnId == zast.wellKnown.slot.wkCopy)
-    )
-    if isMarker.not then return false
-    mn: zast.nameTextCopy :ast ref: cnId
-    noun: staticValueNoun :st tid: bt
-    (
-        addError
-        :st
-        nodeid: dp.nid
-        lineno: dp.lineno
-        colno: dp.colno
-        e: zast.err.typeError
-        msg: "'.\{mn}' does not apply to \{noun}: it is copied by binding it, and is never moved, borrowed or freed"
-    )
-    return true
-}
-
-# refuseStaticWrite -- a data value never changes, so a write to a field of
-# one, at any depth of the target's path, is refused. Rebinding a name that
-# holds a data value is no write to it. True when it reported.
-refuseStaticWrite: function {st: zenv.ZSymbolTable ast: Ast target: zast.nodeid} out bool is {
-    if (constplaces.refuseWrite :st :ast :target) then return true
-    cur: target
-    for true loop {
-        parentId: zast.nodeid
-        {
-            n: ast.nodes.getView i: cur
-            if n.dottedpath then parentId = n.parent
-        }
-        if parentId.isZero then return false
-        pt: walkTypeOf :st nid: parentId
-        if (st.reg.isStaticOf tid: pt) then {
-            tn: ast.nodes.getView i: target
-            (
-                addError
-                :st
-                nodeid: target
-                lineno: (nodeLine n: tn)
-                colno: (nodeCol n: tn)
-                e: zast.err.typeError
-                msg: "\{staticValueNoun :st tid: pt} cannot change: this writes a part of one"
-            )
-            return true
-        }
-        cur = parentId
-    }
-    return false
-}
-
 # fieldSlotTid -- a field's declared type: the partial specialisation when the
 # typeref's argument names a generic parameter of the owning template, and the
 # ordinary named shell otherwise. Both field paths ask this rather than carrying
@@ -1188,14 +1115,9 @@ fieldSlotTid: function {
         prevOn = st.typing.declIsOnContainmentPath declId: od7
         st.typing.declSetContaining declId: od7 mark: true
     }
-    # a data field is a static position: its value is folded, never
-    # emitted as written, so it may keep a literal untyped. A sum's arm may
-    # name a literal type too: the sum is then a compile-time sum, which bounds
-    # a parameter and is never made (refuseCompileTimeSumValue)
-    if (st.reg.isStaticOf tid: ownerTid) or (isSumTid :st tid: ownerTid) then (
-        st.walk.staticLiteralTyperefs.add
-        item: oId
-    )
+    # a sum's arm may name a literal type: the sum is then a compile-time sum,
+    # which bounds a parameter and is never made (refuseCompileTimeSumValue)
+    if (isSumTid :st tid: ownerTid) then st.walk.staticLiteralTyperefs.add item: oId
     r7: typeref.resolveFieldTyperef :st :ast :unitDecl :scope nid: oId :thisName
     if od7.notZero then st.typing.declSetContaining declId: od7 mark: prevOn
     return r7
@@ -1216,7 +1138,7 @@ refuseLiteralTyperef: function {
     tid: ztypes.tid
 } is {
     if (valuechecks.isAnyLiteralTid :st :tid).not then return
-    # a list's `out` and a data field name an untyped value this way
+    # a list's `out` and a sum's arm name an untyped value this way
     if (st.walk.staticLiteralTyperefs.has item: nid) then return
     ltn: st.reg.nameOf :tid
     # only where a TYPE's name was written: the literal type's own, or an alias
@@ -2217,21 +2139,17 @@ attachDeclaredField: function {
     )
     # a refused field is still the type's field, as written: a construction
     # naming it is not refused again for an unknown argument
-    if (st.reg.isStaticOf tid: rid) then {
-        refuseNonStaticMember :st :ast :fm tid: cid
-    } else {
-        (
-            refuseReftypeMember
-            :st
-            :ast
-            :fm
-            owner: (zast.nameTextAt :ast ref: defNameId).stringView
-            tid: cid
-            what: "record field"
-            remedy: "class"
-            name: fname
-        )
-    }
+    (
+        refuseReftypeMember
+        :st
+        :ast
+        :fm
+        owner: (zast.nameTextAt :ast ref: defNameId).stringView
+        tid: cid
+        what: "record field"
+        remedy: "class"
+        name: fname
+    )
     st.typing.setMemberType parentTypeId: rid nameId: fm.name childTypeId: cid
     recordSingletonDefault :st ownerTid: rid nameId: fm.name
     if (st.reg.typetypeOf typeId: cid) == ztypes.ztypetype.functionType then {
@@ -2454,8 +2372,8 @@ tagBaseIsU8: function {
     return rr == u8t
 }
 
-# whether a variant's tag is the plain ordinal one rather than an author-
-# declared `data` tag. The truthiness rules only apply to the plain kind
+# whether a variant's tag is the plain ordinal one rather than one the
+# author declared. The truthiness rules only apply to the plain kind
 variantTagIsOrdinalPlain: function {
     ast: Ast
     st: zenv.ZSymbolTable
@@ -2504,27 +2422,15 @@ dottedParentName: function {ast: Ast.view n: astnode.view} out String is {
     }
 }
 
-# refuseArmPayload -- what an arm of a sum may not carry: a variant's, a
-# reftype (refuseReftypeMember); a choice's, anything but a static value
-# (refuseNonStaticMember). True when refused, so the arm is skipped.
+# refuseArmPayload -- an arm of a variant may not carry a reftype
+# (refuseReftypeMember). True when refused, so the arm is skipped.
 refuseArmPayload: function {
     st: zenv.ZSymbolTable
     ast: Ast
     fm: argref
     defNameId: zast.nameid
     cid: ztypes.tid
-    isChoice: bool
 } out bool is {
-    # an arm that carries nothing carries nothing a choice refuses
-    if isChoice when cid == st.typing.nullTypeId then return false
-    if isChoice then return (
-        refuseNonStaticMember
-        :st
-        :ast
-        :fm
-        tid: cid
-        arm: true
-    )
     return (
         refuseReftypeMember
         :st
@@ -2536,48 +2442,6 @@ refuseArmPayload: function {
         remedy: "union"
         name: (zast.nameTextAt :ast ref: fm.name).stringView
     )
-}
-
-# refuseNonStaticMember -- a data field holds a static value, and a choice's
-# arm carries one: a number (a literal type included), an enum (bool among
-# them), text, a function reference, a static list, a data type or a choice.
-# True when it reported.
-refuseNonStaticMember: function {
-    st: zenv.ZSymbolTable
-    ast: Ast
-    # the member, whose name the report quotes
-    fm: argref
-    tid: ztypes.tid
-    # the member is a choice's arm rather than a data field
-    arm: false
-} out bool is {
-    if tid.isZero or (statics.isStaticMemberTid :st :ast :tid) then return false
-    if (isPlaceholder :st :tid) then return false
-    # a type parameter: the data type itself is refused (refuseDataShape)
-    if (st.reg.typetypeOf typeId: tid) == ztypes.ztypetype.genericParam then return false
-    tn: specWrittenName :st :ast :tid
-    hint: String
-    if tid == (stdTid :ast :st wk: zast.wellKnown.slot.tyStringView) then {
-        hint = "a data field's string is text: declare it `text`".string
-        if arm then hint = "a choice arm's string is text: declare it `text`".string
-    }
-    name: zast.nameTextAt :ast ref: fm.name
-    what: "data field '\{name}' holds a '\{tn}': a data field holds"
-    if arm then what = "choice arm '\{name}' carries a '\{tn}': a choice arm carries"
-
-    (
-        addErrorWithHint
-        :st
-        nodeid: fm.nid
-        lineno: fm.lineno
-        colno: fm.colno
-        e: zast.err.typeError
-        msg: "\{what} static values -- numbers, bool and other enums, text, function references, static lists, data types and choices"
-        note: String
-        :hint
-        width: name.length
-    )
-    return true
 }
 
 # refuseReftypeMember -- A VALTYPE HOLDS VALUE DATA ONLY, the dual of the Box
@@ -3059,7 +2923,7 @@ recordFoldedDefault: function {
     }
     # a call that leaves the member out reads the value at run time; the
     # emitter writes it only where C spells it
-    if cv.kind.aggKind then markAggReached :ast :st id: cv.aggId at: dm.nid
+    if cv.kind.aggKind then markAggReached :st id: cv.aggId
 }
 
 # recordFoldedArmDefault -- record the default a declaration's folded value
@@ -4671,7 +4535,7 @@ refusePrivateTypePath: function {
     )
 }
 
-# typeOfValue -- the type whose members the constant `v` has: a data value's or an arm's
+# typeOfValue -- the type whose members the constant `v` has: a record's or an arm's
 # own, or the typedef a number or a string is given; 0 for any other.
 typeOfValue: function {st: zenv.ZSymbolTable.view v: ztypes.cval} out ztypes.tid is {
     if v.kind.aggKind then return (st.typing.constAggs.get i: v.aggId.u64).tid
@@ -5919,7 +5783,6 @@ checkDottedOn: function {
         lineno: dp.lineno
         colno: dp.colno
     ) then return ztypes.tid.zero
-    if (refuseStaticMarker :st :ast :dp :bt :cnId) then return ztypes.tid.zero
     noStorage: moves.refuseMarkerWithoutStorage :st :ast :dp :bt :cnId
     if noStorage then return ztypes.tid.zero
     mkm: checkMarkerMember :st :ast :unitDecl :dp :bt :cnId read: coerce
@@ -6368,66 +6231,36 @@ isDecimalLexeme: function {lex: StringView} out bool is {
     return c < 0cA
 }
 
-# markAggsReached -- each data value the walk folded where no fold consumed
-# it (a field read does) is used at run time: it and every data value it holds
-# are reached, which the emitter writes out. A reached value's untyped numbers
-# land in i64 and f64 there, so one outside them is refused at the value.
-markAggsReached: function {ast: Ast.view st: zenv.ZSymbolTable} is {
+# markAggsReached -- each aggregate the walk folded where no fold consumed
+# it (a field read does) is used at run time: it and every aggregate it holds
+# are reached, which the emitter writes out.
+markAggsReached: function {st: zenv.ZSymbolTable} is {
     i: u64
     for i < st.walk.consts.aggUses.length loop {
         ms: st.walk.consts.aggUses.get :i
         i = i + 1
         taken: (st.walk.consts.wideConstTaken.get key: ms).or d: 0
-        if taken == 0 then (
-            markAggReached
-            :ast
-            :st
-            id: (st.typing.nodeConstAt nid: ms.node).aggId
-            at: ms.node
-        )
+        if taken == 0 then markAggReached :st id: (st.typing.nodeConstAt nid: ms.node).aggId
     }
 }
 
-# markAggReached -- aggregate row `id` and the aggregates it holds are reached
-# from the run-time use at `at`, which the emitter writes out once. Its untyped
-# numbers are checked against i64 and f64, reported at the use, once for each
-# SOURCE the row is reached from (aggSourceKey): two constants of one value
-# are two mistakes, one constant used twice is one. Equal values share a row,
-# so the row alone cannot say which.
-markAggReached: function {ast: Ast.view st: zenv.ZSymbolTable id: u32 at: zast.nodeid} is {
+# markAggReached -- aggregate row `id` and the aggregates it holds are reached, which
+# the emitter writes out once.
+markAggReached: function {st: zenv.ZSymbolTable id: u32} is {
     if (id == 0) or (aggHasNoValue :st :id) then return
-    first: false
     {
         g: st.typing.constAggs.getMut i: id.u64
-        first = g.reached.not
+        if g.reached then return
         g.reached = true
     }
-    key: aggSourceKey :st :id :at
-    check: (st.walk.consts.aggsChecked.has item: key).not
-    if check then st.walk.consts.aggsChecked.add item: key
-    if first or check then markAggItemsReached :ast :st :id :at :check
-}
-
-# aggSourceKey -- the row `id` with the source a use at `at` reaches it from:
-# the declaration the use reads (a constant), else the use's own node.
-aggSourceKey: function {st: zenv.ZSymbolTable.view id: u32 at: zast.nodeid} out zenv.aggsource is {
-    src: (st.typing.refDecl.get key: at).or d: ztypes.declid
-    if src.notZero then return (zenv.aggsource row: id decl: src node: zast.nodeid)
-    return (zenv.aggsource row: id decl: ztypes.declid node: at)
+    markAggItemsReached :st :id
 }
 
 # markAggItemsReached -- the aggregates row `id` holds are reached with it. A
-# data value or a list is held by its object's address, so its object is
-# reached. A record's or a variant's value is written inside its holder, in
-# braces, so it has no object of its own there: only what it holds is reached.
-markAggItemsReached: function {
-    ast: Ast.view
-    st: zenv.ZSymbolTable
-    id: u32
-    at: zast.nodeid
-    # the row's untyped numbers are checked from this use
-    check: bool
-} is {
+# list is held by its object's address, so its object is reached. A record's or
+# a variant's value is written inside its holder, in braces, so it has no object
+# of its own there: only what it holds is reached.
+markAggItemsReached: function {st: zenv.ZSymbolTable id: u32} is {
     start: u64
     count: u64
     {
@@ -6441,26 +6274,23 @@ markAggItemsReached: function {
         k = k + 1
         if v.kind.aggKind then {
             if (aggIsInline :st id: v.aggId) then {
-                markAggItemsReached :ast :st id: v.aggId :at :check
+                markAggItemsReached :st id: v.aggId
             } else {
-                markAggReached :ast :st id: v.aggId :at
+                markAggReached :st id: v.aggId
             }
         }
-        if check then consteval.refuseWideAggItem :ast :st :v :at
     }
 }
 
 # aggIsInline -- the value of row `id` is a record's or a variant's, which its
-# holder contains: neither a list nor a data value, which it points at.
+# holder contains, not a list, which it points at.
 aggIsInline: function {st: zenv.ZSymbolTable.view id: u32} out bool is {
-    g: st.typing.constAggs.get i: id.u64
-    if g.kind.staticChoice then return true
-    return g.kind.staticData and (st.reg.isStaticOf tid: g.tid).not
+    return (st.typing.constAggs.get i: id.u64).kind.staticList.not
 }
 
 # aggHasNoValue -- row `id` is a generic unit's own list over its parameters,
 # whose instances' rows are the ones run time reaches: its type is over a
-# parameter (a partial), or an element has no value. A data value with a part
+# parameter (a partial), or an element has no value. A record with a part
 # of no value has no row at all.
 aggHasNoValue: function {st: zenv.ZSymbolTable.view id: u32} out bool is {
     g: st.typing.constAggs.get i: id.u64
@@ -6774,14 +6604,21 @@ refuseCompileTimeSumValue: function {
     if ck.some when ck == zast.callkind.unionCreate then made = true
     if made.not then return
     if (isCompileTimeSum :st tid: t).not then return
-    tn: specWrittenName :st :ast tid: t
     pos: zast.posOf n: (ast.nodes.getView i: nid)
+    reportCompileTimeSumValue :st :ast :nid :t ln: pos.line co: pos.col
+}
+
+# reportCompileTimeSumValue -- the value made at `nid` is of the compile-time sum `t`
+reportCompileTimeSumValue: function {
+    st: zenv.ZSymbolTable ast: Ast.view nid: zast.nodeid t: ztypes.tid ln: u32 co: u32
+} is {
+    tn: specWrittenName :st :ast tid: t
     (
         addErrorWithHint
         :st
         nodeid: nid
-        lineno: pos.line
-        colno: pos.col
+        lineno: ln
+        colno: co
         e: zast.err.typeError
         msg: "'\{tn}' has an arm of a compile-time type, so no value of it can be made"
         note: "a literal type has no run-time form, and neither has a sum with one as an arm".string

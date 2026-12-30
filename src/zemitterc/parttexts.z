@@ -913,17 +913,9 @@ hashU64C: function {ctx: Ctx v: StringView} out String is {
 }
 
 # receiverC -- the C type a generated `hash` or comparison member of `tid` has for
-# its receiver: a pointer to the value, or a data value's handle.
+# its receiver: a pointer to the value.
 receiverC: function {prog: Program.view ctx: Ctx tid: ztypes.tid} out String is {
-    rt: nativerows.cTypeForNameTid :prog :ctx :tid
-    if (argforms.isStaticHandle :prog :tid) then return rt
-    return "const \{rt}*"
-}
-
-# receiverValueC -- the value of the receiver `_t` that receiverC declares.
-receiverValueC: function {prog: Program.view tid: ztypes.tid} out String is {
-    if (argforms.isStaticHandle :prog :tid) then return "_t".string
-    return "(*_t)".string
+    return "const \{nativerows.cTypeForNameTid :prog :ctx :tid}*"
 }
 
 # hashSigC -- the signature of `owner`'s generated `hash` member `fid`, written to
@@ -1032,8 +1024,7 @@ writeVariantEq: function {
 # that part's own `==`: the author's method (negated when only `!=` is written),
 # C `==` for a scalar or a function pointer, and the `_eq` of a str or of a
 # generated `==` otherwise. A method takes its receiver's address, so `lhs` +
-# `sel` is an lvalue -- except a data value's, which is already the pointer to
-# its static object (isStaticHandle) and is passed as it is.
+# `sel` is an lvalue.
 partEqC: function {
     prog: Program.view
     ctx: Ctx
@@ -1060,8 +1051,7 @@ partEqC: function {
         owner: ztypecheck.valOpOwner typing: prog.typing :tid nameId: zast.wellKnown.slot.wkOpEq
         fid: (prog.typing.declChildOfId parentTypeId: owner nameId: opId).or d: ztypes.tid.zero
         dest.append (spelledCname :ctx tid: fid)
-        dest.append "("
-        if (argforms.isStaticHandle :prog :tid).not then dest.append "&"
+        dest.append "(&"
         dest.append lhs
         dest.append sel
         dest.append ", "
@@ -1286,20 +1276,15 @@ hashFnDemand: function {
     }
 }
 
-# appendHashSig -- the signature of `tid`'s generated `_hash`, onto `dest`: it
-# takes the value, or for a data type the handle the value is held as.
+# appendHashSig -- the signature of `tid`'s generated `_hash`, which takes the
+# value, onto `dest`.
 appendHashSig: function {
-    prog: Program.view
     ctx: Ctx
     tid: ztypes.tid
     dest: String.borrow
 } is {
     cn: spelledCname :ctx :tid
-    if (argforms.isStaticHandle :prog :tid) then {
-        dest.append "static uint64_t \{cn}_hash(const \{cn}_t* a)"
-    } else {
-        dest.append "static uint64_t \{cn}_hash(\{cn}_t a)"
-    }
+    dest.append "static uint64_t \{cn}_hash(\{cn}_t a)"
 }
 
 # hashDefC -- the definition of `tid`'s generated `_hash`. A record's and a
@@ -1312,7 +1297,7 @@ hashDefC: function {
     tid: ztypes.tid
     dest: String.borrow
 } is {
-    appendHashSig :prog :ctx :tid :dest
+    appendHashSig :ctx :tid :dest
     dest.append " {\n"
     if (
         ztypecheck.valIsMonoOf
@@ -1351,8 +1336,6 @@ hashDefC: function {
             nameId: (callorder.fieldAt :prog :sp i: fk).name
         )
         fv: "a.\{fknC}"
-        # a data value is hashed through its handle
-        if (argforms.isStaticHandle :prog :tid) then fv = "a->\{fknC}"
         (
             partHashWords
             :prog
@@ -1500,7 +1483,7 @@ valKeyHashBody: function {
     }
     base: ztypecheck.typedefChaseTid typing: prog.typing tid: key
     if src.written.not when (partIsCScalar :prog tid: base).not then {
-        appendHashSig :prog :ctx tid: base dest: buf
+        appendHashSig :ctx tid: base dest: buf
         buf.append ";\n"
     }
     return (hashExprC :prog :ctx tid: key v: "_key")
@@ -1516,7 +1499,7 @@ emitHashPrototypes: function {
 } is {
     oi: u64
     for oi < ctx.reach.hashOrder.length loop {
-        appendHashSig :prog :ctx tid: (ctx.reach.hashOrder.get i: oi) dest: buf
+        appendHashSig :ctx tid: (ctx.reach.hashOrder.get i: oi) dest: buf
         buf.append ";\n"
         oi = oi + 1
     }
@@ -1604,7 +1587,7 @@ emitComparisonDefs: function {prog: Program.view ctx: Ctx buf: String.borrow} is
             body = "!\{spelledCname :ctx tid: partner}(_t, _o\{dflt})"
         } else {
             same: String
-            value: receiverValueC :prog tid: owner
+            value: "(*_t)".string
             partEqC :prog :ctx tid: owner lhs: value.stringView rhs: "_o" sel: "" dest: same
             body = same.copy
             if (isInequality :prog :owner :fid) then body = "!(\{same})"
@@ -1625,7 +1608,7 @@ emitHashDefs: function {
         r: ru
         fid: hashMemberRead :prog :ctx tid: r
         if fid.notZero then {
-            value: receiverValueC :prog tid: r
+            value: "(*_t)".string
             he: hashExprC :prog :ctx tid: r v: value.stringView
             hashSigC :prog :ctx owner: r :fid :buf
             buf.append " {\n    return \{he};\n}\n\n"
@@ -1654,7 +1637,7 @@ partsCallWritten: function {
 partIsCScalar: function {prog: Program.view tid: ztypes.tid} out bool is {
     base: ztypecheck.typedefChaseTid typing: prog.typing :tid
     if (prog.reg.typetypeOf typeId: base) == ztypes.ztypetype.functionType then return true
-    # an untyped number held at run time is the i64 or f64 typeRefC lays it out as
+    # a literal type, the arm of a compile-time sum: laid out as an i64 or f64
     if (ztypecheck.isLiteralTypeId reg: prog.reg tid: base) then return true
     return (consts.scalarCTypeFor :prog tid: base).length > 0
 }
@@ -1667,14 +1650,8 @@ emitEqLate: function {
     cname: StringView
     body: String.view
     buf: String.borrow
-    # the two sides are data values' handles (writeRecordEq)
-    handles: false
 } is {
-    if handles then {
-        buf.append "static bool \{cname}_eq(const \{cname}_t* a, const \{cname}_t* b);\n"
-    } else {
-        buf.append "static bool \{cname}_eq(\{cname}_t a, \{cname}_t b);\n"
-    }
+    buf.append "static bool \{cname}_eq(\{cname}_t a, \{cname}_t b);\n"
     ctx.lateDefs.append body
 }
 
@@ -1697,14 +1674,7 @@ emitRecordEq: function {
     }
     body: String
     writeRecordEq :prog :ctx :tid :rc :nameIds :ids dest: body
-    (
-        emitEqLate
-        :ctx
-        cname: rc.stringView
-        :body
-        :buf
-        handles: (argforms.isStaticHandle :prog :tid)
-    )
+    emitEqLate :ctx cname: rc.stringView :body :buf
 }
 
 # writeRecordEq -- emitRecordEq's definition, written to `dest`.
@@ -1719,11 +1689,7 @@ writeRecordEq: function {
     ids: (ListVal ztypes.tid).view
     dest: String.borrow
 } is {
-    # a data value is compared through the handles it is held as
-    handles: argforms.isStaticHandle :prog :tid
-    lq: "static bool \{rc}_eq(\{rc}_t a, \{rc}_t b) {\n"
-    if handles then lq = "static bool \{rc}_eq(const \{rc}_t* a, const \{rc}_t* b) {\n"
-    dest.append lq
+    dest.append "static bool \{rc}_eq(\{rc}_t a, \{rc}_t b) {\n"
     if nameIds.length == 0 then {
         dest.append "    (void)a; (void)b;\n"
         dest.append "    return true;\n"
@@ -1743,7 +1709,6 @@ writeRecordEq: function {
             nameId: (nameIds.get i: fk)
         )
         fsel: ".\{fknC}"
-        if handles then fsel = "->\{fknC}"
         (
             partEqC
             :prog

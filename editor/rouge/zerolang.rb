@@ -25,8 +25,6 @@ module Rouge
           union
           facet
           protocol
-          data
-          choice
           list
           generator
           typedef

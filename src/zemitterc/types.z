@@ -737,10 +737,8 @@ protocolProjectionRead: function {
     clab: boxLabelFor :prog :ctx implTid: bstamp protoTid: mco
     if clab != mn2 then return String
     noteBorrowBoxUse reach: ctx.reach implTid: bstamp protoTid: mco
-    # a data value is already the pointer the create takes (isStaticHandle)
-    isPtr: byPtr or (argforms.isStaticHandle :prog tid: bstamp)
     arg: bn2.string
-    if isPtr.not then {
+    if byPtr.not then {
         plF: exprfacts
         pl: argforms.addressableText :prog :ctx e: bn2 eF: bn2F tid: bstamp facts: plF
         arg = "&\{pl}"
@@ -3480,7 +3478,11 @@ classifyCollectionMono: function {
     if (isViewUnionOriginOf :prog :ctx tid: tcl) then {
         isSv: originIsTid :prog tid: tcl originTid: (ctx.origins.get i: family.slot.staticView)
         if (
-            isSv.not or (staticViewReached :prog reach: ctx.reach tid: tv)
+            isSv.not or
+            (
+                work.walkedElems.has
+                item: (prog.reg.genericTypeArgAt specId: tv ordinal: 0)
+            )
         ) then work.wOptView.append tv
     }
     colDst: u64
@@ -3569,23 +3571,20 @@ declOwnerTid: function {prog: Program.view declId: ztypes.declid} out ztypes.tid
     return (prog.typing.decls.get i: par).typeId
 }
 
-# staticViewReached -- the StaticView instance `tid` answers a walk run time
-# makes: a reached list of its element type has its `iterate` used.
-staticViewReached: function {
-    prog: Program.view reach: ReachState.view tid: ztypes.tid
-} out bool is {
-    elem: prog.reg.genericTypeArgAt specId: tid ordinal: 0
-    for each g: prog.typing.constAggs loop {
-        if g.reached when g.kind.staticList when (
-            (prog.reg.genericTypeArgAt specId: g.tid ordinal: 0) == elem
-        ) when (
+# collectWalkedElems -- the element type of each static list type whose `iterate` is
+# used: the StaticView instance of that element is what the walk answers. The list
+# may be no constant's: one in a zero-filled record is empty, and walked.
+collectWalkedElems: function {prog: Program.view ctx: Ctx.view acc: (IdSet ztypes.tid).borrow} is {
+    t: ztypes.tid
+    for t < prog.reg.nextTid loop {
+        if (memberreads.staticListValueFamilyOf :prog :ctx tid: t).notZero when (
             nativerows.memberUsed
-            :reach
-            mono: g.tid
+            reach: ctx.reach
+            mono: t
             member: memberWord.slot.iterateAll
-        ) then return true
+        ) then acc.add item: (prog.reg.genericTypeArgAt specId: t ordinal: 0)
+        t = t.next
     }
-    return false
 }
 
 # isSystemVariantTid -- a variant a system unit DECLARED: not an instantiation
@@ -3736,6 +3735,7 @@ classifyMonos: function {
     userListM: (ListVal ztypes.tid).view
     work: MonoWork
 } is {
+    collectWalkedElems :prog :ctx acc: work.walkedElems
     last: prog.reg.nextTid
     tcl: ztypes.tid
     for tcl < last loop {
@@ -3898,6 +3898,7 @@ emitMonos: function {
         wOptRes: ListVal ztypes.tid
         wUgUnion: ListVal ztypes.tid
         wOptView: ListVal ztypes.tid
+        walkedElems: IdSet ztypes.tid
         wArr: ListVal ztypes.tid
         wListView: ListVal ztypes.tid
         wSpan: ListVal ztypes.tid
@@ -5308,7 +5309,7 @@ partHasEq: function {
     ctx: Ctx
     tid: ztypes.tid
 } out bool is {
-    # an untyped number compares as the i64 or f64 it is held as
+    # a literal type, the arm of a compile-time sum, compares as an i64 or f64
     if (ztypecheck.isLiteralTypeId reg: prog.reg :tid) then return true
     src: (
         ztypecheck.valOpSource
@@ -5362,9 +5363,8 @@ emitOneRecord: function {
         l2: "} \{rc}_t;\n"
         buf.append l2
     }
-    # a data value is built only by the compiler: no constructor at run time;
-    # any other is written only when written C builds one
-    if (argforms.isStaticHandle :prog :tid).not when (ctx.reach.createUsed.has item: tid) then {
+    # a constructor is written only when written C builds one
+    if (ctx.reach.createUsed.has item: tid) then {
         params: String
         inits: String
         (

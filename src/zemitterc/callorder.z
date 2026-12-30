@@ -2368,32 +2368,40 @@ emitCrossUnitCtor: function {
     return (emitRecordCtor :prog :ctx :call :tid :facts)
 }
 
-# foldedFnRefC -- the C function a data value's function field holds when the
-# value folded: the dotted callable's base is a constant data value, and its
-# field `mnId` a function reference. "" otherwise.
+# pathBaseOf -- the node that the path `n` reads its last name off; 0 for any other node
+pathBaseOf: function {n: astnode.view} out zast.nodeid is {
+    match n case dottedpath then return n.parent else return zast.nodeid
+}
+
+# foldedFnRefC -- the C function a record's function field `mnId` holds, when the record
+# at `baseNid` is a constant and the function doesn't take it as its receiver. ""
+# otherwise.
 foldedFnRefC: function {
     prog: Program.view
     ctx: Ctx
-    callable: astnode.view
+    baseNid: zast.nodeid
     mnId: zast.nameid
 } out String is {
-    if callable.dottedpath.not then return "".string
-    bv: prog.typing.nodeConstAt nid: callable.parent
+    if baseNid.isZero then return "".string
+    bv: prog.typing.nodeConstAt nid: baseNid
     if bv.kind.aggKind.not then return "".string
     tid: ztypes.tid
     start: u64
     {
         g: prog.typing.constAggs.get i: bv.aggId.u64
-        if g.kind.staticData.not then return "".string
+        if g.kind.staticRecord.not then return "".string
         tid = g.tid
         start = g.itemStart
     }
     sp: fieldsOf :prog :tid
     k: u64
     for k < sp.count loop {
-        if (fieldAt :prog :sp i: k).name == mnId then {
+        f: fieldAt :prog :sp i: k
+        if f.name == mnId then {
             v: prog.typing.constAggItems.get i: start + k
-            if v.kind.fnKind.not then return "".string
+            if (
+                v.kind.fnKind.not or (argforms.fnTypeTakesThis :prog tid: f.tid)
+            ) then return "".string
             return (spelledCname :ctx tid: (prog.typing.decls.get i: v.fnDecl).typeId)
         }
         k = k + 1
@@ -2423,9 +2431,9 @@ emitFnptrFieldCall: function {
     if rtid.isZero then return "".string
     if (prog.typing.declIsFnptrFieldId parentTypeId: rtid nameId: mnId).not then return "".string
     callableNode: prog.ast.nodes.getView i: call.callable
-    # a function a folded data value holds is known, and called by its name: the
+    # a function a folded record holds is known, and called by its name: the
     # value itself is never read
-    direct: foldedFnRefC :prog :ctx callable: callableNode :mnId
+    direct: foldedFnRefC :prog :ctx baseNid: (pathBaseOf n: callableNode) :mnId
     recvExpr: String
     if direct.length == 0 then {
         recvF: exprfacts

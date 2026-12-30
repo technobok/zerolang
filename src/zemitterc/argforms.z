@@ -177,10 +177,6 @@ ptrHeldValtype: function {
     if (isPtrVid :ctx :vid).not then return false
     if (pathIsPointer :prog :ctx :n).not then return false
     vt: chaseAggregateTypedef :prog :ctx tid: (prog.reg.variableTypeOf id: vid)
-    # a data value's pointer is the value itself, never loaded: a variable of a
-    # data type, or a sum's data payload the node is narrowed to
-    if (isStaticHandle :prog tid: vt) then return false
-    if (isStaticHandle :prog tid: (stampIdOf :prog :nid)) then return false
     if (
         (memberreads.chaseStrTypedef :prog known: ctx.known tid: vt) == ctx.known.svTid
     ) then return true
@@ -2658,8 +2654,7 @@ implementationArgText: function {
     }
     aIb: spelledCname :ctx tid: su.value
     aRcv: "&\{av}"
-    # a data value is already the pointer the create takes (isStaticHandle)
-    if (isPtrVid :ctx vid: avVid) or (isStaticHandle :prog tid: su.value) then {
+    if (isPtrVid :ctx vid: avVid) then {
         aRcv = "\{av}"
     } else if avF.place.not then {
         # AN INLINE CONSTRUCTION IS NOT AN LVALUE: C rejects `&z_t109_create(40)`,
@@ -3021,6 +3016,8 @@ nestedFnptrFieldRead: function {
     baseAtom: StringView
     baseAtomF: exprfacts
 } out String is {
+    direct: callorder.foldedFnRefC :prog :ctx baseNid: n.parent :mnId
+    if direct.length > 0 then return "\{direct}()"
     nfbase: baseAtom.string
     nfacc: ".".string
     nfrcv: "&\{baseAtom}"
@@ -3244,6 +3241,7 @@ methodAutoCallRead: function {
 fnptrFieldRead: function {
     prog: Program.view
     ctx: Ctx
+    baseNid: zast.nodeid
     mnId: zast.nameid
     bn2: StringView
     bn2v: ztypes.vid
@@ -3259,10 +3257,11 @@ fnptrFieldRead: function {
     if baseIsType then return (stating :facts from: pathFacts text: mcFp)
     takesThis: fnTypeTakesThis :prog tid: mco
     if readIsRef when takesThis.not then return String
+    direct: callorder.foldedFnRefC :prog :ctx :baseNid :mnId
+    if direct.length > 0 then return (stating :facts from: callFacts text: "\{direct}()")
     accFp: ".".string
     rcvFp: "&\{bn2}"
-    # a data value is a handle, whether a variable holds it or it folded
-    if (isPtrVid :ctx vid: bn2v) or (isStaticHandle :prog tid: bstamp) then {
+    if (isPtrVid :ctx vid: bn2v) then {
         accFp = "->".string
         rcvFp = "\{bn2}"
     }
@@ -3859,8 +3858,6 @@ paramTypeIsPointer: function {
     pnameId: zast.nameid
     pid: ztypes.tid
 } out bool is {
-    # a data value is a pointer already, and is passed as one
-    if (isStaticHandle :prog tid: pid) then return false
     owns: paramTakesArg :prog :fid :pnameId
     # The receiver is a reference in BOTH families -- its default is `borrow`,
     # not `take`, so a record method acts on the caller's instance rather than
@@ -3888,14 +3885,8 @@ otherSideByPtr: function {prog: Program.view ctx: Ctx fid: ztypes.tid} out bool 
 }
 
 # paramReadsOnly -- a parameter passed by reference that the function only
-# reads: a view, or a choice value, which nothing changes.
-paramReadsOnly: function {
-    prog: Program.view
-    fid: ztypes.tid
-    pnameId: zast.nameid
-    pid: ztypes.tid
-} out bool is {
-    if (prog.reg.isStaticOf tid: (types.canonTypeId :prog tid: pid)) then return true
+# reads: a view.
+paramReadsOnly: function {prog: Program.view fid: ztypes.tid pnameId: zast.nameid} out bool is {
     return (
         prog.typing.declOwnershipIs
         parentTypeId: fid
@@ -3919,21 +3910,8 @@ paramCType: function {
     ct: typeRefC :prog :ctx tid: pid
     if (paramTypeIsPointer :prog :ctx :fid :pnameId :pid).not then return ct
     if ct.length == 0 then return ct
-    if (paramReadsOnly :prog :fid :pnameId :pid) then return "const \{ct}*"
+    if (paramReadsOnly :prog :fid :pnameId) then return "const \{ct}*"
     return "\{ct}*"
-}
-
-# isStaticHandle -- a value of tid is a data value: a `const` pointer to the
-# static object the compiler built, copied as the pointer and read through it.
-# A choice is static too, but held by value, as a variant is.
-isStaticHandle: function {
-    prog: Program.view
-    tid: ztypes.tid
-} out bool is {
-    if tid.isZero then return false
-    ct: types.canonTypeId :prog :tid
-    if (prog.reg.isStaticOf :tid).not when (prog.reg.isStaticOf tid: ct).not then return false
-    return (prog.reg.typetypeOf typeId: ct) == ztypes.ztypetype.recordType
 }
 
 # fnptrParamTypeC -- C type for one param of a FUNCTION's `_ft` typedef, applying
@@ -3952,7 +3930,7 @@ fnptrParamTypeC: function {
         ctp: "\{ct}*"
         # the same rule as fnSignature: a view is read through, and a
         # function value must match the signatures it is assigned
-        if (paramReadsOnly :prog :fid :pnameId :pid) then ctp = "const \{ct}*"
+        if (paramReadsOnly :prog :fid :pnameId) then ctp = "const \{ct}*"
         ct = ctp.take
     }
     if ct.length == 0 then return "int64_t".string

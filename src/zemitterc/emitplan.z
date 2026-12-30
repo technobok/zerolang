@@ -971,26 +971,6 @@ unitDeclByName: function {
     )
 }
 
-# noteStaticVids -- every data type into ctx.staticTids, and every variable
-# whose type is one into ctx.staticVids: such a variable holds a handle, so
-# isPtrVid answers for it in every function, as for a pointer receiver.
-noteStaticVids: function {prog: Program.view ctx: Ctx} is {
-    if prog.typing.staticTypesSeen.not then return
-    t: ztypes.tid 1
-    for t < prog.reg.nextTid loop {
-        if (argforms.isStaticHandle :prog tid: t) then ctx.staticTids.add item: t
-        t = t.next
-    }
-    v: ztypes.vid 1
-    for v < prog.reg.nextVid loop {
-        if (argforms.isStaticHandle :prog tid: (prog.reg.variableTypeOf id: v)) then (
-            ctx.staticVids.add
-            item: v
-        )
-        v = v.next
-    }
-}
-
 # fnUndemanded -- a bodied free fn the program never referenced: its def was
 # not resolved, so its body carries no stamps and emitting it renders the
 # signature as `z_t0(void)` over unbound parameter names. Skip it everywhere
@@ -1680,11 +1660,11 @@ writeFnJob: function {
     ctx.plan.fnJobs.set i: k item: j
 }
 
-# writeDemanded -- write every function, method and static value written C
+# writeDemanded -- write every function, method and aggregate written C
 # spells, starting from `main`'s job (planFns), until a round spells nothing
-# new: the jobs (drainFnJobs), the static values, whose items may spell
+# new: the jobs (drainFnJobs), the aggregates, whose items may spell
 # functions (writeDemandedAggs), and the methods only the types' helpers call
-# (demandHelperCalls). After it the written functions and static values are
+# (demandHelperCalls). After it the written functions and aggregates are
 # fixed.
 writeDemanded: function {
     prog: Program.view
@@ -2778,8 +2758,6 @@ emitC: function {
             ctr: 0
             lastArgByPtr: false
         )
-        staticVids: IdSet ztypes.vid
-        staticTids: IdSet ztypes.tid
         narrow: (
             NarrowState
             aliases: List VarEntry
@@ -2855,7 +2833,6 @@ emitC: function {
         ctxBindMain known: ctx.known unitDecl: typing.mainUnitRoot
     }
     nativepieces.checkLoadedNatives :prog :ctx
-    noteStaticVids :prog :ctx
     nativepieces.demandTmplClassNeeds :prog :ctx
     # A runtime-owned class's methods are demanded by the class being LIVE
     # rather than by a call: a DECLARED Reader/Writer implementation needs the
@@ -3899,18 +3876,14 @@ isClassDef: function {n: astnode.view} out bool is {
     return (objectDefIsKind :n kind: zast.objectkind.generatorDef)
 }
 
-# true when `n` is a record definition. A data type is one: its fields are a
-# record's fields and its methods emit through the same path.
+# true when `n` is a record definition
 isRecordDef: function {n: astnode.view} out bool is {
-    if (objectDefIsKind :n kind: zast.objectkind.recordDef) then return true
-    return (objectDefIsKind :n kind: zast.objectkind.dataDef)
+    return (objectDefIsKind :n kind: zast.objectkind.recordDef)
 }
 
-# true when `n` is a variant definition. A choice is one: its arms are a
-# variant's arms, and its values are laid out as a variant's are.
+# true when `n` is a variant definition
 isVariantDef: function {n: astnode.view} out bool is {
-    if (objectDefIsKind :n kind: zast.objectkind.variantDef) then return true
-    return (objectDefIsKind :n kind: zast.objectkind.choiceDef)
+    return (objectDefIsKind :n kind: zast.objectkind.variantDef)
 }
 
 # whether a node defines a union, which decides whether its arms may carry
