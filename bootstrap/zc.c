@@ -15628,11 +15628,11 @@ static z_t1321_t z_t1319_call(z_t1319_t* _it) {
 }
 typedef struct z_t7787_t {
     uint64_t length;
-    const z_t7780_t* const* data;
+    const z_t7780_t* data;
 } z_t7787_t;
 
 typedef struct {
-    const z_t7780_t** data;
+    z_t7780_t* data;
     uint64_t length;
     uint64_t idx;
     bool down;
@@ -15649,7 +15649,7 @@ static z_t7793_t z_t7791_call(z_t7791_t* _it) {
 static z_t7791_t z_t7787_iterate(const z_t7787_t* _this);
 static z_t7791_t z_t7787_iterate(const z_t7787_t* _this) {
     z_t7791_t _it = {0};
-    _it.data = (const z_t7780_t**)_this->data;
+    _it.data = (z_t7780_t*)_this->data;
     _it.length = _this->length;
     return _it;
 }
@@ -15908,11 +15908,11 @@ static z_t9305_t z_t9301_iterate(const z_t9301_t* _this) {
 
 typedef struct z_t19110_t {
     uint64_t length;
-    const z_t19105_t* const* data;
+    const z_t19105_t* data;
 } z_t19110_t;
 
 typedef struct {
-    const z_t19105_t** data;
+    z_t19105_t* data;
     uint64_t length;
     uint64_t idx;
     bool down;
@@ -15929,7 +15929,7 @@ static z_t19116_t z_t19114_call(z_t19114_t* _it) {
 static z_t19114_t z_t19110_iterate(const z_t19110_t* _this);
 static z_t19114_t z_t19110_iterate(const z_t19110_t* _this) {
     z_t19114_t _it = {0};
-    _it.data = (const z_t19105_t**)_this->data;
+    _it.data = (z_t19105_t*)_this->data;
     _it.length = _this->length;
     return _it;
 }
@@ -49066,50 +49066,7 @@ static uint64_t z_math_subVWInPlace(z_t1845_t z, uint64_t y) {
 static const z_t66_t _zag1[] = {{ .data = "build", .size = 5 }, { .data = "run", .size = 3 }, { .data = "test", .size = 4 }, { .data = "emit", .size = 4 }, { .data = "dump", .size = 4 }, { .data = "natives", .size = 7 }, { .data = "check", .size = 5 }, { .data = "explain", .size = 7 }, { .data = "env", .size = 3 }, { .data = "cobj", .size = 4 }, { .data = "version", .size = 7 }, { .data = "help", .size = 4 }, { .data = "init", .size = 4 }, { .data = "fmt", .size = 3 }, { .data = "lint", .size = 4 }, { .data = "format", .size = 6 }, { .data = "data", .size = 4 }, { .data = "-h", .size = 2 }, { .data = "--help", .size = 6 }, { .data = "-V", .size = 2 }, { .data = "--version", .size = 9 }, { .data = "show", .size = 4 }, { .data = "conversions", .size = 11 }, { .data = "source", .size = 6 }, { .data = "spawn", .size = 5 }, { .data = "inproc", .size = 6 }, { .data = "-", .size = 1 }};
 
 static const z_t7624_t _zag4 = { 0, 0 };
-static const z_t7780_t _zag5 = { ((uint8_t)Z_T943_TAG_0), 2U, { .data = "FILENOTFOUND", .size = 12 }, { .data = "file not found\n\nThe program names a unit, and no source folder and no part of the library holds its file. Check the name and the folder.", .size = 136 } };
-static const z_t7780_t _zag6 = { ((uint8_t)Z_T943_TAG_1), 3U, { .data = "DUPLICATEDEF", .size = 12 }, { .data = "duplicate definition\n\nOne scope declares the same name twice. Rename one of the two, or remove it.", .size = 98 } };
-static const z_t7780_t _zag7 = { ((uint8_t)Z_T943_TAG_2), 4U, { .data = "BADUNITNAME", .size = 11 }, { .data = "bad unit name\n\nA unit is named after its file, and the name is a lowercase letter followed by lowercase letters, digits or `_`. Rename the file.", .size = 144 } };
-static const z_t7780_t _zag8 = { ((uint8_t)Z_T943_TAG_3), 5U, { .data = "BADUNIT", .size = 7 }, { .data = "malformed unit\n\nA unit holds definitions only, and something else stands between them or after them. A closing brace too many is the usual cause.", .size = 145 } };
-static const z_t7780_t _zag9 = { ((uint8_t)Z_T943_TAG_4), 7U, { .data = "IOERROR", .size = 7 }, { .data = "I/O error\n\nThe compiler could not read or write a file. Check that it exists, that it is a file and not a folder, and that you may use it. A source file must be UTF-8.", .size = 167 } };
-static const z_t7780_t _zag10 = { ((uint8_t)Z_T943_TAG_5), 10U, { .data = "EXPECTEDLABEL", .size = 13 }, { .data = "expected a label\n\nA `for each` and a `with` name the value they work on, and the name is missing. Write `for each x: xs loop ...` or `with f: value do ...`.", .size = 156 } };
-static const z_t7780_t _zag11 = { ((uint8_t)Z_T943_TAG_6), 13U, { .data = "EXPECTEDVALUE", .size = 13 }, { .data = "expected a value\n\nA value is missing: the condition of an `if` or a `for`, the subject of a `match`, or the value after the name in a `for` or a `with`.", .size = 152 } };
-static const z_t7780_t _zag12 = { ((uint8_t)Z_T943_TAG_7), 14U, { .data = "EXPECTEDTYPEDEF", .size = 15 }, { .data = "expected a type definition\n\nA label at unit level needs a definition after it: a function, a type, a unit or a value.", .size = 117 } };
-static const z_t7780_t _zag13 = { ((uint8_t)Z_T943_TAG_8), 15U, { .data = "EXPECTEDSTATEMENT", .size = 17 }, { .data = "expected a statement\n\nAn expression is needed here, and what stands here cannot start one.", .size = 90 } };
-static const z_t7780_t _zag14 = { ((uint8_t)Z_T943_TAG_9), 17U, { .data = "BADARGUMENT", .size = 11 }, { .data = "malformed argument\n\nThe arguments of a call, or the parts of a definition's header, are not well formed: an argument is given twice, a label has no value after it, an opening brace is missing, or a function has both `out` and `outx`.", .size = 233 } };
-static const z_t7780_t _zag15 = { ((uint8_t)Z_T943_TAG_10), 19U, { .data = "BADEXPRESSION", .size = 13 }, { .data = "malformed expression\n\nAn expression is not complete: a parenthesis is not closed, an operator has nothing after it, or a `with` has no `do`.", .size = 140 } };
-static const z_t7780_t _zag16 = { ((uint8_t)Z_T943_TAG_11), 21U, { .data = "BADSTRING", .size = 9 }, { .data = "malformed string\n\nA string is not well formed: it has no closing quote, or it holds a backslash that starts no known escape.", .size = 124 } };
-static const z_t7780_t _zag17 = { ((uint8_t)Z_T943_TAG_12), 22U, { .data = "BADPATH", .size = 7 }, { .data = "malformed path\n\nA path (`a.b.c`) is not well formed: a dot has no name after it, or something follows an ownership marker, which ends a path.", .size = 141 } };
-static const z_t7780_t _zag18 = { ((uint8_t)Z_T943_TAG_13), 23U, { .data = "BADREFERENCE", .size = 12 }, { .data = "malformed reference\n\nA name refers to nothing that can be used here. Nothing declares it, or it names something of another kind than is needed.", .size = 143 } };
-static const z_t7780_t _zag19 = { ((uint8_t)Z_T943_TAG_14), 25U, { .data = "BADPARAMETER", .size = 12 }, { .data = "malformed parameter\n\nA parameter is not well formed: its type is missing, or two parameters have the same name.", .size = 111 } };
-static const z_t7780_t _zag20 = { ((uint8_t)Z_T943_TAG_15), 26U, { .data = "BADPARAMETERBLOCK", .size = 17 }, { .data = "malformed parameter block\n\nThe parameters of a function stand between braces, and the closing brace is missing.", .size = 111 } };
-static const z_t7780_t _zag21 = { ((uint8_t)Z_T943_TAG_16), 27U, { .data = "BADOBJECTBLOCK", .size = 14 }, { .data = "malformed object block\n\nThe body of a type stands between braces, and one of the two is missing.", .size = 96 } };
-static const z_t7780_t _zag22 = { ((uint8_t)Z_T943_TAG_17), 28U, { .data = "BADITEM", .size = 7 }, { .data = "malformed item\n\nAn entry of a type or a list of entries is not well formed: a name is used twice, an `is` or an `as` section is written twice, or a type is defined where only its name may stand.", .size = 194 } };
-static const z_t7780_t _zag23 = { ((uint8_t)Z_T943_TAG_18), 29U, { .data = "BADTHEN", .size = 7 }, { .data = "malformed then clause\n\nAn `if` needs `then` after its condition, and another `if` directly after that `then` needs braces.", .size = 122 } };
-static const z_t7780_t _zag24 = { ((uint8_t)Z_T943_TAG_19), 31U, { .data = "BADCASE", .size = 7 }, { .data = "malformed case clause\n\nA `match` needs at least one `case`, and each `case` needs a `then`.", .size = 91 } };
-static const z_t7780_t _zag25 = { ((uint8_t)Z_T943_TAG_20), 32U, { .data = "BADFOR", .size = 6 }, { .data = "malformed for header\n\nThe first line of a `for` is not well formed: it has neither a condition nor `loop`, it names more than one value, or it names one after a condition.", .size = 171 } };
-static const z_t7780_t _zag26 = { ((uint8_t)Z_T943_TAG_21), 34U, { .data = "BADDATA", .size = 7 }, { .data = "malformed list\n\nA list is not well formed: a brace is missing, a label has no value after it, or an empty list does not name its type.", .size = 134 } };
-static const z_t7780_t _zag27 = { ((uint8_t)Z_T943_TAG_22), 35U, { .data = "BADSTATEMENT", .size = 12 }, { .data = "malformed statement\n\nA statement is not well formed: two statements stand on one line without a `;`, a brace is missing, or the left side of `=` or `swap` is not a path.", .size = 169 } };
-static const z_t7780_t _zag28 = { ((uint8_t)Z_T943_TAG_23), 100U, { .data = "TYPEERROR", .size = 9 }, { .data = "type error\n\nA value, a type or a member does not fit where it is used: its type is not the one needed, the type has no such member, or nothing has the type that is named.", .size = 170 } };
-static const z_t7780_t _zag29 = { ((uint8_t)Z_T943_TAG_24), 200U, { .data = "OWNERERROR", .size = 10 }, { .data = "ownership error\n\nA rule about ownership is broken: a value is used after it moved, a reference lives longer than what it refers to, or a value is changed while a reference locks it.", .size = 181 } };
-static const z_t7780_t _zag30 = { ((uint8_t)Z_T943_TAG_25), 300U, { .data = "CALLERROR", .size = 9 }, { .data = "call error\n\nThe arguments do not fit the function or the type that is called: one is missing, one too many is given, a label names no parameter, or a value has another type than its parameter.", .size = 192 } };
-static const z_t7780_t _zag31 = { ((uint8_t)Z_T943_TAG_26), 400U, { .data = "GENERICERROR", .size = 12 }, { .data = "generic error\n\nA generic function, type or unit cannot be filled in: a type argument is missing or given twice, it cannot be worked out from the values, or the type does not meet the parameter's bound.", .size = 201 } };
-static const z_t7780_t _zag32 = { ((uint8_t)Z_T943_TAG_27), 33U, { .data = "RESERVEDNAME", .size = 12 }, { .data = "reserved word used as a name\n\nA word of the language, or one kept for later use, cannot be the name of a definition, a parameter, a field, a variable or an argument. Choose another name.", .size = 186 } };
-static const z_t7780_t _zag33 = { ((uint8_t)Z_T943_TAG_28), 36U, { .data = "NONEXHAUSTIVE", .size = 13 }, { .data = "non-exhaustive match\n\nA `match` has to handle every arm that its subject can hold. Add the missing cases, or an `else`.", .size = 119 } };
-static const z_t7780_t _zag34 = { ((uint8_t)Z_T943_TAG_29), 37U, { .data = "RESERVEDMEMBER", .size = 14 }, { .data = "reserved member name\n\nThe names `public` and `tag` have a fixed meaning: `public` introduces the block that lists what others may use, and `tag` is the number of a union's or a variant's arm. A type has no other member of these names, and a unit no other definition named `public`.", .size = 281 } };
-static const z_t7780_t _zag35 = { ((uint8_t)Z_T943_TAG_30), 101U, { .data = "NOTPUBLIC", .size = 9 }, { .data = "member not public\n\nThe member exists, but its type or unit has a `public:` block, and the block does not list it. List it there (`public: unit { :name }`), or use it from inside: from the unit's own code, or from the type's own methods. The `==` and the `hash` that the compiler writes are listed in the same way, and `:==` stands for `!=` too.", .size = 344 } };
-static const z_t7780_t _zag36 = { ((uint8_t)Z_T943_TAG_31), 102U, { .data = "PRIVATEESCAPE", .size = 13 }, { .data = "private escape\n\nA `.private` parameter gives a function access to every member of a value. Only the value's own type can hand out this access, or a function that was given it.", .size = 175 } };
-static const z_t7780_t _zag37 = { ((uint8_t)Z_T943_TAG_32), 600U, { .data = "CONSTERROR", .size = 10 }, { .data = "compile-time evaluation error\n\nThe compiler needs this value while it compiles, and cannot compute it: it divides by zero, it is out of range, it is defined by means of itself, or it needs something that only a running program has.", .size = 231 } };
-static const z_t7780_t _zag38 = { ((uint8_t)Z_T943_TAG_33), 601U, { .data = "USERERROR", .size = 9 }, { .data = "compile-time error\n\nThe program calls `error` here, and the compiler has worked out that this call is reached. The text is the program's own.", .size = 141 } };
-static const z_t7780_t _zag39 = { ((uint8_t)Z_T943_TAG_34), 39U, { .data = "NOMAIN", .size = 6 }, { .data = "no main\n\nA program starts in `main: function is { ... }`, and this unit has none. A unit without one is a library: build the program that uses it, or check it with `zc check`.", .size = 175 } };
-static const z_t7780_t _zag40 = { ((uint8_t)Z_T943_TAG_35), 9U, { .data = "BADTOKEN", .size = 8 }, { .data = "unexpected characters\n\nThese characters are no part of the language.", .size = 68 } };
-static const z_t7780_t _zag41 = { ((uint8_t)Z_T943_TAG_36), 40U, { .data = "BADMAIN", .size = 7 }, { .data = "malformed main\n\nThe function `main` has a body, no parameters and no result, because nothing calls it with arguments and nothing reads a result. Read the command line with `os.args`, and end the program with a status through `os.exit code: n`.", .size = 243 } };
-static const z_t7780_t _zag42 = { ((uint8_t)Z_T943_TAG_37), 43U, { .data = "BADTEST", .size = 7 }, { .data = "malformed test\n\nEvery function written directly in a `tests:` block is a test. A test has a body, no parameters and no result, because `zc test` calls it by itself. Move a function that only helps a test out of the block, or into a unit inside it. A `tests:` block holds no other `tests:` block, and a generic unit holds none: test an instance of it from another unit.", .size = 368 } };
-static const z_t7780_t _zag43 = { ((uint8_t)Z_T943_TAG_38), 41U, { .data = "DATAFILE", .size = 8 }, { .data = "not data in a data file\n\nA data file (`.zd`) holds values, and the `data` and `choice` types they are built from. It holds nothing that computes: no function, other type, operator, interpolated string, `if` or `match`. Write the value itself, or move the code to a source file.", .size = 277 } };
-static const z_t7780_t _zag44 = { ((uint8_t)Z_T943_TAG_39), 42U, { .data = "TOODEEP", .size = 7 }, { .data = "nested or chained too deep\n\nCode may be nested or chained 500 levels deep. A level is a definition inside another, a pair of parentheses, a block or an `else if` inside another expression, and a link of a chain: one `.name` after a value, one operator after an operand (`a + b + c` has two), or one `when` or `while` condition after another. Give a part of the expression a name, and use the name.", .size = 397 } };
-static const z_t7780_t _zag45 = { ((uint8_t)Z_T943_TAG_40), 500U, { .data = "EMITTERERROR", .size = 12 }, { .data = "emitter error\n\nThe program is correct, but no C can be written for it. Either the compiler has no way yet to write what the message names, or the chosen C compiler lacks something the program needs, such as `f128` with tcc.", .size = 223 } };
-static const z_t7780_t _zag46 = { ((uint8_t)Z_T943_TAG_41), 501U, { .data = "NONATIVEIMPL", .size = 12 }, { .data = "no native implementation\n\nA declaration says `is native`, so its body is written in C, and there is no C for it. Write the body in zerolang, or add the C to the unit's `nativec.zd`.", .size = 181 } };
-static const z_t7780_t _zag47 = { ((uint8_t)Z_T943_TAG_42), 103U, { .data = "USEBEFOREINIT", .size = 13 }, { .data = "used before it is initialised\n\nA variable has a value only after the statement that declares it, and its own value reads it (`n: n + 1`). Give the variable another name, or name the outer definition through its unit (`myunit.n`).", .size = 229 } };
-static const z_t7780_t* const _zag48[] = {(&_zag5), (&_zag6), (&_zag7), (&_zag8), (&_zag9), (&_zag10), (&_zag11), (&_zag12), (&_zag13), (&_zag14), (&_zag15), (&_zag16), (&_zag17), (&_zag18), (&_zag19), (&_zag20), (&_zag21), (&_zag22), (&_zag23), (&_zag24), (&_zag25), (&_zag26), (&_zag27), (&_zag28), (&_zag29), (&_zag30), (&_zag31), (&_zag32), (&_zag33), (&_zag34), (&_zag35), (&_zag36), (&_zag37), (&_zag38), (&_zag39), (&_zag40), (&_zag41), (&_zag42), (&_zag43), (&_zag44), (&_zag45), (&_zag46), (&_zag47)};
+static const z_t7780_t _zag48[] = {{ ((uint8_t)Z_T943_TAG_0), 2U, { .data = "FILENOTFOUND", .size = 12 }, { .data = "file not found\n\nThe program names a unit, and no source folder and no part of the library holds its file. Check the name and the folder.", .size = 136 } }, { ((uint8_t)Z_T943_TAG_1), 3U, { .data = "DUPLICATEDEF", .size = 12 }, { .data = "duplicate definition\n\nOne scope declares the same name twice. Rename one of the two, or remove it.", .size = 98 } }, { ((uint8_t)Z_T943_TAG_2), 4U, { .data = "BADUNITNAME", .size = 11 }, { .data = "bad unit name\n\nA unit is named after its file, and the name is a lowercase letter followed by lowercase letters, digits or `_`. Rename the file.", .size = 144 } }, { ((uint8_t)Z_T943_TAG_3), 5U, { .data = "BADUNIT", .size = 7 }, { .data = "malformed unit\n\nA unit holds definitions only, and something else stands between them or after them. A closing brace too many is the usual cause.", .size = 145 } }, { ((uint8_t)Z_T943_TAG_4), 7U, { .data = "IOERROR", .size = 7 }, { .data = "I/O error\n\nThe compiler could not read or write a file. Check that it exists, that it is a file and not a folder, and that you may use it. A source file must be UTF-8.", .size = 167 } }, { ((uint8_t)Z_T943_TAG_5), 10U, { .data = "EXPECTEDLABEL", .size = 13 }, { .data = "expected a label\n\nA `for each` and a `with` name the value they work on, and the name is missing. Write `for each x: xs loop ...` or `with f: value do ...`.", .size = 156 } }, { ((uint8_t)Z_T943_TAG_6), 13U, { .data = "EXPECTEDVALUE", .size = 13 }, { .data = "expected a value\n\nA value is missing: the condition of an `if` or a `for`, the subject of a `match`, or the value after the name in a `for` or a `with`.", .size = 152 } }, { ((uint8_t)Z_T943_TAG_7), 14U, { .data = "EXPECTEDTYPEDEF", .size = 15 }, { .data = "expected a type definition\n\nA label at unit level needs a definition after it: a function, a type, a unit or a value.", .size = 117 } }, { ((uint8_t)Z_T943_TAG_8), 15U, { .data = "EXPECTEDSTATEMENT", .size = 17 }, { .data = "expected a statement\n\nAn expression is needed here, and what stands here cannot start one.", .size = 90 } }, { ((uint8_t)Z_T943_TAG_9), 17U, { .data = "BADARGUMENT", .size = 11 }, { .data = "malformed argument\n\nThe arguments of a call, or the parts of a definition's header, are not well formed: an argument is given twice, a label has no value after it, an opening brace is missing, or a function has both `out` and `outx`.", .size = 233 } }, { ((uint8_t)Z_T943_TAG_10), 19U, { .data = "BADEXPRESSION", .size = 13 }, { .data = "malformed expression\n\nAn expression is not complete: a parenthesis is not closed, an operator has nothing after it, or a `with` has no `do`.", .size = 140 } }, { ((uint8_t)Z_T943_TAG_11), 21U, { .data = "BADSTRING", .size = 9 }, { .data = "malformed string\n\nA string is not well formed: it has no closing quote, or it holds a backslash that starts no known escape.", .size = 124 } }, { ((uint8_t)Z_T943_TAG_12), 22U, { .data = "BADPATH", .size = 7 }, { .data = "malformed path\n\nA path (`a.b.c`) is not well formed: a dot has no name after it, or something follows an ownership marker, which ends a path.", .size = 141 } }, { ((uint8_t)Z_T943_TAG_13), 23U, { .data = "BADREFERENCE", .size = 12 }, { .data = "malformed reference\n\nA name refers to nothing that can be used here. Nothing declares it, or it names something of another kind than is needed.", .size = 143 } }, { ((uint8_t)Z_T943_TAG_14), 25U, { .data = "BADPARAMETER", .size = 12 }, { .data = "malformed parameter\n\nA parameter is not well formed: its type is missing, or two parameters have the same name.", .size = 111 } }, { ((uint8_t)Z_T943_TAG_15), 26U, { .data = "BADPARAMETERBLOCK", .size = 17 }, { .data = "malformed parameter block\n\nThe parameters of a function stand between braces, and the closing brace is missing.", .size = 111 } }, { ((uint8_t)Z_T943_TAG_16), 27U, { .data = "BADOBJECTBLOCK", .size = 14 }, { .data = "malformed object block\n\nThe body of a type stands between braces, and one of the two is missing.", .size = 96 } }, { ((uint8_t)Z_T943_TAG_17), 28U, { .data = "BADITEM", .size = 7 }, { .data = "malformed item\n\nAn entry of a type or a list of entries is not well formed: a name is used twice, an `is` or an `as` section is written twice, or a type is defined where only its name may stand.", .size = 194 } }, { ((uint8_t)Z_T943_TAG_18), 29U, { .data = "BADTHEN", .size = 7 }, { .data = "malformed then clause\n\nAn `if` needs `then` after its condition, and another `if` directly after that `then` needs braces.", .size = 122 } }, { ((uint8_t)Z_T943_TAG_19), 31U, { .data = "BADCASE", .size = 7 }, { .data = "malformed case clause\n\nA `match` needs at least one `case`, and each `case` needs a `then`.", .size = 91 } }, { ((uint8_t)Z_T943_TAG_20), 32U, { .data = "BADFOR", .size = 6 }, { .data = "malformed for header\n\nThe first line of a `for` is not well formed: it has neither a condition nor `loop`, it names more than one value, or it names one after a condition.", .size = 171 } }, { ((uint8_t)Z_T943_TAG_21), 34U, { .data = "BADDATA", .size = 7 }, { .data = "malformed list\n\nA list is not well formed: a brace is missing, a label has no value after it, or an empty list does not name its type.", .size = 134 } }, { ((uint8_t)Z_T943_TAG_22), 35U, { .data = "BADSTATEMENT", .size = 12 }, { .data = "malformed statement\n\nA statement is not well formed: two statements stand on one line without a `;`, a brace is missing, or the left side of `=` or `swap` is not a path.", .size = 169 } }, { ((uint8_t)Z_T943_TAG_23), 100U, { .data = "TYPEERROR", .size = 9 }, { .data = "type error\n\nA value, a type or a member does not fit where it is used: its type is not the one needed, the type has no such member, or nothing has the type that is named.", .size = 170 } }, { ((uint8_t)Z_T943_TAG_24), 200U, { .data = "OWNERERROR", .size = 10 }, { .data = "ownership error\n\nA rule about ownership is broken: a value is used after it moved, a reference lives longer than what it refers to, or a value is changed while a reference locks it.", .size = 181 } }, { ((uint8_t)Z_T943_TAG_25), 300U, { .data = "CALLERROR", .size = 9 }, { .data = "call error\n\nThe arguments do not fit the function or the type that is called: one is missing, one too many is given, a label names no parameter, or a value has another type than its parameter.", .size = 192 } }, { ((uint8_t)Z_T943_TAG_26), 400U, { .data = "GENERICERROR", .size = 12 }, { .data = "generic error\n\nA generic function, type or unit cannot be filled in: a type argument is missing or given twice, it cannot be worked out from the values, or the type does not meet the parameter's bound.", .size = 201 } }, { ((uint8_t)Z_T943_TAG_27), 33U, { .data = "RESERVEDNAME", .size = 12 }, { .data = "reserved word used as a name\n\nA word of the language, or one kept for later use, cannot be the name of a definition, a parameter, a field, a variable or an argument. Choose another name.", .size = 186 } }, { ((uint8_t)Z_T943_TAG_28), 36U, { .data = "NONEXHAUSTIVE", .size = 13 }, { .data = "non-exhaustive match\n\nA `match` has to handle every arm that its subject can hold. Add the missing cases, or an `else`.", .size = 119 } }, { ((uint8_t)Z_T943_TAG_29), 37U, { .data = "RESERVEDMEMBER", .size = 14 }, { .data = "reserved member name\n\nThe names `public` and `tag` have a fixed meaning: `public` introduces the block that lists what others may use, and `tag` is the number of a union's or a variant's arm. A type has no other member of these names, and a unit no other definition named `public`.", .size = 281 } }, { ((uint8_t)Z_T943_TAG_30), 101U, { .data = "NOTPUBLIC", .size = 9 }, { .data = "member not public\n\nThe member exists, but its type or unit has a `public:` block, and the block does not list it. List it there (`public: unit { :name }`), or use it from inside: from the unit's own code, or from the type's own methods. The `==` and the `hash` that the compiler writes are listed in the same way, and `:==` stands for `!=` too.", .size = 344 } }, { ((uint8_t)Z_T943_TAG_31), 102U, { .data = "PRIVATEESCAPE", .size = 13 }, { .data = "private escape\n\nA `.private` parameter gives a function access to every member of a value. Only the value's own type can hand out this access, or a function that was given it.", .size = 175 } }, { ((uint8_t)Z_T943_TAG_32), 600U, { .data = "CONSTERROR", .size = 10 }, { .data = "compile-time evaluation error\n\nThe compiler needs this value while it compiles, and cannot compute it: it divides by zero, it is out of range, it is defined by means of itself, or it needs something that only a running program has.", .size = 231 } }, { ((uint8_t)Z_T943_TAG_33), 601U, { .data = "USERERROR", .size = 9 }, { .data = "compile-time error\n\nThe program calls `error` here, and the compiler has worked out that this call is reached. The text is the program's own.", .size = 141 } }, { ((uint8_t)Z_T943_TAG_34), 39U, { .data = "NOMAIN", .size = 6 }, { .data = "no main\n\nA program starts in `main: function is { ... }`, and this unit has none. A unit without one is a library: build the program that uses it, or check it with `zc check`.", .size = 175 } }, { ((uint8_t)Z_T943_TAG_35), 9U, { .data = "BADTOKEN", .size = 8 }, { .data = "unexpected characters\n\nThese characters are no part of the language.", .size = 68 } }, { ((uint8_t)Z_T943_TAG_36), 40U, { .data = "BADMAIN", .size = 7 }, { .data = "malformed main\n\nThe function `main` has a body, no parameters and no result, because nothing calls it with arguments and nothing reads a result. Read the command line with `os.args`, and end the program with a status through `os.exit code: n`.", .size = 243 } }, { ((uint8_t)Z_T943_TAG_37), 43U, { .data = "BADTEST", .size = 7 }, { .data = "malformed test\n\nEvery function written directly in a `tests:` block is a test. A test has a body, no parameters and no result, because `zc test` calls it by itself. Move a function that only helps a test out of the block, or into a unit inside it. A `tests:` block holds no other `tests:` block, and a generic unit holds none: test an instance of it from another unit.", .size = 368 } }, { ((uint8_t)Z_T943_TAG_38), 41U, { .data = "DATAFILE", .size = 8 }, { .data = "not data in a data file\n\nA data file (`.zd`) holds values, and the `data` and `choice` types they are built from. It holds nothing that computes: no function, other type, operator, interpolated string, `if` or `match`. Write the value itself, or move the code to a source file.", .size = 277 } }, { ((uint8_t)Z_T943_TAG_39), 42U, { .data = "TOODEEP", .size = 7 }, { .data = "nested or chained too deep\n\nCode may be nested or chained 500 levels deep. A level is a definition inside another, a pair of parentheses, a block or an `else if` inside another expression, and a link of a chain: one `.name` after a value, one operator after an operand (`a + b + c` has two), or one `when` or `while` condition after another. Give a part of the expression a name, and use the name.", .size = 397 } }, { ((uint8_t)Z_T943_TAG_40), 500U, { .data = "EMITTERERROR", .size = 12 }, { .data = "emitter error\n\nThe program is correct, but no C can be written for it. Either the compiler has no way yet to write what the message names, or the chosen C compiler lacks something the program needs, such as `f128` with tcc.", .size = 223 } }, { ((uint8_t)Z_T943_TAG_41), 501U, { .data = "NONATIVEIMPL", .size = 12 }, { .data = "no native implementation\n\nA declaration says `is native`, so its body is written in C, and there is no C for it. Write the body in zerolang, or add the C to the unit's `nativec.zd`.", .size = 181 } }, { ((uint8_t)Z_T943_TAG_42), 103U, { .data = "USEBEFOREINIT", .size = 13 }, { .data = "used before it is initialised\n\nA variable has a value only after the statement that declares it, and its own value reads it (`n: n + 1`). Give the variable another name, or name the outer definition through its unit (`myunit.n`).", .size = 229 } }};
 
 static const z_t66_t _zag49[] = {{ .data = "rows", .size = 4 }, { .data = "needs", .size = 5 }, { .data = "views", .size = 5 }, { .data = "system", .size = 6 }, { .data = "core", .size = 4 }, { .data = "and", .size = 3 }, { .data = "or", .size = 2 }, { .data = "not", .size = 3 }, { .data = "resultval", .size = 9 }};
 
@@ -53030,21 +52987,7 @@ static const z_t66_t _zag2976[] = {{ .data = "return", .size = 6 }, { .data = "e
 
 static const z_t66_t _zag2980[] = {{ .data = "L", .size = 1 }, { .data = "R", .size = 1 }, { .data = "V", .size = 1 }, { .data = "A1", .size = 2 }, { .data = "T", .size = 1 }, { .data = "RT", .size = 2 }, { .data = "StringView", .size = 10 }, { .data = "String", .size = 6 }, { .data = "OKTAG", .size = 5 }, { .data = "ERRTAG", .size = 6 }, { .data = "OKMEMBER", .size = 8 }, { .data = "ERRMEMBER", .size = 9 }, { .data = "TAG_converror", .size = 13 }, { .data = "AT", .size = 2 }};
 
-static const z_t9928_t _zag2981 = { { .data = "int8_t", .size = 6 }, { .data = "-128", .size = 4 }, { .data = "127", .size = 3 }, { .data = "", .size = 0 } };
-static const z_t9928_t _zag2982 = { { .data = "int16_t", .size = 7 }, { .data = "-32768", .size = 6 }, { .data = "32767", .size = 5 }, { .data = "", .size = 0 } };
-static const z_t9928_t _zag2983 = { { .data = "int32_t", .size = 7 }, { .data = "(-2147483647 - 1)", .size = 17 }, { .data = "2147483647", .size = 10 }, { .data = "", .size = 0 } };
-static const z_t9928_t _zag2984 = { { .data = "int64_t", .size = 7 }, { .data = "(-9223372036854775807LL - 1)", .size = 28 }, { .data = "9223372036854775807", .size = 19 }, { .data = "", .size = 0 } };
-static const z_t9928_t _zag2985 = { { .data = "z_i128", .size = 6 }, { .data = "0", .size = 1 }, { .data = "0", .size = 1 }, { .data = "", .size = 0 } };
-static const z_t9928_t _zag2986 = { { .data = "uint8_t", .size = 7 }, { .data = "0", .size = 1 }, { .data = "255", .size = 3 }, { .data = "", .size = 0 } };
-static const z_t9928_t _zag2987 = { { .data = "uint16_t", .size = 8 }, { .data = "0", .size = 1 }, { .data = "65535", .size = 5 }, { .data = "", .size = 0 } };
-static const z_t9928_t _zag2988 = { { .data = "uint32_t", .size = 8 }, { .data = "0", .size = 1 }, { .data = "4294967295U", .size = 11 }, { .data = "U", .size = 1 } };
-static const z_t9928_t _zag2989 = { { .data = "uint64_t", .size = 8 }, { .data = "0", .size = 1 }, { .data = "18446744073709551615ULL", .size = 23 }, { .data = "ULL", .size = 3 } };
-static const z_t9928_t _zag2990 = { { .data = "z_u128", .size = 6 }, { .data = "0", .size = 1 }, { .data = "0", .size = 1 }, { .data = "", .size = 0 } };
-static const z_t9928_t _zag2991 = { { .data = "z_f16", .size = 5 }, { .data = "0", .size = 1 }, { .data = "0", .size = 1 }, { .data = "", .size = 0 } };
-static const z_t9928_t _zag2992 = { { .data = "float", .size = 5 }, { .data = "0", .size = 1 }, { .data = "0", .size = 1 }, { .data = "", .size = 0 } };
-static const z_t9928_t _zag2993 = { { .data = "double", .size = 6 }, { .data = "0", .size = 1 }, { .data = "0", .size = 1 }, { .data = "", .size = 0 } };
-static const z_t9928_t _zag2994 = { { .data = "__float128", .size = 10 }, { .data = "0", .size = 1 }, { .data = "0", .size = 1 }, { .data = "", .size = 0 } };
-static const z_t9928_t* const _zag2995[] = {(&_zag2981), (&_zag2982), (&_zag2983), (&_zag2984), (&_zag2985), (&_zag2986), (&_zag2987), (&_zag2988), (&_zag2989), (&_zag2990), (&_zag2986), (&_zag2988), (&_zag2991), (&_zag2992), (&_zag2993), (&_zag2994)};
+static const z_t9928_t _zag2995[] = {{ { .data = "int8_t", .size = 6 }, { .data = "-128", .size = 4 }, { .data = "127", .size = 3 }, { .data = "", .size = 0 } }, { { .data = "int16_t", .size = 7 }, { .data = "-32768", .size = 6 }, { .data = "32767", .size = 5 }, { .data = "", .size = 0 } }, { { .data = "int32_t", .size = 7 }, { .data = "(-2147483647 - 1)", .size = 17 }, { .data = "2147483647", .size = 10 }, { .data = "", .size = 0 } }, { { .data = "int64_t", .size = 7 }, { .data = "(-9223372036854775807LL - 1)", .size = 28 }, { .data = "9223372036854775807", .size = 19 }, { .data = "", .size = 0 } }, { { .data = "z_i128", .size = 6 }, { .data = "0", .size = 1 }, { .data = "0", .size = 1 }, { .data = "", .size = 0 } }, { { .data = "uint8_t", .size = 7 }, { .data = "0", .size = 1 }, { .data = "255", .size = 3 }, { .data = "", .size = 0 } }, { { .data = "uint16_t", .size = 8 }, { .data = "0", .size = 1 }, { .data = "65535", .size = 5 }, { .data = "", .size = 0 } }, { { .data = "uint32_t", .size = 8 }, { .data = "0", .size = 1 }, { .data = "4294967295U", .size = 11 }, { .data = "U", .size = 1 } }, { { .data = "uint64_t", .size = 8 }, { .data = "0", .size = 1 }, { .data = "18446744073709551615ULL", .size = 23 }, { .data = "ULL", .size = 3 } }, { { .data = "z_u128", .size = 6 }, { .data = "0", .size = 1 }, { .data = "0", .size = 1 }, { .data = "", .size = 0 } }, { { .data = "uint8_t", .size = 7 }, { .data = "0", .size = 1 }, { .data = "255", .size = 3 }, { .data = "", .size = 0 } }, { { .data = "uint32_t", .size = 8 }, { .data = "0", .size = 1 }, { .data = "4294967295U", .size = 11 }, { .data = "U", .size = 1 } }, { { .data = "z_f16", .size = 5 }, { .data = "0", .size = 1 }, { .data = "0", .size = 1 }, { .data = "", .size = 0 } }, { { .data = "float", .size = 5 }, { .data = "0", .size = 1 }, { .data = "0", .size = 1 }, { .data = "", .size = 0 } }, { { .data = "double", .size = 6 }, { .data = "0", .size = 1 }, { .data = "0", .size = 1 }, { .data = "", .size = 0 } }, { { .data = "__float128", .size = 10 }, { .data = "0", .size = 1 }, { .data = "0", .size = 1 }, { .data = "", .size = 0 } }};
 
 static const z_t66_t _zag2997[] = {{ .data = "-B", .size = 2 }};
 
@@ -54154,11 +54097,7 @@ static const z_t66_t _zag3718[] = {{ .data = "str", .size = 3 }, { .data = "arra
 
 static const z_t66_t _zag3719[] = {{ .data = "op_eq", .size = 5 }, { .data = "op_ne", .size = 5 }, { .data = "op_le", .size = 5 }, { .data = "op_ge", .size = 5 }, { .data = "op_lt", .size = 5 }, { .data = "op_gt", .size = 5 }, { .data = "op_add", .size = 6 }, { .data = "op_sub", .size = 6 }, { .data = "op_mul", .size = 6 }, { .data = "op_div", .size = 6 }, { .data = "op_mod", .size = 6 }, { .data = "op_and", .size = 6 }};
 
-static const z_t19105_t _zag3721 = { { .data = "z_v", .size = 3 }, ((bool)Z_T50_TAG_0) };
-static const z_t19105_t _zag3722 = { { .data = "__borrow_z_v", .size = 12 }, ((bool)Z_T50_TAG_0) };
-static const z_t19105_t _zag3723 = { { .data = "__zbrk_", .size = 7 }, ((bool)Z_T50_TAG_1) };
-static const z_t19105_t _zag3724 = { { .data = "__zcont_", .size = 8 }, ((bool)Z_T50_TAG_1) };
-static const z_t19105_t* const _zag3725[] = {(&_zag3721), (&_zag3722), (&_zag3723), (&_zag3724)};
+static const z_t19105_t _zag3725[] = {{ { .data = "z_v", .size = 3 }, ((bool)Z_T50_TAG_0) }, { { .data = "__borrow_z_v", .size = 12 }, ((bool)Z_T50_TAG_0) }, { { .data = "__zbrk_", .size = 7 }, ((bool)Z_T50_TAG_1) }, { { .data = "__zcont_", .size = 8 }, ((bool)Z_T50_TAG_1) }};
 
 static const z_t66_t _zag3726[] = {{ .data = "struct", .size = 6 }, { .data = "union", .size = 5 }, { .data = "enum", .size = 4 }, { .data = "__attribute__", .size = 13 }};
 
@@ -54170,8 +54109,8 @@ static const z_t7979_t* _zag2967_at(uint64_t _at, uint64_t _idx) {
     return _zag2967[_idx];
 }
 
-static const z_t9928_t* _zag2995_at(uint64_t _at, uint64_t _idx);
-static const z_t9928_t* _zag2995_at(uint64_t _at, uint64_t _idx) {
+static z_t9928_t _zag2995_at(uint64_t _at, uint64_t _idx);
+static z_t9928_t _zag2995_at(uint64_t _at, uint64_t _idx) {
     if (_idx >= 16) z_oob(_at, "list index", _idx, 16);
     return _zag2995[_idx];
 }
@@ -54182,8 +54121,8 @@ static z_t66_t _zag3719_at(uint64_t _at, uint64_t _idx) {
     return _zag3719[_idx];
 }
 
-static const z_t19105_t* _zag3725_at(uint64_t _at, uint64_t _idx);
-static const z_t19105_t* _zag3725_at(uint64_t _at, uint64_t _idx) {
+static z_t19105_t _zag3725_at(uint64_t _at, uint64_t _idx);
+static z_t19105_t _zag3725_at(uint64_t _at, uint64_t _idx) {
     if (_idx >= 4) z_oob(_at, "list index", _idx, 4);
     return _zag3725[_idx];
 }
@@ -82379,9 +82318,9 @@ uint32_t z_t9699(uint8_t z_v4362) {
     while (1) {
         z_t7793_t _iter0 = z_t7791_call(&_git0);
         if (_iter0.tag == Z_T7793_TAG_0) break;
-        const z_t7780_t* z_v4363 = *(const z_t7780_t**)_iter0.data;
-        if (z_v4363->f0 == z_v4362) {
-            return z_v4363->f1;
+        z_t7780_t z_v4363 = *(z_t7780_t*)_iter0.data;
+        if (z_v4363.f0 == z_v4362) {
+            return z_v4363.f1;
         }
     }
     return 0U;
@@ -82424,9 +82363,9 @@ z_t61_t z_t7479(uint32_t z_v444) {
     while (1) {
         z_t7793_t _iter0 = z_t7791_call(&_git0);
         if (_iter0.tag == Z_T7793_TAG_0) break;
-        const z_t7780_t* z_v445 = *(const z_t7780_t**)_iter0.data;
-        if (z_v445->f1 == z_v444) {
-            return z_t61_from_view(z_v445->f3);
+        z_t7780_t z_v445 = *(z_t7780_t*)_iter0.data;
+        if (z_v445.f1 == z_v444) {
+            return z_t61_from_view(z_v445.f3);
         }
     }
     return z_t61_from_view(((z_t66_t){ .data = _zs305_d, .size = 0 }));
@@ -174033,7 +173972,7 @@ void z_t18617(const z_t16493_t* z_v54278, z_t16502_t* z_v54279, uint64_t z_v5428
 }
 
 z_t66_t z_t19285(uint8_t z_v60521) {
-    return (_zag2995_at(Z_PLACE(38, 7, 13), ((uint64_t)((uint8_t)(z_v60521))))->f3);
+    return (_zag2995_at(Z_PLACE(38, 7, 13), ((uint64_t)((uint8_t)(z_v60521)))).f3);
 }
 
 z_t61_t z_t19483(const z_t16493_t* z_v54830, uint64_t z_v54831) {
@@ -182378,18 +182317,18 @@ z_t61_t z_t19058(z_t66_t z_v53913, const z_t18890_t* z_v53914, z_t1813_t* z_v539
             continue;
         }
         /* post-guard alias: row => z_v53931.data.a1 */
-        const z_t19105_t* z_v53932 = _zag3725_at(Z_PLACE(40, 423, 12), z_v53931.data.a1);
+        z_t19105_t z_v53932 = _zag3725_at(Z_PLACE(40, 423, 12), z_v53931.data.a1);
         z_t61_t _s478 = z_t61_create((uint64_t)33);
-        bool _v0 = z_v53932->f1;
+        bool _v0 = z_v53932.f1;
         const char* _b0 = _v0 ? "true" : "false";
         int _b0_n = _v0 ? 4 : 5;
         z_t61_append(&_s478, _b0, (uint64_t)_b0_n);
         z_t61_append(&_s478, " ", sizeof(" ")-1);
-        Z_VALUE_TYPEOF(((uint64_t)(z_v53932->f0).size)) _o0 = {0};
-        z_t66_t _h2 = (_o0 = ((uint64_t)(z_v53932->f0).size), z_t66_substring(Z_PLACE(40, 424, 31), &z_v53923, _o0, z_v53923.size));
+        Z_VALUE_TYPEOF(((uint64_t)(z_v53932.f0).size)) _o0 = {0};
+        z_t66_t _h2 = (_o0 = ((uint64_t)(z_v53932.f0).size), z_t66_substring(Z_PLACE(40, 424, 31), &z_v53923, _o0, z_v53923.size));
         z_t61_append(&_s478, _h2.data, _h2.size);
         z_t61_t z_v53935 = _s478;
-        z_t66_t _ah479 = (z_v53932->f0);
+        z_t66_t _ah479 = (z_v53932.f0);
         (void)(z_t61_append(&z_v53916, (_ah479).data, (_ah479).size));
         z_t61_t _s480 = {0};
         char _b3[32] = {0};
@@ -182409,9 +182348,9 @@ z_t156_t z_t19104(z_t66_t z_v55952) {
     while (1) {
         z_t19116_t _iter0 = z_t19114_call(&_git0);
         if (_iter0.tag == Z_T19116_TAG_0) break;
-        const z_t19105_t* z_v55954 = *(const z_t19105_t**)_iter0.data;
-        uint64_t z_v55955 = ((uint64_t)(z_v55954->f0).size);
-        if ((z_v55952.size > z_v55955) && z_t66_startsWith(&z_v55952, &z_v55954->f0)) {
+        z_t19105_t z_v55954 = *(z_t19105_t*)_iter0.data;
+        uint64_t z_v55955 = ((uint64_t)(z_v55954.f0).size);
+        if ((z_v55952.size > z_v55955) && z_t66_startsWith(&z_v55952, &z_v55954.f0)) {
             while ((z_v55955 < z_v55952.size) && z_t9974(z_t19090(z_v55952, z_v55955))) {
                 z_v55955 = (z_v55955 + 1ULL);
             }
@@ -213346,15 +213285,15 @@ uint64_t z_t19951(const z_t16493_t* z_v61647, uint32_t z_v61648) {
 }
 
 z_t66_t z_t9689(uint8_t z_v3298) {
-    return (_zag2995_at(Z_PLACE(44, 214, 13), ((uint64_t)((uint8_t)(z_v3298))))->f0);
+    return (_zag2995_at(Z_PLACE(44, 214, 13), ((uint64_t)((uint8_t)(z_v3298)))).f0);
 }
 
 z_t66_t z_t10065(uint8_t z_v8765) {
-    return (_zag2995_at(Z_PLACE(44, 220, 13), ((uint64_t)((uint8_t)(z_v8765))))->f1);
+    return (_zag2995_at(Z_PLACE(44, 220, 13), ((uint64_t)((uint8_t)(z_v8765)))).f1);
 }
 
 z_t66_t z_t10064(uint8_t z_v8763) {
-    return (_zag2995_at(Z_PLACE(44, 225, 13), ((uint64_t)((uint8_t)(z_v8763))))->f2);
+    return (_zag2995_at(Z_PLACE(44, 225, 13), ((uint64_t)((uint8_t)(z_v8763)))).f2);
 }
 
 z_t61_t z_t10018(uint8_t z_v6936, bool z_v6937, bool z_v6938) {
