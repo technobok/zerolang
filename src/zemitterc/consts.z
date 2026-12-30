@@ -66,20 +66,36 @@ wideLiteralOf: function {ctx: Ctx lex: StringView k: ztypes.suffixinfo} out Stri
 # Z_I128_C / Z_U128_C of its two 64-bit words, high first, in two's
 # complement. C has no 128-bit literal, and a 64-bit one would overflow in 64
 # bits before reaching the destination; the macro is the type's own value
-# where the C compiler has the type and its two words where it has none.
-int128WordsC: function {ctx: Ctx b: math.BigInt.view signed: bool} out String is {
+# where the C compiler has the type and its two words where it has none. In a
+# static initializer (`asInit`) it is Z_I128_I / Z_U128_I: the words without the
+# type, whose compound literal is no constant expression (staticNumberInit).
+int128WordsC: function {ctx: Ctx b: math.BigInt.view signed: bool asInit: false} out String is {
     one: math.BigInt from: 1
     bits: b.copy
     if b.sign < 0 then bits = b + (one << 128)
     mask: (one << 64) - one
     hi: (bits >> 64).text base: 16
     lo: (bits & mask).text base: 16
-    if signed then {
-        preludeNeed :ctx memb: "@i128_c"
-        return "Z_I128_C(0x\{hi}ULL, 0x\{lo}ULL)"
-    }
-    preludeNeed :ctx memb: "@u128_c"
-    return "Z_U128_C(0x\{hi}ULL, 0x\{lo}ULL)"
+    r: if signed then wideNumberMacro :ctx base: "Z_I128_" stem: "i128" :asInit else (
+        wideNumberMacro
+        :ctx
+        base: "Z_U128_"
+        stem: "u128"
+        :asInit
+    )
+    r.append "(0x\{hi}ULL, 0x\{lo}ULL)"
+    return r
+}
+
+# wideNumberMacro -- the prelude's macro for a value of a wide type, `base` and its
+# form, whose C piece `stem` names: Z_I128_C in an expression, Z_I128_I in a
+# static initializer.
+wideNumberMacro: function {ctx: Ctx base: StringView stem: StringView asInit: bool} out String is {
+    need: if asInit then "@\{stem}_i" else "@\{stem}_c"
+    preludeNeed :ctx memb: need.stringView
+    r: base.string
+    r.append (if asInit then "I" else "C")
+    return r
 }
 
 # literalDefaultC -- a literal default's C text: a decimal past i64 with its
@@ -575,8 +591,11 @@ floatValueC: function {prog: Program.view ctx: Ctx v: ztypes.cval k: ztypes.numk
 
 # floatBitsC -- floatValueC for the bits themselves. An f16 constant is the
 # prelude's Z_F16_C, the type's own value where the C compiler has _Float16 and
-# its bits where it has none.
-floatBitsC: function {ctx: Ctx bits: math.BigInt.view k: ztypes.numkind} out String is {
+# its bits where it has none; in a static initializer (`asInit`) it is Z_F16_I, as
+# int128WordsC says.
+floatBitsC: function {
+    ctx: Ctx bits: math.BigInt.view k: ztypes.numkind asInit: false
+} out String is {
     mb: (ztypes.mantissaOf :k) - 1
     eb: ztypes.floatExpBits :k
     one: math.BigInt from: 1
@@ -586,8 +605,8 @@ floatBitsC: function {ctx: Ctx bits: math.BigInt.view k: ztypes.numkind} out Str
     bias: (1 << (eb - 1).i64.orPanic) - 1
     r: String
     if k.f16Type then {
-        preludeNeed :ctx memb: "@f16_c"
-        r.append "Z_F16_C("
+        r.append (wideNumberMacro :ctx base: "Z_F16_" stem: "f16" :asInit)
+        r.append "("
     }
     if k.f128Type then r.append "(__extension__ "
     if (bits.bit i: mb + eb) == 1 then r.append "-"
@@ -2267,7 +2286,8 @@ staticVariantInit: function {
 # string as the bytes themselves (the pool's `_zcsN` view is no constant
 # expression), a list as its view, a record's or a variant's value as its braces
 # (staticPartsInit), a function reference as the function, an arm as its bool or
-# its tag alone, and a number as cvalText spells it at the field's type.
+# its tag alone, and a number as staticNumberInit or cvalText spells it at the
+# field's type.
 staticAggItemText: function {
     prog: Program.view
     ctx: Ctx
@@ -2291,8 +2311,35 @@ staticAggItemText: function {
         tg: spelledTagConst :prog :ctx tid: v.armTid armId: v.armName
         return "{ .tag = \{tg} }"
     }
+    n: staticNumberInit :prog :ctx :tid :v
+    if n.length > 0 then return n
     facts: exprfacts
     return (cvalText :prog :ctx :tid :v :facts)
+}
+
+# staticNumberInit -- the number `v` as a static initializer of an i128, a u128 or an f16:
+# a struct where the C compiler has no such type, whose value in an expression is a
+# compound literal, no constant expression to MSVC. "" for a number of another type.
+staticNumberInit: function {
+    prog: Program.view ctx: Ctx tid: ztypes.tid v: ztypes.cval
+} out String is {
+    nk: constScalarKindForTid :prog :tid
+    if nk.has.not then return "".string
+    if nk.kind.f16Type then return (
+        floatBitsC
+        :ctx
+        bits: (ztypecheck.constFloatBits typing: prog.typing :v k: nk.kind)
+        k: nk.kind
+        asInit: true
+    )
+    if (ztypes.intKindBits k: nk.kind) != 128 then return "".string
+    return (
+        int128WordsC
+        :ctx
+        b: (ztypecheck.constBigOf typing: prog.typing :v)
+        signed: (ztypes.isSignedIntKind k: nk.kind)
+        asInit: true
+    )
 }
 
 # partEqCallsGenerated -- comparing a `tid` part calls its generated `_eq`
