@@ -1585,44 +1585,15 @@ variantArmIds: function {
     vn1: prog.typing.declRowSlots :ownerTid
     for vi1 < vn1 loop {
         armRow: prog.typing.declRowAt :ownerTid membersOnly: true slot: vi1
+        isArm: prog.typing.declRowIsArm :ownerTid slot: vi1
         vi1 = vi1 + 1
-        if armRow.keep when (
-            isArmRow
-            :prog
-            tid: ownerTid
-            nameId: armRow.name
-            rowTid: armRow.tid
-        ) then {
+        if armRow.keep and isArm then {
             armTid: armRow.tid
             ids.append armTid
             armName: armRow.name
             nameIds.append armName
         }
     }
-}
-
-# isArmRow -- a member row of sum `tid` is one of its arms: not a method, not
-# the tag accessor's slot and not an implementation label.
-isArmRow: function {
-    prog: Program.view
-    # the sum type
-    tid: ztypes.tid
-    # the row's name, interned
-    nameId: zast.nameid
-    # the row's type
-    rowTid: ztypes.tid
-} out bool is {
-    # a function member is a method, unless it is declared as an arm that
-    # carries a function
-    isFn: (prog.reg.typetypeOf typeId: rowTid) == ztypes.ztypetype.functionType
-    if isFn when (
-        ztypecheck.sumArmDeclared
-        typing: prog.typing
-        sumTid: tid
-        :nameId
-    ).not then return false
-    if nameId == zast.wellKnown.slot.wkTag then return false
-    return (zenv.isImplementationLabelOf ty: prog.typing reg: prog.reg :tid :nameId).not
 }
 
 # tagConstC -- the C constant naming the tag of sum `tid`'s arm at ordinal
@@ -1746,8 +1717,9 @@ armOrdinalOf: function {
     n: prog.typing.declRowSlots ownerTid: tid
     for i < n loop {
         rw: prog.typing.declRowAt ownerTid: tid membersOnly: true slot: i
+        isArm: prog.typing.declRowIsArm ownerTid: tid slot: i
         i = i + 1
-        if rw.keep when (isArmRow :prog :tid nameId: rw.name rowTid: rw.tid) then {
+        if rw.keep and isArm then {
             if rw.name == armId then return (optionval.some k)
             k = k + 1
         }
@@ -2769,7 +2741,8 @@ isValueSumMono: function {prog: Program.view ctx: Ctx.view tid: ztypes.tid} out 
 
 # isCollectionPassMono -- a mono whose C the collection pass writes: a collection,
 # an array (the pass writes those first), or a user generic record or variant
-# instance.
+# instance; and a union instance of the late group (isLateUnionMono), which puts
+# what holds it there too.
 isCollectionPassMono: function {prog: Program.view ctx: Ctx.view tid: ztypes.tid} out bool is {
     co: originTidOf :prog :tid
     if co.isZero then return false
@@ -2777,6 +2750,7 @@ isCollectionPassMono: function {prog: Program.view ctx: Ctx.view tid: ztypes.tid
     if (originFamilyOf :ctx originTid: co) == family.slot.fixedArray then return true
     tt: prog.reg.typetypeOf typeId: tid
     if (isUserGenericRecordMono :prog :ctx tcl: tid :tt) then return true
+    if (isLateUnionMono :prog :ctx tcl: tid) then return true
     isValMono: (
         (originIsTid :prog :tid originTid: (ctx.origins.get i: family.slot.optionval)) or
         (originIsTid :prog :tid originTid: (ctx.origins.get i: family.slot.resultval))
@@ -3454,9 +3428,6 @@ classifyCollectionMono: function {
     userListM: (ListVal ztypes.tid).view
     tcl: ztypes.tid
     tv: ztypes.tid
-    tt: ztypes.ztypetype
-    isMono: bool
-    isValMono: bool
     work: MonoWork
 } out bool is {
     isColKind: false
@@ -3465,16 +3436,12 @@ classifyCollectionMono: function {
         (originIsTid :prog tid: tcl originTid: (ctx.origins.get i: family.slot.result))
     )
     if isOptRes then work.wOptRes.append tv
-    if isMono when tt == ztypes.ztypetype.unionType then {
-        ugu: (isOptRes or isValMono).not
-        if ugu when (isViewUnionOriginOf :prog :ctx tid: tcl) then ugu = false
-        if ugu when (
-            isCollectionOriginTid
-            :ctx
-            originTid: (originTidOf :prog tid: tcl)
-        ) then ugu = false
-        if ugu then work.wUgUnion.append tv
-    }
+    if (isUserGenericUnionMono :prog :ctx :tcl) when (
+        isLateUnionMono
+        :prog
+        :ctx
+        :tcl
+    ).not then work.wUgUnion.append tv
     if (isViewUnionOriginOf :prog :ctx tid: tcl) then {
         isSv: originIsTid :prog tid: tcl originTid: (ctx.origins.get i: family.slot.staticView)
         if (
@@ -3685,7 +3652,7 @@ classifyMonoAt: function {
         (originIsTid :prog tid: tcl originTid: (ctx.origins.get i: family.slot.resultval))
     )
     if isValMono then classifyValueMono :prog :ctx :userListM :tcl :tv :work
-    classifyCollectionMono :prog :ctx :userListM :tcl :tv :tt :isMono :isValMono :work
+    classifyCollectionMono :prog :ctx :userListM :tcl :tv :work
     if tt == ztypes.ztypetype.protocolType when gen.not when (
         definedInNonMain
         known: ctx.known
@@ -3697,11 +3664,42 @@ classifyMonoAt: function {
     if (isUserGenericVariantMono :prog :ctx :tcl :tt :isValMono) then work.wUgVar.append tv
 }
 
-# isUserInstance -- a user generic record, class or variant instance: the
-# instances the collection pass or the late group writes through
-# emitUserGenericInstance.
+# isUserGenericUnionMono -- a user generic union instantiation: none of the option,
+# result and view unions, which have lists of their own.
+isUserGenericUnionMono: function {prog: Program.view ctx: Ctx.view tcl: ztypes.tid} out bool is {
+    if (prog.reg.typetypeOf typeId: tcl) != ztypes.ztypetype.unionType then return false
+    origin: originTidOf :prog tid: tcl
+    if origin.isZero or (isCollectionOriginTid :ctx originTid: origin) then return false
+    if (originIsTid :prog tid: tcl originTid: (ctx.origins.get i: family.slot.option)) then {
+        return false
+    }
+    if (originIsTid :prog tid: tcl originTid: (ctx.origins.get i: family.slot.result)) then {
+        return false
+    }
+    return (isViewUnionOriginOf :prog :ctx tid: tcl).not
+}
+
+# isLateUnionMono -- a user generic union instance with a struct in an inline arm, which it
+# holds by value: the late group writes it after that struct.
+isLateUnionMono: function {prog: Program.view ctx: Ctx.view tcl: ztypes.tid} out bool is {
+    if (isUserGenericUnionMono :prog :ctx :tcl).not then return false
+    arms: ListVal ztypes.tid
+    unionInlineArmTids :prog tid: tcl acc: arms
+    for each a: arms loop {
+        held: chaseAggregateTypedef :prog :ctx tid: a
+        tt: prog.reg.typetypeOf typeId: held
+        isStruct: tt.isFieldwise or (tt == ztypes.ztypetype.variantType)
+        if isStruct when (consts.scalarCTypeFor :prog tid: held).length == 0 then return true
+    }
+    return false
+}
+
+# isUserInstance -- a user generic record, class or variant instance, or a union
+# instance that holds a struct (isLateUnionMono): the instances the collection
+# pass or the late group writes through emitUserGenericInstance.
 isUserInstance: function {prog: Program.view ctx: Ctx.view tcl: ztypes.tid} out bool is {
     if (originTidOf :prog tid: tcl).isZero then return false
+    if (isLateUnionMono :prog :ctx :tcl) then return true
     tt: prog.reg.typetypeOf typeId: tcl
     if (isUserGenericRecordMono :prog :ctx :tcl :tt) then return true
     isValMono: (
@@ -3722,6 +3720,7 @@ isLateUserInstance: function {
 } out bool is {
     if (isUserInstance :prog :ctx :tcl).not then return false
     if (nativerows.typeReached reach: ctx.reach tid: tcl).not then return false
+    if (isLateUnionMono :prog :ctx :tcl) then return true
     return (monoIsLate :prog :ctx monoId: tcl :userList)
 }
 
@@ -3814,8 +3813,13 @@ emitUserGenericInstance: function {
     tid: ztypes.tid
     buf: String.borrow
 } is {
-    if (prog.reg.typetypeOf typeId: tid) == ztypes.ztypetype.variantType then {
+    tt: prog.reg.typetypeOf typeId: tid
+    if tt == ztypes.ztypetype.variantType then {
         emitOneVariant :prog :ctx :tid :buf
+        return
+    }
+    if tt == ztypes.ztypetype.unionType then {
+        emitUnionMono :prog :ctx :tid :buf
         return
     }
     emitOneRecord :prog :ctx :tid :buf
@@ -3861,8 +3865,8 @@ emitOptionMonos: function {
     for each orId: work.wOptRes loop {
         emitUnionMono :prog :ctx tid: orId :buf
     }
-    # user generic UNION monos (e.g. MyOption<i64>): struct + tags via
-    # emitUnionMono. The work.wUgRec list handles only RECORD/CLASS; system
+    # user generic UNION monos that hold no struct by value (isLateUnionMono): struct
+    # + tags via emitUnionMono. The work.wUgRec list handles only RECORD/CLASS; system
     # option/result monos are handled above.
     for each uguId: work.wUgUnion loop {
         emitUnionMono :prog :ctx tid: uguId :buf

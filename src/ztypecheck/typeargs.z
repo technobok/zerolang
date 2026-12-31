@@ -376,7 +376,7 @@ numericLeadingParam: function {
 }
 
 # leadingArgIsValue -- the application's first argument is unlabelled and a
-# value, not a type: a numeric literal, or a constant's name or a path to one.
+# value, not a type: a number or an operation, or a constant's name or a path to one.
 # Its label is optional, so it is the template's first parameter's, which only
 # the template knows.
 leadingArgIsValue: function {
@@ -394,8 +394,7 @@ leadingArgIsValue: function {
     if arguments.length == 0 then return false
     arg: argRefAt :ast nid: (arguments.get i: 0)
     if arg.nid.isZero or arg.name.notZero then return false
-    nameId: zast.atomNameIdOf n: (ast.nodes.getView i: arg.operation)
-    if nameId.notZero when (isNumericLiteralNameAt :ast ref: nameId) then return true
+    if (memberaccess.writesValue :ast nid: arg.operation) then return true
     from: scopeFor typing: st.typing :scope :unitDecl
     return (constantArgTid :st :ast scope: from nid: arg.operation).notZero
 }
@@ -589,6 +588,17 @@ completeApplication: function {
 } out bool is {
     if (refuseNonGenericApplication :st :ast :scope :tplId :at) then return false
     validateMonoRefLabels :ast :st :arguments :tplId
+    unlabelled: (typeSubs.get key: zast.nameid).or d: ztypes.tid
+    if (
+        typeForLeadingNumber
+        :st
+        :ast
+        :unitDecl
+        :scope
+        :tplId
+        :arguments
+        given: unlabelled
+    ) then return false
     if (
         instantiate.bindInheritedParams
         :st
@@ -1222,6 +1232,40 @@ mintMonoRefParts: function {
     }
 }
 
+# typeForLeadingNumber -- the first argument of a type application has no label and named
+# the type `given` (0 for none), but the first parameter of the template `tplId` takes a
+# number (`(Ring u8)`): refused as the same argument with its label is. True when it
+# reported.
+typeForLeadingNumber: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    tplId: ztypes.tid
+    arguments: (ListVal zast.nodeid).view
+    given: ztypes.tid
+} out bool is {
+    # a number parameter of the enclosing template names its type too
+    if given.isZero or (st.typing.isSingletonType tid: given) then return false
+    tdecl: templateDeclOf reg: st.reg typing: st.typing tid: tplId
+    arg: argRefAt :ast nid: (arguments.get i: 0)
+    if arg.name.notZero then return false
+    param: numericLeadingParam :st :tdecl label: arg.name argIdx: 0
+    if param.isZero then return false
+    number: (
+        numericGenericArg
+        :ast
+        :st
+        :unitDecl
+        :scope
+        :tdecl
+        :param
+        argOp: arg.operation
+        inBody: false
+    )
+    return number.state.refused
+}
+
 # returnParamTid -- when a return typeref names one of the enclosing
 # template's generic parameters, its canonical parameter type id; else 0.
 returnParamTid: function {
@@ -1330,7 +1374,7 @@ partialUnderDecl: function {
     if enclDecl.isZero then return ztypes.tid.zero
     if (st.reg.genericParamCountOf tdecl: enclDecl) == 0 then return ztypes.tid.zero
     # a default that is built (`p: (point x: 1)`) is a value, no application
-    if (constbuild.buildsValue :st :ast scope: enclDecl nid: oId) then return ztypes.tid.zero
+    if (constbuild.readsBuilt :st :ast scope: enclDecl nid: oId) then return ztypes.tid.zero
     return (partialTyperefTid :st :scope :ast :unitDecl :enclDecl nid: oId stampNid: oId)
 }
 
@@ -2681,6 +2725,70 @@ bindTypeArgSub: function {
     boundParams.add item: pk
 }
 
+# bindArmTypeArgs -- the arguments of `call`, which builds an arm that carries nothing of the
+# sum `tdecl` declares (`optionval.none i64`), are the type's, as in an application of it:
+# each is bound into `subs` or `valSubs`, the first without a label to the first
+# parameter. False once one was refused, or is a number only an instance has.
+bindArmTypeArgs: function {
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    ast: Ast
+    call: callref
+    tdecl: ztypes.declid
+    subs: (IdMapV zast.nameid v: ztypes.tid)
+    valSubs: (IdMapV zast.nameid v: u64)
+} out bool is {
+    before: st.typing.reportCount
+    outer: st.walk.numericArgDependent
+    st.walk.numericArgDependent = false
+    boundParams: IdSet zast.nameid
+    k: u64
+    for k < call.nargs loop {
+        arg: argRefAt :ast nid: (zast.callArgAt :ast nid: call.nid i: k)
+        pk: arg.name
+        if pk.isZero and (k == 0) then pk = st.reg.genericParamNameAt :tdecl i: 0
+        k = k + 1
+        if (st.reg.isGenericParamOf :tdecl name: pk).not then {
+            # any other label is refused for every call of an arm
+            if pk == zast.wellKnown.slot.wkFrom then (
+                callchecks.reportUnknownArgument
+                :st
+                :ast
+                ownerTid: (st.typing.declTypeOf declId: tdecl)
+                label: pk
+                :arg
+            )
+            continue
+        }
+        from: st.typing.reportCount
+        (
+            bindTypeArgSub
+            :st
+            :unitDecl
+            :ast
+            :arg
+            :pk
+            :subs
+            valueSubs: valSubs
+            :boundParams
+            tk: tdecl
+        )
+        if st.typing.reportCount == from then (
+            constbuild.refuseNoType
+            :st
+            scope: st.curScope
+            :ast
+            :arg
+            param: pk
+            :tdecl
+            :subs
+        )
+    }
+    dependent: st.walk.numericArgDependent
+    st.walk.numericArgDependent = outer
+    return (st.typing.reportCount == before) and dependent.not
+}
+
 # refuseCallTypeArgs -- each type argument of `call`, an application of the template
 # `tplId`, that names no type is refused, as inference refuses a construction's
 # (bindTypeArgSub). True when one was.
@@ -2750,7 +2858,8 @@ fieldParamIndexOf: function {
 
 # bindValueArgSub -- a label naming a FIELD infers that field's generic param
 # from the value it is given: the value walks, a literal materialises and
-# restamps its own node, and the first binding for a param wins.
+# restamps its own node, and the first binding for a param wins. True when the
+# value's type is one only an instance has (`x.a`, `x` of a parameter's type).
 bindValueArgSub: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
@@ -2766,7 +2875,7 @@ bindValueArgSub: function {
     valueSubs: (IdMapV zast.nameid v: u64)
     boundParams: IdSet zast.nameid
     tk: ztypes.declid
-} is {
+} out bool is {
     vt0: callchecks.checkArgValueAt :st :unitDecl :ast nid: opId
     gio: fieldParamIndexOf names: fNames name: pk
     gidx: u64
@@ -2775,7 +2884,7 @@ bindValueArgSub: function {
         gidx = gio
         gfound = true
     }
-    if vt0.isZero then return
+    if vt0.isZero then return st.mode.genericWalk
     if gfound.not then {
         (
             bindPartialRowArg
@@ -2792,7 +2901,7 @@ bindValueArgSub: function {
             :boundParams
             :tk
         )
-        return
+        return false
     }
     mv0: valuechecks.typeFromValue :ast :st t: vt0
     if (valuechecks.isAnyLiteralTid :st tid: vt0) then {
@@ -2804,10 +2913,11 @@ bindValueArgSub: function {
     }
     gp0: fParams.get i: gidx
     already: (subs.get key: gp0).or d: ztypes.tid.zero
-    if already.notZero then return
+    if already.notZero then return false
     gpv: mv0
     subs.set key: gp0 value: gpv
     boundParams.add item: gp0
+    return false
 }
 
 # bindPartialRowArg -- a label naming a row typed OVER the template's params
@@ -2852,9 +2962,29 @@ bindPartialRowArg: function {
     }
 }
 
+# constructionArgLabel -- the label that `arg`, argument `argIdx` of a construction of the
+# template `tdecl`, is for: its own, or, for an unlabelled leading one, the first
+# parameter's when that takes a number (numericLeadingParam) or the argument names a
+# type (elidedPrimaryTypeArg). 0 for any other unlabelled one, a value.
+constructionArgLabel: function {
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    ast: Ast
+    tdecl: ztypes.declid
+    arg: argref
+    argIdx: u64
+} out zast.nameid is {
+    label: numericLeadingParam :st :tdecl label: arg.name :argIdx
+    if label.notZero or (argIdx != 0) then return label
+    if (st.reg.genericParamCountOf :tdecl) == 0 then return label
+    if (elidedPrimaryTypeArg :st :unitDecl :ast opId: arg.operation).not then return label
+    return (st.reg.genericParamNameAt :tdecl i: 0)
+}
+
 # inferConstructionArg -- what one construction argument binds. An unnamed
 # argument binds nothing; a label naming a generic param carries a type
-# argument, and a label naming a field infers its param from the value.
+# argument, and a label naming a field infers its param from the value. True
+# when only an instance has the value's type (bindValueArgSub).
 inferConstructionArg: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
@@ -2871,21 +3001,14 @@ inferConstructionArg: function {
     valueSubs: (IdMapV zast.nameid v: u64)
     boundParams: IdSet zast.nameid
     tk: ztypes.declid
-} is {
+} out bool is {
     # the argument's label and operation
     pk: zast.nameid
     opId: zast.nodeid
     arg: argRefAt :ast nid: argId
-    if arg.nid.isZero then return
-    pk = numericLeadingParam :st tdecl: tk label: arg.name :argIdx
+    if arg.nid.isZero then return false
+    pk = constructionArgLabel :st :unitDecl :ast tdecl: tk :arg :argIdx
     opId = arg.operation
-    if pk.isZero when argIdx == 0 when (
-        elidedPrimaryTypeArg
-        :st
-        :unitDecl
-        :ast
-        :opId
-    ) when primaryName.notZero then pk = primaryName
     isP: false
     if pk.notZero then {
         isP = st.reg.isGenericParamOf tdecl: tk name: pk
@@ -2900,29 +3023,29 @@ inferConstructionArg: function {
         :opId
     ) then {
         valuechecks.reportUnresolvedValue :st :unitDecl :ast nid: opId
-        return
+        return false
     }
     if isP then {
         bindTypeArgSub :st :unitDecl :ast :arg :pk :subs :valueSubs :boundParams :tk
-    } else {
-        (
-            bindValueArgSub
-            :st
-            :unitDecl
-            :ast
-            :call
-            :opId
-            :pk
-            :fNames
-            :fParams
-            :ptNames
-            :ptTids
-            :subs
-            :valueSubs
-            :boundParams
-            :tk
-        )
+        return false
     }
+    return (
+        bindValueArgSub
+        :st
+        :unitDecl
+        :ast
+        :call
+        :opId
+        :pk
+        :fNames
+        :fParams
+        :ptNames
+        :ptTids
+        :subs
+        :valueSubs
+        :boundParams
+        :tk
+    )
 }
 
 # writtenTemplateCreate -- the `create` a template WRITES (its function type), 0
@@ -4191,8 +4314,7 @@ writtenPartialBase: function {
     return bt
 }
 
-# checkArmPayload -- the argument a generic arm is built from: the type it names
-# for an arm with no payload (`isNullPay`), else the type of the value, which is
+# checkArmPayload -- the type of the value `farg` a generic arm is built from, which is
 # moved into the arm `armnId` of `dtp`. Zero when the value has no type; it is then
 # reported as the value it is.
 checkArmPayload: function {
@@ -4202,17 +4324,7 @@ checkArmPayload: function {
     farg: argref
     dtp: ztypes.tid
     armnId: zast.nameid
-    isNullPay: bool
 } out ztypes.tid is {
-    if isNullPay then {
-        # a name, a unit-qualified path (optionval.none ztypes.zlockstate) or an
-        # instantiation ((array t: i64 to: 2)) as a whole; one that names no
-        # type is refused here, not taken for a value the arm is called with
-        etn: paramTypeBaseNameId :ast op: (ast.nodes.getView i: farg.operation)
-        named: typeArgTid :st :ast :unitDecl opId: farg.operation baseId: etn
-        if named.isZero then refuseUnresolvedTypeArg :st :unitDecl :ast arg: farg baseId: etn
-        return (ztypes.tid.create from: named)
-    }
     errP: st.typing.reportCount
     argTid: (
         valuechecks.checkMovedValueAt
@@ -4259,6 +4371,31 @@ checkArmPayload: function {
     return materialisedTid
 }
 
+# refuseArmArgs -- the arm `armId` of the generic type `dtp`, when it carries a value, is to
+# be given that one value and nothing else by `call`: a type argument alone
+# (`(optionval.some t: u8)`) is no value.
+refuseArmArgs: function {
+    st: zenv.ZSymbolTable ast: Ast call: callref dtp: ztypes.tid armId: zast.nameid
+} is {
+    if (memberaccess.armCarriesPayload :st armTid: dtp armName: armId).not then return
+    argCount: call.nargs
+    typeDecl: st.typing.declIdOfType typeId: dtp
+    first: argRefAt :ast nid: (zast.callArgAt :ast nid: call.nid i: 0)
+    typeOnly: memberaccess.declaresParamNamed :st :ast :typeDecl nameId: first.name
+    if typeOnly when argCount == 1 then argCount = 0
+    if argCount == 1 then return
+    ad: st.typing.declMemberIdOf parentTypeId: dtp nameId: armId
+    (
+        statics.armTakesNoValue
+        :st
+        :ast
+        tid: dtp
+        :ad
+        c: (constbuild.constCallAt :ast nid: call.nid)
+        :argCount
+    )
+}
+
 # checkGenericTypeCall -- the callable named a GENERIC type, so the call is an
 # instantiation: bind the type arguments, mint the mono, and answer its id.
 checkGenericTypeCall: function {
@@ -4282,18 +4419,10 @@ checkGenericTypeCall: function {
     if payId.notZero then {
         isNullPay: conform.isNullTid reg: st.reg tid: payId
         subT: ztypes.tid
-        argFound: false
         errP: st.typing.reportCount
-        kArgIter: u64
-        for kArgIter < call.nargs loop {
-            fargId: zast.callArgAt :ast nid: call.nid i: kArgIter
-            kArgIter = kArgIter + 1
-            farg: argRefAt :ast nid: fargId
-            if farg.nid.notZero when argFound.not then {
-                argFound = true
-                subT = checkArmPayload :st :unitDecl :ast :farg :dtp :armnId :isNullPay
-            }
-        }
+        farg: argRefAt :ast nid: (zast.callArgAt :ast nid: call.nid i: 0)
+        carries: farg.nid.notZero and isNullPay.not
+        if carries then subT = checkArmPayload :st :unitDecl :ast :farg :dtp :armnId
         # the type written with its arguments, one still a parameter
         # (`(resultval t: t e: bool).ok v`), is the partial its application built
         appT: writtenPartialBase :st :ast :call :dtp
@@ -4305,12 +4434,14 @@ checkGenericTypeCall: function {
         # written with its arguments and still the template: the application
         # was refused where it is written
         if (armBaseIsApplication :ast :call) then return (callleg handled: true tid: ztypes.tid)
+        refuseArmArgs :st :ast :call :dtp armId: armnId
         # an argument with no type builds no instance: it was reported where it
-        # stands
-        if subT.isZero when st.typing.reportCount != errP then {
+        # stands, or only an instance has its type
+        said: (st.typing.reportCount != errP) or st.mode.genericWalk
+        if carries and subT.isZero and said then {
             return (callleg handled: true tid: ztypes.tid)
         }
-        if subT.notZero then {
+        if subT.notZero or isNullPay then {
             sleg: (
                 instantiate.mintSumArmInstance
                 :st

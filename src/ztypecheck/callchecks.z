@@ -1291,8 +1291,8 @@ callargs: record {
     recvImplicit: bool
     # the call constructs a generic reference whose type arguments it writes
     # (`blk 4 a: 1`, `(Pair t: u64)`), not an instance already applied (`B5
-    # 3` with `B5: (Box cap: 5)`): its unlabelled first argument may be the
-    # first generic parameter's value
+    # 3` with `B5: (Box cap: 5)`): only such a call has arguments that bind
+    # generic parameters
     genericRef: false
 }
 
@@ -1312,16 +1312,17 @@ bindCallArgs: function {
 } is {
     bound: ListVal zast.nameid
     members: ca.effId.notZero and ((st.typing.declMemberCount ownerTid: ca.effId) > 0)
+    if members.not when ca.isCtor then members = holdsOnlyOwnValues :st createTid: ca.effId
     k: u64
     for k < call.nargs loop {
         arg: argRefAt :ast nid: (zast.callArgAt :ast nid: call.nid i: k)
         k = k + 1
         if arg.nid.isZero then continue
         typeArg: false
-        if ca.isCtor then typeArg = (
+        if ca.isCtor and ca.genericRef then typeArg = (
             (ctorArgNamesTemplateParam :st tplId: ca.funcId :arg) or
             (ctorLeadingTypeArg :st :ast :unitDecl tplId: ca.funcId :arg argIdx: k - 1) or
-            (ca.genericRef and (ctorLeadingNumericArg :st tplId: ca.funcId :arg argIdx: k - 1))
+            (ctorLeadingNumericArg :st tplId: ca.funcId :arg argIdx: k - 1)
         )
         known: true
         if arg.name.notZero when members then known = (
@@ -1470,6 +1471,17 @@ bindCallArg: function {
         label: b.param
         :arg
     )
+    if ca.isCtor when b.positional when b.outcome.bound when b.param.isZero when (
+        holdsOnlyOwnValues
+        :st
+        createTid: ca.effId
+    ) then (
+        reportNoParameters
+        :st
+        :ast
+        funcId: ca.effId
+        :arg
+    )
     if ca.reportUnknown when ca.isCtor.not when ca.funcId.notZero then (
         reportNoParameters
         :st
@@ -1550,6 +1562,22 @@ refuseSingletonFieldArgs: function {
             :arg
         )
     }
+}
+
+# holdsOnlyOwnValues -- the `create` `createTid` has no parameter, for each field of its type
+# holds its one value (ZTyping.holdsOwnValue): a construction of it takes no argument
+holdsOnlyOwnValues: function {st: zenv.ZSymbolTable.view createTid: ztypes.tid} out bool is {
+    if createTid.isZero or ((st.typing.declMemberCount ownerTid: createTid) > 0) then return false
+    owner: st.reg.ownerTidOf tid: createTid
+    if owner.isZero then return false
+    slots: st.typing.declRowSlots ownerTid: owner
+    slot: u64
+    for slot < slots loop {
+        row: st.typing.declRowAt ownerTid: owner membersOnly: true :slot
+        slot = slot + 1
+        if row.keep when (st.typing.holdsOwnValue :owner nameId: row.name) then return true
+    }
+    return false
 }
 
 # refuseSingletonFieldArg -- `label` names a field of `owner` typed by a numeric
@@ -1907,20 +1935,7 @@ reportNoParameters: function {
         fd: st.typing.declIdOfType typeId: funcId
         built: st.typing.declTypeOf declId: (st.typing.declParentOf declId: fd)
         if (st.typing.declNameOf declId: fd) == zast.wellKnown.slot.wkCreate then {
-            takes: "none"
-            if (
-                numerics.valIsMonoOf
-                reg: st.reg
-                typing: st.typing
-                tid: built
-                wk: zast.wellKnown.slot.tyStr
-            ) then takes = "its content alone"
-            tmm = "too many arguments: a construction of '\{(
-                specWrittenName
-                :st
-                :ast
-                tid: built
-            )}' takes \{takes}"
+            tmm = surplusValueText :st :ast :built
         }
         (
             addError
@@ -1932,6 +1947,23 @@ reportNoParameters: function {
             msg: tmm
         )
     }
+}
+
+# surplusValueText -- the report of a value given to a construction of `built`, which takes
+# none
+surplusValueText: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view built: ztypes.tid
+} out String is {
+    takes: "none"
+    if (
+        numerics.valIsMonoOf
+        reg: st.reg
+        typing: st.typing
+        tid: built
+        wk: zast.wellKnown.slot.tyStr
+    ) then takes = "its content alone"
+    name: specWrittenName :st :ast tid: built
+    return "too many arguments: a construction of '\{name}' takes \{takes}"
 }
 
 # fnDefinitionWritesParameters -- the function's own definition writes at least
@@ -3073,10 +3105,9 @@ checkTaggedCtorArg: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
     ast: Ast
+    call: callref
     dtp: ztypes.tid
     unionCtorArm: StringView
-    # the arm, interned
-    unionCtorArmId: zast.nameid
     arg2Id: zast.nodeid
 } is {
     arg: argRefAt :ast nid: arg2Id
@@ -3102,8 +3133,11 @@ checkTaggedCtorArg: function {
     if unknown then return
     # an arm's payload is passed as an argument is: `(return)` has no value
     if (numerics.refuseNeverArgument :st :ast vt: uvt :arg) then return
+    if (refuseValueOfNullArm :st :ast :call :dtp vt: uvt) then return
+    # the arm the path names: a renamed arm is the arm it renames
+    armId: moves.dottedNodeMemberId :st :ast nid: call.callable
     # the value built keeps what its payload keeps
-    composePayloadRecord :st :ast nid: arg.operation tid: uvt :dtp armId: unionCtorArmId
+    composePayloadRecord :st :ast nid: arg.operation tid: uvt :dtp :armId
     (
         moves.movePayloadIntoArm
         :st
@@ -3114,9 +3148,9 @@ checkTaggedCtorArg: function {
         lineno: arg.lineno
         colno: arg.colno
         :dtp
-        armId: unionCtorArmId
+        :armId
     )
-    checkArmPayloadFits :st :ast :dtp armId: unionCtorArmId written: unionCtorArm vt: uvt :arg
+    checkArmPayloadFits :st :ast :dtp :armId written: unionCtorArm vt: uvt :arg
 }
 
 # checkArmPayloadFits -- the payload `arg`, of type `vt`, fits the arm `armId` of the
@@ -3197,6 +3231,25 @@ checkArmPayloadFits: function {
     }
 }
 
+# refuseValueOfNullArm -- the arm that `call` makes a value of `dtp` with carries nothing and
+# is given a value of the type `vt`, which is not `null`. One of a generic type named
+# without its arguments takes a type there (`optionval.none u64`). True when it
+# reported.
+refuseValueOfNullArm: function {
+    st: zenv.ZSymbolTable ast: Ast call: callref dtp: ztypes.tid vt: ztypes.tid
+} out bool is {
+    if vt.isZero or (vt == st.typing.nullTypeId) then return false
+    path: statics.dpRefAt :ast nid: call.callable
+    named: statics.typeDeclAtPath :st :ast scope: st.curScope nid: path.parent
+    byName: (ast.nodes.get i: path.parent).call.not
+    if byName and (memberaccess.declaresGenericParams :st :ast typeDecl: named) then return false
+    arm: moves.dottedNodeMemberId :st :ast nid: call.callable
+    ad: st.typing.declMemberIdOf parentTypeId: dtp nameId: arm
+    if ad.isZero or ((st.typing.decls.get i: ad).typeId != st.typing.nullTypeId) then return false
+    c: constbuild.constCallAt :ast nid: call.nid
+    return (statics.armTakesNoValue :st :ast tid: dtp :ad :c argCount: call.nargs)
+}
+
 # checkTaggedTypeCall -- the callable named a non-generic TYPE reached through a
 # tagged parent: a constructor for it, checked against the type's own fields.
 checkTaggedTypeCall: function {
@@ -3229,10 +3282,9 @@ checkTaggedTypeCall: function {
             :st
             :unitDecl
             :ast
+            :call
             :dtp
             unionCtorArm: unionCtorArm.stringView
-            # the arm the path names: a renamed arm is the arm it renames
-            unionCtorArmId: (moves.dottedNodeMemberId :st :ast nid: call.callable)
             :arg2Id
         )
     }
@@ -3493,7 +3545,7 @@ checkTypeApplicationValue: function {
 # fieldBoundGenericConstruction -- a generic type applied to field arguments
 # (`Pair t: u64 a: 1 b: "x"`, `unit.Pair a: 1 b: 2`): infer the instance and
 # construct it through the standard constructor flow. Not handled when nothing
-# was inferred and nothing reported.
+# was inferred and nothing reported outside a template's own walk.
 fieldBoundGenericConstruction: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
@@ -3592,7 +3644,8 @@ fieldBoundGenericConstruction: function {
         st.typing.refusedValues.add item: call.nid
         return (callleg handled: true tid: tplId)
     }
-    return (callleg handled: false tid: ztypes.tid.zero)
+    # a template's walk infers nothing from a value whose type only an instance has
+    return (callleg handled: st.mode.genericWalk tid: ztypes.tid.zero)
 }
 
 # stampTemplateRef -- the callee of a generic call refers to the TEMPLATE's
@@ -3869,7 +3922,33 @@ reportValueCalledWithArgs: function {
         )
         return
     }
+    if (refuseHeldFunctionCall :st :ast :call :vt) then return
     refuseValueCallArgs :st :ast :call :vt :nameId
+}
+
+# refuseHeldFunctionCall -- the callee of `call`, of type `vt`, is a constant whose arm, in
+# the body of a test for it, holds a function: a function is called by its name or
+# through a local. True when it reported.
+refuseHeldFunctionCall: function {
+    st: zenv.ZSymbolTable ast: Ast call: callref vt: ztypes.tid
+} out bool is {
+    if (st.typing.narrowedConstReads.has key: call.callable).not then return false
+    if (st.reg.typetypeOf typeId: vt) != ztypes.ztypetype.functionType then return false
+    held: String
+    moves.exprTextOf :ast n: (ast.nodes.getView i: call.callable) dst: held
+    (
+        addErrorWithHint
+        :st
+        nodeid: call.callable
+        lineno: call.lineno
+        colno: call.colno
+        e: zast.err.callError
+        msg: "'\{held}' is a constant that holds a function here, and a function is called by its name or through a local"
+        note: String
+        hint: "name it first: `held: \{held}.copy`, then call `held`"
+        width: held.length
+    )
+    return true
 }
 
 # refuseNullArguments -- `null` written with an argument (`null 5`): the type
@@ -4352,7 +4431,9 @@ checkGenericCreate: function {
 #                                                              typedef over a view is built,
 #                                                              given args, from the view it wraps
 #   generic template        no     yes    no            no     arguments infer the type's;
-#                                                              `create` is the instance's
+#                                                              `create` is the instance's; a type
+#                                                              is none in the generic unit that
+#                                                              declares it
 #   union / variant         no     no     no            no     a sum is built through an arm
 #   protocol / facet        no     yes    yes           no     given a value it projects it
 #   `create: null`          no     no     no            no
@@ -4385,6 +4466,7 @@ refuseNameConstruction: function {
         :bare
         withArgs: zeroArg.not
     ) then return true
+    if (instantiate.instanceChecksConstruction :st :ast :tid) then return false
     if spelling.withArgs.not when (st.reg.isGenericOf :tid) then {
         hg: "apply type arguments first, e.g. '(ListVal t: u8)'".string
         if bare.not then hg = "apply type arguments first, e.g. '(ListVal t: u8).create'".string
@@ -4714,6 +4796,12 @@ checkExplicitConstruction: function {
     ) then return unhandled
     bt: walkTypeOf :st nid: baseId
     if bt.isZero then return unhandled
+    # a type its generic unit declares is that instance's copy
+    own: instantiate.unitNestedSelf :st :ast tid: bt
+    if own.notZero then bt = own
+    # an arm can be named `create`: the call builds that arm
+    cd: st.typing.declMemberIdOf parentTypeId: bt nameId: zast.wellKnown.slot.wkCreate
+    if (st.typing.decls.get i: cd).kind.armDecl then return unhandled
     if (
         refuseNameConstruction
         :ast
@@ -4740,7 +4828,11 @@ checkExplicitConstruction: function {
         handled: true
         tid: (checkTypeConstruction :st :unitDecl :ast :call tid: bt)
     )
-    btt: st.reg.typetypeOf typeId: bt
+    # an application over a generic parameter (`(box t: t).create`) is of its
+    # template's kind
+    kindOf: bt
+    if (st.reg.isPartialOf tid: bt) then kindOf = st.reg.genericOriginOf tid: bt
+    btt: st.reg.typetypeOf typeId: kindOf
     if btt != ztypes.ztypetype.recordType when (
         btt != ztypes.ztypetype.classType
     ) then return unhandled

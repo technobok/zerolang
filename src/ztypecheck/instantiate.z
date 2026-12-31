@@ -31,6 +31,16 @@ unitNestedSelf: function {
     return none
 }
 
+# instanceChecksConstruction -- `tid` is a type a generic unit declares, met on a
+# template's own walk (`pt.create` in the unit, `hi.pt.create` through an instance over a
+# parameter): each instance checks a construction of its own copy.
+instanceChecksConstruction: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view tid: ztypes.tid
+} out bool is {
+    if (st.reg.isGenericOf :tid).not or (ownsTypeParams :st :tid) then return false
+    return st.mode.genericWalk or ((unitNestedSelf :st :ast :tid) == tid)
+}
+
 # declIsUnitTemplate -- the declaration is a generic unit: a nested
 # `unit { t: anyval.generic ... }` template, a generic FILE unit, or a
 # `unit { ... }` written in either. The types each declares are generic over its
@@ -138,12 +148,16 @@ stampUnitMember: function {
 # its unit, whose parameters it carries, and is named bare.
 ownsTypeParams: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} out bool is {
     if (st.reg.isGenericOf :tid).not then return false
-    tdecl: templateDeclOf reg: st.reg typing: st.typing :tid
-    own: st.reg.genericParamCountOf :tdecl
-    if own == 0 then return false
+    return (ownParamCount :st tdecl: (templateDeclOf reg: st.reg typing: st.typing :tid)) > 0
+}
+
+# ownParamCount -- how many generic parameters the template `tdecl` declares
+# itself: those it takes from the generic unit it is written in follow them
+ownParamCount: function {st: zenv.ZSymbolTable.view tdecl: ztypes.declid} out u64 is {
+    all: st.reg.genericParamCountOf :tdecl
     ud: st.typing.declParentOf declId: tdecl
-    if ud.isZero then return true
-    return own > (st.reg.genericParamCountOf tdecl: ud)
+    if (all == 0) or ud.isZero then return all
+    return all - (st.reg.genericParamCountOf tdecl: ud)
 }
 
 # parametersFrom -- the definition whose parameters the generic type or unit
@@ -648,12 +662,17 @@ overUnitArgs: function {
 
 # constOfMono -- the constant `v` of `mono`, an instance or a partial of a generic
 # unit or of a type one declares: an arm or a number of a type the unit
-# declares is of that type over the arguments of `mono`. `v` itself for any
+# declares is of that type over the arguments of `mono`, and an arm of the type
+# `mono` is an instance of (`type.none`) is an arm of `mono`. `v` itself for any
 # other `mono`.
 constOfMono: function {
     st: zenv.ZSymbolTable ast: Ast mono: ztypes.tid v: ztypes.cval
 } out ztypes.cval is {
     r: v
+    if v.armTid.notZero when (st.reg.genericOriginOf tid: mono) == v.armTid then {
+        r.armTid = mono
+        return r
+    }
     r.armTid = overUnitArgs :st :ast :mono tid: v.armTid
     r.numTid = overUnitArgs :st :ast :mono tid: v.numTid
     return r
@@ -3991,7 +4010,8 @@ bindMonoValueParams: function {
 # values it is given. The value-arg walk is a DRY RUN: its ownership effects (take
 # overlays, borrow locks) are bracketed in a scope discarded whole, so the real
 # ctor walk re-checks from a clean slate -- an explicit `.take` argument otherwise
-# collides with its own inference pass.
+# collides with its own inference pass. True when an argument's type is one only an
+# instance has.
 inferConstructionSubs: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
@@ -4007,12 +4027,13 @@ inferConstructionSubs: function {
     valueSubs: (IdMapV zast.nameid v: u64)
     boundParams: IdSet zast.nameid
     tk: ztypes.declid
-} is {
+} out bool is {
     st.pushDryRun
+    untyped: false
     kAiter: u64
     for kAiter < call.nargs loop {
         argId: zast.callArgAt :ast nid: call.nid i: kAiter
-        (
+        if (
             typeargs.inferConstructionArg
             :st
             :unitDecl
@@ -4029,9 +4050,10 @@ inferConstructionSubs: function {
             :valueSubs
             :boundParams
             :tk
-        )
+        ) then untyped = true
         kAiter = kAiter + 1
     }
+    return untyped
 }
 
 # stageRowsOf -- the names and types of the member rows of `ownerTid` (none when
@@ -4098,7 +4120,8 @@ classifyInferenceRows: function {
 # explicit type args; other args walk as values and bind their field's
 # param (literals materialise + restamp the bare node). The deduped
 # instance mints with substituted fields plus a synthesized create.
-# 0 when nothing infers.
+# 0 when nothing infers, and on a template's walk where an argument has a type
+# only in an instance, whose own walk infers it.
 inferGenericConstruction: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
@@ -4157,7 +4180,7 @@ inferGenericConstruction: function {
     enI: st.typing.reportCount
     prevDep: st.walk.numericArgDependent
     st.walk.numericArgDependent = false
-    (
+    untyped: (
         inferConstructionSubs
         :st
         :unitDecl
@@ -4179,7 +4202,7 @@ inferGenericConstruction: function {
     # an argument refused on the way said why: inference would only report the
     # parameter it was written for again, as one it cannot infer, and a type
     # minted without it would read the argument once more as a field
-    if st.typing.reportCount > enI then return ztypes.tid.zero
+    if (st.typing.reportCount > enI) or untyped then return ztypes.tid.zero
     # a parameter no argument names takes its default
     if (fillGenericDefaults :st :ast tdecl: tk :subs valSubs: valueSubs).not then {
         return ztypes.tid.zero
@@ -4547,31 +4570,40 @@ templateArmBase: function {
     # type over the arguments that instance has
     named: walkTypeOf :st nid: dp.parent
     if (st.reg.genericOriginOf tid: named) == bt then return named
-    tdecl: st.typing.declIdOfType typeId: bt
     subs: IdMapV zast.nameid v: ztypes.tid
     valSubs: IdMapV zast.nameid v: u64
+    if (
+        bindInheritedParams
+        :st
+        :ast
+        :unitDecl
+        scope: st.curScope
+        tplId: bt
+        typeSubs: subs
+        :valSubs
+        at: dp.parent
+        walked: true
+    ).not then return ztypes.tid
+    tdecl: st.typing.declIdOfType typeId: bt
     if (fillGenericDefaults :st :ast :tdecl :subs :valSubs).not then return ztypes.tid
-    pi: u64
-    for pi < (st.reg.genericParamCountOf :tdecl) loop {
-        pn: st.reg.genericParamNameAt :tdecl i: pi
-        pi = pi + 1
-        if (subs.has key: pn) or (valSubs.has key: pn) then continue
-        if (st.reg.genericParamConstraintOf :tdecl paramName: pn).numKind.has then continue
+    # reported at the arm
+    built: callref nid: dp.child callable: dp.nid nargs: 0 lineno: 0 colno: 0 infix: false
+    {
         cnode: ast.nodes.getView i: dp.child
-        (
-            reportUninferredArm
-            :st
-            :ast
-            dtp: bt
-            :pn
-            armId: cnId
-            isNullPay: true
-            at: (zast.nodeIdOf n: cnode)
-            line: (nodeLine n: cnode)
-            col: (nodeCol n: cnode)
-        )
-        return ztypes.tid
+        built.lineno = nodeLine n: cnode
+        built.colno = nodeCol n: cnode
     }
+    if (
+        refuseUninferredArmParam
+        :st
+        :ast
+        call: built
+        dtp: bt
+        armId: cnId
+        isNullPay: true
+        :subs
+        :valSubs
+    ) then return ztypes.tid
     return (
         getOrMintSpec
         :st
@@ -5530,39 +5562,42 @@ fillGenericDefaults: function {
 # binds only the parameters its payload names (`leaf: t` binds `t`, `many:
 # (List t)` binds it from the list's element); any other parameter is inferred
 # from nothing, as the language infers no expected type, and is refused here.
-# True once reported.
+# On a template's own walk, a number of the generic unit around the type, or a
+# default that is one, has its value in each instance. True once reported.
 refuseUninferredArmParam: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
     call: callref
     dtp: ztypes.tid
-    tdecl: ztypes.declid
     # the arm constructed, for the note
     armId: zast.nameid
     # the arm carries nothing: its argument names the type, or nothing does
     isNullPay: bool
     subs: (IdMapV zast.nameid v: ztypes.tid).view
+    valSubs: (IdMapV zast.nameid v: u64).view
 } out bool is {
+    tdecl: st.typing.declIdOfType typeId: dtp
+    own: ownParamCount :st :tdecl
     pi: u64
     for pi < (st.reg.genericParamCountOf :tdecl) loop {
         pn: st.reg.genericParamNameAt :tdecl i: pi
+        c: st.reg.genericParamConstraintOf :tdecl paramName: pn
+        later: st.mode.genericWalk and c.numKind.has and ((pi >= own) or c.defaultNode.notZero)
         pi = pi + 1
-        numeric: (st.reg.genericParamConstraintOf :tdecl paramName: pn).numKind.has
-        if numeric.not when (subs.has key: pn).not then {
-            (
-                reportUninferredArm
-                :st
-                :ast
-                :dtp
-                :pn
-                :armId
-                :isNullPay
-                at: call.nid
-                line: call.lineno
-                col: call.colno
-            )
-            return true
-        }
+        if later or (subs.has key: pn) or (valSubs.has key: pn) then continue
+        (
+            reportUninferredArm
+            :st
+            :ast
+            :dtp
+            :pn
+            :armId
+            :isNullPay
+            at: call.nid
+            line: call.lineno
+            col: call.colno
+        )
+        return true
     }
     return false
 }
@@ -5585,7 +5620,11 @@ reportUninferredArm: function {
     tname: specWrittenName :st :ast tid: dtp
     note: "arm '\{armT}' holds no '\{pnT}', so its value does not name it"
     if isNullPay then note = "arm '\{armT}' carries nothing, so no value names '\{pnT}'"
+    tdecl: st.typing.declIdOfType typeId: dtp
     hint: "write the type's arguments: '(\{tname} \{pnT}: <type>).\{armT}'"
+    if (st.reg.genericParamConstraintOf :tdecl paramName: pn).numKind.has then {
+        hint = "write the type's arguments: '(\{tname} \{pnT}: <number>).\{armT}'"
+    }
     (
         addErrorWithHint
         :st
@@ -5603,8 +5642,10 @@ reportUninferredArm: function {
 # mintSumArmInstance -- constructing a generic sum's ARM infers the type's
 # arguments from the payload given, through the arm's DECLARED payload: a
 # payload that is a parameter binds it, one that applies parameters binds them
-# from the value's own arguments, and a null arm's argument names the type of a
-# one-parameter sum. Mints that instance and answers its id.
+# from the value's own arguments. The arguments of an arm that carries nothing are
+# the type's (typeargs.bindArmTypeArgs). The parameters of a generic unit the sum is
+# written in are the unit instance's (bindInheritedParams). Mints that instance and
+# answers its id.
 mintSumArmInstance: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
@@ -5618,11 +5659,24 @@ mintSumArmInstance: function {
     armId: zast.nameid
 } out callleg is {
     tdecl: st.typing.declIdOfType typeId: dtp
-    npar: st.reg.genericParamCountOf :tdecl
     armSubs: IdMapV zast.nameid v: ztypes.tid
+    vsH: IdMapV zast.nameid v: u64
+    if (
+        bindInheritedParams
+        :st
+        :ast
+        :unitDecl
+        scope: st.curScope
+        tplId: dtp
+        typeSubs: armSubs
+        valSubs: vsH
+        at: (statics.dpRefAt :ast nid: call.callable).parent
+        walked: true
+    ).not then return (callleg handled: true tid: ztypes.tid)
     found: IdMapV zast.nameid v: numarg
     if isNullPay then {
-        if npar == 1 then armSubs.set key: (st.reg.genericParamNameAt :tdecl i: 0) value: subT
+        given: typeargs.bindArmTypeArgs :st :unitDecl :ast :call :tdecl subs: armSubs valSubs: vsH
+        if given.not then return (callleg handled: true tid: ztypes.tid)
     } else {
         ppn: st.reg.genericParamNameOfTid :tdecl ptid: payId
         if ppn.notZero then {
@@ -5641,14 +5695,21 @@ mintSumArmInstance: function {
             )
         }
     }
-    vsH: IdMapV zast.nameid v: u64
     typeargs.takeFoundNumbers :st :found valSubs: vsH
     if (fillGenericDefaults :st :ast :tdecl subs: armSubs valSubs: vsH).not then {
         return (callleg handled: true tid: ztypes.tid)
     }
-    if (refuseUninferredArmParam :st :ast :call :dtp :tdecl :armId :isNullPay subs: armSubs) then {
-        return (callleg handled: true tid: ztypes.tid)
-    }
+    if (
+        refuseUninferredArmParam
+        :st
+        :ast
+        :call
+        :dtp
+        :armId
+        :isNullPay
+        subs: armSubs
+        valSubs: vsH
+    ) then return (callleg handled: true tid: ztypes.tid)
     mintedT: (
         getOrMintSpec
         :st

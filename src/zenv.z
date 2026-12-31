@@ -157,12 +157,6 @@ lockAcquireConflict: function {
     return false
 }
 
-# A subtype participates in exclusion narrowing only if it is a real
-# data-bearing arm (not a function / tag / enum member).
-isExcludableKind: function {k: ztypes.ztypetype} out bool is {
-    return ((k == ztypes.ztypetype.functionType) or (k == ztypes.ztypetype.tagType)).not
-}
-
 # isImplementationLabelOf -- member `nameId` of `tid` is an implementation marker's
 # label: a row of the type's own, or of the generic template it is an instance
 # of, whose marker holds for every instance. A typedef that declares no such
@@ -196,19 +190,9 @@ sumArmNameIds: function {
     n8: ty.declRowSlots ownerTid: ot8
     for i8 < n8 loop {
         r8: ty.declRowAt ownerTid: ot8 membersOnly: true slot: i8
-        ka: ty.declRowIsArm ownerTid: ot8 slot: i8
+        isArm: ty.declRowIsArm ownerTid: ot8 slot: i8
         i8 = i8 + 1
-        if r8.keep when (
-            memberIsArm
-            :ty
-            :reg
-            owner: ot8
-            nameId: r8.name
-            declared: ka
-            rowTid: r8.tid
-        ) then {
-            ids.append r8.name
-        }
+        if r8.keep and isArm then ids.append r8.name
     }
 }
 
@@ -221,47 +205,16 @@ armRowsOwner: function {reg: ztypes.ZTypeRegistry.view tid: ztypes.tid} out ztyp
     return po
 }
 
-# memberIsArm -- THE ARM RULE, for the member `nameId` of `owner` (armRowsOwner),
-# whose row has the type `rowTid`: an arm is what the type declares as one
-# (`declared`; an arm may carry a function), and a type not declared yet
-# (`declared` none) answers by the row's type (undeclaredRowIsArm). An
-# implementation marker is a member of its type but no arm of it.
-memberIsArm: function {
-    ty: ZTyping.view
-    reg: ztypes.ZTypeRegistry.view
-    owner: ztypes.tid
-    nameId: zast.nameid
-    declared: optionval bool
-    rowTid: ztypes.tid
-} out bool is {
-    if (declared.or d: (undeclaredRowIsArm :reg tid: rowTid)).not then return false
-    return (isImplementationLabelOf :ty :reg tid: owner :nameId).not
-}
-
-# isSumArm -- `nameId` is one of sumArmNameIds's arms of `tid`, asked of the one
-# name by the same rule (memberIsArm).
+# isSumArm -- `nameId` is one of sumArmNameIds's arms of `tid`.
 isSumArm: function {
     ty: ZTyping.view
     reg: ztypes.ZTypeRegistry.view
     tid: ztypes.tid
     nameId: zast.nameid
 } out bool is {
-    ot: armRowsOwner :reg :tid
-    md: ty.declMemberIdOf parentTypeId: ot :nameId
-    if md.notZero then {
-        da: optionval.some (ty.decls.get i: md).kind.armDecl
-        return (memberIsArm :ty :reg owner: ot :nameId declared: da rowTid: ztypes.tid)
-    }
-    pv: ty.declPendMemberType parentTypeId: ot :nameId
-    if pv.isZero then return false
-    return (memberIsArm :ty :reg owner: ot :nameId declared: optionval.none bool rowTid: pv)
-}
-
-# undeclaredRowIsArm -- a row of a type not declared yet, of type `tid`, read as
-# an arm by its type alone: a function, a tag or an enum member is none.
-undeclaredRowIsArm: function {reg: ztypes.ZTypeRegistry.view tid: ztypes.tid} out bool is {
-    if (isExcludableKind k: (reg.typetypeOf typeId: tid)).not then return false
-    return (reg.isTagGenericOriginOf typeId: tid).not
+    md: ty.declMemberIdOf parentTypeId: (armRowsOwner :reg :tid) :nameId
+    if md.isZero then return false
+    return (ty.decls.get i: md).kind.armDecl
 }
 
 # sumArmNames -- sumArmNameIds as texts, for the readers that spell an arm

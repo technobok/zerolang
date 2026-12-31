@@ -735,16 +735,63 @@ appliesTemplate: function {
 givesTypeArgs: function {
     st: zenv.ZSymbolTable.view ast: Ast.view typeDecl: ztypes.declid call: callref
 } out bool is {
-    op: ast.nodes.getView i: (statics.declOperationOf :st :ast declId: typeDecl)
-    if op.objectdef.not then return false
-    if (zast.itemsHaveGenericParam :ast items: op.asItems).not then return false
+    if (declaresGenericParams :st :ast :typeDecl).not then return false
     k: u64
     for k < call.nargs loop {
         arg: argRefAt :ast nid: (zast.callArgAt :ast nid: call.nid i: k)
+        if k == 0 when arg.name.isZero when (writesValue :ast nid: arg.operation) when (
+            leadsWithTypeParam
+            :st
+            :typeDecl
+        ) then return false
         k = k + 1
         if (typeTakesValueNamed :st :ast :typeDecl nameId: arg.name) then return false
     }
     return true
+}
+
+# writesValue -- the argument `nid` is a number (`3`, `3.u8`) or what an operator gives (`1 +
+# n`), which names no type
+writesValue: function {ast: Ast.view nid: zast.nodeid} out bool is {
+    if (
+        isNumericLiteralNameAt
+        :ast
+        ref: (rootNameIdOf :ast n: (ast.nodes.getView i: nid))
+    ) then return true
+    call: statics.callRefAt :ast :nid
+    if call.infix.not then return false
+    op: dottedChildNameId :ast n: (ast.nodes.getView i: call.callable)
+    text: zast.nameTextAt :ast ref: op
+    return (isOperatorName name: text.stringView)
+}
+
+# leadsWithTypeParam -- the first generic parameter of the type `typeDecl` declares takes a
+# type: a value written first, with no label, is not its argument
+leadsWithTypeParam: function {st: zenv.ZSymbolTable.view typeDecl: ztypes.declid} out bool is {
+    names: st.reg.genericParamNamesOf tdecl: typeDecl
+    if names.length == 0 then return false
+    first: st.reg.genericParamConstraintOf tdecl: typeDecl paramName: (names.get i: 0)
+    return first.numKind.has.not
+}
+
+# declaresGenericParams -- the type `typeDecl` declares has generic parameters of its own.
+# Read off the declaration, so it holds before the type is resolved.
+declaresGenericParams: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view typeDecl: ztypes.declid
+} out bool is {
+    op: ast.nodes.getView i: (statics.declOperationOf :st :ast declId: typeDecl)
+    if op.objectdef.not then return false
+    return (zast.itemsHaveGenericParam :ast items: op.asItems)
+}
+
+# declaresParamNamed -- `nameId` is a generic parameter of the type that `typeDecl` declares.
+# Read off the declaration, so it holds before the type is resolved.
+declaresParamNamed: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view typeDecl: ztypes.declid nameId: zast.nameid
+} out bool is {
+    md: st.typing.declFindChild parentDeclId: typeDecl :nameId
+    if md.isZero then return false
+    return (zast.isGenericParamOp :ast opId: (statics.declOperationOf :st :ast declId: md))
 }
 
 # typeTakesValueNamed -- a construction of the type `typeDecl` declares gives a value
@@ -754,11 +801,7 @@ typeTakesValueNamed: function {
     st: zenv.ZSymbolTable.view ast: Ast.view typeDecl: ztypes.declid nameId: zast.nameid
 } out bool is {
     md: st.typing.declFindChild parentDeclId: typeDecl :nameId
-    if md.notZero then return (
-        zast.isGenericParamOp
-        :ast
-        opId: (statics.declOperationOf :st :ast declId: md)
-    ).not
+    if md.notZero then return (declaresParamNamed :st :ast :typeDecl :nameId).not
     cd: st.typing.declFindChild parentDeclId: typeDecl nameId: zast.wellKnown.slot.wkCreate
     fnId: statics.declOperationOf :st :ast declId: cd
     k: u64
@@ -3589,8 +3632,9 @@ unitScopeRoot: function {
 # `public:` block) declares a member `nameId` that a read found no type for,
 # because the member's definition failed and reported why where it is written:
 # a constant, a list or a type's `as` constant whose value did not type (with an
-# error recorded), or a value refused where it is written (ZTyping.refusedValues):
-# a default, a type name or an alias target naming nothing. That report stands
+# error recorded), a definition that names itself, or a value refused where it is
+# written (ZTyping.refusedValues): a default, a type name or an alias target naming
+# nothing. That report stands
 # for every read of the member, so a read adds no "has no member" of its own. A
 # function, a parameter, a field or a method a read does not find is the read's
 # to report.
@@ -3611,6 +3655,7 @@ memberDefinitionFailed: function {
     d: st.typing.decls.get i: md
     valued: d.kind.constDecl or d.kind.staticListDecl or (st.typing.isAsConstDecl declId: md)
     if valued then return st.typing.errors.length > 0
+    if (st.walk.resolve.aliasCyclesReported.has item: md) then return true
     if d.node.isZero then return false
     n: ast.nodes.getView i: d.node
     if n.namedoperation.not then return false
@@ -5005,6 +5050,7 @@ unitMemberRefused: function {
     org: st.reg.genericOriginOf tid: bt
     if org.notZero then owner = st.typing.declIdOfType typeId: org
     cd: st.typing.declFindChild parentDeclId: owner :nameId
+    if (resolve.refuseAliasRing :st :ast declId: cd) then return true
     before: st.typing.reportCount
     (
         statics.resolveConstantMember
@@ -5321,6 +5367,13 @@ checkUnresolvedMember: function {
         spelling: ctorspelling.createCall
     ) then return ztypes.tid.zero
     if (st.reg.isTypeParamOf tid: bt) then return (typeParamMemberTid :st :ast :dp :bt :cnId)
+    # a class its generic unit declares has its `create` in each instance
+    if cnId == zast.wellKnown.slot.wkCreate when (
+        (instantiate.unitNestedSelf :st :ast tid: bt) == bt
+    ) then {
+        stampGate :st nid: dp.nid tid: bt
+        return bt
+    }
     cpleg: checkCopyMember :st :ast :dp :bt :cnId
     if cpleg.handled then return cpleg.tid
     # `.view` marks a parameter type and is never a value member. The

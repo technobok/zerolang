@@ -477,22 +477,26 @@ resolveDottedArgTid: function {
     # an alias of a type, reached through it
     tpa: memberaccess.typePathAliasTid :st :ast :scope parentNid: dr.parent leafId: cqId :nid
     if tpa.notZero then return tpa
-    # a type of a unit's instance (`ic.Cell`)
-    uim: (
-        instantiate.memberThroughInstance
-        :st
-        :scope
-        :ast
-        unitDecl: (unitRootOfDecl typing: st.typing declId: scope)
-        :nid
-    )
-    if uim.notZero then return uim
+    # a type of a unit's instance (`ic.Cell`); a constant of it has one, and is none
+    unitDecl: unitRootOfDecl typing: st.typing declId: scope
+    uim: instantiate.memberThroughInstance :st :scope :ast :unitDecl :nid
+    if uim.notZero then {
+        if (statics.namesUnitConstant :st :ast owner: scope :nid) then return ztypes.tid
+        return uim
+    }
     # owned copies: the walks below lend ast
     pq: zast.nameTextCopy :ast ref: (atomNameId :ast n: (ast.nodes.getView i: dr.parent))
     cq: zast.nameTextCopy :ast ref: (atomNameId :ast n: (ast.nodes.getView i: dr.child))
     if pq.length > 0 when cq.length > 0 then {
         pqId: atomNameId :ast n: (ast.nodes.getView i: dr.parent)
         childNameId: atomNameId :ast n: (ast.nodes.getView i: dr.child)
+        # a unit's instance has the types it was asked for above, and no others
+        if (
+            st.reg.genericOriginOf
+            tid: (resolvedTidOr :st :ast :unitDecl name: pqId)
+        ).notZero then {
+            return ztypes.tid.zero
+        }
         if (typeref.qualifierNamesUnit :st :scope qualId: pqId memberId: childNameId) then {
             ud: unitDeclOfNameOrOwn :st :scope nameId: pqId
             return (descendNamed :st :scope :ast unitDecl: ud name: cq.stringView)
@@ -1708,6 +1712,18 @@ aliasTargetMintedTid: function {
     }
 }
 
+# refuseAliasRing -- the value of the definition `declId` leads back to itself (`foo: foo`,
+# `foo: foo.x`) or into a ring of others: it has neither a value nor a type, and
+# resolving it asks for itself without end. The ring is reported once, where it is
+# written. False for any other value.
+refuseAliasRing: function {st: zenv.ZSymbolTable ast: Ast.view declId: ztypes.declid} out bool is {
+    ring: declId
+    if (valueHeadIsSelf :st :ast :declId).not then ring = ringAhead :st :ast :declId
+    if ring.isZero then return false
+    reportAliasCycle :st :ast declId: ring dnode: (st.typing.decls.get i: ring).node
+    return true
+}
+
 # resolveAliasKey -- single-minting for a unit-level re-export alias
 # (a reexportDecl in the Decl tree; target read off its def node): resolve the
 # TARGET's canonical id and reuse it -- the alias never mints its own
@@ -1720,21 +1736,7 @@ resolveAliasKey: function {
     ast: Ast
     declId: ztypes.declid
 } out ztypes.tid is {
-    # a value whose head names the definition itself (`foo: foo`, `foo: foo.x`)
-    # can give it neither a value nor a type, and resolving it asks for itself
-    # without end: a cycle, reported where it is written
-    if (valueHeadIsSelf :st :ast :declId) then {
-        reportAliasCycle :st :ast :declId dnode: (st.typing.decls.get i: declId).node
-        return ztypes.tid.zero
-    }
-    # a value that leads into a ring the definition is not on has no value or
-    # type either: the ring is reported where it is, and the definition says
-    # nothing more
-    ring: ringAhead :st :ast :declId
-    if ring.notZero then {
-        reportAliasCycle :st :ast declId: ring dnode: (st.typing.decls.get i: ring).node
-        return ztypes.tid.zero
-    }
+    if (refuseAliasRing :st :ast :declId) then return ztypes.tid.zero
     # an alias resolves in the scope it is written in
     ascope: st.typing.declParentOf :declId
     # and its path is written there: it passes each unit on it as a reference
@@ -1954,7 +1956,7 @@ refuseMissingUnitMember: function {
     leafId: zast.nameid
 } out bool is {
     if (statics.pathThroughInstance :st :ast :scope nid: dp.nid) then return false
-    pu: statics.unitDeclOfPath :st :scope :ast nid: dp.parent
+    pu: statics.qualifierUnitDecl :st :scope :ast nid: dp.parent
     if pu.isZero then return false
     own: statics.qualifiedMemberScope :st unitRoot: pu memberId: leafId
     if (st.typing.declFindChild parentDeclId: own nameId: leafId).notZero then return false
@@ -2170,13 +2172,8 @@ valueHeadDecl: function {
             # a qualifier naming a unit is no definition by value: the head is
             # the member it reaches, so a ring through a unit's name -- the
             # definition's own unit or another -- is still a ring
-            qu: statics.qualifierUnitDecl :st :scope :ast nid: n.parent
-            if qu.notZero then {
-                cn: atomNameId :ast n: (ast.nodes.getView i: n.child)
-                if cn.isZero then return ztypes.declid.zero
-                own: statics.qualifiedMemberScope :st unitRoot: qu memberId: cn
-                return (st.typing.declFindChild parentDeclId: own nameId: cn)
-            }
+            reads: readOffUnit :st :ast :scope :nid
+            if reads.notZero then return reads
             nid = n.parent
         } else break
     }
@@ -2184,6 +2181,17 @@ valueHeadDecl: function {
     head: atomNameId :ast n: (ast.nodes.getView i: nid)
     if head.isZero then return ztypes.declid.zero
     return (envLookup typing: st.typing :scope nameId: head).declId
+}
+
+# readOffUnit -- the definition that the path `nid`, written in `scope`, reads off a unit, or
+# off an instance of a generic one, which has what the unit declares; 0 for any other
+# path.
+readOffUnit: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid nid: zast.nodeid
+} out ztypes.declid is {
+    member: typeargs.unitMemberAt :st :ast :scope dp: (statics.dpRefAt :ast :nid)
+    if member.notZero then return member
+    return (statics.memberOfInstanceAt :st :ast :scope :nid)
 }
 
 # resolveInstanceAlias -- a unit-level alias of a type a generic unit's instance
@@ -2224,8 +2232,8 @@ resolveInstanceAlias: function {
     }
     if step != value then return false
     kind: (st.typing.decls.get i: md).kind
-    isValue: kind.constDecl or kind.staticListDecl
-    if isValue when (declNamesInstantiation :st :ast declId: md).not then return false
+    if kind.staticListDecl then return false
+    if kind.constDecl when (statics.namesConstant :st :ast declId: md) then return false
     tid: (
         instantiate.memberThroughInstance
         :st

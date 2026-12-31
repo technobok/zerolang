@@ -37,7 +37,8 @@ placeAt: function {st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid} ou
 
 # constantNamed -- the constant that the path `nid` reads or reads a part of: the shortest
 # path in it with a value. An element of a constant list is named itself, as a
-# copy of the list has the same ones. 0 when the path reads none.
+# copy of the list has the same ones. An arm written in place (`shape.dot`) keeps no
+# value (consteval.useSiteAsks). 0 when the path reads none.
 constantNamed: function {
     st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid
 } out zast.nodeid is {
@@ -46,7 +47,7 @@ constantNamed: function {
     # the path one part longer than `cur`
     longer: nid
     for cur.notZero loop {
-        if (readsConstant :st :ast nid: cur) then {
+        if (st.typing.nodeConstAt nid: cur).isConst then {
             found = cur
             if (isStaticList :st nid: cur) then found = longer
         }
@@ -54,17 +55,6 @@ constantNamed: function {
         cur = (statics.dpRefAt :ast nid: cur).parent
     }
     return found
-}
-
-# readsConstant -- the path `nid` reads a declared constant or a part of one; an arm
-# written in place (`shape.dot`) is a value, not a constant's name
-readsConstant: function {st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid} out bool is {
-    v: st.typing.nodeConstAt :nid
-    if v.kind.none then return false
-    if v.kind.armKind.not then return true
-    dp: statics.dpRefAt :ast :nid
-    if dp.nid.isZero then return true
-    return (atomNameId :ast n: (ast.nodes.getView i: dp.child)) != v.armName
 }
 
 # isStaticList -- the node `nid` is of a static list's type
@@ -132,19 +122,18 @@ nodeAt: function {ast: Ast.view nid: zast.nodeid} out argref is {
 
 # refuseReceiver -- refuse a place that never changes (placeKept) as the receiver `recv` of
 # the method `mid`, read or called at `at`, which may write it: one not declared
-# `.view`. True when it reported.
+# `.view`.
 refuseReceiver: function {
     st: zenv.ZSymbolTable ast: Ast.view recv: zast.nodeid mid: ztypes.tid at: argref
-} out bool is {
-    if recv.isZero or (mayBeKept :st nid: recv).not then return false
-    if (moves.methodReceiverIsView :st :mid) then return false
+} is {
+    if recv.isZero or (mayBeKept :st nid: recv).not then return
+    if (moves.methodReceiverIsView :st :mid) then return
     place: placeAt :st :ast nid: recv
-    if place.nid.isZero then return false
-    if (moves.methodHasThisReceiver :st :mid).not then return false
+    if place.nid.isZero then return
+    if (moves.methodHasThisReceiver :st :mid).not then return
     method: st.reg.nameOf tid: mid
     why: "'\{method}' may change what it is called on; a method that only reads declares it `this.view`"
     refuseChange :st :ast :place :at note: why
-    return true
 }
 
 # refuseLent -- refuse a place that never changes (placeKept) as the argument `arg` of the
