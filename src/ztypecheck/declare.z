@@ -394,6 +394,22 @@ indexDeclStaticListInner: function {
     }
 }
 
+# noteDefaultedType -- the type `ob` is declared: one of the generic types whose parameters
+# all have defaults, or another (ZTyping.defaultedTypeSeen).
+noteDefaultedType: function {st: zenv.ZSymbolTable ast: Ast.view ob: objref.view} is {
+    params: u64
+    k: u64
+    for k < ob.nas loop {
+        item: argRefAt :ast nid: (zast.objAsItemAt :ast nid: ob.nid i: k)
+        k = k + 1
+        if (zast.isGenericParamOp :ast opId: item.operation).not then continue
+        # a default is an argument of the parameter's bound
+        if (ast.nodes.get i: item.operation).call.not then return
+        params = params + 1
+    }
+    if params > 0 then st.typing.defaultedTypeSeen = true
+}
+
 # indexDeclObjInner -- member Decls under a type declaration: is-block
 # entries (fields; arms for variant/union kinds) and as-block members.
 indexDeclObjInner: function {
@@ -404,6 +420,7 @@ indexDeclObjInner: function {
 } is {
     ob: objRefAt :ast nid: objNodeId
     if ob.nid.notZero then {
+        noteDefaultedType :st :ast :ob
         isArm: ob.kind.variantDef or ob.kind.unionDef
         kIit: u64
         for kIit < ob.nis loop {
@@ -571,7 +588,7 @@ indexDeclPublicEntry: function {
         # in a type's block it renames what a typedef's base or the compiler gives
         # the type (checkTypedefListing, checkRenameAlias)
         if isRef when (st.typing.decls.get i: ownerDeclId).kind.typeDecl then {
-            st.typing.renameSeen = true
+            st.typing.noteRename nameId: m.name member: iref
             return
         }
         (
@@ -861,14 +878,7 @@ genericParamDesc: function {
     op: astnode.view
 } out ztypes.constraintdesc is {
     cb: genericConstraintBase :ast n: op
-    cbId: genericConstraintBaseId :ast n: op
-    if cbId.isZero then cbId = (
-        familyBoundLeafId
-        :ast
-        :st
-        :tdecl
-        :op
-    )
+    cbId: boundNameId :ast :st :tdecl :op
     k: ztypes.constraintkind.none
     if cb.length > 0 then k = constraintKindForId id: cbId
     # a family's name a declaration in scope takes -- a unit's own
@@ -1071,6 +1081,17 @@ genericConstraintBaseId: function {ast: Ast.view n: astnode.view} out zast.namei
     } else {
         return zast.nameid
     }
+}
+
+# boundNameId -- the name of the bound written at the generic parameter's operation
+# `op` in `tdecl`, as the families are named: bare, or the leaf of a path through the
+# unit that declares them. 0 for one named through any other path.
+boundNameId: function {
+    ast: Ast.view st: zenv.ZSymbolTable.view tdecl: ztypes.declid op: astnode.view
+} out zast.nameid is {
+    base: genericConstraintBaseId :ast n: op
+    if base.notZero then return base
+    return (familyBoundLeafId :ast :st :tdecl :op)
 }
 
 # familyBoundLeafId -- the family a bound written through the unit that
@@ -3204,14 +3225,12 @@ scanPublicEntry: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
     nid: zast.nodeid
-    pubIds: IdSet zast.nameid
     aliases: ListVal aliasentry
 } is {
     bn: ast.nodes.getView i: nid
     if bn.namedoperation.not then return
     ent: argRefAt :ast :nid
     if (refuseNestedVisibility :st :ast m: ent) then return
-    pubIds.add item: bn.name
     bop: ast.nodes.getView i: bn.operation
     match (
         bop
@@ -3252,11 +3271,10 @@ scanPublicBlock: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
     body: zast.kidspan
-    pubIds: IdSet zast.nameid
     aliases: ListVal aliasentry
 } is {
     for each bId: (zast.kidsOf :ast span: body) loop {
-        scanPublicEntry :st :ast nid: bId :pubIds :aliases
+        scanPublicEntry :st :ast nid: bId :aliases
     }
 }
 
@@ -3268,7 +3286,6 @@ scanTypeAsBlock: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
     n: astnode.view
-    pubIds: IdSet zast.nameid
     aliases: ListVal aliasentry
 } out bool is {
     if n.namedoperation.not then return false
@@ -3279,7 +3296,6 @@ scanTypeAsBlock: function {
         :st
         :ast
         body: opNode.body
-        :pubIds
         :aliases
     )
     return true
@@ -3293,6 +3309,21 @@ scanTypeAsMember: function {ast: Ast.view n: astnode.view memberIds: IdSet zast.
     memberIds.add item: n.name
 }
 
+# addGeneratedMembers -- the members the compiler gives the type `onode`, added to those
+# it writes: `create`, which every type but a sum has, the comparisons and `hash`
+# of a value type, and the negation of a comparison that is written.
+addGeneratedMembers: function {onode: objref.view memberIds: IdSet zast.nameid valtype: bool} is {
+    k: onode.kind
+    if (k.unionDef or k.variantDef).not then memberIds.add item: zast.wellKnown.slot.wkCreate
+    if valtype then memberIds.add item: zast.wellKnown.slot.wkHash
+    eq: zast.wellKnown.slot.wkOpEq
+    ne: conform.comparisonPartner nameId: eq
+    if valtype or (memberIds.has item: eq) or (memberIds.has item: ne) then {
+        memberIds.add item: eq
+        memberIds.add item: ne
+    }
+}
+
 # checkRenameAlias -- a `public:` rename must name a member this type has, as
 # checkListedMember asks, and must not collide with one.
 checkRenameAlias: function {
@@ -3300,10 +3331,9 @@ checkRenameAlias: function {
     ast: Ast.view
     al: aliasentry
     memberIds: IdSet zast.nameid
-    valtype: bool
     overBase: bool
 } is {
-    if overBase.not when (ownMemberNamed nameId: al.internal :memberIds :valtype).not then {
+    if overBase.not when (memberIds.has item: al.internal).not then {
         reportListedNothing :st :ast :al what: "a member of this type"
         return
     }
@@ -3323,30 +3353,12 @@ checkRenameAlias: function {
 }
 
 # checkListedMember -- an entry `:name` of a `public:` block lists a member of the
-# type: one it writes, or one the compiler generates -- `create`, the
-# comparisons and `hash` of a value type, and the negation of a comparison it
-# writes.
+# type, one of `memberIds`.
 checkListedMember: function {
-    st: zenv.ZSymbolTable
-    ast: Ast.view
-    al: aliasentry
-    memberIds: IdSet zast.nameid
-    valtype: bool
+    st: zenv.ZSymbolTable ast: Ast.view al: aliasentry memberIds: IdSet zast.nameid
 } is {
-    if al.pub == zast.wellKnown.slot.wkCreate then return
-    if (ownMemberNamed nameId: al.pub :memberIds :valtype) then return
+    if (memberIds.has item: al.pub) then return
     reportListedNothing :st :ast :al what: "a member of this type"
-}
-
-# ownMemberNamed -- `nameId` is a member the type writes, one of `memberIds`, or one the
-# compiler generates for it.
-ownMemberNamed: function {
-    nameId: zast.nameid memberIds: IdSet zast.nameid valtype: bool
-} out bool is {
-    if (memberIds.has item: nameId) then return true
-    if valtype when (memberaccess.isGeneratedValueMember :nameId) then return true
-    partner: conform.comparisonPartner :nameId
-    return partner.notZero and (memberIds.has item: partner)
 }
 
 # checkTypedefListing -- checkListedMember and checkRenameAlias for the `public:` block
@@ -3364,7 +3376,7 @@ checkTypedefListing: function {
         op: ast.nodes.getView i: entry.operation
         named: zast.atomNameIdOf n: op
         if op.labelvalue then named = entry.name
-        if named.isZero or (entry.name == zast.wellKnown.slot.wkCreate) then continue
+        if named.isZero then continue
         if (memberaccess.typeDeclaresOrMakes :st :tid nameId: named) then continue
         if (memberaccess.typedefGives :st :ast :tid nameId: named) then continue
         what: "a member of this type".string
@@ -3432,7 +3444,6 @@ installRenameAliases: function {
     ast: Ast.view
     aliases: (ListVal aliasentry).view
     memberIds: IdSet zast.nameid
-    valtype: bool
     # a typedef, whose block may list what its base declares (checkTypedefListing)
     overBase: bool
     # a class whose `final` the compiler calls (checkFinal)
@@ -3452,10 +3463,10 @@ installRenameAliases: function {
             continue
         }
         if al.pub == al.internal then {
-            if overBase.not then checkListedMember :st :ast :al :memberIds :valtype
+            if overBase.not then checkListedMember :st :ast :al :memberIds
             continue
         }
-        checkRenameAlias :st :ast :al :memberIds :valtype :overBase
+        checkRenameAlias :st :ast :al :memberIds :overBase
     }
 }
 
@@ -3492,7 +3503,6 @@ scanVisibility: function {
     valtype: bool
     grants: ListVal zast.nameid
 } is {
-    pubIds: IdSet zast.nameid
     memberIds: IdSet zast.nameid
     aliases: ListVal aliasentry
     pubFound: false
@@ -3500,14 +3510,7 @@ scanVisibility: function {
     for kAiter < onode.nas loop {
         aId: zast.objAsItemAt :ast nid: onode.nid i: kAiter
         kAiter = kAiter + 1
-        if (
-            scanTypeAsBlock
-            :st
-            :ast
-            n: (ast.nodes.getView i: aId)
-            :pubIds
-            :aliases
-        ) then pubFound = true
+        if (scanTypeAsBlock :st :ast n: (ast.nodes.getView i: aId) :aliases) then pubFound = true
     }
     kFiter: u64
     for kFiter < onode.nis loop {
@@ -3529,13 +3532,13 @@ scanVisibility: function {
         kA2iter = kA2iter + 1
         scanTypeAsMember :ast n: (ast.nodes.getView i: a2Id) :memberIds
     }
+    addGeneratedMembers :onode :memberIds :valtype
     (
         installRenameAliases
         :st
         :ast
         :aliases
         :memberIds
-        :valtype
         overBase: (recordIsTypedef rnode: onode)
         ends: (onode.kind == zast.objectkind.classDef) and (finalOfDef :ast defn: onode).nid.notZero
     )
@@ -7422,7 +7425,8 @@ asItemNamesNoValue: function {
     return (namesNullType :st :ast ownerDecl: typeDecl nameId: (zast.atomNameIdOf n: op))
 }
 
-# typedefOverNumericDecl -- the callee `callableId` names a declaration written
+# typedefOverNumericDecl -- the callee `callableId`, or the path before its `create`,
+# names a declaration written
 # `X: typedef <numeric type>`, read off the DECLARATION: a shape question asked
 # before the typedef's own type may have resolved (a signature naming a constant
 # reaches it early), which the parse already answers.
@@ -7433,7 +7437,8 @@ typedefOverNumericDecl: function {
     scope: ztypes.declid
     callableId: zast.nodeid
 } out bool is {
-    cnId: atomNameId :ast n: (ast.nodes.getView i: callableId)
+    named: constbuild.constructedType :st :ast :scope head: callableId
+    cnId: atomNameId :ast n: (ast.nodes.getView i: named)
     if cnId.isZero then return false
     return (namesNumericTypedefDecl :st :ast :unitDecl :scope nameId: cnId depth: 0)
 }
@@ -7483,7 +7488,8 @@ numericTypedefNamed: function {
     # the declaration answers first, so nothing is minted for a callee that
     # is no typedef; the type then resolves on demand, as a reference's would
     if (typedefOverNumericDecl :st :ast :unitDecl :scope :callableId).not then return ztypes.tid
-    cnId: atomNameId :ast n: (ast.nodes.getView i: callableId)
+    named: constbuild.constructedType :st :ast :scope head: callableId
+    cnId: atomNameId :ast n: (ast.nodes.getView i: named)
     tdTid: (
         ztypes.tid.create
         from: (

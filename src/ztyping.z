@@ -877,9 +877,15 @@ ZTyping: class {
     stdTidMemo: (IdMapV zast.nameid v: ztypes.tid)
     # true once any public-interface rename exists (skips alias lookups otherwise)
     renameSeen: bool
+    # the other names that `public:` blocks give a type's `create` (mayNameCreate)
+    createNames: IdSet zast.nameid
     # true once any generic unit is declared: a path is asked whether it goes
     # through one only then (instantiate.ownGenericUnit)
     genericUnitSeen: bool
+    # true once a generic type whose parameters all have defaults is declared: a
+    # type's bare name is asked whether it stands for that instance only then
+    # (instantiate.defaultsTypeInstance)
+    defaultedTypeSeen: bool
     # a body's read of a unit constant that a match arm or an arm predicate
     # narrowed, by node: the payload the constant holds in that arm, noConst
     # for an arm it does not hold (never run: its match or `if` folds)
@@ -1655,7 +1661,23 @@ ZTyping: class {
         t: this publicNs: ztypes.declid nameId: zast.nameid target: ztypes.declid
     } is {
         t.declAddChildEdge parentDeclId: publicNs :nameId childDeclId: target
-        if (t.declNameOf declId: target) != nameId then t.renameSeen = true
+        t.noteRename :nameId member: (t.declNameOf declId: target)
+    }
+
+    # noteRename -- a `public:` block gives the member `member` the name `nameId`, its own
+    # or another.
+    noteRename: function {t: this nameId: zast.nameid member: zast.nameid} is {
+        if nameId == member then return
+        t.renameSeen = true
+        if member == zast.wellKnown.slot.wkCreate then t.createNames.add item: nameId
+    }
+
+    # mayNameCreate -- a path that ends in `nameId` can read a type's `create`: by that name,
+    # or by one a `public:` block somewhere gives it.
+    mayNameCreate: function {t: this.view nameId: zast.nameid} out bool is {
+        if nameId == zast.wellKnown.slot.wkCreate then return true
+        if t.createNames.length == 0 then return false
+        return (t.createNames.has item: nameId)
     }
 
     # declAddChildEdge -- add a name -> declaration edge to a parent's
@@ -2131,14 +2153,9 @@ ZTyping: class {
         nameId: zast.nameid
     } out bool is {
         md: t.declMemberIdOf :parentTypeId :nameId
-        if md.isZero then return false
         od: t.declIdOfType typeId: parentTypeId
-        if od.isZero then return false
-        r: false
-        mo: t.decls.get i: md
-        oo: t.decls.get i: od
-        if mo.node == oo.node then r = true
-        return r
+        if md.isZero or od.isZero then return false
+        return (t.decls.get i: md).node == (t.decls.get i: od).node
     }
 
     # declIsMethodId -- was member `name` DECLARED as a function? Asked of the
@@ -3335,7 +3352,9 @@ newTyping: function {nodeEst: 0.u64} out ZTyping is {
         curMonoStamp: ztypes.tid.zero
         stdTidMemo: (IdMapV zast.nameid v: ztypes.tid)
         renameSeen: false
+        createNames: IdSet zast.nameid
         genericUnitSeen: false
+        defaultedTypeSeen: false
         narrowedConstReads: (IdMapV zast.nodeid v: ztypes.cval)
         asConstDecls: IdSet ztypes.declid
         inlineArms: SetVal armkey

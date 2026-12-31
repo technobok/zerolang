@@ -287,6 +287,20 @@ defaultsInstance: function {
     )
 }
 
+# bareValueType -- the type that the bare name of `tid`, read as a value at `nid`, builds:
+# of a generic type whose parameters all have defaults, the instance they make;
+# `tid` itself of any other.
+bareValueType: function {
+    st: zenv.ZSymbolTable ast: Ast unitDecl: ztypes.declid tid: ztypes.tid nid: zast.nodeid
+} out ztypes.tid is {
+    if st.typing.defaultedTypeSeen.not then return tid
+    if (st.reg.typetypeOf typeId: tid).isUserFamily.not then return tid
+    mono: defaultsInstance :st :ast :unitDecl :tid scope: st.curScope
+    if mono.isZero then return tid
+    recordMonoRef :st :ast :mono :nid at: nid :unitDecl
+    return mono
+}
+
 # bareGenericType -- a type position names a generic type without its
 # arguments (ownsTypeParams): it names the instance its parameters' defaults
 # make, the same instance the application written with them names. A
@@ -4781,6 +4795,49 @@ bareUnitInstance: function {
     own: monoSubstTid :st tid: bt
     if own != bt then return own
     mono: defaultsUnitInstance :st :ast :unitDecl scope: st.curScope tid: bt
+    if mono.isZero then return bt
+    recordMonoRef :st :ast :mono nid: dp.parent at: dp.parent :unitDecl
+    return mono
+}
+
+# defaultsTypeInstance -- the instance that the bare name of the generic type `typeDecl`
+# declares stands for in `scope`: the one its parameters' defaults make, when every one
+# has a default. 0 for any other type, and inside the type's own declaration,
+# where its members are those of the instance being checked.
+defaultsTypeInstance: function {
+    st: zenv.ZSymbolTable ast: Ast scope: ztypes.declid typeDecl: ztypes.declid
+} out ztypes.tid is {
+    if st.typing.defaultedTypeSeen.not then return ztypes.tid
+    if (memberaccess.declaresGenericParams :st :ast :typeDecl).not then return ztypes.tid
+    resolve.resolveDemandedDecl :st :ast declId: typeDecl
+    tid: st.typing.declTypeOf declId: typeDecl
+    if (st.reg.typetypeOf typeId: tid).isUserFamily.not then return ztypes.tid
+    if (readsUnboundGenericUnit :st :scope :tid).not then return ztypes.tid
+    unitDecl: unitRootOfDecl typing: st.typing declId: scope
+    return (defaultsInstance :st :ast :unitDecl :tid :scope)
+}
+
+# bareTypeInstance -- the generic type `bt`, whose member `cnId` the path `dp` reads off
+# the type's bare name, is the instance its parameters' defaults make, when every
+# one has a default, as the bare name is in a type position (bareGenericType).
+# `bt` itself otherwise: inside its own declaration, and for a construction (its
+# `create`, or an arm), which finds the parameters from its values first.
+bareTypeInstance: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    dp: dpref
+    bt: ztypes.tid
+    cnId: zast.nameid
+} out ztypes.tid is {
+    if st.typing.defaultedTypeSeen.not then return bt
+    if (ownsTypeParams :st tid: bt).not then return bt
+    declared: memberaccess.declPublicAliasInternal :st :ast tid: bt nameId: cnId
+    if declared.isZero then declared = cnId
+    if declared == zast.wellKnown.slot.wkCreate then return bt
+    if (sumArmDeclared typing: st.typing sumTid: bt nameId: declared) then return bt
+    typeDecl: st.typing.declIdOfType typeId: bt
+    mono: defaultsTypeInstance :st :ast scope: st.curScope :typeDecl
     if mono.isZero then return bt
     recordMonoRef :st :ast :mono nid: dp.parent at: dp.parent :unitDecl
     return mono

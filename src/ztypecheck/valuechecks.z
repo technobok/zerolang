@@ -116,6 +116,7 @@ checkBareTypeValueAt: function {
         :width
         :tid
         :spelling
+        scope: st.curScope
     ) then return
     tdb: callchecks.typedefBaseOf :st :tid
     # a typedef class over String (Path) is the empty string value
@@ -763,12 +764,24 @@ bareFnRefErrorFor: function {
 
 # checkBareCreate -- the read `dp` of the `create` (`cnId`) of the type `bt` as a value, a
 # construction with no arguments. Answers the type built: one that a generic unit
-# declares is that instance's copy.
+# declares is that instance's copy, and a generic one is its defaults' instance.
 checkBareCreate: function {
-    st: zenv.ZSymbolTable ast: Ast dp: dpref bt: ztypes.tid cnId: zast.nameid
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    dp: dpref
+    bt: ztypes.tid
+    cnId: zast.nameid
 } out ztypes.tid is {
     made: instantiate.unitNestedSelf :st :ast tid: bt
-    if made.isZero then made = bt
+    if made.isZero then made = instantiate.bareValueType :st :ast :unitDecl tid: bt nid: dp.parent
+    # a receiver written as the type's name alone (callchecks.receiverGiven)
+    spelling: ctorspelling.createBare
+    width: (zast.nameTextAt :ast ref: cnId).length
+    if (ast.made.has item: dp.child) then {
+        spelling = ctorspelling.bareName
+        width = (statics.typeExprText :ast nid: dp.parent).length
+    }
     if (instantiate.instanceChecksConstruction :st :ast tid: made).not then (
         checkBareTypeValueAt
         :ast
@@ -776,9 +789,9 @@ checkBareCreate: function {
         nodeid: dp.nid
         lineno: dp.lineno
         colno: dp.colno
-        width: (zast.nameTextAt :ast ref: cnId).length
+        :width
         tid: made
-        spelling: ctorspelling.createBare
+        :spelling
     )
     stampGate :st nid: dp.nid tid: made
     return made
@@ -816,7 +829,7 @@ checkMemberProjections: function {
             handled: true
             tid: ztypes.tid.zero
         )
-        return (callleg handled: true tid: (checkBareCreate :st :ast :dp :bt :cnId))
+        return (callleg handled: true tid: (checkBareCreate :st :ast :unitDecl :dp :bt :cnId))
     }
     # Reading a protocol-typed implementation member projects a borrow of
     # the receiver: the consuming binding becomes BORROWED with the base
@@ -921,7 +934,11 @@ checkUnitMemberValue: function {
         scope: memberUnit
         nameId: cnId
         tid: memberDecl
-    ) then checkTypePathValue :st :ast nid: dp.nid leafNid: dp.child leafId: cnId tid: memberDecl
+    ) then {
+        unitDecl: unitRootOfDecl typing: st.typing declId: st.curScope
+        result = instantiate.bareValueType :st :ast :unitDecl tid: memberDecl nid: dp.nid
+        checkTypePathValue :st :ast nid: dp.nid leafNid: dp.child leafId: cnId tid: result
+    }
     setu: result
     stampGate :st nid: dp.nid tid: setu
     # record the resolved declaration so go-to-definition on a
@@ -1057,15 +1074,18 @@ checkDotted: function {
     if (memberaccess.refuseTemplateOnlyAlias :st :ast :dp tid: tpv) then return ztypes.tid.zero
     if tpv.notZero when coerce when (readSingletonValue :st nid: dp.nid tid: tpv) then return tpv
     if tpv.notZero then {
-        if coerce when st.mode.suppressBareCtor.not then (
-            checkTypePathValue
-            :st
-            :ast
-            nid: dp.nid
-            leafNid: dp.child
-            leafId: (atomNameId :ast n: (ast.nodes.getView i: dp.child))
-            tid: tpv
-        )
+        if coerce when st.mode.suppressBareCtor.not then {
+            tpv = instantiate.bareValueType :st :ast :unitDecl tid: tpv nid: dp.nid
+            (
+                checkTypePathValue
+                :st
+                :ast
+                nid: dp.nid
+                leafNid: dp.child
+                leafId: (atomNameId :ast n: (ast.nodes.getView i: dp.child))
+                tid: tpv
+            )
+        }
         return tpv
     }
     nsc: memberaccess.checkNumericSuffixCast :st :ast :dp
@@ -1088,9 +1108,26 @@ checkDotted: function {
         lineno: dp.lineno
         colno: dp.colno
     ) then return ztypes.tid.zero
-    bt: moves.dottedBaseTid :st :unitDecl :ast :dp
+    bt: moves.dottedBaseTid :st :unitDecl :ast :dp asValue: (baseIsGiven :st :ast :dp)
     if bt.isZero then return ztypes.tid.zero
     return (memberaccess.checkDottedOn :st :unitDecl :ast :dp :bt :coerce)
+}
+
+# baseIsGiven -- the base of the path `dp` is a value, which a type's name makes there: the
+# left operand of an operation, or what `.copy` copies when the values of the type are
+# copied as they are. Of any other type `.copy` is a member, reached through its name.
+baseIsGiven: function {st: zenv.ZSymbolTable ast: Ast dp: dpref} out bool is {
+    if st.walk.value.operationNid == dp.nid then return true
+    if st.walk.value.calleeDottedNid == dp.nid then return false
+    leaf: atomNameId :ast n: (ast.nodes.getView i: dp.child)
+    if leaf != zast.wellKnown.slot.wkCopy then return false
+    td: statics.typeDeclAtPath :st :ast scope: st.curScope nid: dp.parent
+    # an arm can be named so
+    if (
+        td.isZero or (st.typing.declMemberNamed ownerDeclId: td nameId: leaf).notZero
+    ) then return false
+    resolve.resolveDemandedDecl :st :ast declId: td
+    return (st.reg.typetypeOf typeId: (st.typing.declTypeOf declId: td)).isValueFamily
 }
 
 # checkTypedRead -- the `v.m` the checker made of a method called through its
@@ -1108,7 +1145,7 @@ checkTypedRead: function {
     tr: ztyping.typedrecv
     coerce: bool
 } out ztypes.tid is {
-    bt: moves.dottedBaseTid :st :unitDecl :ast :dp
+    bt: moves.dottedBaseTid :st :unitDecl :ast :dp asValue: false
     if bt.isZero then return ztypes.tid.zero
     if (refuseLentWithoutStorage :st :ast :tr :bt) then return ztypes.tid.zero
     rd: dp
@@ -1231,6 +1268,8 @@ checkBareTypeValue: function {
     ast: Ast
     node: atomref
     fo: ztypes.tid
+    # the instance a generic type's name builds
+    instTid: ztypes.tid
 } is {
     if (
         statics.bareNameDenotesType
@@ -1248,14 +1287,16 @@ checkBareTypeValue: function {
     nsv: instantiate.unitNestedSelf :st :ast tid: fo
     if nsv == fo then return
     if nsv.notZero then {
-        checkBareTypeValue :st :unitDecl :ast :node fo: nsv
+        checkBareTypeValue :st :unitDecl :ast :node fo: nsv instTid: nsv
         return
     }
     if (isImplicitZeroCreateTid :ast :st tid: fo) then {
         icv: fo
         st.typing.implicitCreate.set key: node.nid value: icv
     } else {
-        checkBareTypeConstruction :st :ast :node tid: fo
+        made: fo
+        if (instantiate.ownsTypeParams :st tid: fo) then made = instTid
+        checkBareTypeConstruction :st :ast :node tid: made
     }
 }
 
@@ -1649,15 +1690,11 @@ typeOfBareName: function {
         if written != fo then sfF = st.typing.declIdOfType typeId: fo
         # a list's name reads its value, never a construction of its type
         isList: sfF.notZero and (st.typing.decls.get i: sfF).kind.staticListDecl
-        if st.mode.suppressBareCtor.not when isList.not then (
-            checkBareNameValue
-            :st
-            :unitDecl
-            :ast
-            :node
-            :fo
-            instTid: result
-        )
+        # a generic type's bare name builds its defaults' instance
+        if st.mode.suppressBareCtor.not when isList.not then {
+            result = instantiate.bareValueType :st :ast :unitDecl tid: result nid: node.nid
+            checkBareNameValue :st :unitDecl :ast :node :fo instTid: result
+        }
         setu: result
         stampGate :st nid: node.nid tid: setu
         memberaccess.stampRefDecl :st nid: node.nid declId: sfF
@@ -1692,7 +1729,7 @@ pinAutoCallResult: function {st: zenv.ZSymbolTable ast: Ast.view fid: ztypes.tid
 # checkBareNameValue -- a bare name read as a value, checked as the
 # construction it is: a generic parameter as the instance's argument
 # (`instTid`), which the template's own walk does not check; any other type as
-# itself (checkBareTypeValue).
+# itself (checkBareTypeValue), a generic one as its defaults' instance (`instTid`).
 checkBareNameValue: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
@@ -1702,7 +1739,7 @@ checkBareNameValue: function {
     instTid: ztypes.tid
 } is {
     if (st.reg.typetypeOf typeId: fo) != ztypes.ztypetype.genericParam then {
-        checkBareTypeValue :st :unitDecl :ast :node :fo
+        checkBareTypeValue :st :unitDecl :ast :node :fo :instTid
         return
     }
     if instTid == fo then return
@@ -5114,6 +5151,7 @@ callableDottedResultAt: function {
     unitDecl: ztypes.declid
     ast: Ast
     nid: zast.nodeid
+    infix: bool
 } out optionval ztypes.tid is {
     arm: declare.rowArmAt :ast :nid
     match (
@@ -5123,9 +5161,13 @@ callableDottedResultAt: function {
         # `Type.arm` is one path whether an argument follows or not, so the
         # arm read is told it is a CALLABLE here -- the only place that knows
         cdPrev: st.walk.value.calleeDottedNid
+        opPrev: st.walk.value.operationNid
         st.walk.value.calleeDottedNid = dr.nid
+        st.walk.value.operationNid = zast.nodeid
+        if infix then st.walk.value.operationNid = dr.nid
         r: checkDotted :st :unitDecl :ast dp: dr coerce: false
         st.walk.value.calleeDottedNid = cdPrev
+        st.walk.value.operationNid = opPrev
         return (optionval.some r)
     } else {
         return (optionval.none ztypes.tid)

@@ -1712,8 +1712,22 @@ main: function is {
     print "\{a.label}"
 }</code></pre>
 <p>The default is a type the bound admits, or a constant for an integer bound: <code>(u64.generic default: 16)</code>. It can name another generic parameter of the same
-definition, but not in a circle. If every generic parameter has a default, the bare name stands for the instance of the defaults. An
-alias of the generic type (<code>B: tagged</code>) still names the generic type and can be given other arguments.</p>
+definition, but not in a circle. If every generic parameter has a default, the bare name stands for the instance of the defaults: as a type, as a
+value without arguments, and before a dot, where it gives the members of that instance. An alias of the generic type (<code>B: tagged</code>) still names
+the generic type and can be given other arguments:</p>
+<pre><code class="language-zerolang">buffer: record { used: 0 } as {
+    t: (anyval.generic default: u8)
+    size: (u64.generic default: 16)
+    room: size
+    twice: function {n: t} out t is { return n + n }
+}
+
+main: function is {
+    print "\{buffer.room} \{buffer.twice 100}"
+    print "\{(buffer t: i64 size: 4).room} \{(buffer t: i64).twice 1000}"
+}</code></pre>
+<pre class="expect"><code>16 200
+4 2000</code></pre>
 <p>These are defaults for types. For defaults of values see <a href="#default-values">Default values</a>.</p>
 <p><strong>A number as an argument.</strong></p>
 <p>A parameter bound by an integer type (<code>size: u64.generic</code>) is filled in with a number that is known at compile time: a literal, a
@@ -1967,7 +1981,7 @@ main: function is {
 <p>All members of a type or a unit can be used from anywhere, unless it has a <code>public:</code> block. Then only what the block lists can be used
 outside:</p>
 <pre><code class="language-zerolang">Counter: class { count: i64 step: i64 } as {
-    public: unit { :count advance: bump }
+    public: unit { :create :count advance: bump }
     bump: function {:this} is { this.count = this.count + this.step }
 }
 
@@ -1983,8 +1997,10 @@ main: function is {
     member has.</li>
 <li>In a type, the block is in the <code>as</code> section.</li>
 <li>The arms of a sum type are members: an arm that isn't listed can't be made outside.</li>
-<li>So are the methods the compiler writes. A record whose block leaves out <code>==</code> can't be compared outside, and neither can a record or a
-    list that holds it. The same is true of <code>hash</code>.</li>
+<li>The members the compiler writes, <code>create</code>, <code>==</code>, <code>!=</code> and <code>hash</code>, are listed like all others. A record whose block leaves out <code>==</code> can't
+    be compared outside, and neither can a record or a list that holds it.</li>
+<li>A type whose block leaves out <code>create</code> is constructed inside it only: <code>Counter count: 0</code>, <code>Counter.create count: 0</code> and a constant are refused
+    outside. With <code>make: create</code> in the block, <code>Counter.make count: 0</code> works there, and the two others don't.</li>
 <li>Inside the type or the unit, all members are used by their own names.</li>
 <li>A constructor's arguments are the fields by their own names, listed or not.</li>
 </ul>
@@ -2002,7 +2018,7 @@ main: function is { print "\{limits.low} \{limits.max}" }</code></pre>
 <p>A function outside the type can be let in. Its parameter has the type <code>C.private</code>, and only the type itself can give such an argument,
 with <code>this.private</code>. The function can hand it on to another one. Nobody else can make it (E0102):</p>
 <pre><code class="language-zerolang">Safe: class { code: i64 } as {
-    public: unit { :check }
+    public: unit { :create :check }
     check: function {:this} out bool is { return (valid s: this.private) }
 }
 
@@ -3100,7 +3116,18 @@ main: function is {
 <li>A copy of a valtype is not a construction, and calls no <code>create</code>.</li>
 </ul>
 <h5 id="implicit-construction">Implicit Construction</h5>
-<p>A type's name is written in place of <code>create</code>: <code>Item n: 1</code> is <code>Item.create n: 1</code>.</p>
+<p>A type's name is written in place of <code>create</code>: <code>Item n: 1</code> is <code>Item.create n: 1</code>. The two mean the same everywhere, whether the compiler
+wrote the <code>create</code> or the type did. For a generic type, both take the generic arguments that are written, find the others from the values, and
+then use the defaults:</p>
+<pre><code class="language-zerolang">pair: record { first: t second: t } as { t: (anyval.generic default: u8) }
+
+main: function is {
+    p: pair first: "a".hash second: 2  # t is u64
+    q: pair.create first: "a".hash second: 2  # the same
+    r: pair.create t: i64 first: 1 second: 2
+    print "\{p == q} \{r.first}"
+}</code></pre>
+<pre class="expect"><code>true 1</code></pre>
 <p>The name alone is a construction without arguments. It makes the type's zero value:</p>
 <pre><code class="language-zerolang">options: record { width: 80 title: false }
 
@@ -3118,6 +3145,9 @@ main: function is {
 <li>A typedef has the zero value of its base.</li>
 <li>A union, a variant and a <code>StringView</code> have none (E0300): <code>bool</code> is written <code>false</code> or <code>true</code>.</li>
 </ul>
+<p>The name means this wherever a value belongs, in a constant too: as an argument, on either side of an operator (<code>o == options</code>), and as an
+element of a list. Before a dot it names the type (<code>Item.create</code>), but for <code>.copy</code> of a type whose values are copied as they are:
+<code>options.copy</code> copies the value.</p>
 <p>This is the usual way to write an empty or zero value: <code>n: u64</code> and not <code>n: 0.u64</code>. In a definition, <code>n: u64</code> declares a type and gives
 no value.</p>
 <h5 id="disabling-default-construction-create-null">Disabling Default Construction (create: null)</h5>
@@ -3812,11 +3842,21 @@ main: function is {
 <pre class="expect"><code>true</code></pre>
 <p>A type can declare <code>!=</code> instead, and <code>==</code> becomes its opposite. If it declares both, both are used as written. A typedef has the operations of
 its base until it declares one of the two.</p>
+<p>A generated operation is a member like a written one. A type with a <code>public:</code> block lists each it hands out (see <a href="#visibility">Visibility</a>), and
+a reference can be made to it. Its parameters are then <code>t</code>, the receiver, and <code>rhs</code>:</p>
+<pre><code class="language-zerolang">point: record { x: i64 y: i64 }
+
+main: function is {
+    f: point.==.copy
+    a: point x: 1 y: 2
+    print "\{f t: a rhs: a}"
+}</code></pre>
+<pre class="expect"><code>true</code></pre>
 <p><strong>No equality.</strong></p>
 <p><code>==: null</code> in the <code>as</code> section removes both operations. A type with a part that has no <code>==</code> has none itself. Comparing such values is an
 error (E0100).</p>
 <p><strong>Hash.</strong></p>
-<p><code>hash</code> is generated beside <code>==</code> if every part has one. A type that declares <code>==</code> and is used as the key of a map also declares <code>hash</code>, so that
+<p><code>hash</code> is generated beside <code>==</code> if every part has one. Its one parameter is the receiver <code>t</code>. A type that declares <code>==</code> and is used as the key of a map also declares <code>hash</code>, so that
 equal values have equal hashes. A float has no <code>hash</code>, and so no type that holds one does. <code>hash: null</code> removes the generated one.</p>
 <p><strong>Floats.</strong></p>
 <p>Floats are compared by IEEE 754, also as parts of a value: a NaN is not equal to itself, and 0.0 is equal to -0.0.</p>

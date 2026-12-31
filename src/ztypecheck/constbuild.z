@@ -19,41 +19,81 @@ constcall: record {
 
 # constCallAt -- the value `nid` taken apart: a call, or a path to a `create`, which
 # is called with no arguments. No head for any other value, an operation included.
-constCallAt: function {ast: Ast.view nid: zast.nodeid} out constcall is {
+constCallAt: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid nid: zast.nodeid
+} out constcall is {
     n: ast.nodes.getView i: nid
     head: zast.nodeid
     if n.call when n.infix.not then head = n.callable
-    if n.dottedpath when (createOwnerAt :ast head: nid).notZero then head = nid
+    if n.dottedpath when (createOwnerAt :st :ast :scope head: nid).notZero then head = nid
     if head.isZero then return (constcall nid: head :head lineno: 0 colno: 0)
     return (constcall :nid :head lineno: (nodeLine :n) colno: (nodeCol :n))
 }
 
-# createOwnerAt -- the type written before the `create` the path `head` ends in; 0 for
-# any other head.
-createOwnerAt: function {ast: Ast.view head: zast.nodeid} out zast.nodeid is {
-    dp: statics.dpRefAt :ast nid: head
-    if dp.nid.isZero then return zast.nodeid
-    leaf: atomNameId :ast n: (ast.nodes.getView i: dp.child)
-    if leaf != zast.wellKnown.slot.wkCreate then return zast.nodeid
-    return dp.parent
+# builtByName -- the value `nid`, written in `scope` where a value is given, when it is a
+# type's name or an application of a type (`(box t: u8)`): it stands for the type's
+# `create`, called with no arguments. No head for any other value.
+builtByName: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid nid: zast.nodeid
+} out constcall is {
+    given: constCallAt :st :ast :scope :nid
+    head: zast.nodeid
+    if (statics.typeDeclAtPath :st :ast :scope :nid).notZero then head = nid
+    if given.head.notZero when (
+        typeGivenValues
+        :st
+        :ast
+        :scope
+        c: given
+    ).notZero then head = zast.nodeid
+    n: ast.nodes.getView i: nid
+    return (constcall :nid :head lineno: (nodeLine :n) colno: (nodeCol :n))
+}
+
+# createOwnerAt -- the type written before the `create` the path `head`, written in `scope`,
+# ends in, by the name the type's `public:` block gives it too; 0 for any other head.
+createOwnerAt: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid head: zast.nodeid
+} out zast.nodeid is {
+    n: ast.nodes.getView i: head
+    if n.dottedpath.not then return zast.nodeid
+    leaf: atomNameId :ast n: (ast.nodes.getView i: n.child)
+    if (st.typing.mayNameCreate nameId: leaf).not then return zast.nodeid
+    if leaf == zast.wellKnown.slot.wkCreate then return n.parent
+    td: statics.typeDeclAtPath :st :ast :scope nid: n.parent
+    pn: st.typing.declPublicNsOf owner: td
+    if pn.isZero or (memberaccess.scopeIsInside :st :scope outer: td) then return zast.nodeid
+    named: memberaccess.publicEntryNames :st :ast :pn nameId: leaf
+    if named != zast.wellKnown.slot.wkCreate then return zast.nodeid
+    return n.parent
+}
+
+# constructedType -- what the head `head` of a construction, written in `scope`, names
+# the type by: the path before its `create` (createOwnerAt), or the whole head
+constructedType: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid head: zast.nodeid
+} out zast.nodeid is {
+    owner: createOwnerAt :st :ast :scope :head
+    if owner.notZero then return owner
+    return head
 }
 
 # buildsValue -- the value `nid`, written in `scope`, builds a value of a type: a record,
 # a class or a typedef given its values, a `create`, or an arm given one. Read
 # off the declarations, so nothing resolves to answer. A type given only type
-# arguments (`(box t: i64)`), or a type where a value belongs (`(point x: i64)`),
-# is an application, and builds nothing.
+# arguments (`(box t: i64)`), or a type it has no use for (`(point v: i64)`, with no
+# field `v`), is an application, and builds nothing.
 buildsValue: function {
     st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid nid: zast.nodeid
 } out bool is {
-    c: constCallAt :ast :nid
+    c: constCallAt :st :ast :scope :nid
     if c.head.isZero then return false
     if (memberaccess.armDeclAt :st :ast ownerDecl: scope nid: c.head).notZero then return true
     if (misnamesArm :st :ast :scope head: c.head) then return true
     td: typeGivenValues :st :ast :scope :c
     if td.isZero then return false
-    if (namesMeta :ast nid: (createOwnerAt :ast head: c.head)) then return true
-    return (givesTypeAsValue :st :ast :scope typeDecl: td :c).not
+    if (namesMeta :ast nid: (createOwnerAt :st :ast :scope head: c.head)) then return true
+    return (givesNeedlessType :st :ast :scope typeDecl: td :c).not
 }
 
 # readsBuilt -- the value `nid`, written in `scope`, builds a value (buildsValue), or is a
@@ -65,8 +105,7 @@ readsBuilt: function {
     dp: statics.dpRefAt :ast :nid
     for dp.nid.notZero loop {
         # of the paths, one to a `create` alone builds something itself
-        leaf: atomNameId :ast n: (ast.nodes.getView i: dp.child)
-        if leaf == zast.wellKnown.slot.wkCreate when (
+        if (createOwnerAt :st :ast :scope head: cur).notZero when (
             buildsValue
             :st
             :ast
@@ -86,14 +125,14 @@ readsBuilt: function {
 typeGivenValues: function {
     st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid c: constcall
 } out ztypes.declid is {
-    owner: createOwnerAt :ast head: c.head
+    owner: createOwnerAt :st :ast :scope head: c.head
     if (namesMeta :ast nid: owner) then return (callchecks.enclosingTypeDecl :st :scope)
     of: c.head
     if owner.notZero then of = owner
     td: statics.typeDeclAtPath :st :ast :scope nid: of
     if td.isZero then return td
-    # a `create`, or an application given values (`(box t: u8) v: 4`)
-    if owner.notZero or (ast.nodes.get i: of).call then return td
+    # a `create`, an application given values (`(box t: u8) v: 4`), or a type's name alone
+    if owner.notZero or (ast.nodes.get i: of).call or (c.nid == of) then return td
     given: statics.callRefAt :ast nid: c.nid
     if (memberaccess.givesTypeArgs :st :ast typeDecl: td call: given) when (
         namesInstance
@@ -128,11 +167,11 @@ namesInstance: function {
     )
 }
 
-# givesTypeAsValue -- `c`, written in `scope`, gives the type that `typeDecl` declares a type
-# where a value belongs: under a label that is none of its generic parameters, or
-# with none, which only a type argument that follows the type's name may do
-# without. An application (`(box i64) t: u8`) has its type arguments.
-givesTypeAsValue: function {
+# givesNeedlessType -- `c`, written in `scope`, gives the type that `typeDecl` declares a type
+# that it has no use for: under a label that names no generic parameter and no field, or
+# again, for an application (`(box i64) t: u8`) has its type arguments. A type given
+# to a field is the value its `create` makes (builtByName).
+givesNeedlessType: function {
     st: zenv.ZSymbolTable.view
     ast: Ast.view
     scope: ztypes.declid
@@ -141,24 +180,29 @@ givesTypeAsValue: function {
 } out bool is {
     call: statics.callRefAt :ast nid: c.nid
     applied: namesInstance :st :ast :scope nid: c.head
-    byName: applied.not and (createOwnerAt :ast head: c.head).isZero
-    typeLeads: byName and (memberaccess.declaresGenericParams :st :ast :typeDecl)
     k: u64
     for k < call.nargs loop {
         arg: argRefAt :ast nid: (zast.callArgAt :ast nid: call.nid i: k)
-        leads: arg.name.isZero and (k == 0)
         k = k + 1
-        if typeLeads and leads then continue
-        if applied.not when (
-            memberaccess.declaresParamNamed
-            :st
-            :ast
-            :typeDecl
-            nameId: arg.name
-        ) then continue
+        isParam: memberaccess.declaresParamNamed :st :ast :typeDecl nameId: arg.name
+        if isParam and applied.not then continue
+        # the first field, or the first parameter
+        if arg.name.isZero then continue
+        member: st.typing.declMemberNamed ownerDeclId: typeDecl nameId: arg.name
+        if isParam.not when member.notZero then continue
         if (statics.typeDeclAtPath :st :ast :scope nid: arg.operation).notZero then return true
     }
     return false
+}
+
+# namesOwnArm -- the value `nid`, written in the generic variant `owner`, is an arm of
+# that variant that carries nothing: its path alone, and a value of each instance.
+namesOwnArm: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view owner: ztypes.declid nid: zast.nodeid
+} out bool is {
+    arm: memberaccess.armDeclAt :st :ast ownerDecl: owner :nid
+    if arm.isZero or ((st.typing.declParentOf declId: arm) != owner) then return false
+    return (memberaccess.declaresGenericParams :st :ast typeDecl: owner)
 }
 
 # builtForInstance -- the value `nid`, written in `owner`, builds a value of a type that an
@@ -174,10 +218,11 @@ builtForInstance: function {
     hops: 16.u64
 } out bool is {
     if hops == 0 then return false
+    if (namesOwnArm :st :ast :owner :nid) then return true
     if (buildsValue :st :ast scope: owner :nid).not then return false
-    c: constCallAt :ast :nid
+    c: constCallAt :st :ast scope: owner :nid
     head: c.head
-    maker: createOwnerAt :ast :head
+    maker: createOwnerAt :st :ast scope: owner :head
     if (namesMeta :ast nid: maker) then return (
         inTemplate
         :st
@@ -197,6 +242,16 @@ builtForInstance: function {
     )
     if (memberaccess.declaresGenericParams :st :ast typeDecl: td).not then return false
     return (givesInstanceType :st :ast :owner nid: c.nid :hops)
+}
+
+# givenForInstance -- builtForInstance for `nid` where a value is given: a type's name
+# stands for its `create` there (builtByName).
+givenForInstance: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view owner: ztypes.declid nid: zast.nodeid
+} out bool is {
+    if (builtForInstance :st :ast :owner :nid) then return true
+    if (builtByName :st :ast scope: owner :nid).head.isZero then return false
+    return (isInstanceType :st :ast :owner :nid hops: 16)
 }
 
 # typedByInstance -- the type of the constant value `nid`, written in `owner`, is one each
@@ -263,7 +318,7 @@ typeOfRead: function {
     hops: u64
 } out ztypes.declid is {
     if nid.isZero or (hops == 0) then return ztypes.declid
-    c: constCallAt :ast :nid
+    c: constCallAt :st :ast :scope :nid
     arm: memberaccess.armDeclAt :st :ast ownerDecl: scope nid: c.head
     if arm.notZero then return (st.typing.declParentOf declId: arm)
     td: typeGivenValues :st :ast :scope :c
@@ -313,6 +368,7 @@ awaitsInstance: function {
         cur = st.typing.declParentOf declId: cur
     }
     if cur.isZero or (statics.activeConstMono :st ownerDecl: cur).notZero then return false
+    if (givenForInstance :st :ast owner: scope :nid) then return true
     return (statics.constNeedsInstance :st :ast owner: scope opId: nid)
 }
 
@@ -549,7 +605,7 @@ recordBuilt: function {
     if typeDecl.isZero then return ztypes.tid
     if (awaitsInstance :st :ast :scope nid: c.nid) then return ztypes.tid
     head: c.head
-    owner: createOwnerAt :ast :head
+    owner: createOwnerAt :st :ast :scope :head
     if (namesMeta :ast nid: owner) then {
         own: recordAround :st :typeDecl
         if own.notZero then appendArgs :ast :c :values
@@ -563,8 +619,6 @@ recordBuilt: function {
         return ztypes.tid
     }
     if (instantiate.ownsTypeParams :st tid: t) then {
-        # a `create` is an instance's: only the name infers one from its arguments
-        if owner.notZero when (refuseByName :st :ast :scope :c tid: t) then return ztypes.tid
         t = instanceOf :st :scope :ast tplId: t :c armId: zast.nameid :values
     } else {
         appendArgs :ast :c :values
@@ -573,8 +627,10 @@ recordBuilt: function {
     return t
 }
 
-# appendArgs -- every argument of `c`, appended to `values`
+# appendArgs -- every argument of `c`, appended to `values`. A type named alone, or an
+# application of one, is given none (builtByName).
 appendArgs: function {ast: Ast.view c: constcall values: ListVal zast.nodeid} is {
+    if c.nid == c.head then return
     call: statics.callRefAt :ast nid: c.nid
     k: u64
     for k < call.nargs loop {
@@ -591,7 +647,7 @@ refuseByName: function {
     # an arm can itself be named `create`
     if (memberaccess.armDeclAt :st :ast ownerDecl: scope nid: c.head).notZero then return false
     spelling: ctorspelling.withArgs
-    if (createOwnerAt :ast head: c.head).notZero then spelling = ctorspelling.createCall
+    if (createOwnerAt :st :ast :scope head: c.head).notZero then spelling = ctorspelling.createCall
     return (
         callchecks.refuseNameConstruction
         :st
@@ -602,6 +658,7 @@ refuseByName: function {
         width: 1
         :tid
         :spelling
+        :scope
     )
 }
 
@@ -672,7 +729,7 @@ instanceOf: function {
     tdecl: st.typing.declIdOfType typeId: tplId
     subs: IdMapV zast.nameid v: ztypes.tid
     valSubs: IdMapV zast.nameid v: u64
-    at: c.head
+    at: constructedType :st :ast :scope head: c.head
     if armId.notZero then at = (statics.dpRefAt :ast nid: at).parent
     if (
         instantiate.bindInheritedParams
@@ -908,8 +965,10 @@ bindConstantArg: function {
     # one of a type of its own, or for a field that holds its number, gives nothing
     if declared.isZero or (st.typing.isSingletonType tid: declared) then return true
     if param.isZero and over.not then return true
-    v: statics.evalConstNode :st :scope :ast :unitDecl nid: arg.operation
+    before: st.typing.reportCount
+    v: statics.constOfGiven :st :scope :ast :unitDecl nid: arg.operation
     if v.kind.none then {
+        if st.typing.reportCount > before then return false
         visiting: ListVal zast.nodeid
         if (
             statics.unfoldedPartWhy
@@ -1054,7 +1113,7 @@ refuseUnfolded: function {st: zenv.ZSymbolTable ast: Ast scope: ztypes.declid ni
 typeBuilt: function {
     st: zenv.ZSymbolTable ast: Ast scope: ztypes.declid nid: zast.nodeid
 } out ztypes.tid is {
-    c: constCallAt :ast :nid
+    c: constCallAt :st :ast :scope :nid
     arm: memberaccess.armDeclAt :st :ast ownerDecl: scope nid: c.head
     if arm.notZero then {
         vd: st.typing.declParentOf declId: arm
@@ -1062,7 +1121,7 @@ typeBuilt: function {
         return (st.typing.declTypeOf declId: vd)
     }
     head: c.head
-    owner: createOwnerAt :ast :head
+    owner: createOwnerAt :st :ast :scope :head
     if (namesMeta :ast nid: owner) then return (
         st.typing.declTypeOf
         declId: (callchecks.enclosingTypeDecl :st :scope)
@@ -1081,7 +1140,7 @@ constructionRefusal: function {
     tid: typeBuilt :st :ast :scope nid: built
     if tid.isZero then {
         # a path that calls nothing (`point.view`) is named whole
-        head: (constCallAt :ast nid: built).head
+        head: (constCallAt :st :ast :scope nid: built).head
         if head.isZero then head = built
         text: statics.typeExprText :ast nid: head
         return "'\{text}' is no type that a constant is built of"
@@ -1156,7 +1215,7 @@ refuseBuiltDefinition: function {
     if (misnamesArm :st :ast :scope head: defn.callable) then return
     tid: typeBuilt :st :ast :scope nid: defn.nid
     if (buildsConstants :st :ast :tid) then return
-    if (namesMeta :ast nid: (createOwnerAt :ast head: defn.callable)) then return
+    if (namesMeta :ast nid: (createOwnerAt :st :ast :scope head: defn.callable)) then return
     refusal: constructionRefusal :st :ast :scope built: defn.nid
     (
         statics.reportUnitConstantShape

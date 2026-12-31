@@ -465,7 +465,7 @@ staticListElemValue: function {
     held: st.walk.consts.fail
     constFailClear :st
     errA: st.typing.reportCount
-    cv: evalConstNode :st :scope :ast :unitDecl nid: opRef
+    cv: constOfGiven :st :scope :ast :unitDecl nid: opRef
     got: st.walk.consts.fail
     st.walk.consts.fail = held
     if cv.kind.ivalKind or cv.kind.fvalKind or cv.kind.svalKind then return cv
@@ -667,6 +667,7 @@ noElemHasValue: function {
         if (vals.get i: k).isConst then return false
         el: argRefAt :ast nid: (zast.listElemAt :ast nid: dnode.nid i: k)
         if (constNeedsInstance :st :ast owner: scope opId: el.operation) then return false
+        if (constbuild.givenForInstance :st :ast owner: scope nid: el.operation) then return false
         k = k + 1
     }
     return k > 0
@@ -698,7 +699,17 @@ refuseUnnamedInstanceElem: function {
     for k < dnode.nelems loop {
         el: argRefAt :ast nid: (zast.listElemAt :ast nid: dnode.nid i: k)
         k = k + 1
-        if (constbuild.typedByInstance :st :ast owner: scope nid: el.operation) then {
+        byName: constbuild.givenForInstance :st :ast owner: scope nid: el.operation
+        if (
+            byName or
+            (
+                constbuild.typedByInstance
+                :st
+                :ast
+                owner: scope
+                nid: el.operation
+            )
+        ) then {
             (
                 addErrorWithHint
                 :st
@@ -3592,12 +3603,24 @@ constNeedsInstanceVia: function {
         }
     }
     if nameId.notZero then return (nameReadsNumericParam :st :ast :owner :nameId :followed)
+    if (operatesForInstance :st :ast :owner :opId) then return true
     parts: ListVal zast.nodeid
     appendConstantParts :ast nid: opId :parts
     for each part: parts loop {
         if (constNeedsInstanceVia :st :ast :owner opId: part :followed) then return true
     }
     return false
+}
+
+# operatesForInstance -- an operand of the operation `opId`, written in `owner`, builds a value
+# of a type only an instance has, by the type's name too (constbuild.givenForInstance)
+operatesForInstance: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view owner: ztypes.declid opId: zast.nodeid
+} out bool is {
+    ip: operatorPartsAt :ast nid: opId
+    if ip.found.not then return false
+    if (constbuild.givenForInstance :st :ast :owner nid: ip.lhs) then return true
+    return (constbuild.givenForInstance :st :ast :owner nid: ip.rhs)
 }
 
 # appendConstantParts -- the values the constant expression `nid` is made of,
@@ -5375,7 +5398,7 @@ constBlockValue: function {
             s: ast.nodes.getView i: sId
             if s.statementline then innerId = s.statementline
         }
-        if innerId.notZero then r = evalConstNode :st :scope :ast :unitDecl nid: innerId
+        if innerId.notZero then r = constOfGiven :st :scope :ast :unitDecl nid: innerId
     }
     return r
 }
@@ -5900,7 +5923,7 @@ checkConstantOperator: function {
     errsOp: st.typing.reportCount
     held: st.walk.consts.fail
     constFailClear :st
-    lv: evalConstNode :st :scope :ast :unitDecl nid: lhsId
+    lv: constOfGiven :st :scope :ast :unitDecl nid: lhsId
     st.walk.consts.fail = held
     # an operand with no value is the evaluator's to explain; an operator
     # found takes its argument as a body's method call does
@@ -6314,6 +6337,12 @@ constOfBinop: function {
     return (constOfOperation :st :scope :ast :unitDecl :br)
 }
 
+# writesNumber -- the name `nid` is a number as it is written
+writesNumber: function {ast: Ast.view nid: zast.nodeid} out bool is {
+    name: zast.nameTextAt :ast ref: (atomNameId :ast n: (ast.nodes.getView i: nid))
+    return (isNumericLiteralName name: name.stringView)
+}
+
 # constOfOperation -- constOfBinop's fold of the operation `br`, whose operator may be
 # written by the name a `public:` block gives it.
 constOfOperation: function {
@@ -6323,9 +6352,13 @@ constOfOperation: function {
     unitDecl: ztypes.declid
     br: consteval.binref
 } out ztypes.cval is {
-    lv: singletonAsBound :st v: (evalConstNode :st :scope :ast :unitDecl nid: br.lhs)
+    # `pt 9 4`: a number is no operator (memberaccess.refuseNumericOperator)
+    if (constbuild.inBody :st :scope).not when (writesNumber :ast nid: br.operator) then {
+        return ztypes.noConst
+    }
+    lv: singletonAsBound :st v: (constOfGiven :st :scope :ast :unitDecl nid: br.lhs)
     if lv.kind.none then return ztypes.noConst
-    rv: singletonAsBound :st v: (evalConstNode :st :scope :ast :unitDecl nid: br.rhs)
+    rv: singletonAsBound :st v: (constOfGiven :st :scope :ast :unitDecl nid: br.rhs)
     if rv.kind.none then return ztypes.noConst
     written: atomNameId :ast n: (ast.nodes.getView i: br.operator)
     if written.isZero then return ztypes.noConst
@@ -6458,7 +6491,7 @@ constOfStaticVariant: function {
     # a function of the type is called when the program runs
     if ad.notZero when (st.typing.decls.get i: ad).kind.armDecl.not then return ztypes.noConst
     isTemplate: instantiate.ownsTypeParams :st tid: ct
-    c: constbuild.constCallAt :ast nid: at
+    c: constbuild.constCallAt :st :ast :scope nid: at
     if isTemplate when ad.notZero when (
         memberaccess.armCarriesPayload
         :st
@@ -6578,29 +6611,27 @@ constOfStaticCreate: function {
     scope: ztypes.declid
     ast: Ast
     unitDecl: ztypes.declid
-    # the member atom's name: `create`
-    ncId: zast.nameid
     atNid: zast.nodeid
-    atLine: u32
-    atCol: u32
 } out ztypes.cval is {
-    if ncId != zast.wellKnown.slot.wkCreate then return ztypes.noConst
-    # a variant has no value of its own: it is built through an arm
-    c: constbuild.constCallAt :ast nid: atNid
+    if (constbuild.createOwnerAt :st :ast :scope head: atNid).isZero then return ztypes.noConst
+    c: constbuild.constCallAt :st :ast :scope nid: atNid
+    return (constOfBuiltRecord :st :scope :ast :unitDecl :c)
+}
+
+# constOfBuiltRecord -- the value of the record that `c` builds from constants
+# (constbuild.recordBuilt); noConst when it builds none. A variant has no value of its
+# own: it is built through an arm.
+constOfBuiltRecord: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast
+    unitDecl: ztypes.declid
+    c: constbuild.constcall
+} out ztypes.cval is {
     args: ListVal zast.nodeid
     tid: constbuild.recordBuilt :st :scope :ast :unitDecl :c values: args
     if tid.isZero then return ztypes.noConst
-    return (
-        constOfStaticFields
-        :st
-        :scope
-        :ast
-        :tid
-        :args
-        at: atNid
-        ln: atLine
-        co: atCol
-    )
+    return (constOfStaticFields :st :scope :ast :tid :args at: c.nid ln: c.lineno co: c.colno)
 }
 
 # constOfStaticFields -- a record built from constants, `(row key:
@@ -6865,7 +6896,7 @@ staticArgValue: function {
         } else if (st.reg.typetypeOf typeId: ftid) == ztypes.ztypetype.functionType then {
             av = constOfFnRef :st :scope :ast :unitDecl nid: a.operation
         } else {
-            av = evalConstNode :st :scope :ast :unitDecl nid: a.operation
+            av = constOfGiven :st :scope :ast :unitDecl nid: a.operation
             # one with no value and no recorded reason says why through the
             # part of it that has none, as a definition does
             unsaid: st.typing.reportCount == errA
@@ -7517,10 +7548,7 @@ constOfDottedHead: function {
         :scope
         :ast
         :unitDecl
-        :ncId
         atNid: nid
-        atLine: ln
-        atCol: co
     )
     if sc.isConst or ptId.isZero then return sc
     return (constOfNamedBase :st :scope :unitDecl :ast atNid: nid atLine: ln atCol: co :ptId :ncId)
@@ -8201,6 +8229,34 @@ literalConstValue: function {
         strId: (consteval.constInternString :st text: lex)
     )
     return ztypes.noConst
+}
+
+# constOfGiven -- evalConstNode where a value is given: an operand, an argument, an element
+# of a list, a branch's result. A type's name is its `create` there, called without
+# arguments; anywhere else in a constant it names the type.
+constOfGiven: function {
+    ast: Ast
+    st: zenv.ZSymbolTable
+    unitDecl: ztypes.declid
+    scope: ztypes.declid
+    nid: zast.nodeid
+} out ztypes.cval is {
+    v: evalConstNode :st :scope :ast :unitDecl :nid
+    if v.isConst or st.walk.consts.fail.failed or (constbuild.inBody :st :scope) then return v
+    c: constbuild.builtByName :st :ast :scope :nid
+    if c.head.isZero then return v
+    errsBefore: st.typing.reportCount
+    (
+        memberaccess.refusePrivateTypePath
+        :st
+        :scope
+        :ast
+        at: nid
+        typeDecl: (typeDeclAtPath :st :ast :scope :nid)
+        leafId: zast.wellKnown.slot.wkCreate
+    )
+    if st.typing.reportCount > errsBefore then return ztypes.noConst
+    return (constOfBuiltRecord :st :scope :ast :unitDecl :c)
 }
 
 # evalConstNode -- the compile-time value of a node, or `none` when the node is
@@ -8920,10 +8976,8 @@ refuseAppliedConstruction: function {
     head: callRefAt :ast :nid
     headId: head.callable
     if head.nid.isZero then headId = nid
-    dp: dpRefAt :ast nid: headId
-    if dp.nid.notZero when (
-        (atomNameId :ast n: (ast.nodes.getView i: dp.child)) == zast.wellKnown.slot.wkCreate
-    ) then headId = dp.parent
+    owner: constbuild.createOwnerAt :st :ast :scope head: headId
+    if owner.notZero then headId = owner
     callableNid: (callRefAt :ast nid: headId).callable
     tpl: typeargs.typeApplicationTemplate :st :scope :ast :unitDecl :callableNid
     if (st.reg.typetypeOf typeId: tpl).isUserFamily.not then return false
@@ -10033,7 +10087,7 @@ unfoldedWhy: function {
     # refused where it is written (memberaccess.refuseConstantPaths)
     if (resolve.nodeRefused :st :nid) then return true
     constFailClear :st
-    v: evalConstNode :st :scope :ast :unitDecl :nid
+    v: constOfGiven :st :scope :ast :unitDecl :nid
     recorded: st.walk.consts.fail.failed
     constFailClear :st
     if v.isConst then return false
@@ -10060,6 +10114,8 @@ unfoldedPartWhy: function {
     visiting: ListVal zast.nodeid
 } out bool is {
     plan: consteval.evalConstPlan :ast :nid
+    named: plan.shape.name or plan.shape.dottedpath
+    if named when (constbuild.givenForInstance :st :ast owner: scope :nid) then return true
     if plan.shape.dottedpath then return (
         unfoldedPathWhy
         :st
@@ -10640,8 +10696,8 @@ unfoldedBinopWhy: function {
     if (unfoldedWhy :st :scope :ast :unitDecl nid: br.lhs :visiting) then return true
     if (unfoldedWhy :st :scope :ast :unitDecl nid: br.rhs :visiting) then return true
     constFailClear :st
-    lv: evalConstNode :st :scope :ast :unitDecl nid: br.lhs
-    rv: evalConstNode :st :scope :ast :unitDecl nid: br.rhs
+    lv: constOfGiven :st :scope :ast :unitDecl nid: br.lhs
+    rv: constOfGiven :st :scope :ast :unitDecl nid: br.rhs
     constFailClear :st
     lk: constKindName :st :ast v: lv
     rk: constKindName :st :ast v: rv

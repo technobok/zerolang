@@ -1614,8 +1614,26 @@ A generic parameter's default is written with the bound:
   """]
 
 The default is a type the bound admits, or a constant for an integer bound: [~ (u64.generic default: 16)]. It can name another generic parameter of the same
-definition, but not in a circle. If every generic parameter has a default, the bare name stands for the instance of the defaults. An
-alias of the generic type ([~ "B: tagged"]) still names the generic type and can be given other arguments.
+definition, but not in a circle. If every generic parameter has a default, the bare name stands for the instance of the defaults: as a type, as a
+value without arguments, and before a dot, where it gives the members of that instance. An alias of the generic type ([~ "B: tagged"]) still names
+the generic type and can be given other arguments:
+
+[code language: zerolang body: """
+  buffer: record { used: 0 } as {
+      t: (anyval.generic default: u8)
+      size: (u64.generic default: 16)
+      room: size
+      twice: function {n: t} out t is { return n + n }
+  }
+
+  main: function is {
+      print "\{buffer.room} \{buffer.twice 100}"
+      print "\{(buffer t: i64 size: 4).room} \{(buffer t: i64).twice 1000}"
+  }
+  """ expect: """
+  16 200
+  4 2000
+  """]
 
 These are defaults for types. For defaults of values see [> to: default-values Default values].
 
@@ -1942,7 +1960,7 @@ outside:
 
 [code language: zerolang error: E0101 """
   Counter: class { count: i64 step: i64 } as {
-      public: unit { :count advance: bump }
+      public: unit { :create :count advance: bump }
       bump: function {:this} is { this.count = this.count + this.step }
   }
 
@@ -1960,8 +1978,10 @@ outside:
     member has.]
   [* In a type, the block is in the [~ as] section.]
   [* The arms of a sum type are members: an arm that isn't listed can't be made outside.]
-  [* So are the methods the compiler writes. A record whose block leaves out [~ ==] can't be compared outside, and neither can a record or a
-    list that holds it. The same is true of [~ hash].]
+  [* The members the compiler writes, [~ create], [~ ==], [~ !=] and [~ hash], are listed like all others. A record whose block leaves out [~ ==] can't
+    be compared outside, and neither can a record or a list that holds it.]
+  [* A type whose block leaves out [~ create] is constructed inside it only: [~ "Counter count: 0"], [~ "Counter.create count: 0"] and a constant are refused
+    outside. With [~ "make: create"] in the block, [~ "Counter.make count: 0"] works there, and the two others don't.]
   [* Inside the type or the unit, all members are used by their own names.]
   [* A constructor's arguments are the fields by their own names, listed or not.]
 
@@ -1988,7 +2008,7 @@ with [~ this.private]. The function can hand it on to another one. Nobody else c
 
 [code language: zerolang body: """
   Safe: class { code: i64 } as {
-      public: unit { :check }
+      public: unit { :create :check }
       check: function {:this} out bool is { return (valid s: this.private) }
   }
 
@@ -3215,7 +3235,22 @@ A type can write its own [~ create]. It makes the value with [~ meta.create], wh
 
 [===== Implicit Construction]
 
-A type's name is written in place of [~ create]: [~ "Item n: 1"] is [~ "Item.create n: 1"].
+A type's name is written in place of [~ create]: [~ "Item n: 1"] is [~ "Item.create n: 1"]. The two mean the same everywhere, whether the compiler
+wrote the [~ create] or the type did. For a generic type, both take the generic arguments that are written, find the others from the values, and
+then use the defaults:
+
+[code language: zerolang body: """
+  pair: record { first: t second: t } as { t: (anyval.generic default: u8) }
+
+  main: function is {
+      p: pair first: "a".hash second: 2  # t is u64
+      q: pair.create first: "a".hash second: 2  # the same
+      r: pair.create t: i64 first: 1 second: 2
+      print "\{p == q} \{r.first}"
+  }
+  """ expect: """
+  true 1
+  """]
 
 The name alone is a construction without arguments. It makes the type's zero value:
 
@@ -3238,6 +3273,10 @@ The name alone is a construction without arguments. It makes the type's zero val
   [* A record or a class gets the defaults of its fields. A field without one makes this an error (E0300).]
   [* A typedef has the zero value of its base.]
   [* A union, a variant and a [~ StringView] have none (E0300): [~ bool] is written [~ false] or [~ true].]
+
+The name means this wherever a value belongs, in a constant too: as an argument, on either side of an operator ([~ "o == options"]), and as an
+element of a list. Before a dot it names the type ([~ "Item.create"]), but for [~ .copy] of a type whose values are copied as they are:
+[~ "options.copy"] copies the value.
 
 This is the usual way to write an empty or zero value: [~ "n: u64"] and not [~ "n: 0.u64"]. In a definition, [~ "n: u64"] declares a type and gives
 no value.
@@ -4035,6 +4074,21 @@ value uses it too:
 A type can declare [~ !=] instead, and [~ ==] becomes its opposite. If it declares both, both are used as written. A typedef has the operations of
 its base until it declares one of the two.
 
+A generated operation is a member like a written one. A type with a [~ "public:"] block lists each it hands out (see [> to: visibility Visibility]), and
+a reference can be made to it. Its parameters are then [~ t], the receiver, and [~ rhs]\:
+
+[code language: zerolang body: """
+  point: record { x: i64 y: i64 }
+
+  main: function is {
+      f: point.==.copy
+      a: point x: 1 y: 2
+      print "\{f t: a rhs: a}"
+  }
+  """ expect: """
+  true
+  """]
+
 [p [b No equality.]]
 
 [~ "==: null"] in the [~ as] section removes both operations. A type with a part that has no [~ ==] has none itself. Comparing such values is an
@@ -4042,7 +4096,7 @@ error (E0100).
 
 [p [b Hash.]]
 
-[~ hash] is generated beside [~ ==] if every part has one. A type that declares [~ ==] and is used as the key of a map also declares [~ hash], so that
+[~ hash] is generated beside [~ ==] if every part has one. Its one parameter is the receiver [~ t]. A type that declares [~ ==] and is used as the key of a map also declares [~ hash], so that
 equal values have equal hashes. A float has no [~ hash], and so no type that holds one does. [~ "hash: null"] removes the generated one.
 
 [p [b Floats.]]

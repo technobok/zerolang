@@ -279,14 +279,19 @@ selfReturnOnInstance: function {
     return ret
 }
 
-# createDottedBaseId -- the base atom's node id when a dotted path's child is
-# `create` (explicit construction: `T.create` is bare-name construction).
-createDottedBaseId: function {ast: Ast.view n: astnode.view} out optionval zast.nodeid is {
-    if n.dottedpath then {
-        ccn: atomNameId :ast n: (ast.nodes.getView i: n.child)
-        if ccn == zast.wellKnown.slot.wkCreate then return (optionval.some n.parent)
-    }
-    return (optionval.none zast.nodeid)
+# createBaseAt -- what the path `nid` reads a `create` off, by the name its type's
+# `public:` block gives it too: `T.create` builds what the bare `T` does. 0 for any
+# other node.
+createBaseAt: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid
+} out zast.nodeid is {
+    n: ast.nodes.getView i: nid
+    if n.dottedpath.not then return zast.nodeid
+    leaf: atomNameId :ast n: (ast.nodes.getView i: n.child)
+    if (st.typing.mayNameCreate nameId: leaf).not then return zast.nodeid
+    read: dottedMemberId :st :ast :nid child: n.child
+    if read != zast.wellKnown.slot.wkCreate then return zast.nodeid
+    return n.parent
 }
 
 # unionCreateArmId -- the constructed arm's name id when a value is a tagged
@@ -1589,12 +1594,15 @@ checkValueOnce: function {
 # dottedBaseTid -- type the base a dotted path hangs off. The base is a REFERENCE,
 # so a name-shaped one must not construct and a marker child must not auto-call
 # it; an unresolved bare name may still be a unit, and a literal materialises to
-# its concrete default before member lookup. 0 when the base types to nothing.
+# its concrete default before member lookup. `asValue`: the base is a value, which a
+# type's name makes there (valuechecks.baseIsGiven). 0 when the base types to
+# nothing.
 dottedBaseTid: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
     ast: Ast
     dp: dpref
+    asValue: bool
 } out ztypes.tid is {
     # the base of a dotted path is a reference, not a bare value: a type
     # name there must not construct (Counter.create, unit.Type.arm). Only
@@ -1620,7 +1628,7 @@ dottedBaseTid: function {
         if (zast.callsBeforeMarker :ast parent: dp.parent child: dp.child) then childIsRef = false
     }
     savedMode: st.mode
-    if baseIsName then st.mode.suppressBareCtor = true
+    if baseIsName then st.mode.suppressBareCtor = asValue.not
     st.mode.suppressFnAutoCall = childIsRef
     errsBase: st.typing.reportCount
     outerBase: st.walk.value.memberBaseNid
@@ -1632,10 +1640,10 @@ dottedBaseTid: function {
     if st.walk.value.calleeDottedNid != dp.nid then composeBaseRecord :st :ast base: dp.parent
     st.mode = savedMode
     if baseIsName then valuechecks.readSingletonBase :st :ast :unitDecl base: dp.parent :bt
-    # a base refused as a call missing its arguments has no value to read a
-    # member of: that refusal is the one error
+    # a base refused as a call missing its arguments, or a type whose name makes no
+    # value, has nothing to read a member of: that refusal is the one error
     if st.typing.reportCount > errsBase when (
-        (st.reg.typetypeOf typeId: bt) == ztypes.ztypetype.functionType
+        asValue and baseIsName or ((st.reg.typetypeOf typeId: bt) == ztypes.ztypetype.functionType)
     ) then {
         return ztypes.tid.zero
     }
@@ -7776,6 +7784,8 @@ signatureParamsText: function {
                 if pm.some then {
                     ps.append "."
                     ps.append (conform.markerText o: pm)
+                } else if (lendsValtype :st fnTid: tid param: row.name tid: row.tid) then {
+                    ps.append ".borrow"
                 }
             }
         }
@@ -7783,16 +7793,31 @@ signatureParamsText: function {
     return ps
 }
 
+# lendsValtype -- the parameter `param`, of the type `tid`, is the unmarked receiver of the
+# method `fnTid` of a valtype, which lends it where any other unmarked parameter
+# copies.
+lendsValtype: function {
+    st: zenv.ZSymbolTable.view fnTid: ztypes.tid param: zast.nameid tid: ztypes.tid
+} out bool is {
+    if (st.reg.thisParamNameIdOf tid: fnTid) != param then return false
+    return (st.reg.typetypeOf typeId: tid).isValueData
+}
+
 # spelledAsSignature -- `tid` is a function type no program writes by a name of
 # its own: a function field's signature, named after the field -- an
 # instance's field is the instance's own slot, as a hand-written class's is --
-# or the type of a function with a body, named after the function. A spec -- a
+# or the type of a function with a body, or of a generated one, named after the
+# function. A spec -- a
 # function type declared without a body -- is a type a program names, and so
 # is a generic template, which only an application of it spells.
 spelledAsSignature: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} out bool is {
     fd: st.typing.declIdOfType typeId: tid
     if fd.notZero when (st.typing.decls.get i: fd).fnptrField then return true
     if (st.reg.isGenericOf :tid) then return false
+    if fd.notZero when (
+        memberaccess.isGeneratedValueMember
+        nameId: (st.typing.declNameOf declId: fd)
+    ) then return true
     return ((st.walk.fn.hasBody.get key: tid).or d: false)
 }
 
@@ -8375,11 +8400,7 @@ checkResolvedMethodCall: function {
     call: callref
     dro: ztypes.tid
 } out ztypes.tid is {
-    tdcb: createDottedBaseId :ast n: (ast.nodes.getView i: call.callable)
-    tdcid: zast.nodeid
-    if tdcb.some then {
-        tdcid = tdcb
-    }
+    tdcid: createBaseAt :st :ast nid: call.callable
     # `T.create ...` from inside T's own create -- the explicit spelling
     # of the same recursion the bare-name leg refuses. The dotted base's
     # stamped type is the type being constructed, the same move the
@@ -8469,11 +8490,7 @@ checkResolvedMethodCall: function {
     # A synthesized `create` has no recorded return: explicit
     # `.create` constructs, so the result is the base type.
     if mres.isZero then {
-        cdb: createDottedBaseId :ast n: (ast.nodes.getView i: call.callable)
-        cdbid: zast.nodeid
-        if cdb.some then {
-            cdbid = cdb
-        }
+        cdbid: createBaseAt :st :ast nid: call.callable
         if cdbid.notZero then {
             btid: walkTypeOf :st nid: cdbid
             if btid.notZero then {

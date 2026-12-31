@@ -932,29 +932,9 @@ emitSvSubstringCall: function {
     return "".string
 }
 
-# argumentsAreCreates -- a construction's arguments are its `create`'s rather than
-# its type's: after a parenthesised type application, and in an explicit
-# `T.create`.
-argumentsAreCreates: function {prog: Program.view callable: astnode.view} out bool is {
-    if callable.call then return true
-    match (
-        callable
-    ) case dottedpath then {
-        return (
-            (aliasOrChildId :prog aliasId: callable.nodeid childId: callable.child) ==
-            zast.wellKnown.slot.wkCreate
-        )
-    } else {
-        return false
-    }
-}
-
 # listCapArg -- the capacity: argument of a container construction value, or
-# "0" when absent. After a parenthesised type, and in an explicit `T.create`, the
-# arguments are `create`'s, whose first parameter is `capacity`, so the call's
-# one unlabelled argument -- which binds the first declared parameter -- is the
-# capacity as much as a labelled one is. In a bare type application the
-# unlabelled argument is the type's.
+# "0" when absent: the one its `create` binds to `capacity`, by its label or as the
+# first after the type's own arguments.
 listCapArg: function {
     prog: Program.view
     ctx: Ctx
@@ -963,23 +943,19 @@ listCapArg: function {
     match (
         n
     ) case call then {
-        afterType: argumentsAreCreates :prog callable: (prog.ast.nodes.getView i: n.callable)
-        i: u64
-        for i < n.arguments.count loop {
-            aId: zast.kidAt kids: prog.ast.kids span: n.arguments :i
+        for each aId: (zast.kidsOf ast: prog.ast span: n.arguments) loop {
             a: prog.ast.nodes.getView i: aId
-            if a.namedoperation then {
-                an: zast.nameTextAt ast: prog.ast ref: a.name
-                isCap: a.name == zast.wellKnown.slot.wkCapacity
-                if afterType when i == 0 when an.length == 0 then isCap = true
-                if isCap then return (
-                    emitExpr
-                    :prog
-                    :ctx
-                    n: (prog.ast.nodes.getView i: a.operation)
-                )
-            }
-            i = i + 1
+            if a.namedoperation.not then continue
+            bound: prog.typing.argBindOf nid: aId
+            param: a.name
+            if param.isZero then param = bound.param
+            isCap: param == zast.wellKnown.slot.wkCapacity
+            if isCap when bound.outcome.typeArgument.not then return (
+                emitExpr
+                :prog
+                :ctx
+                n: (prog.ast.nodes.getView i: a.operation)
+            )
         }
         return "0".string
     } else {
