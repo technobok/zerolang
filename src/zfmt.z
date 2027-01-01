@@ -560,8 +560,10 @@ Builder: class {
     # `parensRequired` says so, and it is written flat or broken alike. A BREAK
     # asks for one around a binary operation, which is the only shape a line
     # ending leaves undelimited -- a call inserts its own, and an if, match,
-    # for, with, block or list carries braces. That pair shows only when
-    # the value breaks, and never inside an interpolation hole.
+    # for, with, block or list carries braces -- and around a value with a comment
+    # in front of it inside its written pair, which puts the value on a line of
+    # its own. That pair shows only when the value breaks, and never inside an
+    # interpolation hole.
     visitValue: function {t: this id: zast.nodeid slot: u8 wrapped: bool} out u32 is {
         wp: t.openWritten
         needed: t.parensRequired inner: id :slot
@@ -574,7 +576,7 @@ Builder: class {
         # operators rather than inside its operands. Whether a pair is coming
         # is known before the body is built, so the body is told
         onBreak: false
-        if (t.isBinop :id) then onBreak = pairsOnBreak :slot
+        if (t.isBinop :id) or (wp.before.lead > 0) then onBreak = pairsOnBreak :slot
         paired: needed
         if paired.not then paired = onBreak
         inPair: wrapped
@@ -1478,7 +1480,8 @@ Builder: class {
         if (t.peekIs tt: zlexer.toktype.braceOpenTok) then return (t.visitBlock :id)
         # a bare body: the one statement. One that ends in an `if` or a `match` is
         # in parentheses as an arm's body: written bare, a following `else` or
-        # `case` would bind to it
+        # `case` would bind to it. So is a block that is the body's value: its
+        # braces alone would be the body's own
         match (
             n
         ) case statement then {
@@ -1486,6 +1489,8 @@ Builder: class {
                 sid: t.kid span: n.statements i: 0
                 vid: zast.nodeid
                 if arm then vid = t.bareControlValue id: sid
+                value: t.statementValue id: sid
+                if (t.node id: value).doexpr then vid = value
                 if vid.notZero then return (
                     t.visitValue
                     id: vid
@@ -1502,15 +1507,22 @@ Builder: class {
     # bareControlValue -- the value the statement `id` is, where it ends in an `if`
     # or a `match` (endsInBranch); 0 for any other statement
     bareControlValue: function {t: this.view id: zast.nodeid} out zast.nodeid is {
-        vid: id
+        vid: t.statementValue :id
+        if (t.endsInBranch id: vid) then return vid
+        return zast.nodeid
+    }
+
+    # statementValue -- what the statement `id` is made of: the value on its line, or
+    # the statement itself
+    statementValue: function {t: this.view id: zast.nodeid} out zast.nodeid is {
         n: t.node :id
         match (
             n
         ) case statementline then {
-            vid = n.statementline
-        } else null
-        if (t.endsInBranch id: vid) then return vid
-        return zast.nodeid
+            return n.statementline
+        } else {
+            return id
+        }
     }
 
     # endsInBranch -- `id` ends in an `if` or a `match` that no brace closes: one
