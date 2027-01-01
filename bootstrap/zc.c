@@ -51994,7 +51994,7 @@ static uint32_t z_t10370(z_t6702_t* z_v75308, uint32_t z_v75309, z_t66_t z_v7531
 static bool z_t16484(const z_t15864_t* z_v78644);
 static bool z_t20217(const z_t9564_t* z_v75493);
 static int32_t z_t10203(const z_t9564_t* z_v2505);
-static z_t7581_t z_t10197(z_t141_t z_v648, z_t66_t z_v649, z_t7582_t* z_v650, z_t7582_t* z_v651, z_t7582_t* z_v652);
+static z_t7581_t z_t10197(z_t141_t z_v648, z_t66_t z_v649, const z_t7582_t* z_v650, const z_t7582_t* z_v651, const z_t7582_t* z_v652);
 static void z_t19860(z_t7581_t* z_v82429, z_t66_t z_v82430, z_t66_t z_v82431);
 static void z_t10285(z_t7581_t* z_v74576, z_t7630_t z_v74577);
 static z_t10199_t z_t10198(const z_t7581_t* z_v658);
@@ -61607,7 +61607,7 @@ static int32_t z_t10203(const z_t9564_t* z_v2505) {
     }
 }
 
-static z_t7581_t z_t10197(z_t141_t z_v648, z_t66_t z_v649, z_t7582_t* z_v650, z_t7582_t* z_v651, z_t7582_t* z_v652) {
+static z_t7581_t z_t10197(z_t141_t z_v648, z_t66_t z_v649, const z_t7582_t* z_v650, const z_t7582_t* z_v651, const z_t7582_t* z_v652) {
     z_t141_t _o0 = {0};
     z_t61_t _o1 = {0};
     z_t7582_t _o2 = {0};
