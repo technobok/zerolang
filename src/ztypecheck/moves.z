@@ -338,9 +338,10 @@ dottedNodeMemberId: function {
     }
 }
 
-# consumeProjectionSource -- a `create` projection COPIES its source, so a
-# trivial bare name is invalidated only where the projection consumes; a
-# non-trivial argument is hoisted instead, having no name to invalidate.
+# consumeProjectionSource -- a `create` projection copies a valtype source, and
+# moves a reftype one (`consumes`) into the value it makes: a source that may not
+# be moved is refused, and one that may only be read makes a value that may only
+# be read. A non-trivial argument is hoisted.
 consumeProjectionSource: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -348,6 +349,18 @@ consumeProjectionSource: function {
     argT: ztypes.tid
     consumes: bool
 } is {
+    if consumes then {
+        into: movedinto
+        held: (
+            (valueIsHeld :st :ast nid: arg.operation) or
+            (heldName :st :ast nid: arg.operation).notZero
+        )
+        if held then into.own = ztypes.zparamownership.holdMode
+        errs: st.typing.reportCount
+        moveValueInto :st :ast :arg vt: argT :into
+        if st.typing.reportCount != errs then return
+        if held then st.walk.value.draft.marker = ztypes.zparamownership.holdMode
+    }
     if (argIsTrivial :ast op: (ast.nodes.getView i: arg.operation)).not then {
         hp: List ztyping.PinPath
         appendRecordPins :st vp: (valuePinsOf :st nid: arg.operation) dst: hp
@@ -368,14 +381,6 @@ consumeProjectionSource: function {
             argPins: kept
         )
         if consumes then carryPinsIntoDraft :st pins: hp
-        return
-    }
-    if consumes.not then return
-    srcId: zast.atomNameIdOf n: (ast.nodes.getView i: arg.operation)
-    srcVid: st.lookupVarId nameId: srcId
-    if srcVid.some then {
-        takeHeldLocks :st from: srcVid
-        st.invalidate nameId: srcId loc: (movedAt :ast nid: arg.operation)
     }
 }
 
@@ -401,7 +406,8 @@ carryPinsIntoDraft: function {st: zenv.ZSymbolTable pins: (List ztyping.PinPath)
 # reftype field read alone pins it (fieldPlacePin), and a value no name holds
 # by the temporary it is held in (projectedValueTemp), which then lives as long
 # as the pin, as for a field read off it. What the base itself keeps locked
-# stays locked, and the projection owns none of it: what binds it borrows. The
+# stays locked, and the projection owns none of it: what binds it borrows. Off a
+# base that may only be read, the projection may only be read too. The
 # locks an owned base keeps -- an `outx` result's on its inputs -- come with
 # the value the projection reads: it carries them, and refers into none of
 # them.
@@ -411,14 +417,11 @@ pinProjectedBase: function {
     unitDecl: ztypes.declid
     base: zast.nodeid
 } is {
+    readonly: valueReadsReadonlyPlace :st :ast nid: base vt: (walkTypeOf :st nid: base)
+    if readonly then st.walk.value.draft.marker = ztypes.zparamownership.viewMode
     root: zast.atomNameIdOf n: (ast.nodes.getView i: base)
     if root.notZero when (st.lookupVarId nameId: root).some then {
-        (
-            pinsAppendOne
-            pins: st.walk.value.draft.pins
-            nameId: root
-            mutable: true
-        )
+        pinsAppendOne pins: st.walk.value.draft.pins nameId: root mutable: readonly.not
         return
     }
     if st.walk.value.draft.owned then {
@@ -440,7 +443,7 @@ pinProjectedBase: function {
         return
     }
     fpins: List ztyping.PinPath
-    fieldPlacePin :st :ast nid: base writes: true dst: fpins
+    fieldPlacePin :st :ast nid: base writes: readonly.not dst: fpins
     for fpins.length > 0 loop st.walk.value.draft.pins.append fpins.pop
 }
 
@@ -697,7 +700,8 @@ refuseWriteOfViewResult: function {
     if reads then return
     bnid: dottedReceiverNodeId :ast n: (ast.nodes.getView i: dp.nid)
     if bnid.isZero then return
-    if (valuePinsOf :st nid: bnid).marker != ztypes.zparamownership.viewMode then return
+    marker: (valuePinsOf :st nid: bnid).marker
+    if (isReadonlyResult :st :marker tid: (walkTypeOf :st nid: bnid)).not then return
     if (
         instantiate.dottedBaseIsValue
         :st
@@ -712,8 +716,27 @@ refuseWriteOfViewResult: function {
         lineno: dp.lineno
         colno: dp.colno
         e: zast.err.ownerError
-        msg: "a method that writes its receiver cannot be called on a `.view` result: a view converts to no other ownership".string
+        msg: (readonlyReceiverText :marker)
     )
+}
+
+# isReadonlyResult -- a value of type `tid` with the marker `marker` may only be read:
+# a `.view` result, or a reftype moved with `.hold`. A valtype moved so is a copy.
+isReadonlyResult: function {
+    st: zenv.ZSymbolTable.view marker: ztypes.zparamownership tid: ztypes.tid
+} out bool is {
+    if marker == ztypes.zparamownership.viewMode then return true
+    if marker != ztypes.zparamownership.holdMode then return false
+    return (st.reg.isReftypeOf :tid)
+}
+
+# readonlyReceiverText -- the refusal of a method that writes its receiver, called on
+# a value with the marker `marker`, which may only be read.
+readonlyReceiverText: function {marker: ztypes.zparamownership} out String is {
+    if marker == ztypes.zparamownership.holdMode then {
+        return "a method that writes its receiver cannot be called on a `.hold` value: it may only be read".string
+    }
+    return "a method that writes its receiver cannot be called on a `.view` result: a view converts to no other ownership".string
 }
 
 # checkMemberAutoCall -- a FUNCTION member read in value position auto-calls: it
@@ -1041,11 +1064,12 @@ checkMoveMarkerVar: function {
 } out bool is {
     root: zast.nameTextAt :ast ref: rootId
     into: movedinto marker: cnId
+    if cnId == zast.wellKnown.slot.wkHold then into.own = ztypes.zparamownership.holdMode
     # Readonly first: a `view` parameter is both readonly and
     # non-owned, and readonly is the rule the author has to
     # satisfy. A `hold` binding IS owned, so only this leg
-    # catches it -- moving it out would thaw a frozen cell.
-    if (nameIsReadonly :st name: rootId) then {
+    # catches it: what it holds may only be read, wherever it goes.
+    if (nameIsReadonly :st name: rootId) when (staysHeld :st vid: rootVid :into).not then {
         (
             readonlyMoveError
             :st
@@ -1409,6 +1433,7 @@ checkTransferMarker: function {
     # invalidation, no field emptied, no readonly or borrow to refuse. A `.hold`
     # binding is still frozen; that is the binding's, not the source's. Only a
     # reftype is moved.
+    noteHeldValue :st marker: cnId
     if moving when (st.reg.isReftypeOf tid: bt).not then {
         stampGate :st nid: dp.nid tid: bt
         return (callleg handled: true tid: bt)
@@ -1972,6 +1997,7 @@ checkReturnTypeAndRoots: function {st: zenv.ZSymbolTable ast: Ast arg: argref ar
     errT: st.typing.reportCount
     numerics.checkReturnTypeMatch :st :ast :arg :argT
     if st.typing.reportCount != errT then return
+    if (refuseHeldResult :st :ast :arg :argT yields: false) then return
     if (checkReturnRooting :st :ast :arg :argT :rpins marker: rr.marker).not then (
         checkReturnCarries
         :st
@@ -1980,6 +2006,42 @@ checkReturnTypeAndRoots: function {st: zenv.ZSymbolTable ast: Ast arg: argref ar
         :argT
         :rpins
     )
+}
+
+# refuseHeldResult -- a value that is owned and may only be read is the result of a
+# function that answers `out T.hold` alone: the caller of any other may write what
+# it gets. A generator yields no such result, so its value (`yields`) is a copy. True
+# when it reported.
+refuseHeldResult: function {
+    st: zenv.ZSymbolTable ast: Ast arg: argref argT: ztypes.tid yields: bool
+} out bool is {
+    rm: st.walk.fn.currentReturnMarker
+    if rm.isReference or (rm == ztypes.zparamownership.holdMode) then return false
+    if (st.reg.isReftypeOf tid: argT).not then return false
+    nm: heldName :st :ast nid: arg.operation
+    what: "a `.hold` value".string
+    if nm.notZero then {
+        what = "'\{zast.nameTextAt :ast ref: nm}'"
+    } else if (valueIsHeld :st :ast nid: arg.operation).not then return false
+    verb: "return".string
+    hint: "declare the result 'out \{specWrittenName :st :ast tid: argT}.hold', or return a copy"
+    if yields then {
+        verb = "yield".string
+        hint = "yield a copy".string
+    }
+    (
+        addErrorWithHint
+        :st
+        nodeid: arg.nid
+        lineno: arg.lineno
+        colno: arg.colno
+        e: zast.err.ownerError
+        msg: "Cannot \{verb} \{what} as an owned result: it may only be read, and the caller could write it"
+        note: String
+        :hint
+        width: 1
+    )
+    return true
 }
 
 # checkReturnRooting -- what a returned value may point at. A reference return
@@ -3452,10 +3514,13 @@ refuseStaticListStatement: function {
     )
 }
 
-# refuseArmLeavesIntoOwned -- `r = if c then w else ..` into an owned target: an
-# arm that yields a bare reftype local yields a borrow, which the target's mode
-# refuses as `r = w` alone is refused (reportModeChange); `w.take` moves.
-refuseArmLeavesIntoOwned: function {st: zenv.ZSymbolTable ast: Ast rasgn: reasgref} is {
+# refuseArmLeavesIntoOwned -- `r = if c then w else ..` into a target that owns its
+# value, `targetHeld` when it only reads it: an arm that yields a bare reftype local
+# yields a borrow, which the target's mode refuses as `r = w` alone is refused
+# (reportModeChange); `w.take` moves.
+refuseArmLeavesIntoOwned: function {
+    st: zenv.ZSymbolTable ast: Ast rasgn: reasgref targetHeld: bool
+} is {
     leaves: ListVal zast.nodeid
     armValueLeaves :st :ast nid: rasgn.value into: leaves
     for each lf: leaves loop {
@@ -3466,7 +3531,7 @@ refuseArmLeavesIntoOwned: function {st: zenv.ZSymbolTable ast: Ast rasgn: reasgr
                 :st
                 :ast
                 :rasgn
-                targetHeld: false
+                :targetHeld
                 vmode: "borrowed"
                 value: lf
             )
@@ -3993,6 +4058,7 @@ checkComprehensionValue: function {
     # an element that keeps locks of its own -- a view a call hands back, an
     # `outx` result -- is stored in the list, which cannot keep them
     if st.typing.reportCount != errsBefore then return
+    if (refuseHeldValue :st :ast nid: valueNid vt: elemT into: movedinto) then return
     held: List ztyping.PinPath
     pinsOfValue :st :ast vt: elemT nid: valueNid borrowing: false verb: "store" dst: held
     if held.length == 0 then return
@@ -4761,7 +4827,7 @@ consumeBareArgOwnership: function {
 } is {
     # Readonly first, then ownership: ANY borrowed binding refuses the move
     # (the view-family test predates element borrows).
-    if (nameIsReadonly :st name: (nameIdOf :ast :name)) then {
+    if (nameIsReadonly :st name: (nameIdOf :ast :name)) when (staysHeld :st :vid :into).not then {
         readonlyMoveError :st :ast :nodeid :lineno :colno :name :into
     } else {
         argPins: pinnedMoveError :st :ast :nodeid :lineno :colno :name :into
@@ -5310,7 +5376,7 @@ carryHeldLocks: function {
         st.walk.value.carriedRoots.append (hp.path.get i: 0)
     }
     if call.notZero then st.relayHeldLocks :holder to: ztypes.zlockholder.call call
-    st.releaseHeldLocks :holder
+    st.releaseMovedLocks :holder
     return true
 }
 
@@ -5580,7 +5646,8 @@ takeValueReceiver: function {
     # a receiver that is a `.view` result is read-only: a method that writes its
     # receiver cannot take one, as no `.borrow` can be lent from it
     rcv: dottedReceiverNodeId :ast n: (ast.nodes.getView i: call.callable)
-    rvRo: (valuePinsOf :st nid: rcv).marker == ztypes.zparamownership.viewMode
+    rvMarker: (valuePinsOf :st nid: rcv).marker
+    rvRo: isReadonlyResult :st marker: rvMarker tid: (walkTypeOf :st nid: rcv)
     rvT: captureValueReceiver :st :ast :unitDecl :call :rcv :funcId :pins
     at: (
         argref
@@ -5599,7 +5666,7 @@ takeValueReceiver: function {
             lineno: call.lineno
             colno: call.colno
             e: zast.err.ownerError
-            msg: "a method that writes its receiver cannot be called on a `.view` result: a view converts to no other ownership".string
+            msg: (readonlyReceiverText marker: rvMarker)
         )
     }
     # what the receiver's value keeps locked -- a call's result read on the way,
@@ -6646,6 +6713,81 @@ readonlyMoveError: function {
     addError :st :nodeid :lineno :colno e: zast.err.ownerError msg: rmm
 }
 
+# noteHeldValue -- the value being walked is moved by the marker `marker`: one moved
+# by `.hold` may only be read (valueIsHeld)
+noteHeldValue: function {st: zenv.ZSymbolTable marker: zast.nameid} is {
+    if marker != zast.wellKnown.slot.wkHold then return
+    st.walk.value.draft.marker = ztypes.zparamownership.holdMode
+}
+
+# staysHeld -- the readonly variable `vid` owns its value, as one made with `.hold`
+# does, and moves to a place that is `.hold` too: the value may only be read there
+# as well. A `.view` owns nothing that it could give.
+staysHeld: function {st: zenv.ZSymbolTable.view vid: ztypes.vid into: movedinto} out bool is {
+    if into.own != ztypes.zparamownership.holdMode then return false
+    return (isBorrowedVar :st :vid).not
+}
+
+# valueIsHeld -- the value at `nid` is owned and may only be read: `x.hold`, the
+# result of a function that answers `out T.hold`, or an `if`, a `match` or a block
+# one of whose arms is. A name made with `.hold` is judged by its variable
+# (staysHeld, heldName).
+valueIsHeld: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid} out bool is {
+    if (isControlValue :ast :nid).not then {
+        return (valuePinsOf :st :nid).marker == ztypes.zparamownership.holdMode
+    }
+    leaves: ListVal zast.nodeid
+    armValueLeaves :st :ast :nid into: leaves
+    for each lf: leaves loop {
+        if (valuePinsOf :st nid: lf).marker == ztypes.zparamownership.holdMode then return true
+    }
+    return false
+}
+
+# heldName -- the first name that the value at `nid` is, itself or in an arm, whose
+# variable owns its value and may only read it; zero when there is none.
+heldName: function {st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid} out zast.nameid is {
+    leaves: ListVal zast.nodeid
+    if (isControlValue :ast :nid) then {
+        armValueLeaves :st :ast :nid into: leaves
+    } else {
+        leaves.append nid
+    }
+    for each lf: leaves loop {
+        nm: zast.atomNameIdOf n: (ast.nodes.getView i: lf)
+        vid: (st.lookupVarId nameId: nm).or d: ztypes.vid
+        if vid.notZero when (isBorrowedVar :st :vid).not when (nameIsReadonly :st name: nm) then {
+            return nm
+        }
+    }
+    return zast.nameid
+}
+
+# refuseHeldValue -- a value that is owned and may only be read (valueIsHeld) moves
+# to `into`, which owns it: only a `.hold` place keeps it as it is, and any other
+# could write it. True when it reported.
+refuseHeldValue: function {
+    st: zenv.ZSymbolTable ast: Ast nid: zast.nodeid vt: ztypes.tid into: movedinto
+} out bool is {
+    if into.own == ztypes.zparamownership.holdMode then return false
+    if (st.reg.isReftypeOf tid: vt).not or (valueIsHeld :st :ast :nid).not then return false
+    n: ast.nodes.getView i: nid
+    (
+        addError
+        :st
+        nodeid: nid
+        lineno: (nodeLine :n)
+        colno: (nodeCol :n)
+        e: zast.err.ownerError
+        msg: "Cannot move a `.hold` value \{(
+            movedIntoText
+            :ast
+            :into
+        )}: it may only be read, and only a `.hold` place keeps it so"
+    )
+    return true
+}
+
 # moveMarkerOnField -- `h.p.take` or `h.p.hold`, the move marker `marker`. A
 # field is borrowed from its owner whatever owns the owner, and changes only by
 # `swap`, so a move of one that owns what it holds moves a borrowed value and is
@@ -6921,7 +7063,7 @@ checkWriteLock: function {
     # asked of a local whose value moved out too: the write refills it
     if (refuseWriteOverArm :st :ast :n :verb path: wp) then return
     wrn: wp.get i: 0
-    wv: st.lookupVarId nameId: wrn
+    wv: st.writeTargetVarId nameId: wrn
     if wv.none then return
     wr: zast.poolTextAt pool: ast.names ref: wrn
     wh: st.findExclusiveLock path: wp
@@ -7309,13 +7451,13 @@ moveTakenTempLocks: function {
     )
 }
 
-# refuseViewToWriter -- a `.view` result (`xs.get i: 0`) lent to a parameter
-# that may write it is refused, as the same result is as a receiver
-# (`(xs.get i: 0).pop`) and as a name bound to it: a view converts to no other
-# ownership. The marker is the argument's own: its value was just walked. A
+# refuseReadonlyToWriter -- a `.view` result (`xs.get i: 0`) or a `.hold` one lent to
+# a parameter that may write it is refused, as the same result is as a receiver
+# (`(xs.get i: 0).pop`) and as a name bound to it: a value that may only be read
+# stays so. The marker is the argument's own: its value was just walked. A
 # value-type field read off the result (`(xs.get i: 0).node`) is a copy of its
 # own, as it is bound by a let, and lends nothing.
-refuseViewToWriter: function {
+refuseReadonlyToWriter: function {
     st: zenv.ZSymbolTable
     ast: Ast
     vt: ztypes.tid
@@ -7327,10 +7469,14 @@ refuseViewToWriter: function {
     marker: ztypes.zparamownership
 } is {
     if isLockish.not or isViewArg or isTake then return
-    if marker != ztypes.zparamownership.viewMode then return
+    if marker == ztypes.zparamownership.noneMode then return
     if (st.reg.isReftypeOf tid: vt).not then return
     target: "this parameter".string
     if arg.name.notZero then target = "'\{zast.nameTextAt :ast ref: arg.name}'"
+    msg: "a `.view` result cannot be lent to \{target}, which may write it: a view converts to no other ownership"
+    if marker == ztypes.zparamownership.holdMode then {
+        msg = "a `.hold` value cannot be lent to \{target}, which may write it: it may only be read"
+    }
     (
         addError
         :st
@@ -7338,7 +7484,7 @@ refuseViewToWriter: function {
         lineno: arg.lineno
         colno: arg.colno
         e: zast.err.ownerError
-        msg: "a `.view` result cannot be lent to \{target}, which may write it: a view converts to no other ownership"
+        :msg
     )
 }
 
@@ -7393,8 +7539,11 @@ lockNonTrivialArg: function {
         part: true
         dst: av
     )
-    refuseViewToWriter :st :ast :vt :isLockish :isViewArg :isTake :arg marker: ar.marker
-    if isTake then movedViewPlacePin :st :ast :vt nid: arg.operation :av
+    refuseReadonlyToWriter :st :ast :vt :isLockish :isViewArg :isTake :arg marker: ar.marker
+    if isTake then {
+        refuseHeldValue :st :ast nid: arg.operation :vt :into
+        movedViewPlacePin :st :ast :vt nid: arg.operation :av
+    }
     # A construction or take parameter consumes the hoisted
     # temp inside the call scope; a lock/borrow parameter
     # locks it there.
@@ -8046,6 +8195,7 @@ refuseYieldedBorrow: function {st: zenv.ZSymbolTable ast: Ast arg: argref argT: 
     errs: st.typing.reportCount
     valuechecks.refuseYieldedLocks :st :ast :arg :argT
     if st.typing.reportCount != errs then return
+    if (refuseHeldResult :st :ast :arg :argT yields: true) then return
     verb: "as a yielded value"
     refuseBorrowedMove :st :ast n: (ast.nodes.getView i: arg.operation) vt: argT :verb
     refuseBorrowedArms :st :ast nid: arg.operation :verb
@@ -8539,7 +8689,11 @@ movePayloadIntoArm: function {
         pinPayloadOfArm :st :ast :op :armView :nodeid :lineno :colno
         return
     }
-    into: movedinto arm: armId
+    own: (
+        (st.typing.declOwnershipOfId parentTypeId: dtp nameId: armId).or
+        d: ztypes.zparamownership.takeMode
+    )
+    into: movedinto arm: armId :own
     arg: argref nid: nodeid name: zast.nameid operation: op :lineno :colno
     moveValueInto :st :ast :arg :vt :into
 }
@@ -8587,6 +8741,7 @@ moveValueInto: function {
     # refuses a field an arm reads, as it does handed to a field
     if bn.isZero then {
         refuseMovingField :st :ast n: (ast.nodes.getView i: op) :vt :into
+        refuseHeldValue :st :ast nid: op :vt :into
         moveArmLeavesInto :st :ast nid: op keeper: zast.nodeid calleePins: true pins: carry :into
     }
     pushCarriedPins :st pins: carry

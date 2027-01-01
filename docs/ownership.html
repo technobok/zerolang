@@ -456,7 +456,8 @@ after the arm. <code>s: opt.take</code> moves it out, and then <code>opt</code> 
 a new one, or the result of a call. A borrow is refused, and a plain name is one. So
 are a field (<code>x = h.g</code>), a borrowed parameter, and an <code>if</code> or a <code>match</code> with an arm
 that is a plain name. <code>x = d.hold</code> is refused as well: a readonly value goes only to a
-variable that was made with <code>.hold</code>. A valtype is copied however it is written.</p>
+variable that was made with <code>.hold</code>, or a field declared with it. A valtype is copied
+however it is written.</p>
 <pre><code class="language-zerolang">Crate: class { label: String }
 
 main: function is {
@@ -738,9 +739,35 @@ free of all this.</p>
 <h3 id="hold"><a href="#hold">6.5. .hold</a></h3>
 <p>The value moves in as with <code>.take</code>, and from then on it is only read. A valtype is copied,
 and its source stays good.</p>
-<p>A variable made with <code>.hold</code> is given a new value only with <code>.hold</code>: <code>h = y.hold</code>. No
-other variable is: <code>x = y.hold</code> is refused when <code>x</code> owns or borrows. A refused
-assignment moves nothing.</p>
+<p>A held value has an owner, so it can move on. It goes only to a place that holds it too, and
+each such place ends the value as an owner does:</p>
+<ul>
+<li>a <code>.hold</code> parameter, field or arm;</li>
+<li>the result of a function that answers <code>out T.hold</code>;</li>
+<li>a variable made with <code>.hold</code>.</li>
+</ul>
+<p>Every other place that owns or borrows could write the value, so it is refused (E0200): a <code>.take</code> or an
+unmarked parameter, a field or an arm without a marker, the element of a list, a method that changes its
+receiver, and <code>out T</code>. A <code>.view</code> parameter only reads, and borrows the value. The same holds for a value
+without a name: <code>d.hold</code>, or the result of a function that answers <code>out T.hold</code>.</p>
+<pre><code class="language-zerolang">Crate: class { label: String }
+
+# seal -- a crate that can only be read
+seal: function {c: Crate.hold} out Crate.hold is { return c }
+
+keep: function {c: Crate.hold} is { print "keeps \{c.label}" }
+
+main: function is {
+    a: Crate label: "fragile".string
+    h: a.hold
+    s: seal c: h       # h has moved on
+    keep c: s
+    s = seal c: (Crate label: "heavy".string)
+    print s.label
+}</code></pre>
+<p>A variable made with <code>.hold</code> is given a new value only by such a move: <code>h = y.hold</code>, or a call that answers
+<code>out T.hold</code>. A plain name is refused, so that the move can be seen. No other variable is given a held value:
+<code>x = y.hold</code> is refused when <code>x</code> owns or borrows. A refused assignment moves nothing.</p>
 <h3 id="outx"><a href="#outx">6.6. outx</a></h3>
 <p>A function may answer something that refers to what it was given: an element of a list, or a writer
 over a file. <code>outx</code> says so. It locks what the function was lent for as long as the result
@@ -1533,7 +1560,7 @@ main: function is {
 <p>A value of a protocol is made from an object that implements it. It borrows the object or owns it:</p>
 <ul>
 <li><em><strong>It borrows</strong></em> with <code>r: obj.label</code>, where <code>label</code> is the name that the class gives its implementation, and with
-    <code>r: Rd obj</code>. The object is locked exclusively while <code>r</code> lives, and stays when <code>r</code> ends.</li>
+    <code>r: Rd obj</code>, also when <code>obj</code> is the result of a call that lends it. The object is locked exclusively while <code>r</code> lives, and stays when <code>r</code> ends.</li>
 <li><em><strong>It owns</strong></em> with <code>r: Rd obj.take</code>. The object moves, with what it keeps locked, and ends with <code>r</code>.</li>
 </ul>
 <p><code>Rd obj</code> in a place that owns, such as a field or a parameter with <code>.take</code>, moves the object as well: see
@@ -1554,6 +1581,8 @@ main: function is {
     print "\{p.n}"  # error E0200: p has moved
 }</code></pre>
 <p>A protocol value that borrows can't be returned or stored, as any other borrow can't. Use one that owns its object.</p>
+<p>An object that may only be read makes a protocol value that may only be read: a name or a result with <code>.view</code>, which is borrowed, and one with
+<code>.hold</code>, which moves. Methods that change the object can't be called through it (E0200).</p>
 <p>A marker is written on the object, never on the protocol: <code>Rd.take</code> is refused (E0100).</p>
 <p>A facet value holds a copy of a valtype, so its source stays good. So does a <code>Box</code>:
 <code>b: Box from: v</code> puts a copy of <code>v</code> on the heap. <code>Box</code> is for valtypes only.</p>

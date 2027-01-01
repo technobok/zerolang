@@ -283,7 +283,8 @@ A variable that owns always owns, and one that borrows always borrows.
 a new one, or the result of a call. A borrow is refused, and a plain name is one. So
 are a field ([~ x = h.g]), a borrowed parameter, and an [~ if] or a [~ match] with an arm
 that is a plain name. [~ x = d.hold] is refused as well: a readonly value goes only to a
-variable that was made with [~ .hold]. A valtype is copied however it is written.
+variable that was made with [~ .hold], or a field declared with it. A valtype is copied
+however it is written.
 
 [code language: zerolang error: E0200 """
   Crate: class { label: String }
@@ -577,9 +578,40 @@ free of all this.
 The value moves in as with [~ .take], and from then on it is only read. A valtype is copied,
 and its source stays good.
 
-A variable made with [~ .hold] is given a new value only with [~ .hold]: [~ h = y.hold]. No
-other variable is: [~ x = y.hold] is refused when [~ x] owns or borrows. A refused
-assignment moves nothing.
+A held value has an owner, so it can move on. It goes only to a place that holds it too, and
+each such place ends the value as an owner does:
+
+[ul]:
+  [* a [~ .hold] parameter, field or arm;]
+  [* the result of a function that answers [~ out T.hold];]
+  [* a variable made with [~ .hold].]
+
+Every other place that owns or borrows could write the value, so it is refused (E0200): a [~ .take] or an
+unmarked parameter, a field or an arm without a marker, the element of a list, a method that changes its
+receiver, and [~ out T]. A [~ .view] parameter only reads, and borrows the value. The same holds for a value
+without a name: [~ d.hold], or the result of a function that answers [~ out T.hold].
+
+[code language: zerolang body: """
+  Crate: class { label: String }
+
+  # seal -- a crate that can only be read
+  seal: function {c: Crate.hold} out Crate.hold is { return c }
+
+  keep: function {c: Crate.hold} is { print "keeps \{c.label}" }
+
+  main: function is {
+      a: Crate label: "fragile".string
+      h: a.hold
+      s: seal c: h       # h has moved on
+      keep c: s
+      s = seal c: (Crate label: "heavy".string)
+      print s.label
+  }
+  """]
+
+A variable made with [~ .hold] is given a new value only by such a move: [~ h = y.hold], or a call that answers
+[~ out T.hold]. A plain name is refused, so that the move can be seen. No other variable is given a held value:
+[~ x = y.hold] is refused when [~ x] owns or borrows. A refused assignment moves nothing.
 
 [=== outx]
 
@@ -1562,7 +1594,7 @@ A value of a protocol is made from an object that implements it. It borrows the 
 
 [ul]:
   [* [_* It borrows] with [~ "r: obj.label"], where [~ label] is the name that the class gives its implementation, and with
-    [~ "r: Rd obj"]. The object is locked exclusively while [~ r] lives, and stays when [~ r] ends.]
+    [~ "r: Rd obj"], also when [~ obj] is the result of a call that lends it. The object is locked exclusively while [~ r] lives, and stays when [~ r] ends.]
   [* [_* It owns] with [~ "r: Rd obj.take"]. The object moves, with what it keeps locked, and ends with [~ r].]
 
 [~ Rd obj] in a place that owns, such as a field or a parameter with [~ .take], moves the object as well: see
@@ -1587,6 +1619,9 @@ A value of a protocol is made from an object that implements it. It borrows the 
   """ error: E0200]
 
 A protocol value that borrows can't be returned or stored, as any other borrow can't. Use one that owns its object.
+
+An object that may only be read makes a protocol value that may only be read: a name or a result with [~ .view], which is borrowed, and one with
+[~ .hold], which moves. Methods that change the object can't be called through it (E0200).
 
 A marker is written on the object, never on the protocol: [~ Rd.take] is refused (E0100).
 

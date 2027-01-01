@@ -1,0 +1,108 @@
+# A protocol value made over a value that a call lends borrows it, as one made over a
+# name does: a write goes to the value's owner. Made over a value that may only be read,
+# a name or a lent one, it can be read and not written. Each is written by its type, by
+# the label of the implementation, or as the object alone.
+Counter: class {
+    n: i64
+    s: String
+} as {
+    steps: Steps.implement
+    counts: Counts.implement
+    step: function {:this} is {
+        this.n = this.n + 1
+    }
+    count: function {c: this.view} out i64 is {
+        return c.n
+    }
+}
+
+Steps: protocol {
+    step: function {:this}
+}
+
+Counts: protocol {
+    count: function {c: this.view} out i64
+}
+
+Shelf: class {
+    counter: Counter
+}
+
+Keeper: class {
+    c: Counts.view
+}
+
+counter: function {n: i64} out Counter is {
+    return (Counter :n s: "a text that is long enough to be allocated".string)
+}
+
+lend: function {c: Counter.borrow} outx Counter.borrow is {
+    return c
+}
+
+show: function {c: Counter.view} outx Counter.view is {
+    return c
+}
+
+stepOnce: function {s: Steps} is {
+    s.step
+}
+
+tell: function {c: Counts.view} is {
+    print "count \{c.count}"
+}
+
+yes: function {n: i64} out bool is {
+    return n == 1
+}
+
+written: function {c: Counter o: Counter} is {
+    {
+        s: Steps (lend :c)
+        s.step
+        t: (lend c: o).steps
+        t.step
+    }
+    stepOnce s: (Steps (lend :c))
+    stepOnce s: (lend :c).steps
+    stepOnce s: (lend :c)
+    stepOnce s: (if (yes n: 1) then (lend :c) else o)
+}
+
+readonlyNames: function {c: Counter.view f: Shelf.view} is {
+    r: Counts c
+    q: c.counts
+    print "\{r.count} \{q.count} \{c.n}"
+    tell c: r
+    tell c: (Counts c)
+    tell c: c.counts
+    tell :c
+    tell c: (Counts f.counter)
+    tell c: f.counter.counts
+}
+
+readonlyValues: function {c: Counter} is {
+    r: Counts (show :c)
+    q: (show :c).counts
+    print "\{r.count} \{q.count} \{c.n}"
+    tell c: (Counts (show :c))
+    tell c: (show :c).counts
+    tell c: (show :c)
+    k: Keeper c: (show :c)
+    print "\{k.c.count}"
+}
+
+main: function is {
+    c: counter n: 1
+    o: counter n: 20
+    written :c :o
+    print "\{c.n} \{o.n}"
+    readonlyNames :c f: (Shelf counter: (counter n: 30))
+    readonlyValues :c
+    h: c.hold
+    tell c: h.counts
+    xs: List Counter
+    xs.append (counter n: 7)
+    tell c: (Counts (xs.get i: 0))
+    tell c: (xs.get i: 0)
+}

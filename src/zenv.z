@@ -3211,7 +3211,8 @@ ZSymbolTable: class {
 
     # heldLockPaths -- the TARGET rows a variable holds, as pins: the path and
     # its strength. Intent prefixes are re-derived when the pins are installed
-    # under another holder.
+    # under another holder. The readonly lock of a variable on its own name
+    # (isSelfLock) says what the name is, and is nothing that its value keeps.
     heldLockPaths: function {
         t: this.view
         # the holder whose target rows are collected
@@ -3224,7 +3225,7 @@ ZSymbolTable: class {
                 holderEq
                 a: e.lockHolder
                 b: holder
-            ) then {
+            ) when (t.isSelfLock row: e).not then {
                 p: ListVal zast.nameid
                 p.append (t.typing.declNameOf declId: e.declId)
                 p.extendView from: e.lockTail.listView
@@ -3237,6 +3238,18 @@ ZSymbolTable: class {
                 )
             }
         }
+    }
+
+    # isSelfLock -- the lock `row` is one that a variable holds on its own name, which
+    # makes the name readonly (holdsReadonlySelfLock).
+    isSelfLock: function {t: this.view row: ZEntry.view} out bool is {
+        # the lock on a part of the name (ownPartHeld) has a row for the name too
+        if (
+            (row.lockTail.length > 0) or (row.lockScope != ztypes.zlockscope.target)
+        ) then return false
+        holder: row.lockHolder
+        if holder.var then return holder == (t.typing.declLocalVarOf declId: row.declId)
+        return false
     }
 
     # holdsAnyLock -- whether `holder` holds a lock row.
@@ -3341,6 +3354,11 @@ ZSymbolTable: class {
         # saying it "already has a lock held by" its own name explains nothing.
         # An exclusive self-lock is not that, and keeps the ordinary wording.
         if holderName.stringView == rootView when existingType == ztypes.zlockstate.shared then {
+            part: ListVal zast.nameid
+            t.ownPartHeld nameId: (reqPath.get i: 0) self: existingHolder dst: part
+            if part.length > 0 then {
+                return "Cannot take \{reqKind} lock on '\{rp}': another part of '\{rootView}' refers to it"
+            }
             return "Cannot take \{reqKind} lock on '\{rp}': '\{rootView}' is readonly here"
         }
         holderPh: t.varHolderPhrase :pool vid: existingHolder
@@ -3595,7 +3613,8 @@ ZSymbolTable: class {
     # holdsReadonlySelfLock -- the variable `self`, which `nameId` names, holds a
     # SHARED lock on the name itself: the readonly marker (readonlySelfLock). A
     # lock another holder lays over the name after it -- a second name pinning
-    # it -- leaves the marker standing; the innermost of self's own decides.
+    # it -- leaves the marker standing. The lock on a part of the name, which
+    # another part refers to (ownPartHeld), is no marker.
     holdsReadonlySelfLock: function {
         t: this.view nameId: zast.nameid self: ztypes.vid
     } out bool is {
@@ -3606,7 +3625,9 @@ ZSymbolTable: class {
         for j > 0 loop {
             j = j - 1
             e: t.entries.get i: j
-            if e.declId == d when e.hasLock when (holderEq a: e.lockHolder b: sh) then {
+            if e.declId == d when e.hasLock when e.lockTail.length == 0 when (
+                e.lockScope == ztypes.zlockscope.target
+            ) when (holderEq a: e.lockHolder b: sh) then {
                 return e.lockType == ztypes.zlockstate.shared
             }
         }
@@ -3889,6 +3910,20 @@ ZSymbolTable: class {
         i: first
         for i < n loop {
             if (t.rowHeldBy :i :holder) then t.hideLockRow :i
+            i = i + 1
+        }
+    }
+
+    # releaseMovedLocks -- release the locks that go with a value moving out of
+    # `holder`. The readonly lock of a name on itself stays: the name is readonly
+    # again when it is given another value.
+    releaseMovedLocks: function {t: this holder: ztypes.zlockholder} is {
+        n: t.entries.length
+        i: u64
+        for i < n loop {
+            if (t.rowHeldBy :i :holder) when (t.isSelfLock row: (t.entries.get :i)).not then {
+                t.hideLockRow :i
+            }
             i = i + 1
         }
     }

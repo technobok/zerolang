@@ -150,15 +150,17 @@ borrowProjectionSource: function {st: zenv.ZSymbolTable ast: Ast pjId: ztypes.ti
 
 # pinProjectionBorrow -- a `.borrow` projection borrows its source in place.
 # The from-path's ROOT is the borrow origin (a bare name, or a `.borrow`
-# projection of one), and the projection never hoists. Off an `if` or a `match`
-# it keeps what the arms hand back, and the value an arm makes, and is readonly
-# when an arm is.
+# projection of one), and the projection never hoists. Off a value that a call
+# lends it keeps what the call keeps; off an `if` or a `match` what the arms hand
+# back, and the value an arm makes. It is readonly when such a value is.
 pinProjectionBorrow: function {
     st: zenv.ZSymbolTable
     ast: Ast
     arg: argref
 } is {
-    if (moves.isControlValue :ast nid: arg.operation) then {
+    control: moves.isControlValue :ast nid: arg.operation
+    lent: moves.callHandsBackBorrow :st n: (ast.nodes.getView i: arg.operation)
+    if control or lent then {
         held: List ztyping.PinPath
         read: (
             moves.readValuePins
@@ -171,7 +173,14 @@ pinProjectionBorrow: function {
             verb: "borrow"
             dst: held
         )
-        valuechecks.pinParkedArms :st :ast nid: arg.operation part: true dst: held
+        if control then (
+            valuechecks.pinParkedArms
+            :st
+            :ast
+            nid: arg.operation
+            part: true
+            dst: held
+        )
         for each p: held loop st.walk.value.draft.pins.append (
             ztyping.PinPath
             path: p.path.copy
@@ -185,9 +194,17 @@ pinProjectionBorrow: function {
     pbr: rootNameIdOf :ast n: (ast.nodes.getView i: arg.operation)
     if pbr.isZero then return
     rootVid: st.lookupVarId nameId: pbr
-    if rootVid.some then {
-        pinsPushOne :st nameId: pbr shared: false mutable: true
-    }
+    if rootVid.none then return
+    # an object that may only be read makes a value that may only be read
+    readonly: (
+        moves.valueReadsReadonlyPlace
+        :st
+        :ast
+        nid: arg.operation
+        vt: (walkTypeOf :st nid: arg.operation)
+    )
+    pinsPushOne :st nameId: pbr shared: readonly mutable: readonly.not
+    if readonly then st.walk.value.draft.marker = ztypes.zparamownership.viewMode
 }
 
 # projectionCallKind -- which projection a `F.create` / `P.borrow` is: a facet
@@ -218,6 +235,18 @@ checkOwnedValueAt: function {
     vt: checkValueAt :st :unitDecl :ast :nid
     st.walk.value.owningValueNid = prev
     return vt
+}
+
+# protocolBorrows -- a protocol value made of the walked source `src`, of type `vt`,
+# borrows it: as any projection does (projectionSourceBorrows), or when a call lends
+# the source, and nothing owns what it is made for.
+protocolBorrows: function {
+    st: zenv.ZSymbolTable ast: Ast call: callref src: zast.nodeid vt: ztypes.tid
+} out bool is {
+    if (moves.projectionSourceBorrows :st :ast :call :src :vt) then return true
+    if call.nid == st.walk.value.owningValueNid then return false
+    if (st.reg.isReftypeOf tid: vt).not then return false
+    return (moves.callHandsBackBorrow :st n: (ast.nodes.getView i: src))
 }
 
 # refuseWithoutSource -- the construction `call` of the interface `pjId` is given no source:
@@ -305,7 +334,7 @@ checkProjectionCreate: function {
             borrows = true
             borrowProjectionSource :st :ast :pjId :arg
         } else if isFacet.not when (
-            moves.projectionSourceBorrows
+            protocolBorrows
             :st
             :ast
             :call
@@ -2039,7 +2068,7 @@ takeDestination: function {
     own: ztypes.zparamownership
     call: callref
 } out moves.movedinto is {
-    if fieldFill then return (moves.movedinto field: pnId call: call.nid)
+    if fieldFill then return (moves.movedinto field: pnId :own call: call.nid)
     method: zast.nameid
     if st.walk.value.ownedReceivers.length > 0 when (
         (

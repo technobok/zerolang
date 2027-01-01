@@ -2704,25 +2704,17 @@ checkReassignment: function {
         checkMovedValueAt :st :unitDecl :ast nid: rasgn.value owning: false
         return
     }
-    # `h = y.hold`: a hold binding rebinds only when the marker is written
-    # again, so its locks step aside for this assignment, and a temporary only
+    # A hold binding is given only a value that is held: `h = y.hold`, or the
+    # result of a function that answers `out T.hold`, which is known once the value
+    # is walked. Its locks step aside for this assignment, and a temporary only
     # they held lets go in turn; its readonly self-lock is retaken over the new
-    # value. Without the marker the lock stands and the write is rejected --
+    # value. For any other value the lock stands and the write is rejected --
     # there is no implicit downgrade at a reassignment.
     # The target's bare name and the value's shape are read first.
-    hbVid: ztypes.vid
-    hbNmId: zast.nameid
-    rvIsHold: false
-    tpn: ast.nodes.get i: rasgn.topath
-    hbNmId = atomNameId :ast n: tpn
-    rvIsHold = valueIsHold :ast n: (ast.nodes.getView i: rasgn.value)
-    if hbNmId.notZero then {
-        hbo: st.lookupVarId nameId: hbNmId
-        if hbo.some when (st.holdsReadonlySelfLock nameId: hbNmId self: hbo) then {
-            hbVid = hbo
-            if rvIsHold then releaseCascade :st holder: ztypes.zlockholder.var hbo
-        }
-    }
+    hbNmId: atomNameId :ast n: (ast.nodes.getView i: rasgn.topath)
+    hbVid: heldVariableOf :st nameId: hbNmId
+    rvIsHold: valueIsHold :ast n: (ast.nodes.getView i: rasgn.value)
+    if rvIsHold when hbVid.notZero then releaseCascade :st holder: ztypes.zlockholder.var hbVid
     # a borrowed reftype local or parameter is re-pointed, not written through;
     # a value-type parameter is its own copy, and is not reassigned whole
     whole: wholeTargetType :st nameId: hbNmId :lvt
@@ -2746,8 +2738,17 @@ checkReassignment: function {
         colno: rasgn.colno
         swapping: false
     ) then return
-    if (refuseModeChange :st :ast :rasgn targetHeld: hbVid.notZero vt: ztypes.tid) then return
-    moves.checkWriteLock :st :ast n: (ast.nodes.get i: rasgn.topath) verb: "assign to" moving: false
+    targetHeld: hbVid.notZero or (isHeldFieldTarget :st :ast :rasgn)
+    if (refuseModeChange :st :ast :rasgn :targetHeld vt: ztypes.tid) then return
+    judgedLater: hbVid.notZero and rvIsHold.not
+    if judgedLater.not then (
+        moves.checkWriteLock
+        :st
+        :ast
+        n: (ast.nodes.get i: rasgn.topath)
+        verb: "assign to"
+        moving: false
+    )
     errsBeforeValue: st.typing.reportCount
     # a function-typed target is written a reference as any value is: a bare
     # callable path is called, and `.copy` is the reference
@@ -2764,18 +2765,19 @@ checkReassignment: function {
     if rvt.isZero when st.typing.reportCount == errsBeforeValue then {
         reportUnresolvedValue :st :unitDecl :ast nid: rasgn.value
     }
+    if judgedLater then rvIsHold = giveHeldVariable :st :ast :rasgn vid: hbVid
     # a held target's readonly lock refused the write already (checkWriteLock)
     if hbVid.isZero when lvt.notZero when (
         (st.reg.typetypeOf typeId: lvt) != ztypes.ztypetype.functionType
     ) then {
-        if (refuseModeChange :st :ast :rasgn targetHeld: false vt: rvt) then return
-        moves.refuseArmLeavesIntoOwned :st :ast :rasgn
+        if (refuseModeChange :st :ast :rasgn :targetHeld vt: rvt) then return
+        if targetHeld.not when (refuseHeldIntoOwned :st :ast :rasgn vt: rvt) then return
+        moves.refuseArmLeavesIntoOwned :st :ast :rasgn :targetHeld
     }
     # the local's old value dies here, in whatever state the value left it --
     # recorded before the write lays anything over the local (its hold lock
     # retaken, its narrowing ended), which would read it as live again
     if hbNmId.notZero then st.recordNamedDestroy nid: rasgn.nid nameId: hbNmId
-    if hbVid.notZero when rvIsHold then retakeHoldLock :st :ast :rasgn :hbVid :hbNmId
     moves.refuseBorrowedReassign :st :ast :rasgn targetNameId: hbNmId :rvt
     moves.refuseBorrowedArms :st :ast nid: rasgn.value verb: "by reassignment"
     consumeReassignPins :st :ast :rasgn :hbNmId :rvt
@@ -2797,6 +2799,9 @@ checkReassignment: function {
     }
     numerics.checkReassignedType :st :ast :rasgn :lvt :rvt
     checkNarrowedTargetWrite :st :ast :rasgn
+    # what the new value keeps locked took the place of all the target held, and a
+    # target whose value had moved out is live again: its readonly lock comes last
+    if hbVid.notZero when rvIsHold then retakeHoldLock :st :ast :rasgn :hbVid :hbNmId
     memberaccess.checkMethodRefTarget :st :ast :rasgn
 }
 
@@ -3341,6 +3346,65 @@ refuseModeChange: function {
     if targetHeld when (zast.markerKindOf :ast n: vn).holdMarker then return false
     if (memberaccess.borrowedFieldMarkerOf :st :ast :rasgn).length > 0 then return false
     moves.reportModeChange :st :ast :rasgn :targetHeld :vmode value: rasgn.value
+    return true
+}
+
+# heldVariableOf -- the variable `nameId` names, when it was made with `.hold` and is
+# written to, whether its value moved out or not; zero for any other name
+heldVariableOf: function {st: zenv.ZSymbolTable.view nameId: zast.nameid} out ztypes.vid is {
+    if nameId.isZero then return ztypes.vid
+    vid: st.writeTargetVarId :nameId
+    if vid.some when (st.holdsReadonlySelfLock :nameId self: vid) then return vid
+    return ztypes.vid
+}
+
+# giveHeldVariable -- the assignment `rasgn` gives the variable `vid`, made with
+# `.hold`, a value written without the marker, which has been walked: one that may
+# only be read, such as the result of a function that answers `out T.hold`, takes the
+# old value's place, and the write is refused for any other. True when it may.
+giveHeldVariable: function {
+    st: zenv.ZSymbolTable ast: Ast rasgn: reasgref vid: ztypes.vid
+} out bool is {
+    held: moves.valueIsHeld :st :ast nid: rasgn.value
+    if held then releaseCascade :st holder: ztypes.zlockholder.var vid
+    (
+        moves.checkWriteLock
+        :st
+        :ast
+        n: (ast.nodes.get i: rasgn.topath)
+        verb: "assign to"
+        moving: false
+    )
+    if held then moves.refuseArmLeavesIntoOwned :st :ast :rasgn targetHeld: true
+    return held
+}
+
+# isHeldFieldTarget -- the reassignment writes a field declared `.hold`, which owns
+# its value and only reads it
+isHeldFieldTarget: function {st: zenv.ZSymbolTable ast: Ast.view rasgn: reasgref} out bool is {
+    tn: ast.nodes.getView i: rasgn.topath
+    match (
+        tn
+    ) case dottedpath then {
+        fieldOwn: (
+            st.typing.declOwnershipOfId
+            parentTypeId: (walkTypeOf :st nid: tn.parent)
+            nameId: (atomNameId :ast n: (ast.nodes.getView i: tn.child))
+        )
+        return (fieldOwn.or d: ztypes.zparamownership.noneMode) == ztypes.zparamownership.holdMode
+    } else {
+        return false
+    }
+}
+
+# refuseHeldIntoOwned -- a value that may only be read (moves.valueIsHeld), stored in
+# an owned variable or field, which may write it. True when it reported.
+refuseHeldIntoOwned: function {
+    st: zenv.ZSymbolTable ast: Ast rasgn: reasgref vt: ztypes.tid
+} out bool is {
+    if (st.reg.isReftypeOf tid: vt).not then return false
+    if (moves.valueIsHeld :st :ast nid: rasgn.value).not then return false
+    moves.reportModeChange :st :ast :rasgn targetHeld: false vmode: "held" value: rasgn.value
     return true
 }
 

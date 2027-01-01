@@ -4782,6 +4782,49 @@ noArgNativeRhs: function {prog: Program.view n: astnode.view} out bool is {
     }
 }
 
+# projectedSourceAddress -- the address of the source `nid`, of type `tid`, that a
+# protocol or facet value is made of: the variable it names, with a marker or without
+# (`g`, `g.take`), or any other value (boxedValueAddress).
+projectedSourceAddress: function {
+    prog: Program.view ctx: Ctx nid: zast.nodeid tid: ztypes.tid borrows: bool
+} out String is {
+    n: prog.ast.nodes.getView i: (withoutMarkers ast: prog.ast :nid)
+    vid: atomVid :prog nid: (atomNodeId :n)
+    if vid.isZero then {
+        facts: exprfacts
+        value: emitExprWith :prog :ctx :n :facts
+        return (
+            argforms.boxedValueAddress
+            :prog
+            :ctx
+            :n
+            text: value.stringView
+            :facts
+            :tid
+            :borrows
+        )
+    }
+    name: narrowfacts.atomTextOf :prog :n
+    held: narrowfacts.aliasResolve :ctx :name :vid
+    text: values.emitLocalAtomName :prog :ctx :name :vid
+    if held.stringView == name when (isPtrVid :ctx :vid) then return text
+    return "&\{text}"
+}
+
+# withoutMarkers -- what the markers that end the path `nid` are written on: `g` of
+# `g.take`, and `nid` itself when it ends in a name.
+withoutMarkers: function {ast: Ast.view nid: zast.nodeid} out zast.nodeid is {
+    n: ast.nodes.getView i: nid
+    match (
+        n
+    ) case dottedpath then {
+        if (zast.markerKindOfLeaf :ast leaf: n.child).unmarked then return nid
+        return (withoutMarkers :ast nid: n.parent)
+    } else {
+        return nid
+    }
+}
+
 # emitProtocolCreateCall -- `Reader g.take` / `Reader.create from: g.take`
 # (owned, heap-box + source invalidation) or `Provider m.borrow` / `Provider m`
 # (borrowed, shares the source). Both route to the impl's implementation helper for
@@ -4814,8 +4857,6 @@ emitProtocolCreateCall: function {
         a: prog.ast.nodes.getView i: aId
         # the source is the `from:` argument, or the one unlabelled argument
         if a.namedoperation when a.name.isZero or (a.name == zast.wellKnown.slot.wkFrom) then {
-            fop: prog.ast.nodes.getView i: a.operation
-            fromBase: narrowfacts.atomOrBaseText :prog n: fop
             # the source's type is what the checker recorded it standing in
             # as (standInOf), as every implicit box reads it -- a union a
             # subunit declares included, which the name route drops
@@ -4841,35 +4882,8 @@ emitProtocolCreateCall: function {
             } else {
                 argforms.noteOwnedBoxUse reach: ctx.reach implTid: fromTid :protoTid
             }
-            valueVid: atomVid :prog nid: (stmtblocks.dottedBaseNodeId :prog n: fop)
-            if valueVid.isZero then valueVid = atomVid :prog nid: (atomNodeId n: fop)
-            valVar: narrowfacts.aliasResolve :ctx name: fromBase vid: valueVid
-            vvv: ztypes.vid
-            if valVar.stringView == fromBase then vvv = valueVid
-            valVarC: values.emitLocalAtomName :prog :ctx name: fromBase vid: valueVid
-            refPfx: "&".string
-            if (isPtrVid :ctx vid: vvv) then refPfx = "".string
-            # the source is a NAME of a VARIABLE in every spelling the
-            # extractor above knows. A call with arguments has no name at
-            # all -- it arrived as the empty text and the projection emitted
-            # `create(&)` -- and a zero-argument one has a name that denotes
-            # no variable, which emitted `&fn`. Both are calls: emit the
-            # value, and bind it where its address cannot be taken.
-            if (fromBase.length == 0) or valueVid.isZero then {
-                fvxF: exprfacts
-                fvx: emitExprWith :prog :ctx n: fop facts: fvxF
-                valVarC = fvx.copy
-                refPfx = "&".string
-                if fvxF.place.not then valVarC = (
-                    argforms.hoistForAddress
-                    :prog
-                    :ctx
-                    av: fvx.stringView
-                    tid: fromTid
-                    argNid: (zast.nodeIdOf n: fop)
-                )
-            }
-            ce: "\{implBase}_\{label}_\{suffix}(\{refPfx}\{valVarC})"
+            addr: projectedSourceAddress :prog :ctx nid: a.operation tid: fromTid borrows: borrowsP
+            ce: "\{implBase}_\{label}_\{suffix}(\{addr})"
             return (stating :facts from: callFacts text: ce)
         }
     }
