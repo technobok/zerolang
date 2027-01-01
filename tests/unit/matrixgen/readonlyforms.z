@@ -1,0 +1,502 @@
+# readonlyforms -- every way to write a value that may only be read, given to every
+# place that could write it or own it. A value keeps its marker however it is
+# written: a name, a field, a call's result, an element, or an `if`, a `match`, a
+# block or a `with` that yields one. So each combination is refused, for its
+# ownership or because the value is no place to write. The same places are given the
+# same forms of a value that may be written, and those run: a refusal is the
+# marker's and nothing else's.
+#
+# In the templates `%V` is the value as it is written, `%U` the use of it, and `%E`
+# what follows a use that ends inside a block: the result a function must still give.
+
+public: unit {
+    :refusedProgram
+    :lentProgram
+}
+
+# declarations -- the types and functions every combination is written with
+declarations: "Sub: class { n: i64 } as { bump: function {:this} is { this.n = this.n + 1 } }\nBumps: protocol { bump: function {:this} }\nItem: class { n: i64 s: String sub: Sub xs: List Sub } as {\n    bumps: Bumps.implement\n    bump: function {:this} is { this.n = this.n + 1 }\n    +: function {t: this.view o: Item} out i64 is {\n        o.bump\n        return t.n\n    }\n    lend: function {:this} outx Sub.borrow is { return this.sub }\n}\nmake: function {n: i64} out Item is {\n    i: Item :n s: \"s\".string sub: (Sub n: n) xs: (List Sub)\n    i.xs.append (Sub n: 1)\n    return i\n}\nheld: function {n: i64} out Item.hold is { return (make :n) }\nOuter: class { item: Item } as { peek: function {t: this.view} outx Item.view is { return t.item } }\nHoldBox: class { item: Item.hold }\nViewBox: class { item: Item.view }\nHeldSlot: union { some: Item.hold none: null }\nmkLent: function {v: Item} outx Lent is { return (Lent f: v) }\nmkHold: function {n: i64} out HoldBox is { return (HoldBox item: (make :n)) }\nmkView: function {v: Item} outx ViewBox is { return (ViewBox item: v) }\nDeep: class { box: HoldBox } as { mut: function {:this} outx HoldBox.borrow is { return this.box } }\nMe: class { n: i64 }\nWrap: typedef Item\nSlot: union { some: Item none: null }\nident: function as { T: AnyRef.generic } in {p: T.view} outx T.view is { return p }\nsame: function {p: Item.view} outx Item.view is { return p }\nwplain: function {p: Item} is { p.bump }\nwborrow: function {p: Item.borrow} is { p.bump }\nwtake: function {p: Item.take} is { p.bump }\nwgen: function as { T: AnyRef.generic } in {p: T} is { print \"g\" }\nwgent: function as { T: AnyRef.generic } in {p: T.take} is { print \"g\" }\nwproto: function {p: Bumps} is { p.bump }\nwprotot: function {p: Bumps.take} is { p.bump }\nlendm: function {p: Item.borrow} outx Item.borrow is { return p }\nwfn: function {p: Item}\nKeep: class { f: Item }\nLent: class { f: Item.borrow }\nPBox: class { f: Bumps }\nPLent: class { f: Bumps.borrow }\nMeth: class { k: i64 } as { use: function {:this p: Item} is { p.bump } }\nwsub: function {p: Sub} is { p.bump }\nwsubs: function {p: List Sub} is { p.append (Sub n: 9) }\nGen: generator { g: Item } as { call: function out i64 is {\n        this.g.bump\n        yield this.g.n\n    } }\nGenB: generator { g: Item.borrow } as { call: function out i64 is {\n        this.g.bump\n        yield this.g.n\n    } }\n"
+
+# valueform -- one way to write a value: the parameters it needs, the body its use goes
+# into, and the value. For a form that runs, `made` is what `main` makes, `given` what it
+# gives the parameters, and `left` the value it reads afterwards, empty when no name has
+# it then.
+valueform: record {
+    name: text
+    params: text
+    body: text
+    value: text
+    made: ""
+    given: ""
+    left: ""
+}
+
+# valueuse -- one place a value is given to. `gives` is the type the function answers
+# for it and `after` the line that ends its body after a block that answered on one
+# path, and `everyValue` is false for a use that a writable value may not have either:
+# it owns the value, or asks for a place.
+valueuse: record { name: text use: text gives: "" after: "" everyValue: true }
+
+# readonlyValues -- the forms of a value that may only be read
+readonlyValues: list {
+    (valueform name: "view_parameter" params: "v: Item.view" body: "%U" value: "v")
+    (valueform name: "hold_parameter" params: "v: Item.hold" body: "%U" value: "v")
+    (valueform name: "held_name" params: "" body: "x: make n: 1\n    h: x.hold\n    %U" value: "h")
+    (valueform name: "held_result" params: "" body: "%U" value: "(held n: 1)")
+    (
+        valueform
+        name: "element_name"
+        params: "ys: (List Item).view"
+        body: "e: ys.get i: 0\n    %U"
+        value: "e"
+    )
+    (valueform name: "element_result" params: "ys: List Item" body: "%U" value: "(ys.get i: 0)")
+    (valueform name: "field_of_a_view" params: "o: Outer.view" body: "%U" value: "o.item")
+    (valueform name: "field_of_a_held" params: "o: Outer.hold" body: "%U" value: "o.item")
+    (valueform name: "hold_field" params: "o: HoldBox" body: "%U" value: "o.item")
+    (valueform name: "view_field" params: "o: ViewBox" body: "%U" value: "o.item")
+    (valueform name: "lending_method" params: "o: Outer" body: "%U" value: "o.peek")
+    (valueform name: "lending_function" params: "v: Item.view" body: "%U" value: "(same p: v)")
+    (valueform name: "generic_lending" params: "v: Item.view" body: "%U" value: "(ident p: v)")
+    (valueform name: "second_name" params: "v: Item.view" body: "r: v\n    %U" value: "r")
+    (
+        valueform
+        name: "name_of_a_result"
+        params: "v: Item.view"
+        body: "r: same p: v\n    %U"
+        value: "r"
+    )
+    (valueform name: "name_of_a_held_result" params: "" body: "r: held n: 1\n    %U" value: "r")
+    (
+        valueform
+        name: "if_value"
+        params: "v: Item.view u: Item.view k: bool"
+        body: "%U"
+        value: "(if k then v else u)"
+    )
+    (
+        valueform
+        name: "if_held_value"
+        params: "k: bool"
+        body: "%U"
+        value: "(if k then (held n: 1) else (held n: 2))"
+    )
+    (
+        valueform
+        name: "if_one_readonly"
+        params: "v: Item.view u: Item k: bool"
+        body: "%U"
+        value: "(if k then v else u)"
+    )
+    (
+        valueform
+        name: "if_value_named"
+        params: "v: Item.view u: Item.view k: bool"
+        body: "r: if k then v else u\n    %U"
+        value: "r"
+    )
+    (
+        valueform
+        name: "match_value"
+        params: "v: Item.view u: Item.view q: Slot.view"
+        body: "%U"
+        value: "(match q case some then v case none then u)"
+    )
+    (
+        valueform
+        name: "with_value"
+        params: "v: Item.view"
+        body: "with t: v do {\n        %U\n    }%E"
+        value: "t"
+    )
+    (
+        valueform
+        name: "narrowed_field_arm"
+        params: "q: Slot.view"
+        body: "if q.some then {\n        %U\n    }%E"
+        value: "q"
+    )
+    (
+        valueform
+        name: "matched_arm"
+        params: "q: Slot.view"
+        body: "match q case some then {\n        %U\n    } case none then null%E"
+        value: "q"
+    )
+    (
+        valueform
+        name: "matched_arm_held"
+        params: "q: Slot.hold"
+        body: "match q case some then {\n        %U\n    } case none then null%E"
+        value: "q"
+    )
+    (
+        valueform
+        name: "loop_element"
+        params: "ys: (List Item).view"
+        body: "for each e: ys loop {\n        %U\n    }%E"
+        value: "e"
+    )
+    (
+        valueform
+        name: "loop_element_held"
+        params: "ys: (List Item).hold"
+        body: "for each e: ys loop {\n        %U\n    }%E"
+        value: "e"
+    )
+    (
+        valueform
+        name: "map_value"
+        params: "m: (Map String V: Item).view"
+        body: "g: m.get key: \"k\".string\n    if g.some then {\n        %U\n    }%E"
+        value: "g"
+    )
+    (valueform name: "hold_field_of_a_result" params: "" body: "%U" value: "(mkHold n: 1).item")
+    (
+        valueform
+        name: "view_field_of_a_result"
+        params: "v: Item"
+        body: "%U"
+        value: "(mkView :v).item"
+    )
+    (valueform name: "hold_field_deeper" params: "o: Deep" body: "%U" value: "o.box.item")
+    (valueform name: "hold_field_off_lent" params: "o: Deep" body: "%U" value: "o.mut.item")
+    (
+        valueform
+        name: "hold_field_of_a_list_element"
+        params: "hs: List HoldBox"
+        body: "%U"
+        value: "(hs.getMut i: 0).item"
+    )
+    (
+        valueform
+        name: "hold_arm"
+        params: "q: HeldSlot"
+        body: "if q.some then {\n        %U\n    }%E"
+        value: "q"
+    )
+    (
+        valueform
+        name: "hold_arm_matched"
+        params: "q: HeldSlot"
+        body: "match q case some then {\n        %U\n    } case none then null%E"
+        value: "q"
+    )
+    (
+        valueform
+        name: "block_value"
+        params: "v: Item.view"
+        body: "bv: {\n        r: v\n        r\n    }\n    %U"
+        value: "bv"
+    )
+    (
+        valueform
+        name: "block_in_place"
+        params: "v: Item.view"
+        body: "%U"
+        value: "({\n        r: v\n        r\n    })"
+    )
+    (
+        valueform
+        name: "if_of_blocks"
+        params: "v: Item.view u: Item.view k: bool"
+        body: "%U"
+        value: "(if k then {\n        r: v\n        r\n    } else {\n        s: u\n        s\n    })"
+    )
+    (
+        valueform
+        name: "match_of_blocks"
+        params: "v: Item.view q: Slot.view"
+        body: "%U"
+        value: "(match q case some then {\n        r: v\n        r\n    } case none then (make n: 5))"
+    )
+    (
+        valueform
+        name: "if_of_a_narrowed_arm"
+        params: "v: Item.view q: Slot.view"
+        body: "%U"
+        value: "(match q case some then q case none then v)"
+    )
+    (valueform name: "with_in_place" params: "v: Item.view" body: "%U" value: "(with t: v do t)")
+    (
+        valueform
+        name: "if_of_one_hold"
+        params: "k: bool"
+        body: "%U"
+        value: "(if k then (held n: 1) else (make n: 2))"
+    )
+    (
+        valueform
+        name: "nested_if"
+        params: "v: Item.view u: Item.view k: bool"
+        body: "%U"
+        value: "(if k then (if k then v else u) else u)"
+    )
+    (
+        valueform
+        name: "if_of_fields"
+        params: "o: HoldBox p: HoldBox k: bool"
+        body: "%U"
+        value: "(if k then o.item else p.item)"
+    )
+    (
+        valueform
+        name: "field_of_an_if"
+        params: "o: Outer.view p: Outer.view k: bool"
+        body: "%U"
+        value: "(if k then o else p).item"
+    )
+    (
+        valueform
+        name: "hold_field_of_an_if"
+        params: "o: HoldBox p: HoldBox k: bool"
+        body: "%U"
+        value: "(if k then o else p).item"
+    )
+    (
+        valueform
+        name: "deep_field"
+        params: "o: (List Outer).view"
+        body: "%U"
+        value: "(o.get i: 0).item"
+    )
+}
+
+# writableValues -- the same forms of a value that may be written
+writableValues: list {
+    (
+        valueform
+        name: "writable"
+        params: "v: Item"
+        body: "%U"
+        value: "v"
+        made: "a: make n: 1"
+        given: "v: a"
+        left: "a"
+    )
+    (
+        valueform
+        name: "borrow_field"
+        params: "o: Lent"
+        body: "%U"
+        value: "o.f"
+        made: "a: make n: 1"
+        given: "o: (Lent f: a)"
+        left: "a"
+    )
+    (
+        valueform
+        name: "borrow_field_of_a_result"
+        params: "v: Item"
+        body: "%U"
+        value: "(mkLent :v).f"
+        made: "a: make n: 1"
+        given: "v: a"
+        left: "a"
+    )
+    (
+        valueform
+        name: "if_of_writable"
+        params: "v: Item u: Item k: bool"
+        body: "%U"
+        value: "(if k then v else u)"
+        made: "a: make n: 1\n        c: make n: 2"
+        given: "v: a u: c k: true"
+        left: "a"
+    )
+    (
+        valueform
+        name: "field"
+        params: "o: Outer"
+        body: "%U"
+        value: "o.item"
+        made: "w: Outer item: (make n: 1)"
+        given: "o: w"
+        left: "w.item"
+    )
+    (
+        valueform
+        name: "field_of_a_result"
+        params: ""
+        body: "%U"
+        value: "(Outer item: (make n: 1)).item"
+    )
+    (
+        valueform
+        name: "element"
+        params: "ys: List Item"
+        body: "%U"
+        value: "(ys.getMut i: 0)"
+        made: "l: List Item\n        l.append (make n: 1)"
+        given: "ys: l"
+        left: "(l.get i: 0)"
+    )
+    (
+        valueform
+        name: "block"
+        params: "v: Item"
+        body: "%U"
+        value: "({\n        r: v\n        r\n    })"
+        made: "a: make n: 1"
+        given: "v: a"
+        left: "a"
+    )
+    (valueform name: "owned" params: "" body: "%U" value: "(make n: 1)")
+}
+
+# uses -- the places a value is given to
+uses: list {
+    (valueuse name: "writing_method" use: "%V.bump")
+    (valueuse name: "field_write" use: "%V.n = 5" everyValue: false)
+    (valueuse name: "part_write" use: "%V.sub.n = 5" everyValue: false)
+    (valueuse name: "part_method" use: "%V.sub.bump")
+    (valueuse name: "part_list_append" use: "%V.xs.append (Sub n: 3)")
+    (valueuse name: "part_to_writer" use: "wsub p: %V.sub")
+    (valueuse name: "part_list_to_writer" use: "wsubs p: %V.xs")
+    (valueuse name: "part_element_mut" use: "(%V.xs.getMut i: 0).bump")
+    (valueuse name: "loop_over_parts_mut" use: "for each z: %V.xs.iterateMut loop z.bump")
+    (valueuse name: "string_part_append" use: "%V.s.append \"q\"")
+    (valueuse name: "lent_part" use: "%V.lend.bump")
+    (valueuse name: "plain_parameter" use: "wplain p: %V")
+    (valueuse name: "borrow_parameter" use: "wborrow p: %V")
+    (valueuse name: "take_parameter" use: "wtake p: %V" everyValue: false)
+    (valueuse name: "take_marked" use: "wtake p: %V.take" everyValue: false)
+    (valueuse name: "borrow_marked" use: "wborrow p: %V.borrow" everyValue: false)
+    (valueuse name: "generic_parameter" use: "wgen p: %V")
+    (valueuse name: "generic_take" use: "wgent p: %V" everyValue: false)
+    (valueuse name: "method_parameter" use: "m0: Meth k: 1\n    m0.use p: %V")
+    (valueuse name: "operator_operand" use: "z: make n: 3\n    y: z + %V\n    print \"\\{y}\"")
+    (valueuse name: "protocol_parameter" use: "wproto p: %V")
+    (valueuse name: "protocol_take" use: "wprotot p: %V" everyValue: false)
+    (valueuse name: "protocol_value" use: "z: Bumps %V\n    z.bump" everyValue: false)
+    (valueuse name: "protocol_label" use: "z: %V.bumps\n    z.bump")
+    (valueuse name: "protocol_label_parameter" use: "wproto p: %V.bumps")
+    (valueuse name: "protocol_field" use: "z: PBox f: %V\n    z.f.bump" everyValue: false)
+    (valueuse name: "protocol_lent_field" use: "z: PLent f: %V.bumps\n    z.f.bump")
+    (valueuse name: "field" use: "z: Keep f: %V\n    z.f.bump" everyValue: false)
+    (valueuse name: "borrow_field" use: "z: Lent f: %V\n    z.f.bump")
+    (valueuse name: "arm" use: "z: Slot.some %V\n    if z.some then z.bump" everyValue: false)
+    (valueuse name: "list_append" use: "zs: List Item\n    zs.append %V" everyValue: false)
+    (
+        valueuse
+        name: "list_set"
+        use: "zs: List Item\n    zs.append (make n: 4)\n    zs.set i: 0 item: %V"
+        everyValue: false
+    )
+    (
+        valueuse
+        name: "map_set"
+        use: "zm: Map String V: Item\n    zm.set key: \"a\".string value: %V"
+        everyValue: false
+    )
+    (valueuse name: "variable" use: "z: make n: 3\n    z = %V\n    z.bump" everyValue: false)
+    (valueuse name: "borrow_variable" use: "y: make n: 3\n    z: y.borrow\n    z = %V\n    z.bump")
+    (
+        valueuse
+        name: "field_assignment"
+        use: "z: Keep f: (make n: 3)\n    z.f = %V\n    z.f.bump"
+        everyValue: false
+    )
+    (valueuse name: "new_name" use: "z: %V\n    z.bump")
+    (valueuse name: "new_borrow_name" use: "z: %V.borrow\n    z.bump" everyValue: false)
+    (valueuse name: "new_take_name" use: "z: %V.take\n    z.bump" everyValue: false)
+    (valueuse name: "with_name" use: "with z: %V do z.bump")
+    (valueuse name: "swap" use: "z: make n: 3\n    z swap %V" everyValue: false)
+    (valueuse name: "swap_part" use: "z: make n: 3\n    z.s swap %V.s" everyValue: false)
+    (valueuse name: "lent_on_writable" use: "(lendm p: %V).bump")
+    (valueuse name: "function_value" use: "f: wplain.copy\n    f p: %V")
+    (
+        valueuse
+        name: "generator_field"
+        use: "for each z: (Gen g: %V) loop print \"\\{z}\""
+        everyValue: false
+    )
+    (valueuse name: "generator_lent_field" use: "for each z: (GenB g: %V) loop print \"\\{z}\"")
+    (
+        valueuse
+        name: "owned_result"
+        use: "return %V"
+        gives: "Item"
+        after: "return (make n: 0)"
+        everyValue: false
+    )
+    (
+        valueuse
+        name: "owned_result_of_a_part"
+        use: "return %V.sub"
+        gives: "Sub"
+        after: "return (Sub n: 0)"
+        everyValue: false
+    )
+    (valueuse name: "part_taken" use: "z: %V.sub.take\n    z.bump" everyValue: false)
+    (
+        valueuse
+        name: "if_value_to_writer"
+        use: "y: make n: 3\n    wplain p: (if y.n == 3 then %V else y)"
+    )
+    (valueuse name: "if_value_method" use: "y: make n: 3\n    (if y.n == 3 then %V else y).bump")
+    (
+        valueuse
+        name: "if_value_named"
+        use: "y: make n: 3\n    z: if y.n == 3 then %V else y\n    z.bump"
+    )
+}
+
+# appendProbe -- the function `name`: the value `v`, put to the use `u`
+appendProbe: function {to: String v: valueform.view u: valueuse.view name: StringView} is {
+    use: u.use.stringView.replace needle: "%V" replacement: v.value.stringView
+    whole: v.body.stringView.replace needle: "%U" replacement: use.stringView
+    after: if u.after.stringView.length > 0 then "\n    \{u.after}" else "".string
+    body: whole.stringView.replace needle: "%E" replacement: after.stringView
+    gives: if u.gives.stringView.length > 0 then "out \{u.gives} " else "".string
+    to.append "\{name}: function {\{v.params}} \{gives}is {\n    \{body}\n}\n"
+}
+
+# appendCall -- the lines of `main` that call the function `name` with the value `v`, and
+# print what the value is afterwards
+appendCall: function {to: String v: valueform.view name: StringView} is {
+    to.append "    {\n"
+    if v.made.stringView.length > 0 then to.append "        \{v.made}\n"
+    to.append "        \{name} \{v.given}\n        print \"\{name}"
+    if v.left.stringView.length > 0 then {
+        for each part: readParts loop to.append " \\{\{v.left}.\{part}}"
+    }
+    to.append "\"\n    }\n"
+}
+
+# readParts -- the parts of a value that `main` prints
+readParts: list { "n" "sub.n" "xs.length" "s" }
+
+# refusedProgram -- a program of one function for each readonly form and each use, all
+# refused
+refusedProgram: function out String is {
+    text: "# GENERATED by tests/unit/matrixgen.z -- a value that may only be read, in every\n# form, given to every place that could write it or own it: each is refused.\n".string
+    text.append declarations
+    for each v: readonlyValues loop {
+        for each u: uses loop {
+            name: "\{v.name}_to_\{u.name}"
+            appendProbe to: text :v :u name: name.stringView
+        }
+    }
+    text.append "main: function is {\n    print \"refused\"\n}\n"
+    return text
+}
+
+# lentProgram -- a program that gives each writable form to each use that any writable
+# value may have, and prints what the use left in the value
+lentProgram: function out String is {
+    text: "# GENERATED by tests/unit/matrixgen.z -- a value that may be written, in every form\n# that readonly_forms_refused gives a readonly one, given to the same places.\n".string
+    text.append declarations
+    calls: String
+    for each v: writableValues loop {
+        for each u: uses loop {
+            if u.everyValue then {
+                name: "\{v.name}_to_\{u.name}"
+                appendProbe to: text :v :u name: name.stringView
+                appendCall to: calls :v name: name.stringView
+            }
+        }
+    }
+    text.append "main: function is {\n\{calls}}\n"
+    return text
+}

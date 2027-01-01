@@ -2626,9 +2626,9 @@ receiverCallText: function {
 }
 
 # boxedValueAddress -- the address of the value `n`, of type `tid`, whose C is `text`,
-# that a protocol or facet value is made of. A place has one; a call that lends a value
-# (`borrows`) answers it; any other value is bound to a temporary first, as C takes no
-# address of a call's result.
+# that a protocol or facet value is made of. A `.borrow` field holds it; a place has
+# one; a call that lends a value (`borrows`) answers it; any other value is bound to a
+# temporary first, as C takes no address of a call's result.
 boxedValueAddress: function {
     prog: Program.view
     ctx: Ctx
@@ -2638,8 +2638,11 @@ boxedValueAddress: function {
     tid: ztypes.tid
     borrows: bool
 } out String is {
+    lends: localnames.nodeIsRefBorrowResult :prog :ctx :n
+    # a call that lends is spelled as the value it points at, or as its pointer
+    if lends.not when (pathIsPointer :prog :ctx :n) then return text.string
     if facts.place then return "&\{text}"
-    if borrows when (localnames.nodeIsRefBorrowResult :prog :ctx :n) then return text.string
+    if borrows and lends then return text.string
     held: hoistForAddress :prog :ctx av: text :tid argNid: (zast.nodeIdOf :n)
     return "&\{held}"
 }
@@ -3389,6 +3392,19 @@ armLeafIsAddress: function {
     return (localnames.nodeIsRefBorrowResult :prog :ctx n: (prog.ast.nodes.getView i: leaf))
 }
 
+# armPlaceLasts -- the C `text`, with the facts `f`, of the arm value `leaf` is a place
+# that is still there after the arm. A borrowed name the C holds by value (`r: ys.get
+# i: 0` over a list of protocol values) may be the arm's own, whose storage ends with
+# it; one held as a pointer is spelled as what it points at.
+armPlaceLasts: function {
+    prog: Program.view ctx: Ctx.view leaf: zast.nodeid text: StringView f: exprfacts
+} out bool is {
+    if (canTakeAddress :f).not then return false
+    vid: atomVid :prog nid: (atomNodeId n: (prog.ast.nodes.getView i: leaf))
+    if vid.isZero or (localnames.varIsBorrowed :prog :vid).not then return true
+    return text != (localnames.varCName known: ctx.known :prog :vid)
+}
+
 # parkArmLeaf -- the temporary an arm value `leaf`, of type `tid`, of a
 # reference control value is parked in: declared zero by the statement around
 # the value (or by the outermost one, inside nested arms), destroyed where the
@@ -3472,8 +3488,9 @@ armRefLeaf: function {
         }
         # a place seen as a protocol (`c.m`) is a value made over the place, with
         # no address of its own: it is held as an owned arm value is, in a
-        # temporary that owes nothing, since the checker parks no place
-        if (canTakeAddress f: textF) then return (
+        # temporary that owes nothing, since the checker parks no place. So is a
+        # place that ends with the arm
+        if (armPlaceLasts :prog :ctx leaf: lf :text f: textF) then return (
             stating
             :facts
             from: (addrFacts e: textF)

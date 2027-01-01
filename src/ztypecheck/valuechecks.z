@@ -2558,12 +2558,12 @@ wholeTargetType: function {
     return ((st.declaredTypeOf :nameId).or d: lvt)
 }
 
-# refuseBorrowedWrite -- a swap of a bare name bound to a BORROWED variable, or
-# a reassignment of a value-type reference -- a parameter passed by reference
-# (`.borrow`, `.view`), or a local naming a value a call lent (`xs.getMut i: 0`)
-# -- the writes a borrow does not re-point -- is refused: a swap exchanges what
-# two owners hold, and a borrow holds nothing; a value-type reference is
-# written through its fields, not replaced whole. An unmarked value-type
+# refuseBorrowedWrite -- a swap of a bare name bound to a BORROWED variable or of
+# a `.borrow` field, or a reassignment of a value-type reference -- a parameter
+# passed by reference (`.borrow`, `.view`), or a local naming a value a call lent
+# (`xs.getMut i: 0`) -- the writes a borrow does not re-point -- is refused: a
+# swap exchanges what two owners hold, and a borrow holds nothing; a value-type
+# reference is written through its fields, not replaced whole. An unmarked value-type
 # parameter is the callee's own copy, reassigned as a local is.
 # true when it refused.
 refuseBorrowedWrite: function {
@@ -2577,20 +2577,26 @@ refuseBorrowedWrite: function {
     swapping: bool
 } out bool is {
     nmId: atomNameId :ast n: (ast.nodes.getView i: target)
-    if nmId.isZero then return false
+    if nmId.isZero then {
+        if swapping.not or (moves.readsBorrowedField :st :ast nid: target).not then return false
+        text: String
+        moves.exprTextOf :ast n: (ast.nodes.getView i: target) dst: text
+        reportBorrowedSwap :st :nodeid :lineno :colno what: "field" name: text.stringView
+        return true
+    }
     nvo: st.lookupVarId nameId: nmId
     if nvo.none then return false
     if (moves.isBorrowedVar :st vid: nvo).not then return false
     if swapping.not when (valtypeParamIsCopy :st vid: nvo nameId: nmId) then return false
     nm: zast.nameTextAt :ast ref: nmId
+    if swapping then {
+        reportBorrowedSwap :st :nodeid :lineno :colno what: "variable" name: nm.stringView
+        return true
+    }
     ma: "Cannot reassign borrowed variable '\{nm}'"
     ena: "a parameter is not replaced whole".string
     if (st.reg.variableOriginOf id: nvo) != ztypes.zvarorigin.param then {
         ena = "it names a value a call lent, which is written through its fields, not replaced whole; replace it through what lent it (`set`)".string
-    }
-    if swapping then {
-        ma = "Cannot swap borrowed variable '\{nm}'"
-        ena = "a swap exchanges the values two owners hold, and a borrow owns none".string
     }
     ha: String
     (
@@ -2606,6 +2612,30 @@ refuseBorrowedWrite: function {
         width: nm.length
     )
     return true
+}
+
+# reportBorrowedSwap -- the refusal of a swap of `name`, a `what` (a variable or a
+# field) that borrows what it names.
+reportBorrowedSwap: function {
+    st: zenv.ZSymbolTable
+    nodeid: zast.nodeid
+    lineno: u32
+    colno: u32
+    what: StringView
+    name: StringView
+} is {
+    (
+        addErrorWithHint
+        :st
+        :nodeid
+        :lineno
+        :colno
+        e: zast.err.ownerError
+        msg: "Cannot swap borrowed \{what} '\{name}'"
+        note: "a swap exchanges the values two owners hold, and a borrow owns none".string
+        hint: String
+        width: name.length
+    )
 }
 
 # valtypeParamIsCopy -- the variable is a value-type parameter of the function
@@ -4021,7 +4051,8 @@ checkWith: function {
             :ast
             :vt
             nid: withnode.value
-            borrowing: false
+            # a field of a value no name holds pins the temporary that keeps it
+            borrowing: (moves.fieldOfUnnamedOwner :st :ast nid: withnode.value)
             verb: "bind"
             dst: wpins
         )

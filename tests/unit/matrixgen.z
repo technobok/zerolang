@@ -1233,6 +1233,7 @@ positions: function out List Position is {
     borrowedFieldPositions :ps
     standInPositions :ps
     hoistArgPositions :ps
+    readonlyPositions :ps
     operandPositions :ps
     return ps
 }
@@ -2488,6 +2489,164 @@ hoistArgPositions: function {ps: List Position} is {
     )
 }
 
+# source -- a value that may only be read: what declares it, the statements that make
+# it and what a cell writes for it. `%N` is the number it is made of and `%F` a
+# name of the cell's own.
+source: record { name: text decls: "".text setup: "".text value: text }
+
+# readonlySources -- a value held by a name, given on plainly and with its marker, a
+# result that is held, a value seen through a name, a result that is seen, an `if` and
+# a block that yield one, and a `.hold` field of a named object and of one without a name
+readonlySources: list {
+    (source name: "held" setup: "x: @MK[%N]\n    h: x.hold\n    " value: "h")
+    (source name: "held_marked" setup: "x: @MK[%N]\n    h: x.hold\n    " value: "h.hold")
+    (
+        source
+        name: "held_result"
+        decls: "%FHeld: function out @T.hold is { return @MK[%N] }\n"
+        value: "%FHeld"
+    )
+    (
+        source
+        name: "seen"
+        setup: "ys: @LIST @T\n    ys.append @MK[%N]\n    v: ys.get i: 0\n    "
+        value: "v"
+    )
+    (
+        source
+        name: "seen_result"
+        setup: "ys: @LIST @T\n    ys.append @MK[%N]\n    "
+        value: "(ys.get i: 0)"
+    )
+    (
+        source
+        name: "held_arm"
+        setup: "x: @MK[%N]\n    h: x.hold\n    "
+        value: "(if 1 == 1 then h else h)"
+    )
+    (
+        source
+        name: "seen_block"
+        setup: "ys: @LIST @T\n    ys.append @MK[%N]\n    "
+        value: "({\n        r: ys.get i: 0\n        r\n    })"
+    )
+    (
+        source
+        name: "held_field"
+        decls: "%FBox: class { f: @T.hold }\n"
+        setup: "b: %FBox f: @MK[%N]\n    "
+        value: "b.f"
+    )
+    (
+        source
+        name: "held_field_result"
+        decls: "%FBox: class { f: @T.hold }\n%FMade: function out %FBox is { return (%FBox f: @MK[%N]) }\n"
+        value: "%FMade.f"
+    )
+}
+
+# receiver -- a place a value is given to: what declares it, and a cell's last
+# statements, where `%G` is the value given and `%S` the statements that make it
+receiver: record { name: text decls: text body: text }
+
+# readonlyReceivers -- every way a value is given on: to a parameter with each marker, a
+# field, a list, a variable, and through a function's result
+readonlyReceivers: list {
+    (
+        receiver
+        name: "take"
+        decls: "%F: function {p: @T.take} out @RT is { return @RD[p] }\n"
+        body: "%Sreturn (%F p: %G)"
+    )
+    (
+        receiver
+        name: "plain"
+        decls: "%F: function {p: @T} out @RT is { return @RD[p] }\n"
+        body: "%Sreturn (%F p: %G)"
+    )
+    (
+        receiver
+        name: "borrow"
+        decls: "%F: function {p: @T.borrow} out @RT is { return @RD[p] }\n"
+        body: "%Sreturn (%F p: %G)"
+    )
+    (
+        receiver
+        name: "view"
+        decls: "%F: function {p: @T.view} out @RT is { return @RD[p] }\n"
+        body: "%Sreturn (%F p: %G)"
+    )
+    (
+        receiver
+        name: "hold"
+        decls: "%F: function {p: @T.hold} out @RT is { return @RD[p] }\n"
+        body: "%Sreturn (%F p: %G)"
+    )
+    (
+        receiver
+        name: "field"
+        decls: "%F: class { f: @T }\n"
+        body: "%So: %F f: %G\n    return @RD[o.f]"
+    )
+    (
+        receiver
+        name: "hold_field"
+        decls: "%F: class { f: @T.hold }\n"
+        body: "%So: %F f: %G\n    return @RD[o.f]"
+    )
+    (
+        receiver
+        name: "list"
+        decls: ""
+        body: "%Sxs: @LIST @T\n    xs.append %G\n    return @RD[(xs.get i: 0)]"
+    )
+    (receiver name: "variable" decls: "" body: "%Sy: @MK[1]\n    y = %G\n    return @RD[y]")
+    (
+        receiver
+        name: "out"
+        decls: "%F: function out @T is {\n    %Sreturn %G\n}\n"
+        body: "g: %F\n    return @RD[g]"
+    )
+    (
+        receiver
+        name: "out_hold"
+        decls: "%F: function out @T.hold is {\n    %Sreturn %G\n}\n"
+        body: "g: %F\n    return @RD[g]"
+    )
+}
+
+# readonlyPositions -- each value that may only be read, given to each place. A place
+# that could write the value or keep it writable refuses it: a position may ask
+# for no more than the value's own marker allows.
+readonlyPositions: function {ps: List Position} is {
+    n: 200
+    for each s: readonlySources loop {
+        for each r: readonlyReceivers loop {
+            n = n + 1
+            decls: "\{s.decls}\{r.decls}"
+            ps.append (
+                Position
+                name: "ro_\{s.name}_\{r.name}"
+                decls: (readonlyText tpl: decls.stringView :s :n)
+                body: (readonlyText tpl: r.body.stringView :s :n)
+                expect: n
+                needsConf: false
+                atDecl: false
+                atEnd: false
+            )
+        }
+    }
+}
+
+# readonlyText -- a receiver's or a source's template written out for the source `s` and the
+# number `n`
+readonlyText: function {tpl: StringView.view s: source.view n: i64} out String is {
+    made: tpl.replace needle: "%S" replacement: s.setup.stringView
+    given: made.stringView.replace needle: "%G" replacement: s.value.stringView
+    named: given.stringView.replace needle: "%F" replacement: "ro\{n}"
+    return (named.stringView.replace needle: "%N" replacement: "\{n}")
+}
+
 # addPos -- one position appended to the list
 addPos: function {
     ps: List Position
@@ -3022,6 +3181,16 @@ parseArgs: function out Options is {
     return opts
 }
 
+# writeReadonlyForms -- the two programs of readonlyforms, under `root`
+writeReadonlyForms: function {root: StringView} is {
+    refused: readonlyforms.refusedProgram
+    lent: readonlyforms.lentProgram
+    errors: "\{root}/tests/fixtures/errors/readonly_forms_refused.z"
+    corpus: "\{root}/tests/fixtures/emitc_corpus/readonly_forms_lent.z"
+    writeFile path: errors.stringView content: refused.stringView
+    writeFile path: corpus.stringView content: lent.stringView
+}
+
 main: function is {
     opts: parseArgs
     fams: families
@@ -3040,6 +3209,7 @@ main: function is {
         cases: List String
         writeFixtures root: opts.root.stringView :fams :poss :rows :slots :cases
         lockflow.lfWriteFixtures root: opts.root.stringView cells: lfCells rows: lfRows :cases
+        writeReadonlyForms root: opts.root.stringView
         path: "\{opts.root}/tests/fixtures/matrix_cases.zd"
         caselist.write path: path.stringView header: casesHeader names: cases
     }
