@@ -3169,12 +3169,15 @@ declNameText: function {
 # defaultDisplay -- a defaulted param's recorded default rendered with its
 # resolved type: a literal re-renders from its expression node as `v.<type>`
 # (int) or `(v).<type>` (float); a function default is the target's bare name;
-# an arm default is `<type>.<arm>`. "" when the param has no default.
+# an arm default is `<type>.<arm>`; a constant is its value (constValueText). ""
+# when the param has no default, or one with no spelling of its own: a record.
 defaultDisplay: function {
     ast: Ast.view
     st: zenv.ZSymbolTable.view
     dv: ztyping.defaultval
     typeName: StringView
+    # the unit the parameter is shown in
+    site: ztypes.declid
 } out String is {
     df: dv
     if df.func then return (declNameText :ast :st declId: df)
@@ -3198,8 +3201,9 @@ defaultDisplay: function {
     }
     dk: dv
     if dk.constant then {
-        # a named or computed scalar: the member's own name
-        dtextOwn = declNameText :ast :st declId: dk
+        # a named or computed value: the declaration is the parameter's own
+        v: ztypecheck.constValueOfDecl :st declId: dk
+        return (constValueText :st :ast :v :site)
     }
     dtext: dtextOwn.stringView
     if dtext.length == 0 then return "".string
@@ -3416,8 +3420,8 @@ ownershipSuffix: function {
 }
 
 # paramDisplayOf -- one parameter as a signature spells it: "name: <default>"
-# when the declaration carries a default value, "name: <type><ownership>"
-# otherwise. The single renderer behind the hover signature, the signatureHelp
+# when the declaration carries a default value, "name: <type>" otherwise, each
+# followed by the marker that is written after it. The single renderer behind the hover signature, the signatureHelp
 # parameter list and the argument-label completions.
 paramDisplayOf: function {
     prog: Ast.view
@@ -3435,17 +3439,9 @@ paramDisplayOf: function {
     ptn: displayTypeNameSt :st ast: prog tid: ptid :site
     ps: pname.string
     ps.append ": "
-    if dv.none then {
-        ps.append ptn
-        ps.append (ownershipSuffix :st parentTypeId: owner nameId: pid)
-        return ps
-    }
-    dd: defaultDisplay ast: prog :st :dv typeName: ptn.stringView
-    if dd.length > 0 then {
-        ps.append dd
-        return ps
-    }
-    ps.append ptn
+    dd: defaultDisplay ast: prog :st :dv typeName: ptn.stringView :site
+    ps.append (if dd.length > 0 then dd else ptn)
+    ps.append (ownershipSuffix :st parentTypeId: owner nameId: pid)
     return ps
 }
 
@@ -5045,37 +5041,39 @@ constHoverText: function {
 } out String is {
     match (
         o
-    ) case some then {
-        if v.kind.ivalKind then return (
-            typedNumberText
-            st: o
-            ast: prog
-            :v
-            num: (ztypecheck.constIntText st: o :v)
-            :site
-        )
-        if v.kind.fvalKind then return (
-            typedNumberText
-            st: o
-            ast: prog
-            :v
-            num: (ztypecheck.constFloatText st: o :v)
-            :site
-        )
-        if v.kind.svalKind then {
-            sv: o.typing.constStrings.get i: v.strId
-            return "\"\{sv}\""
-        }
-        if v.kind.armKind then {
-            arm: displayTypeNameSt st: o ast: prog tid: v.armTid :site
-            arm.append "."
-            arm.append (zast.poolTextAt pool: prog.names ref: v.armName)
-            return arm
-        }
-        return "".string
-    } case none then {
-        return "".string
+    ) case some then return (
+        constValueText
+        st: o
+        ast: prog
+        :v
+        :site
+    ) case none then return String
+}
+
+# constValueText -- constHoverText over the checked program `st`
+constValueText: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    v: ztypes.cval
+    site: ztypes.declid
+} out String is {
+    if v.kind.ivalKind then {
+        return (typedNumberText :st :ast :v num: (ztypecheck.constIntText :st :v) :site)
     }
+    if v.kind.fvalKind then {
+        return (typedNumberText :st :ast :v num: (ztypecheck.constFloatText :st :v) :site)
+    }
+    if v.kind.svalKind then {
+        sv: st.typing.constStrings.get i: v.strId
+        return "\"\{sv}\""
+    }
+    if v.kind.armKind then {
+        arm: displayTypeNameSt :st :ast tid: v.armTid :site
+        arm.append "."
+        arm.append (zast.poolTextAt pool: ast.names ref: v.armName)
+        return arm
+    }
+    return String
 }
 
 # typedNumberText -- a number as source spells its type: bare when it has none,

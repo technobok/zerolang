@@ -1228,6 +1228,17 @@ pathOwnership: function {ast: Ast.view n: astnode.view} out optionval ztypes.zpa
     }
 }
 
+# declaredOwnership -- the ownership the field or the parameter `dm` is declared with:
+# the marker after its type (pathOwnership), or the one after its default, which
+# means the same there.
+declaredOwnership: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view dm: argref
+} out optionval ztypes.zparamownership is {
+    after: st.typing.defaultMarkers.get key: dm.nid
+    if after.some then return (optionval.some after)
+    return (pathOwnership :ast n: (ast.nodes.getView i: dm.operation))
+}
+
 # refuseDropMarker -- `T.drop` declares a parameter, whose value ends with its call:
 # `what`, at `nid`, ends with what holds it.
 refuseDropMarker: function {
@@ -1543,7 +1554,7 @@ fnHasPinnableInput: function {
         kP = kP + 1
         pm: ast.nodes.getView i: pmId
         if pm.namedoperation then {
-            po: pathOwnership :ast n: (ast.nodes.getView i: pm.operation)
+            po: declaredOwnership :st :ast dm: (argRefAt :ast nid: pmId)
             match (
                 po
             ) case some then {
@@ -1567,6 +1578,51 @@ anyParamRefused: function {st: zenv.ZSymbolTable.view ast: Ast.view fnode: fnref
         k = k + 1
     }
     return false
+}
+
+# refuseLentValueDefaults -- a parameter of an `outx` function whose default is a value
+# type's and marked `.borrow` or `.view`. A call that leaves it out makes the
+# value and lends it for that call only, and the result could refer to it. A
+# generator is the result of its own `create`: it keeps a copy of a `.view` value,
+# and would refer to a `.borrow` one.
+refuseLentValueDefaults: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    fnode: fnref
+    fid: ztypes.tid
+} is {
+    owner: st.typing.declParentOf declId: (st.typing.declIdOfType typeId: fid)
+    ofGenerator: moves.definedAsGenerator :st :ast tid: (st.typing.decls.get i: owner).typeId
+    k: u64
+    for k < fnode.nparams loop {
+        pm: argRefAt :ast nid: (zast.fnParamAt :ast nid: fnode.nid i: k)
+        k = k + 1
+        own: st.typing.defaultMarkers.get key: pm.nid
+        if own.none then continue
+        if ofGenerator when own == ztypes.zparamownership.viewMode then continue
+        tid: (st.typing.declChildOfId parentTypeId: fid nameId: pm.name).or d: ztypes.tid.zero
+        if tid.isZero or (st.reg.isValtypeOf :tid).not then continue
+        marker: conform.markerText o: own
+        nm: zast.nameTextAt :ast ref: pm.name
+        holder: "function"
+        msg: "parameter '\{nm}' has a default written with '.\{marker}', and the result of an `outx` function may refer to it: the value made for a call that leaves '\{nm}' out ends with that call"
+        if ofGenerator then {
+            holder = "generator"
+            msg = "field '\{nm}' has a default written with '.\{marker}', and the generator would refer to it: the value made for a call that leaves '\{nm}' out ends with that call"
+        }
+        (
+            addErrorWithHint
+            :st
+            nodeid: pm.nid
+            lineno: pm.lineno
+            colno: pm.colno
+            e: zast.err.ownerError
+            :msg
+            note: String
+            hint: "leave out '.\{marker}': the \{holder} then has a copy of its own"
+            width: nm.length
+        )
+    }
 }
 
 # checkReturnPins -- what a declaration says about the locks its result keeps,
@@ -1603,6 +1659,7 @@ checkReturnPins: function {
         )
         return
     }
+    if pinsHere when fid.notZero then refuseLentValueDefaults :st :ast :fnode :fid
     # a parameter refused where it is declared may have been the one that pins
     if pinsHere when fid.notZero when (
         (fnHasPinnableInput :ast :st :fnode :fid) or (anyParamRefused :st :ast :fnode)
@@ -5060,7 +5117,7 @@ recordMemberRefField: function {
     mref: ztypes.tid
     fm: argref
 } is {
-    fieldOwn: pathOwnership :ast n: (ast.nodes.getView i: fm.operation)
+    fieldOwn: declaredOwnership :st :ast dm: fm
     st.typing.setMemberType parentTypeId: cid nameId: fm.name childTypeId: mref
     if (st.reg.typetypeOf typeId: mref) == ztypes.ztypetype.functionType then {
         st.typing.setChildFnptrField pool: ast.names parentTypeId: cid name: fname
@@ -5296,7 +5353,7 @@ resolveClassFieldEntry: function {
     # (take / hold) is an ordinary field on all three counts --
     # `hold` freezes the contents, not the slot.
     borrowedField: false
-    fieldOwn: pathOwnership :ast n: (ast.nodes.getView i: fm.operation)
+    fieldOwn: declaredOwnership :st :ast dm: fm
     if fieldOwn.some then {
         # This test is INVERTED: anything not named here becomes a
         # borrowed field, so a new owned mode must be listed or it is
@@ -5344,7 +5401,8 @@ refuseValueBorrowField: function {
     # a `.borrow` WRITTEN on the field; a generator's state is the lowering's
     # own class, whose `#resume_input` borrows the caller's argument whatever
     # its type
-    if fop.dottedpath.not or (zast.markerKindOf :ast n: fop).borrowMarker.not then return
+    own: (declaredOwnership :st :ast dm: fm).or d: ztypes.zparamownership.noneMode
+    if own != ztypes.zparamownership.borrowMode then return
     if (moves.definedAsGenerator :st :ast tid: cid) then return
     ft: (
         (st.typing.declChildOfId parentTypeId: cid :nameId).or

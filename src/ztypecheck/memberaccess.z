@@ -1707,12 +1707,13 @@ declaresFunctionWithBody: function {
 }
 
 # unmarkedDefault -- the declaration `dm` of a field or a parameter of `ownerTid`,
-# read without its marker where it marks a default (`w: Where.usual.take`), which
-# is refused: a default is a constant, and a marker says how an argument is
-# passed, so it belongs on a type. The default stays the member's, so no use of
-# it is a second error. The marker of a generator's `create`, which is on line 0,
-# nobody wrote. Any other declaration is answered as it is written. `what` is the
-# noun to report under.
+# read without its marker where it marks a default. `.borrow` and `.view` (`to:
+# "all".view`) mean there what they mean after a type, and are kept beside the tree
+# (declare.declaredOwnership). `.take` and `.hold` are refused: they ask for a value
+# to own, and a default is a constant, which nothing owns. The default stays the
+# member's, so no use of it is a second error. The marker of a generator's
+# `create`, which is on line 0, nobody wrote. Any other declaration is answered
+# as it is written. `what` is the noun to report under.
 unmarkedDefault: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -1729,7 +1730,12 @@ unmarkedDefault: function {
     if (zast.atomNameIdOf n: (ast.nodes.getView i: dp.parent)) == dm.name then return dm
     if (writesDefault :st :ast :ownerTid nid: dp.parent).not then return dm
     line: nodeLine n: (ast.nodes.getView i: dp.child)
-    if line != 0 when (copiesRefusedField :st :ast :ownerTid :dm value: dp.parent).not then {
+    lent: k.borrowMarker or k.viewMarker
+    if lent then {
+        own: ztypes.zparamownership.viewMode
+        if k.borrowMarker then own = ztypes.zparamownership.borrowMode
+        st.typing.defaultMarkers.set key: dm.nid value: own
+    } else if line != 0 when (copiesRefusedField :st :ast :ownerTid :dm value: dp.parent).not then {
         nm: zast.nameTextCopy :ast ref: dm.name
         mn: zast.nameTextCopy :ast ref: marker
         (
@@ -1739,13 +1745,13 @@ unmarkedDefault: function {
             lineno: line
             colno: (nodeCol n: (ast.nodes.getView i: dp.child))
             e: zast.err.typeError
-            msg: "\{what} '\{nm}' has a default written with '.\{mn}': a default is a constant, and a constant takes no marker"
+            msg: "\{what} '\{nm}' has a default written with '.\{mn}', which asks for a value to own: a default is a constant, and nothing owns one"
             note: String
-            hint: "leave out '.\{mn}' to keep the default, or name the type with it and pass the value in"
+            hint: "leave out '.\{mn}' or write '.view' to keep the default, or name the type with '.\{mn}' and pass the value in"
             width: mn.length
         )
     }
-    if line != 0 then st.typing.refusedValues.add item: dm.nid
+    if line != 0 when lent.not then st.typing.refusedValues.add item: dm.nid
     # every later reader of the declaration reads the tree: the constant pass, the
     # drain of type references
     unmarked: astnode.namedoperation (
@@ -1798,8 +1804,8 @@ writesDefault: function {
         if (isNumericLiteralNameAt :ast ref: rootId) then return true
         named = n.atomid or n.dottedpath
     }
-    # an application names a type
-    if named.not when (statics.valueDeclares :ast node: nid).not then return false
+    # an application names a type, unless it builds a value
+    if named.not when (statics.declaredByValue :st :ast :ownerTid node: nid).not then return false
     ownerDecl: st.typing.declIdOfType typeId: ownerTid
     if named then {
         if (namesGenericParam :st from: ownerDecl nameId: rootId) then return false
@@ -2062,7 +2068,7 @@ registerValueParam: function {
     if (typeExprHasPrivate :ast n: pmOp) when (typeExprRootIsThis :ast n: pmOp).not then {
         st.typing.setChildGrantsPrivateId parentTypeId: fid nameId: pm.name
     }
-    pown: declare.pathOwnership :ast n: (ast.nodes.getView i: pm.operation)
+    pown: declare.declaredOwnership :st :ast dm: pm
     match (
         pown
     ) case some then {
@@ -2701,7 +2707,7 @@ refuseReftypeMember: function {
     # a member that points at a value outside (`.view`, `.borrow`) locks it for
     # the holder's life, and a valtype is copied freely, which would copy the lock
     nonOwned: false
-    own: declare.pathOwnership :ast n: (ast.nodes.getView i: fm.operation)
+    own: declare.declaredOwnership :st :ast dm: fm
     if own.some then nonOwned = own != ztypes.zparamownership.takeMode
     if nonOwned.not when (st.reg.isReftypeOf :tid).not then return false
     # the type the author WROTE: a mono's minted name (`ListRef_String`) is
@@ -3238,7 +3244,7 @@ resolveNamedFieldSlot: function {
     if (refuseParamAmongFields :st :ast :fm kind: "class") then return needsDtor
     refuseMarkedFunctionType :st :ast :unitDecl :scope typeNid: fm.operation
     declare.refuseDropMarker :st :ast nid: fm.operation what: "a field"
-    fieldOwn: declare.pathOwnership :ast n: (ast.nodes.getView i: fm.operation)
+    fieldOwn: declare.declaredOwnership :st :ast dm: fm
     # THE VALUE DECLARES THE TYPE, when the declaration is a value. A field
     # declared by one is a constant declaration in the same sense a unit-level
     # `x: -1` is, so it takes the same door -- the fold -- and only a
@@ -7423,7 +7429,7 @@ bindFunctionParam: function {
     # included, keys the parameter's variable
     pnid: zast.nodeIdOf n: (ast.nodes.getView i: pm.operation)
     ptid: paramTidOf :st :unitDecl :ast :rf :pm :thisName :fnTid
-    pown: declare.pathOwnership :ast n: (ast.nodes.getView i: pm.operation)
+    pown: declare.declaredOwnership :st :ast dm: pm
     hasOwn: false
     ownMode: ztypes.zparamownership.borrowMode
     if pown.some then {
@@ -7431,7 +7437,7 @@ bindFunctionParam: function {
         ownMode = pown
     }
     checkReceiverOwnership :st :ast :pm owner: ptid own: ownMode
-    own: ownershipOfParam o: (declare.pathOwnership :ast n: (ast.nodes.getView i: pm.operation))
+    own: ownershipOfParam o: pown
     isRoP: false
     if pown.some then {
         if pown == ztypes.zparamownership.viewMode then isRoP = true
