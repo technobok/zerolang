@@ -412,7 +412,8 @@ asValueNamesType: function {
             unitDecl: (unitRootOfDecl typing: st.typing declId: tdecl)
             callableNid: cal
         )
-        return (appliesTemplate :st :ast tid: tpl call: (statics.callRefAt :ast nid: op))
+        call: statics.callRefAt :ast nid: op
+        return (appliesTemplate :st :ast scope: tdecl tid: tpl :call)
     }
     return false
 }
@@ -725,56 +726,205 @@ appliedTypeDecl: function {
     td: pathTypeDecl :st :ast scope: uscope nid: callable
     # a type of a generic unit's instance, with parameters of its own
     if td.isZero then td = (pathTypeReached :st :ast :scope nid: callable :hops).decl
-    if (givesTypeArgs :st :ast typeDecl: td call: (statics.callRefAt :ast nid: app)) then return td
+    call: statics.callRefAt :ast nid: app
+    if (givesTypeArgs :st :ast :scope typeDecl: td :call :hops) then return td
     return none
 }
 
-# appliesTemplate -- the call `call` of the template `tid` names an instance of it: a
-# generic unit applied, or a generic type given no value (givesTypeArgs).
+# appliesTemplate -- the call `call` of the template `tid`, written in `scope`, names an
+# instance of it: a generic unit applied, or a generic type given no value (givesTypeArgs).
 appliesTemplate: function {
-    st: zenv.ZSymbolTable.view ast: Ast.view tid: ztypes.tid call: callref
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    scope: ztypes.declid
+    tid: ztypes.tid
+    call: callref
 } out bool is {
     if (instantiate.namesInstanceApplied :st :tid).not then return false
     if (st.reg.typetypeOf typeId: tid) == ztypes.ztypetype.unitType then return true
-    return (givesTypeArgs :st :ast typeDecl: (st.typing.declIdOfType typeId: tid) :call)
+    return (givesTypeArgs :st :ast :scope typeDecl: (st.typing.declIdOfType typeId: tid) :call)
 }
 
 # givesTypeArgs -- the type `typeDecl` declares has generic parameters of its own,
-# and the call `call` of it gives no value: a type application, where one that
-# gives a field's or a `create`'s (`(Cell v: 3)`, `meters 5`) is a construction. A
-# label that names nothing is an application's, which refuses it.
+# and the call `call` of it, written in `scope`, gives no value: a type application, where
+# one that gives a field's or a `create`'s (`(Cell v: 3)`, `meters 5`, `(box LIMIT)`) is a
+# construction. A label that names nothing is an application's, which refuses it.
+# `hops` is writesValue's.
 givesTypeArgs: function {
-    st: zenv.ZSymbolTable.view ast: Ast.view typeDecl: ztypes.declid call: callref
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    scope: ztypes.declid
+    typeDecl: ztypes.declid
+    call: callref
+    hops: 16.u64
 } out bool is {
     if (declaresGenericParams :st :ast :typeDecl).not then return false
+    if (leadsWithValue :st :ast :scope :typeDecl :call :hops) then return false
     k: u64
     for k < call.nargs loop {
         arg: argRefAt :ast nid: (zast.callArgAt :ast nid: call.nid i: k)
-        if k == 0 when arg.name.isZero when (writesValue :ast nid: arg.operation) when (
-            leadsWithTypeParam
-            :st
-            :ast
-            :typeDecl
-        ) then return false
         k = k + 1
         if (typeTakesValueNamed :st :ast :typeDecl nameId: arg.name) then return false
     }
     return true
 }
 
-# writesValue -- the argument `nid` is a number (`3`, `3.u8`) or what an operator gives (`1 +
-# n`), which names no type
-writesValue: function {ast: Ast.view nid: zast.nodeid} out bool is {
-    if (
-        isNumericLiteralNameAt
-        :ast
-        ref: (rootNameIdOf :ast n: (ast.nodes.getView i: nid))
+# leadsWithValue -- the first argument of the call `call`, written in `scope`, has no label
+# and is a value for a member of the type `typeDecl` declares (`(box 4)`, `(box LIMIT)`).
+# `hops` is writesValue's.
+leadsWithValue: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    scope: ztypes.declid
+    typeDecl: ztypes.declid
+    call: callref
+    hops: 16.u64
+} out bool is {
+    if call.nargs == 0 then return false
+    arg: argRefAt :ast nid: (zast.callArgAt :ast nid: call.nid i: 0)
+    if arg.nid.isZero or arg.name.notZero then return false
+    if (takesLeadingValue :st :ast :typeDecl).not then return false
+    return (writesValue :st :ast :scope nid: arg.operation :hops)
+}
+
+# writesValue -- the argument `nid`, written in `scope`, gives a value: a literal, what an
+# operator or a call gives, a construction, a local, or a name or a path to a definition
+# that holds one (holdsValue) or to a part of it. A type's name, and a type given its type
+# arguments alone (`(box t: u8)`), give none. Read off the declarations. `hops` bounds a
+# chain of definitions: one that names itself is a value, which reports it.
+writesValue: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    scope: ztypes.declid
+    nid: zast.nodeid
+    hops: 16.u64
+} out bool is {
+    if nid.isZero then return false
+    if hops == 0 then return true
+    n: ast.nodes.getView i: nid
+    root: rootNameIdOf :ast :n
+    if (isNumericLiteralNameAt :ast ref: root) then return true
+    if root.notZero when (st.typing.declFindLocal :scope nameId: root).notZero then return true
+    if n.atomid then return (nameWritesValue :st :ast :scope :nid :hops)
+    if n.dottedpath then return (pathWritesValue :st :ast :scope :nid :hops)
+    # anything but a call is an expression
+    if n.call.not then return true
+    op: dottedChildNameId :ast n: (ast.nodes.getView i: n.callable)
+    if n.infix when (
+        isOperatorName
+        name: (zast.nameTextAt :ast ref: op).stringView
     ) then return true
-    call: statics.callRefAt :ast :nid
-    if call.infix.not then return false
-    op: dottedChildNameId :ast n: (ast.nodes.getView i: call.callable)
-    text: zast.nameTextAt :ast ref: op
-    return (isOperatorName name: text.stringView)
+    if (typeDeclWithin :st :ast :scope :nid hops: hops - 1).notZero then return false
+    # a type that the call doesn't apply is given a value
+    head: n.callable
+    if (typeDeclWithin :st :ast :scope nid: head hops: hops - 1).notZero then return true
+    return (writesValue :st :ast :scope nid: head hops: hops - 1)
+}
+
+# typeDeclWithin -- statics.typeDeclAtPath for a question that reads a chain of definitions,
+# which `hops` bounds
+typeDeclWithin: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    scope: ztypes.declid
+    nid: zast.nodeid
+    hops: u64
+} out ztypes.declid is {
+    uscope: resolve.unitScopeOf typing: st.typing declId: scope
+    td: pathTypeDecl :st :ast scope: uscope :nid
+    if td.notZero then return td
+    return (pathTypeReached :st :ast :scope :nid :hops).decl
+}
+
+# nameWritesValue -- writesValue for the name `nid`
+nameWritesValue: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    scope: ztypes.declid
+    nid: zast.nodeid
+    hops: u64
+} out bool is {
+    if (typeDeclWithin :st :ast :scope :nid :hops).notZero then return false
+    d: instantiate.declAtPath :st :ast :scope :nid
+    # one that core provides
+    if d.isZero then d = (
+        envLookup
+        typing: st.typing
+        :scope
+        nameId: (atomNameId :ast n: (ast.nodes.getView i: nid))
+    ).declId
+    return (holdsValue :st :ast declId: d hops: hops - 1)
+}
+
+# pathWritesValue -- writesValue for the path `nid`
+pathWritesValue: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    scope: ztypes.declid
+    nid: zast.nodeid
+    hops: u64
+} out bool is {
+    if (typeDeclWithin :st :ast :scope :nid :hops).notZero then return false
+    dp: statics.dpRefAt :ast :nid
+    owner: pathOwnerReached :st :ast :scope parentNid: dp.parent :hops
+    leafId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
+    if owner.notZero when (
+        constbuild.namesCreate
+        :st
+        :ast
+        :scope
+        typeDecl: owner
+        :leafId
+    ) then return true
+    d: instantiate.declAtPath :st :ast :scope :nid
+    if d.notZero then return (holdsValue :st :ast declId: d hops: hops - 1)
+    # a part of a value is one
+    if owner.isZero then return (writesValue :st :ast :scope nid: dp.parent :hops)
+    d = st.typing.declMemberNamed ownerDeclId: owner nameId: leafId
+    if d.isZero then d = statics.typedefConstant :st :ast typeDecl: owner nameId: leafId
+    return (holdsValue :st :ast declId: d hops: hops - 1)
+}
+
+# holdsValue -- the definition `declId`, which names no type, is one a value is given by: a
+# constant of a unit or a type, an arm, a function with a body, whose name calls it, or
+# an alias of any. A unit, a function's type, a field and a generic parameter give none.
+# `hops` is writesValue's.
+holdsValue: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view declId: ztypes.declid hops: u64
+} out bool is {
+    defNode: (st.typing.decls.get i: declId).node
+    kind: (st.typing.decls.get i: declId).kind
+    within: st.typing.declParentOf :declId
+    op: statics.declOperationOf :st :ast :declId
+    if kind.armDecl then return true
+    if kind.reexportDecl then return (writesValue :st :ast scope: within nid: op :hops)
+    fn: bodies.fnRefAt :ast nid: op
+    if fn.nid.notZero then return fn.isNative or fn.body.notZero
+    if (zast.isGenericParamOp :ast opId: op) then return false
+    constant: kind.constDecl
+    if (st.typing.decls.get i: within).kind.typeDecl then constant = (
+        statics.typeMemberHoldsConstant
+        :st
+        :ast
+        typeDecl: within
+        :defNode
+    )
+    return constant and (constbuild.namesTypeParam :st :ast owner: within nid: op).not
+}
+
+# takesLeadingValue -- a value written first, with no label, can be for a member of the type
+# that `typeDecl` declares: its first generic parameter takes a type. A native container
+# has its `capacity` alone, which gives no type. Read off the declaration, so it holds
+# before the type is resolved.
+takesLeadingValue: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view typeDecl: ztypes.declid
+} out bool is {
+    if (leadsWithTypeParam :st :ast :typeDecl).not then return false
+    return (
+        declare.objRefAt
+        :ast
+        nid: (statics.declOperationOf :st :ast declId: typeDecl)
+    ).isNative.not
 }
 
 # leadsWithTypeParam -- the first generic parameter of the type `typeDecl` declares takes a

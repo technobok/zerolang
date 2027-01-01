@@ -61,11 +61,25 @@ createOwnerAt: function {
     if (st.typing.mayNameCreate nameId: leaf).not then return zast.nodeid
     if leaf == zast.wellKnown.slot.wkCreate then return n.parent
     td: statics.typeDeclAtPath :st :ast :scope nid: n.parent
-    pn: st.typing.declPublicNsOf owner: td
-    if pn.isZero or (memberaccess.scopeIsInside :st :scope outer: td) then return zast.nodeid
-    named: memberaccess.publicEntryNames :st :ast :pn nameId: leaf
-    if named != zast.wellKnown.slot.wkCreate then return zast.nodeid
-    return n.parent
+    if (namesCreate :st :ast :scope typeDecl: td leafId: leaf) then return n.parent
+    return zast.nodeid
+}
+
+# namesCreate -- `leafId`, written in `scope`, names the `create` of the type that `typeDecl`
+# declares, or is the name the type's `public:` block gives it
+namesCreate: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    scope: ztypes.declid
+    typeDecl: ztypes.declid
+    leafId: zast.nameid
+} out bool is {
+    if leafId == zast.wellKnown.slot.wkCreate then return true
+    if (st.typing.mayNameCreate nameId: leafId).not then return false
+    pn: st.typing.declPublicNsOf owner: typeDecl
+    if pn.isZero or (memberaccess.scopeIsInside :st :scope outer: typeDecl) then return false
+    named: memberaccess.publicEntryNames :st :ast :pn nameId: leafId
+    return named == zast.wellKnown.slot.wkCreate
 }
 
 # constructedType -- what the head `head` of a construction, written in `scope`, names
@@ -134,7 +148,7 @@ typeGivenValues: function {
     # a `create`, an application given values (`(box t: u8) v: 4`), or a type's name alone
     if owner.notZero or (ast.nodes.get i: of).call or (c.nid == of) then return td
     given: statics.callRefAt :ast nid: c.nid
-    if (memberaccess.givesTypeArgs :st :ast typeDecl: td call: given) when (
+    if (memberaccess.givesTypeArgs :st :ast :scope typeDecl: td call: given) when (
         namesInstance
         :st
         :ast
@@ -855,6 +869,7 @@ bindConstantArgs: function {
     tdecl: st.typing.declIdOfType typeId: built.tid
     unitDecl: unitRootOfDecl typing: st.typing declId: scope
     boundParams: IdSet zast.nameid
+    numbers: IdMapV zast.nameid v: ztypes.tid
     k: u64
     for k < call.nargs loop {
         argId: zast.callArgAt :ast nid: call.nid i: k
@@ -884,9 +899,19 @@ bindConstantArgs: function {
         }
         values.append argId
         given: built
-        if built.name.isZero then given.name = arg.name
-        if (bindConstantArg :st :scope :ast :given :arg :subs :valSubs).not then return false
+        if built.name.isZero then given.name = param
+        if (
+            bindConstantArg
+            :st
+            :ast
+            :given
+            :arg
+            :subs
+            :valSubs
+            :numbers
+        ).not then return false
     }
+    typeargs.bindWaitingNumbers :numbers :subs
     return st.typing.reportCount == before
 }
 
@@ -933,19 +958,21 @@ refuseNoType: function {
     return true
 }
 
-# bindConstantArg -- the parameters the constant `arg`, given to the field or the arm
-# `given` of a template, gives by its type: one the member is of, or
+# bindConstantArg -- the parameters the constant `arg`, written in the scope the walk is in
+# and given to the field or the arm `given` of a template, gives by its type: one the member is of, or
 # those the member's type is over (`c: (cell t: t)`). An untyped string is text,
-# as a record's field is. False when the argument has no value, which is said.
+# as a record's field is, and an untyped number waits for the other arguments
+# (typeargs.noteNumberArg). False when the argument has no value, which is said.
 bindConstantArg: function {
     st: zenv.ZSymbolTable
-    scope: ztypes.declid
     ast: Ast
     given: typemember
     arg: argref
     subs: (IdMapV zast.nameid v: ztypes.tid)
     valSubs: (IdMapV zast.nameid v: u64)
+    numbers: (IdMapV zast.nameid v: ztypes.tid)
 } out bool is {
+    scope: st.curScope
     declared: (
         (
             st.typing.declChildOfId
@@ -993,7 +1020,10 @@ bindConstantArg: function {
     vt: statics.constValueTid :st :scope :ast :v
     if vt == st.reg.literalTextTid then vt = stdTid :ast :st wk: zast.wellKnown.slot.tyText
     if param.notZero then {
-        if (subs.has key: param).not then subs.set key: param value: vt
+        walked: statics.constArgTid :st :scope :ast :v
+        if (isLiteralTypeId reg: st.reg tid: walked) then {
+            typeargs.noteNumberArg :st :numbers :param tid: vt :walked
+        } else if (subs.has key: param).not then subs.set key: param value: vt
         return true
     }
     found: IdMapV zast.nameid v: numarg

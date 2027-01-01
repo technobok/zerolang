@@ -3390,11 +3390,11 @@ reportNumericArg: function {
 # callBuildsInstance -- the call at `nid`, whose callee names a type, builds an
 # instance rather than naming one: the type takes no type arguments -- it is no
 # template, or has the parameters of the generic unit it is in alone, so
-# `(meters 5)` can only be a construction -- or some argument is
+# `(meters 5)` can only be a construction -- or the first argument is a value with no
+# label (`(box 4)`, memberaccess.leadsWithValue), or some argument is
 # labelled with a name that is none of the type's generic parameters -- a field,
 # a create parameter. A construction is a call like any other, so `(Cell n:
-# 2).show` reads the instance it builds; reading every call whose callee named a
-# type as a type demanded a receiver the dot had already handed over. A
+# 2).show` reads the instance it builds. A
 # template given its generic parameters alone -- `(ListVal i64)`, `(array t: i64
 # to: 4)` -- names one
 callBuildsInstance: function {
@@ -3415,6 +3415,7 @@ callBuildsInstance: function {
     )
     if tpl.notZero when (instantiate.ownsTypeParams :st tid: tpl).not then return true
     tk: st.typing.declIdOfType typeId: tpl
+    if (memberaccess.leadsWithValue :st :ast :scope typeDecl: tk :call) then return true
     k: u64
     for k < call.nargs loop {
         arg: argRefAt :ast nid: (zast.callArgAt :ast :nid i: k)
@@ -3757,10 +3758,7 @@ namesUnitNumber: function {
 typeDeclAtPath: function {
     st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid nid: zast.nodeid
 } out ztypes.declid is {
-    uscope: resolve.unitScopeOf typing: st.typing declId: scope
-    td: memberaccess.pathTypeDecl :st :ast scope: uscope :nid
-    if td.notZero then return td
-    return (memberaccess.pathTypeReached :st :ast :scope :nid).decl
+    return (memberaccess.typeDeclWithin :st :ast :scope :nid hops: 16)
 }
 
 # constantAtPath -- the constant the path `nid`, written in `scope`, names in a type or
@@ -9028,6 +9026,30 @@ headAppliesUnit: function {
     return (st.typing.decls.get i: d).kind.unitDecl
 }
 
+# reportUnknownHead -- the head of the call `defn`, a definition's value written in `scope`,
+# starts with a name that nothing declares, `name`. One defined in terms of itself
+# was refused as it was asked for.
+reportUnknownHead: function {
+    st: zenv.ZSymbolTable
+    scope: ztypes.declid
+    ast: Ast.view
+    defn: callref
+    name: StringView
+} is {
+    head: rootNameIdOf :ast n: (ast.nodes.getView i: defn.callable)
+    named: (envLookup typing: st.typing :scope nameId: head).declId
+    if (st.walk.resolve.aliasCyclesReported.has item: named) then return
+    (
+        reportUnitConstantRef
+        :st
+        nodeid: defn.nid
+        lineno: defn.lineno
+        colno: defn.colno
+        width: name.length
+        msg: "Unknown reference '\{name}'"
+    )
+}
+
 # resolveCalledConstantDef -- a unit-level constant whose value is a CALL. A
 # construction is not a literal, but the parenthesised form is the generic-unit
 # instantiation (`intmath: (genmath t: i64)`) and stays legal -- its callee names
@@ -9115,7 +9137,7 @@ resolveCalledConstantDef: function {
             # construction: `create` is a member of a concrete type and is not
             # generic. A type the generic unit around the definition declares is
             # named bare, so it is constructed too.
-            if (memberaccess.appliesTemplate :st :ast tid: ctpl call: defn) then {
+            if (memberaccess.appliesTemplate :st :ast :scope tid: ctpl call: defn) then {
                 cbu = true
                 errA: st.typing.reportCount
                 applied: (
@@ -9140,16 +9162,7 @@ resolveCalledConstantDef: function {
                 )
             }
             if ckn.not then {
-                crm: "Unknown reference '\{cbn}'"
-                (
-                    reportUnitConstantRef
-                    :st
-                    nodeid: defn.nid
-                    lineno: defn.lineno
-                    colno: defn.colno
-                    width: cbn.length
-                    msg: crm
-                )
+                reportUnknownHead :st :scope :ast :defn name: cbn.stringView
                 cbu = true
             }
         }
@@ -9582,7 +9595,7 @@ instantiatedAliasFold: function {
     # folds or refuses, and the arguments are values, never type applications
     head: tdc.callable
     htpl: typeargs.typeApplicationTemplate :st scope: own :ast unitDecl: unm callableNid: head
-    if (memberaccess.appliesTemplate :st :ast tid: htpl call: tdc).not then {
+    if (memberaccess.appliesTemplate :st :ast scope: own tid: htpl call: tdc).not then {
         st.walk.aliasFoldsOpen.pop
         return false
     }
@@ -9713,26 +9726,46 @@ constFoldDecl: function {
         defNodeId: dnode
     )
     constRegisterValueTypeAt :st scope: own :ast ownerDecl: own nameId: nmNode v: valFound
-    if opId.notZero when (
+    # a definition that names itself is met again as it is explained, and the fold
+    # that explains it reports it
+    if (st.walk.consts.foldsOpen.contains item: declId) then return
+    st.walk.consts.foldsOpen.append from: declId
+    explainFold :st :ast unitDecl: unm ownerDecl: own nameId: nmNode defnId: opId v: valFound
+    st.walk.consts.foldsOpen.pop
+}
+
+# explainFold -- what there is to report of the definition `nameId` of `ownerDecl`, whose
+# value `defnId` was worked out as `v`: a shape a body would refuse, why the fold
+# failed, or that there is no value.
+explainFold: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    unitDecl: ztypes.declid
+    ownerDecl: ztypes.declid
+    nameId: zast.nameid
+    defnId: zast.nodeid
+    v: ztypes.cval
+} is {
+    if defnId.notZero when (
         refuseByShape
         :st
-        scope: own
+        scope: ownerDecl
         :ast
-        unitDecl: unm
-        :opId
+        :unitDecl
+        opId: defnId
     ) then constFailClear :st
     reportPendingConstFail :st
     # a nested unit's constant is reached through this door alone, so a
     # definition that must fold and did not is asked why here as well
-    if valFound.kind.none when opId.notZero then (
+    if v.kind.none when defnId.notZero then (
         reportNoValue
         :st
         :ast
-        unitDecl: unm
-        scope: own
-        ownerDecl: own
-        nameId: nmNode
-        defnId: opId
+        :unitDecl
+        scope: ownerDecl
+        :ownerDecl
+        :nameId
+        :defnId
     )
 }
 

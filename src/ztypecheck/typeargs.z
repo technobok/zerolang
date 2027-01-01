@@ -394,9 +394,8 @@ leadingArgIsValue: function {
     if arguments.length == 0 then return false
     arg: argRefAt :ast nid: (arguments.get i: 0)
     if arg.nid.isZero or arg.name.notZero then return false
-    if (memberaccess.writesValue :ast nid: arg.operation) then return true
     from: scopeFor typing: st.typing :scope :unitDecl
-    return (constantArgTid :st :ast scope: from nid: arg.operation).notZero
+    return (memberaccess.writesValue :st :ast scope: from nid: arg.operation)
 }
 
 # anyLabelledArg -- whether any of a call-shaped reference's arguments carries a
@@ -2618,17 +2617,16 @@ refuseLocalAsType: function {
 
 # elidedPrimaryTypeArg -- an unnamed leading argument that names a TYPE binds the
 # primary generic param (`(List String)`, `(intrange system.u8 ..)`); a value
-# first argument (`(box 5)`) does not and is left to value inference. Whether
-# it names one is explicitPrimaryArgTid's answer, which the argument scan binds.
+# (`(box 5)`, `(box LIMIT)`) is the first parameter's or field's
+# (constructionArgLabel). Whether it names one is explicitPrimaryArgTid's
+# answer, which the argument scan binds.
 elidedPrimaryTypeArg: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
     ast: Ast
     opId: zast.nodeid
 } out bool is {
-    if (explicitPrimaryArgTid :ast :st :unitDecl :opId).notZero then return true
-    # a path to a type's constant is read as one to a unit's is
-    return (constantArgTid :st :ast scope: st.curScope nid: opId).notZero
+    return (explicitPrimaryArgTid :ast :st :unitDecl :opId).notZero
 }
 
 # argNamesNothing -- a construction's argument is a bare name (under any strip
@@ -2645,6 +2643,7 @@ argNamesNothing: function {
     atomNid: markedBareAtom :ast nid: opId
     if atomNid.isZero then return false
     nameId: atomNameId :ast n: (ast.nodes.getView i: atomNid)
+    if (isNumericLiteralNameAt :ast ref: nameId) then return false
     if (st.findLocal :nameId).notZero then return false
     return (typeNameResolvesNowhere :st :ast :unitDecl scope: st.curScope :nameId)
 }
@@ -2856,10 +2855,36 @@ fieldParamIndexOf: function {
     return (optionval.none u64)
 }
 
+# noteNumberArg -- a plain number of type `walked` is given to the parameter `param`, and
+# would bind it to `tid`: it takes the type that another argument binds the parameter to,
+# so it waits in `numbers` for the last of them (bindWaitingNumbers). A float comes before
+# an integer.
+noteNumberArg: function {
+    st: zenv.ZSymbolTable.view
+    numbers: (IdMapV zast.nameid v: ztypes.tid)
+    param: zast.nameid
+    tid: ztypes.tid
+    walked: ztypes.tid
+} is {
+    if (numbers.has key: param) and (walked != st.reg.literalFloatTid) then return
+    numbers.set key: param value: tid
+}
+
+# bindWaitingNumbers -- every argument has been read: a parameter that plain numbers alone
+# are given for takes the type they have (noteNumberArg)
+bindWaitingNumbers: function {
+    numbers: (IdMapV zast.nameid v: ztypes.tid).view subs: (IdMapV zast.nameid v: ztypes.tid)
+} is {
+    for each e: numbers.iterateItems loop {
+        if (subs.has key: e.key).not then subs.set key: e.key value: e.value
+    }
+}
+
 # bindValueArgSub -- a label naming a FIELD infers that field's generic param
 # from the value it is given: the value walks, a literal materialises and
-# restamps its own node, and the first binding for a param wins. True when the
-# value's type is one only an instance has (`x.a`, `x` of a parameter's type).
+# restamps its own node, and the first binding for a param wins, a plain number
+# waiting for the others (noteNumberArg). True when the value's type is one only
+# an instance has (`x.a`, `x` of a parameter's type).
 bindValueArgSub: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
@@ -2874,6 +2899,7 @@ bindValueArgSub: function {
     subs: (IdMapV zast.nameid v: ztypes.tid)
     valueSubs: (IdMapV zast.nameid v: u64)
     boundParams: IdSet zast.nameid
+    numbers: (IdMapV zast.nameid v: ztypes.tid)
     tk: ztypes.declid
 } out bool is {
     vt0: callchecks.checkArgValueAt :st :unitDecl :ast nid: opId
@@ -2912,6 +2938,10 @@ bindValueArgSub: function {
         }
     }
     gp0: fParams.get i: gidx
+    if (isLiteralTypeId reg: st.reg tid: vt0) then {
+        noteNumberArg :st :numbers param: gp0 tid: mv0 walked: vt0
+        return false
+    }
     already: (subs.get key: gp0).or d: ztypes.tid.zero
     if already.notZero then return false
     gpv: mv0
@@ -2963,9 +2993,10 @@ bindPartialRowArg: function {
 }
 
 # constructionArgLabel -- the label that `arg`, argument `argIdx` of a construction of the
-# template `tdecl`, is for: its own, or, for an unlabelled leading one, the first
+# template `tdecl`, is for: its own, or, for an unlabelled leading one, the first generic
 # parameter's when that takes a number (numericLeadingParam) or the argument names a
-# type (elidedPrimaryTypeArg). 0 for any other unlabelled one, a value.
+# type (elidedPrimaryTypeArg), and for a value that of the first parameter of the
+# `create` the template writes, or else of its first field (callchecks.unlabelledParamOf).
 constructionArgLabel: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
@@ -2977,14 +3008,20 @@ constructionArgLabel: function {
     label: numericLeadingParam :st :tdecl label: arg.name :argIdx
     if label.notZero or (argIdx != 0) then return label
     if (st.reg.genericParamCountOf :tdecl) == 0 then return label
-    if (elidedPrimaryTypeArg :st :unitDecl :ast opId: arg.operation).not then return label
-    return (st.reg.genericParamNameAt :tdecl i: 0)
+    if (elidedPrimaryTypeArg :st :unitDecl :ast opId: arg.operation) then {
+        return (st.reg.genericParamNameAt :tdecl i: 0)
+    }
+    template: st.typing.declTypeOf declId: tdecl
+    maker: writtenTemplateCreate :st templateId: template
+    effId: template
+    if maker.notZero then effId = maker
+    return (callchecks.unlabelledParamOf :st :ast :effId isCtor: true recvImplicit: false)
 }
 
-# inferConstructionArg -- what one construction argument binds. An unnamed
-# argument binds nothing; a label naming a generic param carries a type
-# argument, and a label naming a field infers its param from the value. True
-# when only an instance has the value's type (bindValueArgSub).
+# inferConstructionArg -- what one construction argument binds
+# (constructionArgLabel): one for a generic param carries a type argument, and one
+# for a field infers its param from the value. True when only an instance has the
+# value's type (bindValueArgSub).
 inferConstructionArg: function {
     st: zenv.ZSymbolTable
     unitDecl: ztypes.declid
@@ -3000,6 +3037,7 @@ inferConstructionArg: function {
     subs: (IdMapV zast.nameid v: ztypes.tid)
     valueSubs: (IdMapV zast.nameid v: u64)
     boundParams: IdSet zast.nameid
+    numbers: (IdMapV zast.nameid v: ztypes.tid)
     tk: ztypes.declid
 } out bool is {
     # the argument's label and operation
@@ -3015,7 +3053,7 @@ inferConstructionArg: function {
     }
     # a leading argument naming nothing at all is reported as any value naming
     # nothing is; inference stops there (inferGenericConstruction)
-    if pk.isZero when argIdx == 0 when primaryName.notZero when (
+    if arg.name.isZero when argIdx == 0 when primaryName.notZero when (
         argNamesNothing
         :st
         :ast
@@ -3044,6 +3082,7 @@ inferConstructionArg: function {
         :subs
         :valueSubs
         :boundParams
+        :numbers
         :tk
     )
 }
@@ -3088,7 +3127,7 @@ appendRowNames: function {
 # Counts a parameter bound in `subs` or `valueSubs` as bound.
 constructionParamMissing: function {
     st: zenv.ZSymbolTable
-    ast: Ast.view
+    ast: Ast
     call: callref
     tdecl: ztypes.declid
     subs: (IdMapV zast.nameid v: ztypes.tid).view
@@ -3108,7 +3147,7 @@ constructionParamMissing: function {
     if firstMissing.isZero then return false
     if reportMissing.not then return true
     primary: st.reg.genericParamNameAt :tdecl i: 0
-    if firstMissing == primary when (refuseLeadingLocalArg :st :ast :call) then return true
+    if firstMissing == primary when (refuseLeadingValueArg :st :ast :call) then return true
     mmsg: "cannot infer type arguments for generic type '\{tname}'"
     if (subs.length + valueSubs.length) > 0 then {
         fmT: zast.nameTextAt :ast ref: firstMissing
@@ -3129,24 +3168,25 @@ constructionParamMissing: function {
     return true
 }
 
-# refuseLeadingLocalArg -- a construction left its primary type parameter
+# refuseLeadingValueArg -- a construction left its primary type parameter
 # unbound, and its leading unlabelled argument, where that parameter is
-# written, names a local or a parameter: the name is that value, which is no
-# type. True when it refused.
-refuseLeadingLocalArg: function {st: zenv.ZSymbolTable ast: Ast.view call: callref} out bool is {
+# written, names a local, a parameter or a constant: the name is that value,
+# which is no type. True when it refused.
+refuseLeadingValueArg: function {st: zenv.ZSymbolTable ast: Ast call: callref} out bool is {
     if call.nargs == 0 then return false
-    first: zast.callArgAt :ast nid: call.nid i: 0
-    op: first
-    ar: argRefAt :ast nid: first
-    if ar.nid.notZero then {
-        if ar.name.notZero then return false
-        op = ar.operation
-    }
+    first: argRefAt :ast nid: (zast.callArgAt :ast nid: call.nid i: 0)
+    if first.nid.isZero or first.name.notZero then return false
+    op: first.operation
     atomNid: markedBareAtom :ast nid: op
-    if atomNid.isZero then return false
     nameId: atomNameId :ast n: (ast.nodes.getView i: atomNid)
-    if (st.findLocal :nameId).isZero then return false
-    refuseLocalAsType :st :ast :nameId nid: atomNid
+    if (st.findLocal :nameId).notZero then {
+        refuseLocalAsType :st :ast :nameId nid: atomNid
+        return true
+    }
+    vt: constantArgTid :st :ast scope: st.curScope nid: op
+    if vt.isZero then return false
+    unitDecl: unitRootOfDecl typing: st.typing declId: st.curScope
+    refuseValueTypeArg :st :unitDecl :ast arg: first :vt
     return true
 }
 
@@ -3211,7 +3251,8 @@ argscan: record {
 }
 
 # explicitPrimaryArgTid -- the type an unnamed leading argument names, 0 when it
-# names none. Both spellings resolve: a bare atom through the scope's typerefs
+# names none, as a value does (memberaccess.writesValue).
+# Both spellings resolve: a bare atom through the scope's typerefs
 # (`(List zvfs.ProviderBox)`), a cross-unit dotted path through its own lookup.
 explicitPrimaryArgTid: function {
     ast: Ast
@@ -3219,6 +3260,7 @@ explicitPrimaryArgTid: function {
     unitDecl: ztypes.declid
     opId: zast.nodeid
 } out ztypes.tid is {
+    if (memberaccess.writesValue :st :ast scope: st.curScope nid: opId) then return ztypes.tid
     # a type application names the template its head does
     callee: zast.nodeid
     op0: ast.nodes.get i: opId

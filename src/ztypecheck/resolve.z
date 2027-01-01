@@ -2129,7 +2129,7 @@ registerAliasTarget: function {
 }
 
 # valueHeadIsSelf -- whether the value of the definition `declId` starts with
-# the definition itself: its head names it (`foo` in `foo` and in `foo.x.y`), or
+# the definition itself: its head names it (`foo` in `foo`, in `foo.x.y` and in `foo.x 4`), or
 # names a definition whose value's head does, through any chain of them (`foo:
 # bar.x` with `bar: foo`). The scope a definition is written in finds the
 # definition itself for its head, and so hides any unit of that name (`io:
@@ -2153,7 +2153,7 @@ valueHeadIsSelf: function {
 }
 
 # valueHeadDecl -- the definition the head of `declId`'s value names (`foo` in
-# `foo.x.y`, `Beta` in `u.Beta.x` when `u` names a unit), looked up from the
+# `foo.x.y` and in `foo.x 4`, `Beta` in `u.Beta.x` when `u` names a unit), looked up from the
 # scope the definition is written in; 0 when the value has no name at its head,
 # the name finds no definition, or `declId` is no definition by value (a
 # re-export or a constant) -- a unit, a type or a function ends the chain.
@@ -2176,6 +2176,10 @@ valueHeadDecl: function {
             reads: readOffUnit :st :ast :scope :nid
             if reads.notZero then return reads
             nid = n.parent
+        } case call then {
+            # an operator's operands are values, which the evaluator reads
+            if n.infix then return ztypes.declid.zero
+            nid = n.callable
         } else break
     }
     if nid.isZero then return ztypes.declid.zero
@@ -6049,10 +6053,10 @@ resolveInstantiatedAlias: function {
 }
 
 # reportAliasCycle -- a unit-level definition whose value names the definition
-# itself, directly or through another: no value or type can come out of it. A
-# ring is one mistake, said once: each definition the chain of heads from
-# `declId` reaches (headChainOf) leads into the same ring, so a report of one is
-# the report of all of them.
+# itself, directly or through another: no value or type can come out of it, and
+# nothing more is said of it (ZTyping.refusedValues). A ring of values that start
+# with each other is one mistake, said once: a report of one is the report of each
+# definition on it or leading into it (headChainOf).
 reportAliasCycle: function {
     st: zenv.ZSymbolTable
     ast: Ast.view
@@ -6061,10 +6065,16 @@ reportAliasCycle: function {
 } is {
     if (st.walk.resolve.aliasCyclesReported.has item: declId) then return
     st.walk.resolve.aliasCyclesReported.add item: declId
+    st.typing.refusedValues.add item: (statics.declOperationOf :st :ast :declId)
     said: false
-    for each cd: (headChainOf :st :ast :declId) loop {
+    chain: headChainOf :st :ast :declId
+    # one that names itself in an argument alone has a chain that ends
+    last: declId
+    if chain.length > 0 then last = chain.get i: chain.length - 1
+    if (valueHeadDecl :st :ast declId: last).notZero then for each cd: chain loop {
         if (st.walk.resolve.aliasCyclesReported.has item: cd) then said = true
         st.walk.resolve.aliasCyclesReported.add item: cd
+        st.typing.refusedValues.add item: (statics.declOperationOf :st :ast declId: cd)
     }
     if said then return
     dn: ast.nodes.getView i: dnode

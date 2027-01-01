@@ -6162,6 +6162,7 @@ inferGenericCallSubs: function {
         :recvImplicit
     )
     bindGenericCallArgs :st :ast :call :ca :gparams :pNames
+    given: ListVal numbergiven
     kAiter: u64
     for kAiter < call.nargs loop {
         argId: zast.callArgAt :ast nid: call.nid i: kAiter
@@ -6236,10 +6237,54 @@ inferGenericCallSubs: function {
                 pnId: b.param
                 :avt
                 :mat
+                :given
             )
         }
     }
+    bindGivenNumbers :st :ast :subs :given
     moves.layArgLocks :st :ast mark: lockMark
+}
+
+# bindGivenNumbers -- the plain numbers `given` to a call's generic parameters, once every
+# other argument has bound what it gives: each takes the type its parameter has by
+# now, or gives it one (typeargs.bindWaitingNumbers), and has to fit in it.
+bindGivenNumbers: function {
+    st: zenv.ZSymbolTable
+    ast: Ast
+    subs: (IdMapV zast.nameid v: ztypes.tid)
+    given: (ListVal numbergiven).view
+} is {
+    numbers: IdMapV zast.nameid v: ztypes.tid
+    for each g: given loop (
+        typeargs.noteNumberArg
+        :st
+        :numbers
+        param: g.param
+        tid: g.tid
+        walked: g.walked
+    )
+    typeargs.bindWaitingNumbers :numbers :subs
+    for each g: given loop (
+        bindOrConflict
+        :st
+        :ast
+        arg: g.arg
+        :subs
+        holder: g.param
+        argTid: g.tid
+        walkedTid: g.walked
+    )
+}
+
+# numbergiven -- a plain number given to a generic parameter of a call
+numbergiven: record {
+    arg: argref
+    # the generic parameter
+    param: zast.nameid
+    # the type it binds the parameter to when no other argument does
+    tid: ztypes.tid
+    # the number's own type
+    walked: ztypes.tid
 }
 
 # textArgTid -- the type the value at `nid`, of type `avt`, is passed as to the
@@ -6324,9 +6369,10 @@ reportUntypedGenericArg: function {
 # bindValueArg -- what one value argument says about the call's generic
 # parameters, through the parameter `pnId` it binds (declared `ptid`, spelled
 # `holder`): a parameter declared as one of the function's own generic
-# parameters binds it -- a numeric one takes the argument's number -- an
-# instance over them unifies against the argument's own arguments, and any other
-# parameter binds nothing and checks the argument.
+# parameters binds it -- a numeric one takes the argument's number, and a plain
+# number waits for the other arguments (bindGivenNumbers) -- an instance
+# over them unifies against the argument's own arguments, and any other parameter
+# binds nothing and checks the argument.
 bindValueArg: function {
     st: zenv.ZSymbolTable
     ast: Ast
@@ -6342,6 +6388,8 @@ bindValueArg: function {
     pnId: zast.nameid
     avt: ztypes.tid
     mat: ztypes.tid
+    # the plain numbers given to the function's generic parameters
+    given: ListVal numbergiven
 } is {
     param: st.reg.genericParamNameOfTid :tdecl :ptid
     if (st.typing.isSingletonType tid: ptid) when param.notZero then {
@@ -6367,9 +6415,12 @@ bindValueArg: function {
         checkConcreteGenericArg :st :ast :arg :ptid :pnId vt: avt
         return
     }
-    if mat.notZero then {
-        bindOrConflict :st :ast :arg :subs :holder argTid: mat walkedTid: avt
+    if mat.isZero then return
+    if (isLiteralTypeId reg: st.reg tid: avt) then {
+        given.append (numbergiven :arg param: holder tid: mat walked: avt)
+        return
     }
+    bindOrConflict :st :ast :arg :subs :holder argTid: mat walkedTid: avt
 }
 
 # composePayloadRecord -- composeChildRecord for the payload at `nid`, of type
