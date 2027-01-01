@@ -510,6 +510,8 @@ Document: class {
     # the editor's version counter for `text`; a diagnostics notification
     # carries it, so the editor can tell one that is older than its buffer
     version: i64
+    # when `text` last changed, counted in changes of any document
+    changed: u64
 }
 
 # zlsWord -- every word zls reads off outside text: its command-line flags, the
@@ -605,6 +607,10 @@ Server: class {
     # each open document's project programs, as projPrograms read when it was
     # checked
     docPrograms: (Map String V: List String)
+    # how many times an open document's text was set
+    changes: u64
+    # `changes` when each group was last checked, whether or not its text parsed
+    checkedAt: (MapRV String v: u64)
     # the generated `z` unit as each of projPrograms reads it, by program
     entryLayers: (Map String V: zcheck.GenLayer)
     # the text of each open Picodoc document, by uri (pdoc)
@@ -1042,6 +1048,7 @@ Server: class {
                 rel = "\{un9}.z"
                 io.eprintln "zls: \{pth} is outside srcDir and systemDir; serving it from its open buffer"
             }
+            t.changes = t.changes + 1
             d: (
                 Document
                 uri: uo.copy
@@ -1051,6 +1058,7 @@ Server: class {
                 systemDir: t.systemDir.copy
                 text: to.copy
                 version: ver
+                changed: t.changes
             )
             key: uo.copy
             t.docs.set :key value: d
@@ -1070,6 +1078,8 @@ Server: class {
             if rem.some then {
                 d: rem.take
                 d.text = to.copy
+                t.changes = t.changes + 1
+                d.changed = t.changes
                 if vo.some then {
                     d.version = vo
                 }
@@ -1222,6 +1232,7 @@ Server: class {
         )
         mu: zsource.unitNameOf file: topRel.stringView
         gk: path.join a: t.srcDir.stringView b: topRel.stringView
+        t.checkedAt.set key: gk.copy value: t.changes
         r: (
             zcheck.check
             srcdirs: t.srcDirs
@@ -1576,6 +1587,7 @@ Server: class {
         if t.debounce when t.hasDirty then t.flushDirty
         idv: idValueOf :msg
         uo: json.textAt v: msg path: "params/textDocument/uri"
+        if uo.some then t.refresh uri: uo.stringView
         lo: json.intAt v: msg path: "params/position/line"
         co: json.intAt v: msg path: "params/position/character"
         line0: -1
@@ -1610,163 +1622,189 @@ Server: class {
                 t.srcDir = dsrc.take
                 t.systemDir = dsys.take
                 ck: t.checkKeyOf uri: uo.stringView
-                {
-                    sno: t.snapshots.getMut key: ck
-                    if sno.some then {
-                        res: Value.nul
-                        trigCh: String
-                        # a client that sends no context asks for every
-                        # reference, as Find References does
-                        inclDecl: true
-                        ido: json.boolAt v: msg path: "params/context/includeDeclaration"
-                        if ido.some then {
-                            inclDecl = ido
-                        }
-                        tco: json.textAt v: msg path: "params/context/triggerCharacter"
-                        if tco.some then {
-                            trigCh = tco.copy
-                        }
-                        if mode.completion then {
-                            res = (
-                                completionAnswer
-                                snap: sno
-                                docUri: uo.stringView
-                                docRel: drel.stringView
-                                docText: dtext.stringView
-                                :line0
-                                ch: ch0
-                                utf32: t.encUtf32
-                                trig: trigCh.stringView
-                                words: t.words
-                            )
-                        } else if mode.signatureHelp then {
-                            res = (
-                                signatureHelpAnswer
-                                snap: sno
-                                docRel: drel.stringView
-                                docText: dtext.stringView
-                                :line0
-                                ch: ch0
-                                utf32: t.encUtf32
-                            )
-                        } else {
-                            res = (
-                                navAnswer
-                                snap: sno
-                                docRel: drel.stringView
-                                docUri: uo.stringView
-                                srcDir: t.srcDir.stringView
-                                systemDir: t.systemDir.stringView
-                                docText: dtext.stringView
-                                :line0
-                                ch: ch0
-                                utf32: t.encUtf32
-                                :mode
-                                :inclDecl
-                            )
-                        }
-                        answer = res.take
-                    }
-                }
-                if mode.references when (
-                    t.searchesElsewhere
-                    uri: uo.stringView
-                    ck: ck.stringView
-                ) then {
-                    m3: (
-                        t.referencesElsewhere
+                if mode.completion then {
+                    answer = (
+                        t.completionAt
                         :msg
-                        own: answer
                         ck: ck.stringView
-                        uri: uo.stringView
-                        docPath: dpath.stringView
-                        docRel: drel.stringView
                         docUri: uo.stringView
+                        docRel: drel.stringView
                         docText: dtext.stringView
                         :line0
                         ch: ch0
                     )
-                    answer = m3.take
+                } else if mode.signatureHelp then {
+                    sno: t.snapshots.getMut key: ck
+                    if sno.some then answer = (
+                        signatureHelpAnswer
+                        snap: sno
+                        docRel: drel.stringView
+                        docText: dtext.stringView
+                        :line0
+                        ch: ch0
+                        utf32: t.encUtf32
+                    )
+                } else {
+                    # a client that sends no context asks for every reference, as Find
+                    # References does
+                    decls: json.boolAt v: msg path: "params/context/includeDeclaration"
+                    ask: (
+                        NavAsk
+                        :mode
+                        uri: uo.copy
+                        path: dpath.take
+                        relpath: drel.take
+                        text: dtext.take
+                        :line0
+                        ch: ch0
+                        utf32: t.encUtf32
+                        srcDir: t.srcDir.copy
+                        systemDir: t.systemDir.copy
+                        inclDecl: (decls.or d: true)
+                    )
+                    answer = t.navigate :ask ck: ck.stringView
                 }
             }
         }
         sendResult id: idv result: answer tp: t.transport
     }
 
-    # referencesElsewhere -- the references `own` answered from the document's
-    # check, with those every other program that loads its file answers: each
-    # other open document's check, and each program project.zd lists, checked
-    # when no open check is rooted there. A library unit is checked from itself, so its
-    # own program holds none of the units that use it. A program without the
-    # file answers nothing; a location already listed is listed once.
-    referencesElsewhere: function {
+    # completionAt -- the answer to a completion request, from the check `ck`
+    completionAt: function {
         t: this
         msg: Value.view
-        own: Value.view
-        # the document's own check
         ck: StringView
-        uri: StringView
-        docPath: StringView
-        docRel: StringView
         docUri: StringView
+        docRel: StringView
         docText: StringView
         line0: i64
         ch: i64
     } out Value is {
-        acc: mergeLocations a: own b: Value.nul
-        inclDecl: true
-        ido: json.boolAt v: msg path: "params/context/includeDeclaration"
-        if ido.some then {
-            inclDecl = ido
+        snap: t.snapshots.getMut key: ck.string
+        if snap.none then return Value.nul
+        trig: String
+        tco: json.textAt v: msg path: "params/context/triggerCharacter"
+        if tco.some then trig = tco.copy
+        return (
+            completionAnswer
+            :snap
+            :docUri
+            :docRel
+            :docText
+            :line0
+            :ch
+            utf32: t.encUtf32
+            trig: trig.stringView
+            words: t.words
+        )
+    }
+
+    # navigate -- the answer to `ask`: that of the document's own check `ck`, and for what
+    # asksElsewhere says those of the other programs that load the document
+    navigate: function {t: this ask: NavAsk.view ck: StringView} out Value is {
+        own: Value.nul
+        {
+            snap: t.snapshots.getMut key: ck.string
+            if snap.some then own = navAnswer :snap :ask
         }
+        if (t.asksElsewhere :ask :own :ck).not then return own
+        return (t.answersElsewhere :ask own: own.take :ck)
+    }
+
+    # asksElsewhere -- whether other programs than the document's own check `ck`, which
+    # answered `own`, are asked too: for every reference, and for what only a program that
+    # uses the document knows. A hover shows one declaration, the check's own first.
+    asksElsewhere: function {t: this ask: NavAsk.view own: Value.view ck: StringView} out bool is {
+        if ask.mode.hover and own.nul.not then return false
+        if (t.searchesElsewhere uri: ask.uri.stringView :ck).not then return false
+        if ask.mode.references then return true
+        return (t.namedByInstance :ask :ck)
+    }
+
+    # namedByInstance -- the name at the place is a member, or the label of a call of one,
+    # that the programs that use the document may know more of than its own check `ck`:
+    # the types that they give a generic parameter have it
+    namedByInstance: function {t: this ask: NavAsk.view ck: StringView} out bool is {
+        snap: t.snapshots.getMut key: ck.string
+        if snap.none then return false
+        docRel: ask.relpath.stringView
+        sp: fileSpans prog: snap.prog fsno: (docFsnoOf r: snap rel: docRel)
+        l1u: (ask.line0 + 1).u32.orPanic
+        lt: docLine text: ask.text.stringView lineno: l1u
+        cp1: cpColOf lineText: lt.stringView ch: ask.ch utf32: ask.utf32
+        at: bestSpanRow :snap :sp :docRel :l1u :cp1
+        if at < 0 then return false
+        nid: recordedAt :snap :sp row: (sp.rows.get i: at.u64.orPanic)
+        o: snap.st
+        if o.some then return (o.typing.byInstance.has item: nid)
+        return false
+    }
+
+    # answersElsewhere -- the answer `own` of the document's check `ck`, with those that
+    # every other program that loads its file gives: each other open document's check, and
+    # each program project.zd lists, checked when no open check is rooted there. A library
+    # unit is checked from itself, so its own program holds none of the units that use it. A
+    # program without the file answers nothing; a location already listed is listed once.
+    # A hover waits for no program to be checked.
+    answersElsewhere: function {
+        t: this ask: NavAsk.view own: Value.take ck: StringView
+    } out Value is {
+        mode: ask.mode
+        t.refreshAll
+        t.enterProjectOf file: ask.path.stringView
+        acc: joinAnswers :mode a: own.take b: Value.nul
         keys: List String
         for each k: t.snapshots loop {
             if k.stringView != ck then keys.append from: k.copy
         }
         for each k: keys loop {
-            so: t.snapshots.getMut key: k
-            if so.some then {
-                r: (
-                    navAnswer
-                    snap: so
-                    :docRel
-                    :docUri
-                    srcDir: t.srcDir.stringView
-                    systemDir: t.systemDir.stringView
-                    :docText
-                    :line0
-                    :ch
-                    utf32: t.encUtf32
-                    mode: navmode.references
-                    :inclDecl
-                )
-                acc = mergeLocations a: acc b: r
+            snap: t.snapshots.getMut key: k
+            if snap.some then {
+                r: navAnswer :snap :ask
+                acc = joinAnswers :mode a: acc.take b: r.take
             }
         }
-        for each ent: (t.programsOf :uri) loop {
-            if (t.entryOpen entry: ent.stringView).not then {
-                t.checkEntry entry: ent.stringView :docPath
-                eo: t.entrySnap.getMut key: ent.copy
-                if eo.some then {
-                    r: (
-                        navAnswer
-                        snap: eo
-                        :docRel
-                        :docUri
-                        srcDir: t.srcDir.stringView
-                        systemDir: t.systemDir.stringView
-                        :docText
-                        :line0
-                        :ch
-                        utf32: t.encUtf32
-                        mode: navmode.references
-                        :inclDecl
-                    )
-                    acc = mergeLocations a: acc b: r
+        for each entry: (t.programsOf uri: ask.uri.stringView) loop {
+            if (t.entryOpen entry: entry.stringView).not then {
+                if mode.hover.not then (
+                    t.checkEntry
+                    entry: entry.stringView
+                    docPath: ask.path.stringView
+                )
+                snap: t.entrySnap.getMut key: entry.copy
+                if snap.some then {
+                    r: navAnswer :snap :ask
+                    acc = joinAnswers :mode a: acc.take b: r.take
                 }
             }
         }
         return acc
+    }
+
+    # refreshAll -- refresh every open document
+    refreshAll: function {t: this} is {
+        uris: List String
+        for each uri: t.docs loop uris.append from: uri.copy
+        for each uri: uris loop t.refresh uri: uri.stringView
+    }
+
+    # refresh -- check the open document `uri` again when its check is out of date
+    refresh: function {t: this uri: StringView} is {
+        ck: t.checkKeyOf :uri
+        if (t.outOfDate ck: ck.stringView) then t.recomputeFor :uri
+    }
+
+    # outOfDate -- an open document that the check `ck` read has another text since: a change
+    # checks the changed document's own group only
+    outOfDate: function {t: this.view ck: StringView} out bool is {
+        snap: t.snapshots.get key: ck.string
+        if snap.none then return false
+        at: (t.checkedAt.get key: ck.string).or d: 0
+        for each uri: t.docs loop {
+            doc: t.docs.get key: uri
+            if doc.some when doc.changed > at when (readsOtherText :snap :doc) then return true
+        }
+        return false
     }
 
     # snapMainIs -- the group check `key` is rooted at unit `unitName`
@@ -2616,6 +2654,15 @@ docFsnoOf: function {r: zcheck.CheckResult.view rel: StringView} out zvfs.fsno i
     return found
 }
 
+# readsOtherText -- the check `snap` read the document `doc`, with another text than it has
+readsOtherText: function {snap: zcheck.CheckResult.view doc: Document.view} out bool is {
+    fs: docFsnoOf r: snap rel: doc.relpath.stringView
+    if fs.isZero then return false
+    f: snap.vfs.open dentryid: fs
+    if f.file then return f.stringView != doc.text
+    return true
+}
+
 # docUnitDecl -- the declaration of the document's unit, where a card shown for
 # it reads a bare type name; 0 when no loaded unit comes from the document.
 docUnitDecl: function {
@@ -2697,6 +2744,19 @@ refDeclOf: function {o: (Option zenv.ZSymbolTable).view nid: zast.nodeid} out zt
     } case none then {
         return ztypes.declid.zero
     }
+}
+
+# alsoRefDeclsOf -- what the name at node `nid` refers to besides refDeclOf's declaration: a
+# member read from a value of a generic parameter's type is one of each type that the
+# program uses there. None for any other name.
+alsoRefDeclsOf: function {
+    o: (Option zenv.ZSymbolTable).view nid: zast.nodeid
+} out ListVal ztypes.declid is {
+    if o.some then {
+        others: o.typing.alsoRefDecls.get key: nid
+        if others.some then return others.copy
+    }
+    return (ListVal ztypes.declid)
 }
 
 # the generic parameter declared or referenced at node `nid`, or 0.
@@ -4642,6 +4702,13 @@ navResolve: function {
     hit: sp.rows.get i: bi
     hnm: sp.names.get i: bi
     w: hit.colHi - hit.colLo
+    # an argument's label that names nothing known is not the value beside it
+    if hit.kind.declaration when (labelledArg :snap :sp row: hit).notZero when (
+        labelDeclOf
+        :snap
+        :sp
+        row: hit
+    ).isZero then return (optionval.none navhit)
     hnid: labelSubject :snap :sp row: hit
     base: navTargetByKind :snap :hnid kind: hit.kind
     # a `for` binding is its variable, as its uses are
@@ -5412,7 +5479,8 @@ hoverCallNotes: function {
 # navDefinitionAnswer -- the Location a resolved hit points at: the file top for
 # a unit, otherwise the node that declares it. A parameter is declared at its
 # name; its variable's node is the type it is declared with. A `for` binding's
-# variable is at its arm; its node is the collection.
+# variable is at its arm; its node is the collection. An array of Locations for a
+# member that is one of each of several types (alsoRefDeclsOf).
 navDefinitionAnswer: function {
     snap: zcheck.CheckResult
     sp: Spans.view
@@ -5445,10 +5513,17 @@ navDefinitionAnswer: function {
         )
     }
     if dn.isZero then return Value.nul
-    return (
+    nodes: ListVal zast.nodeid
+    nodes.append (sp.bindingArmOf nid: dn)
+    named: recordedAt :snap :sp row: (sp.rows.get i: hit.idx)
+    for each other: (alsoRefDeclsOf o: snap.st nid: named) loop {
+        nodes.append (declNodeOf o: snap.st declId: other)
+    }
+    arr: newArr
+    for each nid: nodes loop arr.items.append (
         locationValue
         :snap
-        nid: (sp.bindingArmOf nid: dn)
+        :nid
         width: hit.width
         :docRel
         :docUri
@@ -5457,6 +5532,8 @@ navDefinitionAnswer: function {
         :docText
         :utf32
     )
+    if arr.items.length == 1 then return arr.items.pop
+    return (Value.array arr)
 }
 
 # reftarget -- what the references to a hit are, each zero when the hit is not
@@ -5514,6 +5591,28 @@ referencesTargetOf: function {
     if od.isZero when dd.notZero when (listOfDeclOpt o: snap.st declId: dd) == dd then od = dd
     if owner.isZero then owner = declOwnerOf o: snap.st declId: od
     return (reftarget :vid declId: od :owner :name)
+}
+
+# referencesTargetsOf -- what the references to a hit are of: referencesTargetOf, and each
+# other declaration that the hit's name refers to
+referencesTargetsOf: function {
+    snap: zcheck.CheckResult sp: Spans.view hit: navhit
+} out ListVal reftarget is {
+    row: sp.rows.get i: hit.idx
+    targets: ListVal reftarget
+    targets.append (referencesTargetOf :snap :sp :hit name: row.name)
+    others: alsoRefDeclsOf o: snap.st nid: (recordedAt :snap :sp :row)
+    for each other: others loop {
+        vid: paramVarOf :snap declId: other
+        declId: other
+        owner: ztypes.tid
+        if vid.isZero then {
+            declId = spelledOrigin :snap declId: other name: row.name
+            owner = declOwnerOf o: snap.st :declId
+        }
+        targets.append (reftarget :vid :declId :owner name: row.name)
+    }
+    return targets
 }
 
 # declRowTarget -- what declaration row `hit` declares: the variable it binds
@@ -5592,16 +5691,21 @@ reexportOriginStep: function {
 
 # labelDeclOf -- the declaration label row `row` names, as the check recorded it on the
 # argument (ztypecheck.recordNames): a parameter of what is called, or a field of the
-# type that is built; 0 when the row labels no argument, or names nothing. The label is
-# the argument's declaration row, or a `:x`, whose value is its label; the value's own
-# rows share the argument's node and are no label.
+# type that is built; 0 when the row labels no argument, or names nothing.
 labelDeclOf: function {snap: zcheck.CheckResult sp: Spans.view row: spanrow} out ztypes.declid is {
-    if row.kind.use then {
-        if (snap.prog.nodes.get i: row.nodeid).labelvalue.not then return ztypes.declid.zero
-    } else if row.kind.declaration.not then return ztypes.declid.zero
-    arg: (sp.argOf.get key: row.nodeid).or d: zast.nodeid
+    arg: labelledArg :snap :sp :row
     if arg.isZero then return ztypes.declid.zero
     return (refDeclOf o: snap.st nid: arg)
+}
+
+# labelledArg -- the argument that label row `row` labels, 0 when it labels none. The label
+# is the argument's declaration row, or a `:x`, whose value is its label; the value's own
+# rows share the argument's node and are no label.
+labelledArg: function {snap: zcheck.CheckResult sp: Spans.view row: spanrow} out zast.nodeid is {
+    if row.kind.use then {
+        if (snap.prog.nodes.get i: row.nodeid).labelvalue.not then return zast.nodeid
+    } else if row.kind.declaration.not then return zast.nodeid
+    return ((sp.argOf.get key: row.nodeid).or d: zast.nodeid)
 }
 
 # paramVarOf -- the variable parameter declaration `declId` binds in its
@@ -5748,18 +5852,51 @@ RefFile: class {
     }
 }
 
+# recordedAt -- the node that the check recorded the name of row `row` on: a label's is its
+# argument
+recordedAt: function {snap: zcheck.CheckResult sp: Spans.view row: spanrow} out zast.nodeid is {
+    arg: labelledArg :snap :sp :row
+    if arg.notZero then return arg
+    return row.nodeid
+}
+
+# declOpsOfAll -- declOpsOf every one of `targets`
+declOpsOfAll: function {
+    snap: zcheck.CheckResult targets: (ListVal reftarget).view
+} out ListVal zast.nodeid is {
+    ops: ListVal zast.nodeid
+    for each tg: targets loop ops.extend from: (declOpsOf :snap :tg)
+    return ops
+}
+
+# rowRefersToAny -- rowRefersTo for the first of `targets` that the row refers to
+rowRefersToAny: function {
+    snap: zcheck.CheckResult
+    sp: Spans.view
+    targets: (ListVal reftarget).view
+    row: spanrow
+    ops: (ListVal zast.nodeid).view
+} out u8 is {
+    for each tg: targets loop {
+        kind: rowRefersTo :snap :sp :tg :row :ops
+        if kind > 0 then return kind
+    }
+    return 0
+}
+
 # rowRefersTo -- what span row `row` is to `tg`: 0 nothing, 1 a reference, 2 a
 # declaration. A variable's uses and bindings by its id; otherwise a row spelled
 # as the target is -- a declaration by the node it is rowed on (`ops`), a member
 # by its owner when the target has one, a use by the declaration it resolves
-# to, a labelled argument by the parameter or field it names. A type's own name is a
+# to, a labelled argument by the parameter or field it names, and a member or a label
+# that is one of each of several types by any of them. A type's own name is a
 # reference to the `create` that it calls.
 rowRefersTo: function {
     snap: zcheck.CheckResult
     sp: Spans.view
     tg: reftarget
     row: spanrow
-    # declOpsOf the target
+    # declOpsOf every target
     ops: (ListVal zast.nodeid).view
 } out u8 is {
     if tg.vid.notZero then {
@@ -5780,6 +5917,8 @@ rowRefersTo: function {
     if tg.vid.isZero when (rowUsesDecl :snap :sp :tg :row) then return 1
     if tg.declId.isZero then return 0
     if (labelDeclOf :snap :sp :row) == tg.declId then return 1
+    others: alsoRefDeclsOf o: snap.st nid: (recordedAt :snap :sp :row)
+    if (others.contains item: tg.declId) then return 1
     return 0
 }
 
@@ -5903,8 +6042,8 @@ navReferencesAnswer: function {
     # the target's declarations are listed too
     inclDecl: bool
 } out Value is {
-    tg: referencesTargetOf :snap :sp :hit name: (sp.rows.get i: hit.idx).name
-    ops: declOpsOf :snap :tg
+    targets: referencesTargetsOf :snap :sp :hit
+    ops: declOpsOfAll :snap :targets
     arr: newArr
     # the last row taken: a `:this` parameter's declaration row and its use row
     # are one node and one span, which is one reference
@@ -5915,7 +6054,7 @@ navReferencesAnswer: function {
     fi: u64
     for each refRow: sp.rows loop {
         n2: refRow.nodeid
-        rk: rowRefersTo :snap :sp :tg row: refRow :ops
+        rk: rowRefersToAny :snap :sp :targets row: refRow :ops
         add: (rk == 1) or ((rk == 2) and inclDecl)
         if add when n2 == lastNid when refRow.colLo == lastCol then add = false
         fs: zvfs.fsno
@@ -5961,68 +6100,98 @@ textAtKey: function {m: (Map String V: String).view key: StringView} out String 
     }
 }
 
-# mergeLocations -- the references answers `a` and `b` as one: `a`'s, then
-# `b`'s in the files `a` lists none in. Two programs that load a file read the
-# same source and find the same rows in it, so a file is answered once; null
-# when neither is an array.
-mergeLocations: function {a: Value.view b: Value.view} out Value is {
-    if a.array.not when b.array.not then return Value.nul
+# joinAnswers -- the answers `a` and `b` of two checks as one: of a hover the first that says
+# something, and else an array of `a`'s Locations and then those of `b` that `a` has not.
+# Two programs that load a file find most of the same places in it, and each its own types
+# at a member of a generic parameter's value. Null when neither answered.
+joinAnswers: function {mode: navmode a: Value.take b: Value.take} out Value is {
+    if a.nul and b.nul then return Value.nul
+    if mode.hover then {
+        if a.nul then return b
+        return a
+    }
+    places: Places
+    places.addAll from: a
+    places.addAll from: b
     arr: newArr
-    had: Set String
-    appendLocations :arr :had from: a skipHad: false
-    appendLocations :arr :had from: b skipHad: true
+    arr swap places.arr
     return (Value.array arr)
 }
 
-# appendLocations -- append to `arr` each Location of answer `from`, rebuilt
-# from its uri and range, and note its uri in `had`; with `skipHad`, only those
-# in a file `had` held before
-appendLocations: function {arr: Arr had: Set String from: Value.view skipHad: bool} is {
-    match (
-        from
-    ) case array then {
-        before: Set String
-        if skipHad then for each h: had loop before.add item: h.copy
-        for each l: from.items loop {
-            us: String
-            u: json.textAt v: l path: "uri"
-            if u.some then {
-                us = u.copy
-            }
-            if (before.has item: us).not then {
-                had.add item: us.copy
-                arr.items.append (
-                    locationObj
-                    uri: us.stringView
-                    line0: ((json.intAt v: l path: "range/start/line").or d: 0).u32.orPanic
-                    c0: ((json.intAt v: l path: "range/start/character").or d: 0).u32.orPanic
-                    c1: ((json.intAt v: l path: "range/end/character").or d: 0).u32.orPanic
-                )
-            }
-        }
-    } else null
+# Places -- the Locations of an answer, each place once
+Places: class {
+    arr: Arr
+    # where the Locations in each file begin, by its uri
+    seen: (Map String V: SetVal zast.nodepos)
+} as {
+    # an answer without a Location
+    create: function {} out this is {
+        return (meta.create arr: newArr seen: (Map String V: SetVal zast.nodepos))
+    }
+
+    # add the Locations of the answer `from`, one or an array of them
+    addAll: function {p: this from: Value.view} is {
+        one: from.object
+        if one then p.add :from
+        if from.array then for each l: from.items loop p.add from: l
+    }
+
+    # add the Location `from`, rebuilt from its uri and range, unless its place is there
+    add: function {p: this from: Value.view} is {
+        uri: String
+        u: json.textAt v: from path: "uri"
+        if u.some then uri = u.copy
+        line0: ((json.intAt v: from path: "range/start/line").or d: 0).u32.orPanic
+        c0: ((json.intAt v: from path: "range/start/character").or d: 0).u32.orPanic
+        c1: ((json.intAt v: from path: "range/end/character").or d: 0).u32.orPanic
+        if (p.seen.has key: uri).not then (
+            p.seen.set
+            key: uri.copy
+            value: SetVal zast.nodepos
+        )
+        inFile: p.seen.getMut key: uri
+        if inFile.none then return
+        at: zast.nodepos line: line0 col: c0
+        if (inFile.has item: at) then return
+        inFile.add item: at
+        p.arr.items.append (locationObj uri: uri.stringView :line0 :c0 :c1)
+    }
 }
 
-# navAnswer -- definition (1), hover (2), references (3) from the
-# last-good snapshot.
-navAnswer: function {
-    snap: zcheck.CheckResult
-    docRel: StringView
-    docUri: StringView
-    srcDir: StringView
-    systemDir: StringView
-    docText: StringView
+# NavAsk -- a definition, hover or references request: what it asks, and for which place of
+# the document
+NavAsk: class {
+    mode: navmode
+    uri: String
+    path: String
+    # the document's path relative to its project's root
+    relpath: String
+    text: String
+    # the place, counted from 0 as the client does
     line0: i64
     ch: i64
+    # the client counts characters, not units of utf-16
     utf32: bool
-    mode: navmode
+    # the folders that an answer's files are found in
+    srcDir: String
+    systemDir: String
     # references: list the target's declarations too
     inclDecl: bool
-} out Value is {
-    l1: line0 + 1
-    l1u: l1.u32.orPanic
+}
+
+# navAnswer -- what `snap` knows of the name at the place that `ask` is for. Null where it
+# read no such document, or nothing is named there.
+navAnswer: function {snap: zcheck.CheckResult ask: NavAsk.view} out Value is {
+    mode: ask.mode
+    docRel: ask.relpath.stringView
+    docUri: ask.uri.stringView
+    docText: ask.text.stringView
+    srcDir: ask.srcDir.stringView
+    systemDir: ask.systemDir.stringView
+    utf32: ask.utf32
+    l1u: (ask.line0 + 1).u32.orPanic
     lt: docLine text: docText lineno: l1u
-    cp1: cpColOf lineText: lt.stringView :ch :utf32
+    cp1: cpColOf lineText: lt.stringView ch: ask.ch :utf32
     # references search every file; the rest read the document's own
     sp: Spans.create
     if mode.references then {
@@ -6070,7 +6239,7 @@ navAnswer: function {
         :systemDir
         :docText
         :utf32
-        :inclDecl
+        inclDecl: ask.inclDecl
     )
 }
 
@@ -9794,6 +9963,8 @@ serveFrom: function {p: cli.Parsed.view} is {
         snapMain: (Map String V: String)
         projPrograms: List String
         docPrograms: (Map String V: List String)
+        changes: 0
+        checkedAt: (MapRV String v: u64)
         entryLayers: (Map String V: zcheck.GenLayer)
         pages: (Map String V: String)
         entrySnap: (Map String V: zcheck.CheckResult)
