@@ -1349,12 +1349,12 @@ Ast: class {
     # exclusive lock on `this` for the call, so no node view (this.nodes.get)
     # may be live at the call site -- mint sites hold none (the ordinal site
     # drops its view first).
-    internString: function {t: this text: StringView} out nameid is {
+    internString: function {t: this text: StringView.view} out nameid is {
         return (poolSet pool: t.names :text)
     }
 
     # literalAdd -- a string literal's run of text, stored as a new row
-    literalAdd: function {t: this text: StringView} out litid is {
+    literalAdd: function {t: this text: StringView.view} out litid is {
         from: t.literalBytes.length
         t.literalBytes.append text
         return (t.literalClose :from)
@@ -1698,7 +1698,7 @@ StringPool: class {
     # probeSlot -- the slot index for s, whose hash is h: either holds s's id
     # or is the empty slot where s would insert. Requires a non-empty slot
     # table. Only a slot whose text hashed the same is compared byte by byte.
-    probeSlot: function {t: this.view s: StringView h: u64} out u64 is {
+    probeSlot: function {t: this.view s: StringView.view h: u64} out u64 is {
         mask: t.slots.length - 1
         idx: h & mask
         for true loop {
@@ -1716,7 +1716,7 @@ StringPool: class {
     # set -- intern s, copying the bytes only on first sight. A one-byte text is
     # answered from `byteIds` once it has been seen, so the ids are the ones the
     # probe would have given, in the same order.
-    set: function {t: this s: StringView} out nameid is {
+    set: function {t: this s: StringView.view} out nameid is {
         if s.length == 1 then {
             if t.byteIds.length == 0 then t.byteIds.resize to: 256
             b: ((s.byteAt 0).or d: 0).u64
@@ -1730,7 +1730,7 @@ StringPool: class {
     }
 
     # intern -- set's probe and insert, for any text.
-    intern: function {t: this s: StringView} out nameid is {
+    intern: function {t: this s: StringView.view} out nameid is {
         t.reserve
         h: s.fastHash
         si: t.probeSlot :s :h
@@ -1772,7 +1772,7 @@ StringPool: class {
 
     # find -- the id of an already-interned text (0 when absent).
     # Read-only: never interns, never grows the slot table.
-    find: function {t: this.view s: StringView} out nameid is {
+    find: function {t: this.view s: StringView.view} out nameid is {
         if t.slots.length == 0 then return nameid
         si: t.probeSlot :s h: s.fastHash
         return (t.slots.get i: si)
@@ -1786,7 +1786,7 @@ StringPool: class {
 
     # eq -- does id's text equal s? Zero-allocation compare; id 0 (absent)
     # reads the sentinel, so it equals only the empty view.
-    eq: function {t: this.view id: nameid s: StringView} out bool is {
+    eq: function {t: this.view id: nameid s: StringView.view} out bool is {
         text: t.texts.get i: id
         return text.stringView == s
     }
@@ -2379,7 +2379,7 @@ Vocab: class {
     }
 
     # slotOf -- `text`'s slot in the block, `none` when it is not one of its words
-    slotOf: function {t: this.view text: StringView} out u64 is {
+    slotOf: function {t: this.view text: StringView.view} out u64 is {
         id: t.pool.find s: text
         if id.isZero then return t.none
         return id.u32.u64 - 1
@@ -2389,21 +2389,21 @@ Vocab: class {
 # poolFind -- the pool id of an already-interned name (0 when absent). Takes
 # the pool as a sibling arg so a caller holding a view into another Ast field
 # (the node table) does not lock the whole carrier -- read-only, never interns.
-poolFind: function {pool: StringPool.view text: StringView} out nameid is {
+poolFind: function {pool: StringPool.view text: StringView.view} out nameid is {
     return (pool.find s: text)
 }
 
 # poolSet -- intern `text`, returning its 1-based pool id. Mutating
 # counterpart of poolFind: takes the pool itself so a caller holding a view
 # into a sibling Ast field (the node table) does not lock the whole carrier.
-poolSet: function {pool: StringPool text: StringView} out nameid is {
+poolSet: function {pool: StringPool text: StringView.view} out nameid is {
     return (pool.set s: text)
 }
 
 # poolTextEq -- compare an interned name's text without copying. Takes the
 # pool itself so a caller holding a view into a sibling Ast field (the node
 # table) does not lock the whole carrier.
-poolTextEq: function {pool: StringPool.view ref: nameid s: StringView} out bool is {
+poolTextEq: function {pool: StringPool.view ref: nameid s: StringView.view} out bool is {
     return (pool.eq id: ref :s)
 }
 
@@ -2414,7 +2414,7 @@ poolTextCopy: function {pool: StringPool.view ref: nameid} out String is {
 }
 
 # nameTextEq -- compare an interned name's text without copying.
-nameTextEq: function {ast: Ast.view ref: nameid s: StringView} out bool is {
+nameTextEq: function {ast: Ast.view ref: nameid s: StringView.view} out bool is {
     return (poolTextEq pool: ast.names :ref :s)
 }
 
@@ -3494,7 +3494,7 @@ kidsAdd: function {kids: ListVal nodeid xs: (ListVal nodeid).view} out kidspan i
 # just to read it once. The window pins its source SHARED for its lifetime,
 # which is why `kids` and the window's source must be different lists -- every
 # caller appends to the node's own kid table and windows a clone.
-kidsAddWindow: function {kids: ListVal nodeid xs: ListViewVal nodeid} out kidspan is {
+kidsAddWindow: function {kids: ListVal nodeid xs: (ListViewVal nodeid).view} out kidspan is {
     n: xs.length
     if n == 0 then return (kidspan first: 0 count: 0)
     f: kids.length.u32.orPanic

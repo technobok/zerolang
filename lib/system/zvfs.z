@@ -245,7 +245,7 @@ OpenResult: union {
 ZVfsProvider: protocol {
     # resolve one path component `name` under `parent`, answering this
     # provider's own node id, or 0 for NOTFOUND
-    walk: function {t: this name: StringView parent: u32} out u32
+    walk: function {t: this name: StringView.view parent: u32} out u32
     # read the item: a file's contents, a folder's entry names, or why it could
     # not be read
     open: function {t: this.view item: u32} out OpenResult
@@ -269,7 +269,7 @@ NullProvider: class {
 } as {
     zvfsProvider: ZVfsProvider.implement
     # always NOTFOUND: the null provider resolves nothing
-    walk: function {t: this name: StringView parent: u32} out u32 is {
+    walk: function {t: this name: StringView.view parent: u32} out u32 is {
         name.drop
         parent.drop
         return 1
@@ -391,7 +391,7 @@ StringProvider: class {
 
     # Internal: record a parent->child edge in the children map and the
     # parent's kids. Builds the composite "<parentid>:<name>" key directly.
-    addChild: function {t: this parentid: u32 name: StringView childid: u32.take} is {
+    addChild: function {t: this parentid: u32 name: StringView.view childid: u32.take} is {
         key: "\{parentid.u64}:\{name}"
         t.children.set key: key.take value: childid
         (t.nodes.getMut i: parentid).kids.append childid
@@ -399,7 +399,7 @@ StringProvider: class {
 
     # resolve `name` under `parent` through the children map -- no filesystem is
     # touched
-    walk: function {t: this name: StringView parent: u32} out u32 is {
+    walk: function {t: this name: StringView.view parent: u32} out u32 is {
         key: "\{parent}:\{name}"
         r: t.children.get key: key.copy
         match (
@@ -535,7 +535,7 @@ FSProvider: class {
 
     # resolve `name` under `parent` against the real filesystem, caching the
     # answer so the syscall happens once
-    walk: function {t: this name: StringView parent: u32} out u32 is {
+    walk: function {t: this name: StringView.view parent: u32} out u32 is {
         rel: joinPath parent: (t.pathtable.get i: parent).path.stringView :name
         # Cache lookup first; repeat walks short-circuit here.
         cached: t.pathcache.get key: rel.copy
@@ -774,7 +774,7 @@ ZVfs: class {
     # arms panic. On a cache miss: ask provider.walk +
     # provider.stat, translate to a file/directory/notfound dentry,
     # append to the entry table, record the name + cache.
-    walk: function {t: this parent: fsno name: StringView} out fsno is {
+    walk: function {t: this parent: fsno name: StringView.view} out fsno is {
         # cache lookup
         cachekey: "\{parent}:\{name}"
         cached: t.walkCache.get key: cachekey
@@ -1022,7 +1022,7 @@ ZVfs: class {
     # same-named entry in another root cannot stand in for it. Under a shadow
     # pair the same directory in the partner tree is searched too; when both
     # hold it, the answer is a mount over the two, the overlay first.
-    siblingDir: function {t: this fileid: fsno name: StringView} out fsno is {
+    siblingDir: function {t: this fileid: fsno name: StringView.view} out fsno is {
         par: t.parentOf dentryid: fileid
         near: t.walk parent: par :name
         if t.shadow.active.not then return near
@@ -1279,7 +1279,7 @@ ZVfs: class {
     # overwritten so future walks route to the new mount. A FILE root
     # (registerFS on a file) is bound by `_bindFile` instead.
     bind: function {
-        t: this parentid: fsno name: StringView newid: fsno kind: bindkind
+        t: this parentid: fsno name: StringView.view newid: fsno kind: bindkind
     } out fsno is {
         if (t.arm dentryid: newid) == nodekind.file then {
             return (t._bindFile :parentid :name fileid: newid :kind)
@@ -1306,14 +1306,14 @@ ZVfs: class {
 
     # _cacheWalk -- route every later walk of parent/name to `at`: a bind
     # overrides whatever was resolved there before.
-    _cacheWalk: function {t: this parent: fsno name: StringView at: fsno} is {
+    _cacheWalk: function {t: this parent: fsno name: StringView.view at: fsno} is {
         cachekey: "\{parent}:\{name}"
         t.walkCache.set key: cachekey.take value: at
     }
 
     # _noteBound -- record `name` as bound under `parent`, so a read of the
     # parent lists it
-    _noteBound: function {t: this parent: fsno name: StringView} is {
+    _noteBound: function {t: this parent: fsno name: StringView.view} is {
         if (t.bound.has key: parent).not then t.bound.set key: parent value: List String
         got: t.bound.getMut key: parent
         match (
@@ -1328,7 +1328,7 @@ ZVfs: class {
     # now IS the file. The file takes the parent and the name it is bound at,
     # so its path, and a sibling lookup beside it, read from there.
     _bindFile: function {
-        t: this parentid: fsno name: StringView fileid: fsno kind: bindkind
+        t: this parentid: fsno name: StringView.view fileid: fsno kind: bindkind
     } out fsno is {
         if kind.instead.not then panic "ZVfs.bind: a file is bound `instead`; it has no entries to layer"
         e: t.entrytable.entries.get i: fileid
@@ -1358,7 +1358,7 @@ ZVfs: class {
 # joinPath -- glue two path components with a single "/". Either side may be
 # empty: a "" root adds no leading slash, and a "" name -- a file root, which
 # is its whole path -- adds no trailing one.
-joinPath: function {parent: StringView name: StringView} out String is {
+joinPath: function {parent: StringView.view name: StringView.view} out String is {
     if parent.length == 0 then return name.string
     if name.length == 0 then return parent.string
     return "\{parent}/\{name}"
@@ -1366,7 +1366,7 @@ joinPath: function {parent: StringView name: StringView} out String is {
 
 # baseName -- the last component of a "/"-separated path: the name an entry
 # is listed by in its folder.
-baseName: function {path: StringView} out String is {
+baseName: function {path: StringView.view} out String is {
     cut: path.lastIndexOf needle: "/"
     match (
         cut
