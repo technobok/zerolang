@@ -1144,10 +1144,12 @@ coercePositionalArg: function {
     # the positional slot's parameter name
     pnId: zast.nameid
     arg: argref
+    # the argument is the right side of an operator
+    operand: bool
 } is {
     cpidP: (st.typing.declChildOfId parentTypeId: effId nameId: pnId).or d: ztypes.tid.zero
     if cpidP.isZero then return
-    checkArgTypeMismatch :st :ast ptid: cpidP :vt :pnId :arg
+    checkArgTypeMismatch :st :ast ptid: cpidP :vt :pnId :arg :operand
 }
 
 # argMismatchSkipped -- the argument/parameter pairs a plain type compare does
@@ -1240,6 +1242,8 @@ checkNumericCoercion: function {
     lineno: u32
     # the column the report points at
     colno: u32
+    # the value is the right side of an operator, whose left side is a `dstTid`
+    operand: false
 } is {
     if dstTid.isZero then return
     if srcTid.isZero then return
@@ -1288,6 +1292,9 @@ checkNumericCoercion: function {
     dstSpelled: specWrittenName :st :ast tid: dstTid
     msg: "'\{srcSpelled}' does not convert to '\{dstSpelled}' without loss, so it cannot stand in for one"
     hint: "convert it where the loss is visible -- `\{dstSpelled}` returns a result: `v.\{dstSpelled}.or d: <fallback>`"
+    if operand when (losslessConvTo :st :ast from: dstTid to: srcTid) then {
+        hint = "convert the '\{dstSpelled}' on the left instead, which loses nothing: `v.\{srcSpelled}`"
+    }
     note: String
     addErrorWithHint :st :nodeid :lineno :colno e: zast.err.typeError :msg :note :hint width: 1
 }
@@ -1570,6 +1577,8 @@ checkArgTypeMismatch: function {
     vt: ztypes.tid
     pnId: zast.nameid
     arg: argref
+    # checkNumericCoercion's
+    operand: false
 } is {
     if ptid.isZero or vt.isZero or (refuseNeverArgument :st :ast :vt :arg) then return
     if (st.typing.isSingletonType tid: ptid) then {
@@ -1593,6 +1602,7 @@ checkArgTypeMismatch: function {
             nodeid: arg.nid
             lineno: arg.lineno
             colno: arg.colno
+            :operand
         )
     }
     checkArgFits :st :ast :ptid :vt :pnId :arg owning: false
