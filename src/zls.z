@@ -2160,10 +2160,9 @@ Spans: class {
     lastPos: zast.nodepos
     # the walk descends into subunits, whose bodies are other files
     wholeProgram: bool
-    # the call each labelled argument is written in, keyed by the argument's
-    # value node, which its rows are keyed on. A call and its labels sit in one
-    # file, so a file's walk has them all.
-    argCall: (IdMapV zast.nodeid v: zast.nodeid)
+    # each labelled argument, keyed by its value node, which its rows are keyed
+    # on
+    argOf: (IdMapV zast.nodeid v: zast.nodeid)
     # each `for` binding's arm, keyed by its value node, which its row is keyed
     # on: the checker binds the loop variable on that node, or on the
     # `E.iterate` node it mints for the arm
@@ -2194,7 +2193,7 @@ Spans: class {
             ranges: ListVal rangerow
             lastPos: (zast.nodepos line: 0 col: 0)
             wholeProgram: false
-            argCall: (IdMapV zast.nodeid v: zast.nodeid)
+            argOf: (IdMapV zast.nodeid v: zast.nodeid)
             forArm: (IdMapV zast.nodeid v: zast.nodeid)
             caseArm: (IdMapV zast.nodeid v: casearm)
             templateLiterals: IdSet zast.nodeid
@@ -2334,7 +2333,7 @@ Spans: class {
             # argument: the path to m is read beside it
             wm: ast.writtenAs.get key: n.callable
             if wm.some then t.walkOwningCall :ast args: n.arguments path: wm
-            t.noteArguments :ast callId: n.nodeid args: n.arguments
+            t.noteArguments :ast args: n.arguments
             t.walkRange :ast nodeid: n.nodeid startPos: pos :kids kind: rangekind.call
             return
         } case functiondef then {
@@ -2420,15 +2419,14 @@ Spans: class {
         } else null
     }
 
-    # noteArguments -- record call `callId` against each of its labelled
-    # arguments
-    noteArguments: function {t: this ast: Ast.view callId: zast.nodeid args: zast.kidspan} is {
+    # noteArguments -- record each labelled argument of a call against its value
+    noteArguments: function {t: this ast: Ast.view args: zast.kidspan} is {
         for each armId: (zast.kidsOf :ast span: args) loop {
             arm: ast.nodes.getView i: armId
             if arm.namedoperation when arm.name.notZero when (ast.made.has item: armId).not then (
-                t.argCall.set
+                t.argOf.set
                 key: arm.operation
-                value: callId
+                value: armId
             )
         }
     }
@@ -4566,23 +4564,6 @@ isUnitTidOpt: function {o: (Option zenv.ZSymbolTable).view tid: ztypes.tid} out 
     }
 }
 
-# typeNamedAs -- type `tid` is declared with the name `nameId`: the name in a
-# construction names the type, where a value of the type would not. A unit is
-# not asked, and an instance is named by its application, never by a name.
-typeNamedAs: function {
-    o: (Option zenv.ZSymbolTable).view ast: Ast.view tid: ztypes.tid nameId: zast.nameid
-} out bool is {
-    # a unit's name resolves through the unit lookup, which knows its file
-    if (isUnitTidOpt :o :tid) then return false
-    match (
-        o
-    ) case some then {
-        return (ztypecheck.typeNameIdOf reg: o.reg :ast :tid) == nameId
-    } case none then {
-        return false
-    }
-}
-
 # navTargetRefine -- the legs that need the Decl. An OPERATOR: the method the
 # checker bound carries the doc, and surfaceDeclOfType finds the declaration
 # that declares it. A generic parameter's own declaration: its table, not
@@ -4599,8 +4580,6 @@ navTargetRefine: function {
     hnid: zast.nodeid
     # the hit's name text
     hnm: StringView
-    # the hit's name
-    hnmId: zast.nameid
     kind: hitkind
     base: navtarget
 } out navtarget is {
@@ -4636,13 +4615,6 @@ navTargetRefine: function {
     if own.vid.isZero when refTid.isZero when own.owner.isZero when refDeclId.notZero then {
         refTid = declOnlyTid :snap declId: refDeclId
     }
-    if kind.use when own.vid.isZero when refDeclId.isZero then {
-        ct9: calleeTypeOf o: snap.st ast: snap.prog nid: hnid nameId: hnmId
-        if ct9.notZero then {
-            refTid = ct9
-            refDeclId = surfaceDeclOfType o: snap.st prog: snap.prog tid: ct9
-        }
-    }
     return (navtarget vid: own.vid tid: refTid owner: own.owner declId: refDeclId)
 }
 
@@ -4651,18 +4623,6 @@ navTargetRefine: function {
 declOnlyTid: function {snap: zcheck.CheckResult declId: ztypes.declid} out ztypes.tid is {
     if (declKindIsParam :snap :declId) then return ztypes.tid.zero
     return (declTypeIdOf o: snap.st :declId)
-}
-
-# calleeTypeOf -- the TYPE a name in callable position names (`Dog n: 7`, `Path
-# s`), or 0 when the name at `nid` is not one. The checker stamps the name with
-# the type it builds and keeps its refDecl free for the emitter, so the stamp is
-# what says which type it is.
-calleeTypeOf: function {
-    o: (Option zenv.ZSymbolTable).view ast: Ast.view nid: zast.nodeid nameId: zast.nameid
-} out ztypes.tid is {
-    ct: nodeTypeAt :o :nid
-    if ct.notZero when (typeNamedAs :o :ast tid: ct :nameId) then return ct
-    return ztypes.tid.zero
 }
 
 # navResolve -- hit-test a cursor against the span index and resolve what it
@@ -4711,22 +4671,11 @@ navResolve: function {
         owner: (declOwnerOf o: snap.st declId: ca)
         declId: ca
     )
-    # a constant with parts is folded with no stamps on its nodes
-    if base.vid.isZero when base.tid.isZero when base.declId.isZero then {
-        sd: constantPartDecl :snap :sp :docRel row: hit
-        if sd.notZero then base = (
-            navtarget
-            vid: ztypes.vid
-            tid: ztypes.tid
-            owner: (declOwnerOf o: snap.st declId: sd)
-            declId: sd
-        )
-    }
-    t: navTargetRefine :snap :hnid hnm: hnm.stringView hnmId: hit.name kind: hit.kind :base
+    t: navTargetRefine :snap :hnid hnm: hnm.stringView kind: hit.kind :base
     # a unit's name answers with its FILE: a top-level unit's by name, a
     # subunit's through the declaration the checker resolved it to
     unitFsno: zvfs.fsno
-    if t.vid.isZero when t.tid.isZero then {
+    if t.vid.isZero when t.tid.isZero when t.declId.isZero then {
         unitFsno = unitFsnoByName :snap name: hnm.stringView
     } else if t.vid.isZero when (isUnitTidOpt o: snap.st tid: t.tid) then {
         unitFsno = unitFsnoOfDecl :snap declId: t.declId
@@ -4745,72 +4694,6 @@ navResolve: function {
         :unitFsno
     )
     return (optionval.some found)
-}
-
-# constantPartDecl -- the declaration a part of a unit-level constant
-# names, `form.template "x"` or `(row key: "k")`: the head a variant or a
-# record, the member after a variant its arm, a label the record's field.
-# The checker folds such a value without stamping its nodes
-# (constOfStaticFields), so each is resolved by name in the document's unit,
-# as caseArmDecl resolves an arm. 0 for any other row.
-constantPartDecl: function {
-    snap: zcheck.CheckResult sp: Spans.view docRel: StringView row: spanrow
-} out ztypes.declid is {
-    ud: docUnitDecl r: snap rel: docRel
-    if ud.isZero then return ud
-    if row.kind.use then return (staticTypeDeclNamed :snap unitDecl: ud nameId: row.name)
-    if row.kind.member then {
-        pid: zast.nodeid
-        {
-            dp: snap.prog.nodes.getView i: row.nodeid
-            match dp case dottedpath then pid = dp.parent else null
-        }
-        td: staticTypeDeclNamed :snap unitDecl: ud nameId: (atomNameIdOf :snap nid: pid)
-        if td.isZero then return td
-        return (declChildOf :snap declId: td nameId: row.name)
-    }
-    if row.kind.declaration.not then return ztypes.declid.zero
-    cg: sp.argCall.get key: row.nodeid
-    callId: zast.nodeid
-    match cg case some then callId = cg case none then return ztypes.declid.zero
-    head: zast.nodeid
-    {
-        cn: snap.prog.nodes.getView i: callId
-        match cn case call then head = cn.callable else null
-    }
-    td: staticTypeDeclNamed :snap unitDecl: ud nameId: (atomNameIdOf :snap nid: head)
-    if td.isZero then return td
-    return (declChildOf :snap declId: td nameId: row.name)
-}
-
-# staticTypeDeclNamed -- the record or variant `unitDecl` declares as
-# `nameId`; 0 for a name that is none.
-staticTypeDeclNamed: function {
-    snap: zcheck.CheckResult unitDecl: ztypes.declid nameId: zast.nameid
-} out ztypes.declid is {
-    if nameId.isZero then return ztypes.declid.zero
-    o: snap.st
-    if o.some then {
-        d: o.typing.declFindChild parentDeclId: unitDecl :nameId
-        if d.isZero then return d
-        row: o.typing.decls.get i: d
-        if row.kind.typeDecl.not then return ztypes.declid.zero
-        tt: o.reg.typetypeOf typeId: row.typeId
-        if tt.recordType or tt.variantType then return d
-    }
-    return ztypes.declid.zero
-}
-
-# declChildOf -- the member `nameId` the declaration `declId` declares, 0 when
-# it declares none.
-declChildOf: function {
-    snap: zcheck.CheckResult declId: ztypes.declid nameId: zast.nameid
-} out ztypes.declid is {
-    o: snap.st
-    if o.some then {
-        return (o.typing.declFindChild parentDeclId: declId :nameId)
-    }
-    return ztypes.declid.zero
 }
 
 # atomNameIdOf -- the name a bare atom node spells, 0 for any other node.
@@ -5262,7 +5145,7 @@ hoverTypeFence: function {
         cc: constCard :snap :hit :hname :site
         if cc.length > 0 then return cc
     }
-    if t.isZero then return "".string
+    if t.isZero then return (untypedFence :snap :hit :hname)
     tn: displayTypeNameOfOpt o: snap.st ast: snap.prog tid: t :site
     if tn.length == 0 then return "".string
     fence: String
@@ -5296,6 +5179,15 @@ hoverTypeFence: function {
     return fence
 }
 
+
+# untypedFence -- the code-fence text for a hit with no type: the name of a constant, whose
+# value has an error then, and "" for anything else
+untypedFence: function {
+    snap: zcheck.CheckResult.view hit: navhit hname: String.view
+} out String is {
+    if (declKindIsConst :snap declId: hit.declId) then return hname.copy
+    return "".string
+}
 
 # hoverDoc -- the `#` doc block above a definition node, "" when the node has
 # no position, sits on the first line, or carries none.
@@ -5698,54 +5590,18 @@ reexportOriginStep: function {
     return (o.typing.declFindChild parentDeclId: ty nameId: tg.defName)
 }
 
-# labelDeclOf -- the declaration label row `row` names: a parameter of the callee
-# it is an argument of, or a field of the type it builds; 0 when the row labels
-# no argument, or the callee declares nothing of its name. The label is the
-# argument's declaration row, or a `:x`, whose value is its label; the value's
-# own rows share the argument's node and are no label. An operator's operand is
-# labelled by no written name.
+# labelDeclOf -- the declaration label row `row` names, as the check recorded it on the
+# argument (ztypecheck.recordNames): a parameter of what is called, or a field of the
+# type that is built; 0 when the row labels no argument, or names nothing. The label is
+# the argument's declaration row, or a `:x`, whose value is its label; the value's own
+# rows share the argument's node and are no label.
 labelDeclOf: function {snap: zcheck.CheckResult sp: Spans.view row: spanrow} out ztypes.declid is {
     if row.kind.use then {
         if (snap.prog.nodes.get i: row.nodeid).labelvalue.not then return ztypes.declid.zero
     } else if row.kind.declaration.not then return ztypes.declid.zero
-    callId: zast.nodeid
-    cg: sp.argCall.get key: row.nodeid
-    match (
-        cg
-    ) case some then {
-        callId = cg
-    } case none then {
-        return ztypes.declid.zero
-    }
-    calNid: zast.nodeid
-    {
-        cn: snap.prog.nodes.getView i: callId
-        if cn.call when cn.infix.not then calNid = cn.callable
-    }
-    if calNid.isZero then return ztypes.declid.zero
-    cd: calleeDeclOf :snap :calNid
-    if cd.isZero then return ztypes.declid.zero
-    o: snap.st
-    if o.some then {
-        org: sameNameOrigin prog: snap.prog :o declId: cd
-        ch: o.typing.declFindChild parentDeclId: org nameId: row.name
-        if ch.isZero then return ch
-        k: (o.typing.decls.get i: ch).kind
-        if k.paramDecl or k.fieldDecl then return ch
-    }
-    return ztypes.declid.zero
-}
-
-# calleeDeclOf -- the declaration callable node `calNid` names: a function's, a
-# method's, or a type's when the name in callable position builds one.
-calleeDeclOf: function {snap: zcheck.CheckResult calNid: zast.nodeid} out ztypes.declid is {
-    cd: refDeclOf o: snap.st nid: calNid
-    if cd.notZero then return cd
-    caln: snap.prog.nodes.getView i: calNid
-    if caln.atomid.not then return cd
-    ct: calleeTypeOf o: snap.st ast: snap.prog nid: calNid nameId: caln.name
-    if ct.isZero then return cd
-    return (surfaceDeclOfType o: snap.st prog: snap.prog tid: ct)
+    arg: (sp.argOf.get key: row.nodeid).or d: zast.nodeid
+    if arg.isZero then return ztypes.declid.zero
+    return (refDeclOf o: snap.st nid: arg)
 }
 
 # paramVarOf -- the variable parameter declaration `declId` binds in its
@@ -5788,16 +5644,20 @@ declKindIsParam: function {snap: zcheck.CheckResult.view declId: ztypes.declid} 
     }
 }
 
+# declKindIsConst -- declaration `declId` is a constant.
+declKindIsConst: function {snap: zcheck.CheckResult.view declId: ztypes.declid} out bool is {
+    if declId.isZero then return false
+    o: snap.st
+    if o.some then return (o.typing.decls.get i: declId).kind.constDecl
+    return false
+}
+
 # rowNamesDecl -- span row `row`, spelled as declaration `declId` is, names it:
 # through its refDecl, at the origin of the same-name re-exports that goes
 # through, or as a type in callable position.
 rowNamesDecl: function {snap: zcheck.CheckResult row: spanrow declId: ztypes.declid} out bool is {
     o: snap.st
     rd: refDeclOf :o nid: row.nodeid
-    if rd.isZero when row.kind.use when (useVarId :o nid: row.nodeid).isZero then {
-        ct: calleeTypeOf :o ast: snap.prog nid: row.nodeid nameId: row.name
-        if ct.notZero then rd = surfaceDeclOfType :o prog: snap.prog tid: ct
-    }
     if rd.isZero then return false
     if rd == declId then return true
     match (
@@ -5892,7 +5752,8 @@ RefFile: class {
 # declaration. A variable's uses and bindings by its id; otherwise a row spelled
 # as the target is -- a declaration by the node it is rowed on (`ops`), a member
 # by its owner when the target has one, a use by the declaration it resolves
-# to, a labelled argument by the parameter or field it names.
+# to, a labelled argument by the parameter or field it names. A type's own name is a
+# reference to the `create` that it calls.
 rowRefersTo: function {
     snap: zcheck.CheckResult
     sp: Spans.view
@@ -5905,10 +5766,19 @@ rowRefersTo: function {
         rv: rowReadsVar :snap :sp :row vid: tg.vid name: tg.name
         if rv > 0 then return rv
     }
+    # an argument's label shares the node of its value
+    if tg.declId.notZero when row.kind.declaration.not when (
+        (
+            createCalledBy
+            o: snap.st
+            nid: row.nodeid
+        ) ==
+        tg.declId
+    ) then return 1
     if row.name != tg.name then return 0
     if row.kind.declaration when (ops.contains item: row.nodeid) then return 2
     if tg.vid.isZero when (rowUsesDecl :snap :sp :tg :row) then return 1
-    if tg.declId.isZero or (sp.argCall.has key: row.nodeid).not then return 0
+    if tg.declId.isZero then return 0
     if (labelDeclOf :snap :sp :row) == tg.declId then return 1
     return 0
 }
@@ -5947,6 +5817,15 @@ rowUsesDecl: function {
     } case none then {
         return false
     }
+}
+
+# createCalledBy -- the `create` that the type's name at `nid` calls (`point x: 1`), when the
+# type writes one; 0 for any other node
+createCalledBy: function {
+    o: (Option zenv.ZSymbolTable).view nid: zast.nodeid
+} out ztypes.declid is {
+    if o.some then return ((o.typing.createCalled.get key: nid).or d: ztypes.declid.zero)
+    return ztypes.declid.zero
 }
 
 # declOpsOf -- the nodes `tg`'s declarations are rowed on: the operation of its
@@ -6151,6 +6030,7 @@ navAnswer: function {
     } else {
         sp = fileSpans prog: snap.prog fsno: (docFsnoOf r: snap rel: docRel)
     }
+    zcheck.recordNames r: snap
     hitOpt: navResolve :snap :sp :docRel :l1u :cp1
     if hitOpt.none then return Value.nul
     hit: hitOpt

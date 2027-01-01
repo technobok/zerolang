@@ -1,0 +1,511 @@
+# namerefs -- what each name in the program refers to, recorded for an editor where the
+# check recorded nothing: in constants and defaults, which are read by name, in the type
+# arguments of a body, and for the label of an argument. An implementation subunit of
+# ztypecheck.
+#
+# The records go to toolRefDecl, which nothing that makes C reads. In a template they are
+# the template's own declarations, whatever its instances are.
+
+# NameWalk -- what the walk over the program's nodes carries
+NameWalk: class {
+    # the declaration that each definition's node makes
+    made: (IdMapV zast.nodeid v: ztypes.declid)
+    # the names that the function being walked binds
+    locals: IdSet zast.nameid
+}
+
+# recordNames -- record what every name without a record refers to, in each unit of the
+# program
+recordNames: function {st: zenv.ZSymbolTable ast: Ast.view} is {
+    w: NameWalk made: (declarationsByNode :st) locals: IdSet zast.nameid
+    for each uId: ast.units loop walkNames :st :ast :w nid: uId scope: st.typing.programRoot
+}
+
+# declarationsByNode -- each declaration by the node that declares it: of a template and
+# its instances, which share one, the template. The blocks and the variables of a body
+# are left out: the check recorded what reads a variable.
+declarationsByNode: function {st: zenv.ZSymbolTable.view} out (
+    IdMapV
+    zast.nodeid
+    v: ztypes.declid
+) is {
+    made: IdMapV zast.nodeid v: ztypes.declid
+    k: ztypes.declid
+    k = k.next
+    for k.u64 < st.typing.decls.length loop {
+        d: st.typing.decls.get i: k
+        inBody: d.kind.scopeDecl or d.kind.localDecl
+        if inBody.not when d.node.notZero when (made.has key: d.node).not then (
+            made.set
+            key: d.node
+            value: k
+        )
+        k = k.next
+    }
+    return made
+}
+
+# walkNames -- recordNames for the node `nid`, written in the declaration `scope`: its
+# parts first, as a path's member is read from what the path before it names
+walkNames: function {
+    st: zenv.ZSymbolTable ast: Ast.view w: NameWalk nid: zast.nodeid scope: ztypes.declid
+} is {
+    if nid.isZero then return
+    at: (w.made.get key: nid).or d: scope
+    walkParts :st :ast :w :nid :at
+    # a type's bare name that a body reads as a value
+    if (st.typing.implicitCreate.has key: nid) then recordCreate :st :ast scope: at :nid
+}
+
+# walkParts -- walkNames for the parts of the node `nid`, which is or is written in the
+# declaration `at`, and then the node itself
+walkParts: function {
+    st: zenv.ZSymbolTable ast: Ast.view w: NameWalk nid: zast.nodeid at: ztypes.declid
+} is {
+    n: ast.nodes.getView i: nid
+    match (
+        n
+    ) case dottedpath then {
+        walkNames :st :ast :w nid: n.parent scope: at
+        recordMember :st :ast :nid scope: at
+        return
+    } case caseclause then {
+        # the arm is a name of the subject's type, no name of the scope
+        walkNames :st :ast :w nid: n.statement scope: at
+        return
+    } case functiondef then {
+        walkFunction :st :ast :w :nid :at
+        return
+    } case atomid then {
+        recordName :st :ast :w :nid nameId: n.name scope: at
+        return
+    } case labelvalue then {
+        recordName :st :ast :w :nid nameId: n.name scope: at
+        return
+    } case listblock then {
+        for each eId: (zast.kidsOf :ast span: n.elements) loop {
+            walkNames :st :ast :w nid: eId scope: at
+            recordGiven :st :ast scope: at nid: (argRefAt :ast nid: eId).operation
+        }
+        walkNames :st :ast :w nid: n.outType scope: at
+        return
+    } else null
+    kids: zast.childIds :ast :n
+    for each k: kids loop walkNames :st :ast :w nid: k scope: at
+    if n.call when n.infix.not then recordCall :st :ast :nid scope: at
+}
+
+# walkFunction -- walkNames for the parts of the function `nid`, which the declaration `at` is.
+# The check recorded each variable a body reads, if it walked the body. In any other body,
+# a name that the function binds is left out.
+walkFunction: function {
+    st: zenv.ZSymbolTable ast: Ast.view w: NameWalk nid: zast.nodeid at: ztypes.declid
+} is {
+    f: bodies.fnRefAt :ast :nid
+    body: f.body
+    for each k: (zast.childIdsAt :ast id: nid) loop {
+        if k != body then walkNames :st :ast :w nid: k scope: at
+    }
+    if (st.typing.declIsWalked declId: at).not then w.locals = boundNames :ast :nid :body
+    walkNames :st :ast :w nid: body scope: at
+    w.locals = IdSet zast.nameid
+}
+
+# boundNames -- the names that the function `nid` binds in its body `body`: each parameter,
+# each variable, and each name of a loop
+boundNames: function {ast: Ast.view nid: zast.nodeid body: zast.nodeid} out IdSet zast.nameid is {
+    names: IdSet zast.nameid
+    if body.isZero then return names
+    i: u64
+    for i < (bodies.fnRefAt :ast :nid).nparams loop {
+        names.add item: (argRefAt :ast nid: (zast.fnParamAt :ast :nid :i)).name
+        i = i + 1
+    }
+    work: ListVal zast.nodeid
+    work.append body
+    k: u64
+    for k < work.length loop {
+        n: ast.nodes.getView i: (work.get i: k)
+        k = k + 1
+        if n.assignment then names.add item: n.name
+        if n.withexpr then names.add item: n.name
+        if n.forexpr then addLoopNames :ast :names conds: n.conditions
+        zast.childIdsInto :ast :n acc: work
+    }
+    return names
+}
+
+# addLoopNames -- add to `names` the name that each of a loop's conditions binds
+addLoopNames: function {ast: Ast.view names: IdSet zast.nameid conds: zast.kidspan} is {
+    for each cId: (zast.kidsOf :ast span: conds) loop {
+        c: ast.nodes.getView i: cId
+        if c.namedoperation when c.name.notZero then names.add item: c.name
+    }
+}
+
+# isRecorded -- the check recorded what the name at `nid` refers to
+isRecorded: function {st: zenv.ZSymbolTable.view nid: zast.nodeid} out bool is {
+    if (st.typing.refDecl.has key: nid) then return true
+    if (st.typing.toolRefDecl.has key: nid) then return true
+    return (st.typing.atomVariableId.has key: nid)
+}
+
+# recordedDecl -- the declaration recorded for the name or the path `nid`, 0 for none
+recordedDecl: function {st: zenv.ZSymbolTable.view nid: zast.nodeid} out ztypes.declid is {
+    d: (st.typing.refDecl.get key: nid).or d: ztypes.declid
+    if d.notZero then return d
+    return ((st.typing.toolRefDecl.get key: nid).or d: ztypes.declid)
+}
+
+# noteNamed -- record that the name at `nid` refers to `declId`, when it is a declaration
+noteNamed: function {st: zenv.ZSymbolTable nid: zast.nodeid declId: ztypes.declid} is {
+    if declId.notZero then st.typing.toolRefDecl.set key: nid value: declId
+}
+
+# recordName -- record what the name `nameId` at `nid`, written in `scope`, refers to. A
+# number refers to nothing, and a name the function binds to no declaration.
+recordName: function {
+    st: zenv.ZSymbolTable
+    ast: Ast.view
+    w: NameWalk.view
+    nid: zast.nodeid
+    nameId: zast.nameid
+    scope: ztypes.declid
+} is {
+    if (isRecorded :st :nid) then return
+    if (isNumericLiteralNameAt :ast ref: nameId) then return
+    if (w.locals.has item: nameId) then return
+    noteNamed :st :nid declId: (declNamed :st :scope :nameId)
+}
+
+# declNamed -- the declaration that the name `nameId`, written in `scope`, refers to: one that
+# the nearest declaration around it declares for the names in it (ownName), a file's
+# unit, or a definition of core
+declNamed: function {
+    st: zenv.ZSymbolTable.view scope: ztypes.declid nameId: zast.nameid
+} out ztypes.declid is {
+    cur: scope
+    for cur.notZero loop {
+        found: ownName :st owner: cur :nameId
+        if found.notZero then return found
+        cur = st.typing.declParentOf declId: cur
+    }
+    return (st.typing.declFindChild parentDeclId: st.typing.coreUnitRoot :nameId)
+}
+
+# ownName -- what the name `nameId` means among the declarations in `owner`, 0 for nothing. In
+# a unit every definition is a name, and in a function or a type each generic parameter
+# is, and a type's constants; a type's fields and methods are reached through the type.
+# A `public:` block names members of what it is written in, whatever they are.
+ownName: function {
+    st: zenv.ZSymbolTable.view owner: ztypes.declid nameId: zast.nameid
+} out ztypes.declid is {
+    k: (st.typing.decls.get i: owner).kind
+    if k.publicNs then return (
+        st.typing.declFindChild
+        parentDeclId: (st.typing.declParentOf declId: owner)
+        :nameId
+    )
+    found: st.typing.declFindChild parentDeclId: owner :nameId
+    if found.isZero or (st.reg.isGenericParamOf tdecl: owner name: nameId) then return found
+    member: (st.typing.decls.get i: found).kind
+    inType: member.fieldDecl or member.methodDecl or member.armDecl
+    if inType or member.paramDecl then return ztypes.declid
+    return found
+}
+
+# recordMember -- record what the path `nid`, written in `scope`, refers to: the member
+# that what stands before it has by the name
+recordMember: function {
+    st: zenv.ZSymbolTable ast: Ast.view nid: zast.nodeid scope: ztypes.declid
+} is {
+    if (isRecorded :st :nid) then return
+    dp: statics.dpRefAt :ast :nid
+    leafId: atomNameId :ast n: (ast.nodes.getView i: dp.child)
+    if (constbuild.namesMeta :ast nid: dp.parent) then return
+    noteNamed :st :nid declId: (memberNamed :st :ast :scope parent: dp.parent :leafId)
+}
+
+# memberNamed -- the member `leafId` of what `parent`, written in `scope`, names or gives:
+# of a unit, a type or a list by its name, of a value by its type
+memberNamed: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    scope: ztypes.declid
+    parent: zast.nodeid
+    leafId: zast.nameid
+} out ztypes.declid is {
+    named: standsFor :st :ast declId: (recordedDecl :st nid: parent)
+    k: (st.typing.decls.get i: named).kind
+    if k.unitDecl or k.typeDecl or k.staticListDecl then {
+        found: memberOf :st owner: named :leafId
+        if found.notZero then return found
+    }
+    # a list's count, and `slot`, which its elements' positions are read through, are
+    # the list
+    ofList: (leafId == zast.wellKnown.slot.wkLength) or (leafId == zast.wellKnown.slot.wkSlot)
+    if k.staticListDecl and ofList then return named
+    return (memberOf :st owner: (valueType :st :ast :scope nid: parent) :leafId)
+}
+
+# memberOf -- the member `leafId` of the declaration `owner`: of a typedef, one that it
+# declares, or else one of what it wraps
+memberOf: function {
+    st: zenv.ZSymbolTable.view owner: ztypes.declid leafId: zast.nameid
+} out ztypes.declid is {
+    d: owner
+    for d.notZero loop {
+        found: st.typing.declMemberNamed ownerDeclId: d nameId: leafId
+        if found.notZero then return found
+        d = typeDeclOf :st tid: (st.typing.typedefBaseTidOf tid: (st.typing.declTypeOf declId: d))
+    }
+    return d
+}
+
+# valueType -- the type of the value at `nid`, written in `scope`: a number's or a text's own,
+# by itself or as the value of a constant, what the check found, or what the value's
+# parts say
+valueType: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid nid: zast.nodeid
+} out ztypes.declid is {
+    own: literalType :st :ast :nid
+    if own.notZero then return own
+    named: recordedDecl :st :nid
+    if (asksArm :st :ast :nid arm: named) then return (boolDecl :st :ast)
+    own = literalType :st :ast nid: (constantValue :st :ast declId: named)
+    if own.notZero then return own
+    found: typeDeclOf :st tid: (walkTypeOf :st :nid)
+    if found.notZero then return found
+    if named.notZero then return (ownerOf :st :ast declId: named)
+    return (givenDecl :st :ast :scope :nid)
+}
+
+# constantValue -- the value that the constant `declId` is given, 0 for another declaration
+constantValue: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view declId: ztypes.declid
+} out zast.nodeid is {
+    d: st.typing.decls.get i: declId
+    if d.kind.constDecl.not then return zast.nodeid
+    return (argRefAt :ast nid: d.node).operation
+}
+
+# asksArm -- the path `nid` asks a value whether it is the arm `arm` (`hue.red` of a constant
+# `hue`), where the same path through the type's name is that arm
+asksArm: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid arm: ztypes.declid
+} out bool is {
+    if (st.typing.decls.get i: arm).kind.armDecl.not then return false
+    of: standsFor :st :ast declId: (recordedDecl :st nid: (statics.dpRefAt :ast :nid).parent)
+    return (st.typing.decls.get i: of).kind.typeDecl.not
+}
+
+# boolDecl -- the declaration of bool
+boolDecl: function {st: zenv.ZSymbolTable.view ast: Ast.view} out ztypes.declid is {
+    return (
+        typeDeclOf
+        :st
+        tid: (moves.stdTidPeek :ast typing: st.typing wk: zast.wellKnown.slot.wkBool)
+    )
+}
+
+# typeDeclOf -- the declaration of the type `tid`: an instance's template
+typeDeclOf: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} out ztypes.declid is {
+    if tid.isZero then return ztypes.declid
+    return (templateDeclOf reg: st.reg typing: st.typing :tid)
+}
+
+# standsFor -- the declaration that `declId` is another name for, or itself
+standsFor: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view declId: ztypes.declid
+} out ztypes.declid is {
+    if declId.isZero then return declId
+    target: conform.aliasTargetDecl :st :ast aliasDecl: declId
+    d: declId
+    if target.notZero then d = target
+    if (st.typing.decls.get i: d).kind.reexportDecl.not then return d
+    # a name of a value (`K: hue.red`) is a constant, no other name of the value's type
+    if (resolve.aliasValueDecl :st :ast declId: d).notZero then return d
+    named: resolve.unitOfBinding :st :ast declId: d hops: 0
+    if named.notZero then return named
+    return (typeDeclOf :st tid: (st.typing.declTypeOf declId: d))
+}
+
+# ownerOf -- the declaration whose members a path through `declId` reads: what it stands for
+# when that is a unit, a type or a list, and the type of a constant, a field, a
+# parameter, or of what a function returns. An arm is a value of its variant.
+ownerOf: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view declId: ztypes.declid
+} out ztypes.declid is {
+    d: standsFor :st :ast :declId
+    k: (st.typing.decls.get i: d).kind
+    if k.unitDecl or k.typeDecl or k.staticListDecl then return d
+    if k.armDecl then return (st.typing.declParentOf declId: d)
+    return (typeDeclOf :st tid: (resultType :st tid: (st.typing.declTypeOf declId: d)))
+}
+
+# resultType -- the type that a value of `tid` gives where it is read: what a function
+# returns, `tid` itself for any other
+resultType: function {st: zenv.ZSymbolTable.view tid: ztypes.tid} out ztypes.tid is {
+    if tid.isZero then return tid
+    if (st.reg.typetypeOf typeId: tid) != ztypes.ztypetype.functionType then return tid
+    return (st.reg.returnTypeOf :tid)
+}
+
+# givenDecl -- the type of the value that `nid`, written in `scope`, gives where the check
+# noted none: what a call builds or returns, or the type that it applies
+givenDecl: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid nid: zast.nodeid
+} out ztypes.declid is {
+    n: ast.nodes.getView i: nid
+    if n.call.not then return (enclosingNamed :st :ast :scope :nid)
+    if n.infix then return (operationType :st :ast :scope callable: n.callable)
+    built: builtDecl :st :ast :scope head: n.callable
+    if built.notZero then return built
+    return (ownerOf :st :ast declId: (recordedDecl :st nid: n.callable))
+}
+
+# operationType -- the type that the operation `callable`, the path of its left side and its
+# operator, gives: bool for a comparison, else its left side's
+operationType: function {
+    st: zenv.ZSymbolTable.view
+    ast: Ast.view
+    scope: ztypes.declid
+    callable: zast.nodeid
+} out ztypes.declid is {
+    dp: statics.dpRefAt :ast nid: callable
+    op: atomNameId :ast n: (ast.nodes.getView i: dp.child)
+    if (statics.isComparisonOp nameId: op) then return (boolDecl :st :ast)
+    return (valueType :st :ast :scope nid: dp.parent)
+}
+
+# literalType -- the type that declares the members of the number or the text written at
+# `nid` (`5.u8`, `"a".string`); 0 for anything else, and for a text with values in it,
+# which is a String
+literalType: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view nid: zast.nodeid
+} out ztypes.declid is {
+    n: ast.nodes.getView i: nid
+    fixed: (declare.stringBuiltAtRunTime :ast :n).length == 0
+    if n.atomstring and fixed then {
+        return (typeDeclOf :st tid: st.reg.literalTextTid)
+    }
+    nameId: atomNameId :ast :n
+    if (isNumericLiteralNameAt :ast ref: nameId).not then return ztypes.declid
+    text: zast.nameTextAt :ast ref: nameId
+    if (ztypes.isFloatLexeme numstr: text.stringView) then {
+        return (typeDeclOf :st tid: st.reg.literalFloatTid)
+    }
+    return (typeDeclOf :st tid: st.reg.literalIntTid)
+}
+
+# enclosingNamed -- the type around `scope` when `nid` is `type` or `this`, which name it
+enclosingNamed: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid nid: zast.nodeid
+} out ztypes.declid is {
+    nameId: atomNameId :ast n: (ast.nodes.getView i: nid)
+    own: (nameId == zast.wellKnown.slot.wkType) or (nameId == zast.wellKnown.slot.wkThis)
+    if own.not then return ztypes.declid
+    return (callchecks.enclosingTypeDecl :st :scope)
+}
+
+# appliedName -- what the type at `nid` is named by: what is applied in an application
+# (`box` in `(box t: u8)`), or `nid` itself
+appliedName: function {ast: Ast.view nid: zast.nodeid} out zast.nodeid is {
+    name: nid
+    head: (statics.callRefAt :ast :nid).callable
+    for head.notZero loop {
+        name = head
+        head = (statics.callRefAt :ast nid: name).callable
+    }
+    return name
+}
+
+# builtDecl -- the type that a construction with the head `head`, written in `scope`,
+# builds: one it names, by itself or before its `create`, or `meta`'s. 0 when the head
+# builds none.
+builtDecl: function {
+    st: zenv.ZSymbolTable.view ast: Ast.view scope: ztypes.declid head: zast.nodeid
+} out ztypes.declid is {
+    named: appliedName :ast nid: (constbuild.constructedType :st :ast :scope :head)
+    if (constbuild.namesMeta :ast nid: named) then return (callchecks.enclosingTypeDecl :st :scope)
+    d: standsFor :st :ast declId: (recordedDecl :st nid: named)
+    if (st.typing.decls.get i: d).kind.typeDecl then return d
+    return (enclosingNamed :st :ast :scope nid: named)
+}
+
+# writtenCreate -- the `create` that the type `typeDecl` writes, 0 when the compiler makes it
+# or there is none
+writtenCreate: function {st: zenv.ZSymbolTable.view typeDecl: ztypes.declid} out ztypes.declid is {
+    c: st.typing.declFindChild parentDeclId: typeDecl nameId: zast.wellKnown.slot.wkCreate
+    if c.isZero then return c
+    if (
+        (st.typing.decls.get i: c).node == (st.typing.decls.get i: typeDecl).node
+    ) then return ztypes.declid
+    return c
+}
+
+# recordCall -- record what the call `nid`, written in `scope`, names besides its parts: each
+# label, and the `create` that it calls by the type's own name
+recordCall: function {
+    st: zenv.ZSymbolTable ast: Ast.view nid: zast.nodeid scope: ztypes.declid
+} is {
+    call: statics.callRefAt :ast :nid
+    built: builtDecl :st :ast :scope head: call.callable
+    builds: false
+    if built.notZero then builds = memberaccess.writesValue :st :ast :scope :nid
+    if builds then recordCreate :st :ast :scope nid: call.callable
+    called: writtenCreate :st typeDecl: built
+    named: constbuild.constructedType :st :ast :scope head: call.callable
+    if (constbuild.namesMeta :ast nid: named) then called = ztypes.declid
+    if built.isZero then called = standsFor :st :ast declId: (recordedDecl :st nid: call.callable)
+    i: u64
+    for i < call.nargs loop {
+        a: argRefAt :ast nid: (zast.callArgAt :ast :nid :i)
+        i = i + 1
+        label: st.typing.declFindChild parentDeclId: called nameId: a.name
+        if label.isZero then label = st.typing.declFindChild parentDeclId: built nameId: a.name
+        noteNamed :st nid: a.nid declId: label
+        if builds when (isTypeArg :st typeDecl: built label: a.name).not then (
+            recordGiven
+            :st
+            :ast
+            :scope
+            nid: a.operation
+        )
+    }
+}
+
+# isTypeArg -- a type's name given with the label `label` to a construction of the type
+# `typeDecl` is the argument of a generic parameter: of the one it is labelled with, or,
+# without a label, of a generic type's first
+isTypeArg: function {
+    st: zenv.ZSymbolTable.view typeDecl: ztypes.declid label: zast.nameid
+} out bool is {
+    if label.isZero then return (instantiate.ownParamCount :st tdecl: typeDecl) > 0
+    return (st.reg.isGenericParamOf tdecl: typeDecl name: label)
+}
+
+# recordGiven -- recordCreate for the type's name that a constant is given as a value at
+# `nid` (constbuild.builtByName); nothing for any other value
+recordGiven: function {
+    st: zenv.ZSymbolTable ast: Ast.view scope: ztypes.declid nid: zast.nodeid
+} is {
+    if (constbuild.builtByName :st :ast :scope :nid).head.notZero then (
+        recordCreate
+        :st
+        :ast
+        :scope
+        :nid
+    )
+}
+
+# recordCreate -- record the `create` that the type named at `nid`, or applied there, calls
+# by its own name. Nothing for a type that writes none, or where `create` is written.
+recordCreate: function {
+    st: zenv.ZSymbolTable ast: Ast.view scope: ztypes.declid nid: zast.nodeid
+} is {
+    name: appliedName :ast :nid
+    if (constbuild.createOwnerAt :st :ast :scope head: name).notZero then return
+    own: writtenCreate :st typeDecl: (standsFor :st :ast declId: (recordedDecl :st nid: name))
+    if own.notZero then st.typing.createCalled.set key: name value: own
+}

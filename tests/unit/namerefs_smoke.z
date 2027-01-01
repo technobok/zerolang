@@ -1,0 +1,279 @@
+# namerefs_smoke -- what the language server answers for a name, asked of every name in the
+# compiler and the library. Only the names listed refer to nothing known: members of
+# values whose type is a generic parameter. And the pass that records what a name refers
+# to (ztypecheck.recordNames), run alone, agrees with the checker wherever that recorded
+# it too. Compared against tests/fixtures/namerefs_smoke_z/smoke.expected.
+
+public: unit {
+    :main
+}
+
+Ast: zast.Ast
+
+main: function is {
+    dirs: List String
+    dirs.append "src".string
+    dirs.append "lib/system".string
+    r: checked :dirs
+    zcheck.recordNames :r
+    unnamed: noNames
+    noteWalked :r names: unnamed
+    findUnnamed :r names: unnamed nid: r.prog.root
+    report names: unnamed what: "refer to nothing known" least: 500000
+    both: noNames
+    recordAlone :r names: both
+    compare :r names: both nid: r.prog.root
+    report names: both what: "are taken for another declaration" least: 200000
+}
+
+# allUnits -- a unit that names every unit of the folders `dirs`, so that one check has them
+# all
+allUnits: function {dirs: (List String).view} out String is {
+    text: String
+    for each d: dirs loop {
+        for each nm: (zcheck.unitsInDir dir: d.stringView) loop text.append "has\{nm}: \{nm}\n"
+    }
+    return text
+}
+
+# checked -- the check of every unit of `dirs`, the last of which is the library's
+checked: function {dirs: (List String).view} out zcheck.CheckResult is {
+    files: Map String V: String
+    files.set key: "everyunit.z".string value: (allUnits :dirs)
+    overlays: List (Map String V: String)
+    overlays.append files
+    srcdirs: List String
+    srcdirs.append (dirs.get i: 0).copy
+    systemdir: (dirs.get i: 1).stringView
+    facts: zproject.BuildFacts.create :srcdirs :systemdir main: "everyunit"
+    pf: zproject.ProjectFile.create
+    layer: zproject.zLayer :pf :facts
+    return (
+        zcheck.check
+        :srcdirs
+        :systemdir
+        mainUnit: "everyunit"
+        :overlays
+        :layer
+    )
+}
+
+# declared -- the declaration `declId` by its path from its unit
+declared: function {r: zcheck.CheckResult.view declId: ztypes.declid} out String is {
+    text: String
+    o: r.st
+    if o.some then {
+        cur: declId
+        for cur.notZero while cur != o.typing.programRoot loop {
+            name: zast.nameTextCopy ast: r.prog ref: (o.typing.decls.get i: cur).name
+            if text.length > 0 then name.append "."
+            name.append text
+            text = name.take
+            cur = o.typing.declParentOf declId: cur
+        }
+    }
+    if text.length == 0 then return "nothing".string
+    return text
+}
+
+# fileName -- the name of the file that the node `nid` is written in, without its folder
+fileName: function {r: zcheck.CheckResult.view nid: zast.nodeid} out String is {
+    full: r.vfs.path dentryid: (zcheck.fsnoFor :r nodeid: nid)
+    return (path.baseName p: full.stringView)
+}
+
+# nameAt -- the name that the node `nid` spells: a name's own, a path's last, an argument's
+# label; "" for any other node
+nameAt: function {ast: Ast.view nid: zast.nodeid} out String is {
+    n: ast.nodes.getView i: nid
+    ref: zast.nameid
+    match (
+        n
+    ) case atomid then {
+        ref = n.name
+    } case labelvalue then {
+        ref = n.name
+    } case dottedpath then {
+        ref = zast.atomNameIdOf n: (ast.nodes.getView i: n.child)
+    } else null
+    if ref.isZero then return String
+    return (zast.nameTextCopy :ast :ref)
+}
+
+# undeclared -- the words that stand for no declaration: the markers, `meta` and its
+# `create`, and what the compiler gives a type without declaring it, its `copy` and the
+# `from` that an arm or a typedef is made with
+undeclared: list {
+    "view"
+    "take"
+    "borrow"
+    "hold"
+    "drop"
+    "private"
+    "implement"
+    "generic"
+    "default:"
+    "type"
+    "this"
+    "meta"
+    "create"
+    "copy"
+    "from:"
+} out staticlist text
+
+# isUndeclared -- `name` is one of the words that stand for no declaration
+isUndeclared: function {name: String.view} out bool is {
+    for each w: undeclared loop {
+        if name.stringView == w.stringView then return true
+    }
+    return false
+}
+
+# Names -- the names that the walk over the written nodes found, each line once
+Names: class {
+    # what each name's node is recorded to refer to by the checker
+    checker: (IdMapV zast.nodeid v: ztypes.declid)
+    # what the pass alone records
+    pass: (IdMapV zast.nodeid v: ztypes.declid)
+    # the functions whose bodies the check walked
+    walked: IdSet zast.nodeid
+    lines: List String
+    seen: Set String
+    asked: 0.u64
+} as {
+    # add `line` to the lines, once
+    note: function {t: this line: String.take} is {
+        if (t.seen.has item: line) then return
+        t.seen.add item: line.copy
+        t.lines.append from: line.take
+    }
+}
+
+# sameThing -- the declarations `a` and `b` are one thing: the same one, or two names of one
+# type or function
+sameThing: function {r: zcheck.CheckResult.view a: ztypes.declid b: ztypes.declid} out bool is {
+    if a == b then return true
+    o: r.st
+    if o.some then {
+        ta: o.typing.declTypeOf declId: a
+        return ta.notZero and (ta == (o.typing.declTypeOf declId: b))
+    }
+    return false
+}
+
+# compare -- note each name under the node `nid` that the pass and the checker take for
+# different declarations. A marker refers to nothing for the pass, and an operator on
+# numbers to the number type's or the literal's.
+compare: function {r: zcheck.CheckResult.view names: Names nid: zast.nodeid} is {
+    if nid.isZero then return
+    was: (names.checker.get key: nid).or d: ztypes.declid
+    now: (names.pass.get key: nid).or d: ztypes.declid
+    if was.notZero and now.notZero then {
+        names.asked = names.asked + 1
+        name: nameAt ast: r.prog :nid
+        same: (sameThing :r a: was b: now) or (ztypecheck.isOperatorName name: name.stringView)
+        if same.not then {
+            line: "\{fileName :r :nid}: \{name} is \{declared :r declId: was}, not "
+            line.append (declared :r declId: now)
+            names.note :line
+        }
+    }
+    for each k: (zast.childIdsAt ast: r.prog id: nid) loop compare :r :names nid: k
+}
+
+# noteWalked -- note the function of each declaration that the check walked the body of
+noteWalked: function {r: zcheck.CheckResult.view names: Names} is {
+    o: r.st
+    if o.some then {
+        k: ztypes.declid
+        k = k.next
+        for k.u64 < o.typing.decls.length loop {
+            if (o.typing.declIsWalked declId: k) then {
+                site: zast.namedSiteAt ast: r.prog nid: (o.typing.decls.get i: k).node
+                names.walked.add item: site.operation
+            }
+            k = k.next
+        }
+    }
+}
+
+# findUnnamed -- note each name under the node `nid` that refers to nothing known, a number
+# aside. An operator, and the arm that a `case` names, are answered from the values they
+# are written on. The check walks no function that the program does not use.
+findUnnamed: function {r: zcheck.CheckResult.view names: Names nid: zast.nodeid} is {
+    if nid.isZero then return
+    n: r.prog.nodes.getView i: nid
+    match (
+        n
+    ) case dottedpath then {
+        noteUnnamed :r :names :nid name: (nameAt ast: r.prog :nid)
+        findUnnamed :r :names nid: n.parent
+    } case caseclause then {
+        findUnnamed :r :names nid: n.statement
+    } case call then {
+        if n.infix.not then findUnnamed :r :names nid: n.callable
+        for each aId: (zast.kidsOf ast: r.prog span: n.arguments) loop {
+            a: zast.namedSiteAt ast: r.prog nid: aId
+            if a.name.notZero when n.infix.not then {
+                noteUnnamed :r :names nid: aId name: "\{zast.nameTextAt ast: r.prog ref: a.name}:"
+            }
+            findUnnamed :r :names nid: a.operation
+        }
+    } case functiondef then {
+        body: n.body
+        known: names.walked.has item: nid
+        for each k: (zast.childIdsAt ast: r.prog id: nid) loop {
+            if known or (k != body) then findUnnamed :r :names nid: k
+        }
+    } else {
+        name: nameAt ast: r.prog :nid
+        if name.length > 0 then noteUnnamed :r :names :nid :name
+        for each k: (zast.childIdsAt ast: r.prog id: nid) loop findUnnamed :r :names nid: k
+    }
+}
+
+# noteUnnamed -- note the name `name` at `nid` when nothing records what it refers to
+noteUnnamed: function {
+    r: zcheck.CheckResult.view names: Names nid: zast.nodeid name: String.view
+} is {
+    if (ztypecheck.isNumericLiteralName name: name.stringView) or (isUndeclared :name) then return
+    o: r.st
+    if o.some then {
+        names.asked = names.asked + 1
+        if (o.typing.refDecl.has key: nid) then return
+        if (o.typing.toolRefDecl.has key: nid) then return
+        if (o.typing.atomVariableId.has key: nid) then return
+        names.note line: "\{fileName :r :nid}: \{name}"
+    }
+}
+
+# recordAlone -- run the pass with none of the checker's records, and keep both
+recordAlone: function {r: zcheck.CheckResult names: Names} is {
+    o: r.st
+    if o.some then {
+        names.checker swap o.typing.refDecl
+        o.typing.toolRefDecl = IdMapV zast.nodeid v: ztypes.declid
+        ztypecheck.recordNames st: o ast: r.prog
+        names.pass swap o.typing.toolRefDecl
+    }
+}
+
+# noNames -- a walk's names before it starts
+noNames: function {} out Names is {
+    return (
+        Names
+        checker: (IdMapV zast.nodeid v: ztypes.declid)
+        pass: (IdMapV zast.nodeid v: ztypes.declid)
+        walked: IdSet zast.nodeid
+        lines: List String
+        seen: Set String
+    )
+}
+
+# report -- print a walk's lines in order, and that it asked about `least` names or more
+report: function {names: Names what: StringView least: u64} is {
+    if names.asked < least then print "only \{names.asked} names were found"
+    print "\{names.lines.length} names \{what}"
+    names.lines.sort
+    for each l: names.lines loop print l
+}
