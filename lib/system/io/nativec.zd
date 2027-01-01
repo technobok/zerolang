@@ -2641,7 +2641,8 @@ implementation: (
                    another chunk from the underlying bufreader. On finding LF split
                    at that offset, validate the line (without its LF) as UTF-8,
                    answer a badencoding IoError on failure or `result.ok(line)` on
-                   success. On a zero-byte read with buf non-empty, surface the
+                   success: the line is gone from `buf` either way, so the next call
+                   reads the one after it. On a zero-byte read with buf non-empty, surface the
                    unterminated tail once; with buf empty, answer an eof IoError. Both
                    success paths break out with `line` set so the body ends in its
                    return -- c2mir miscompiles a struct return otherwise. */
@@ -2657,19 +2658,20 @@ implementation: (
                     for (;;) {
                         for (uint64_t i = scan_start; i < self->@MEMBER_TextReader.buf@.length; i++) {
                             if (self->@MEMBER_TextReader.buf@.data[i] == (uint8_t)'\n') {
-                                if (!z_io_utf8_is_valid(self->@MEMBER_TextReader.buf@.data, i)) {
-                                    return z_io_line_failed(0);
+                                bool valid = z_io_utf8_is_valid(self->@MEMBER_TextReader.buf@.data, i);
+                                if (valid) {
+                                    line.size = i;
+                                    line.capacity = i + 1;
+                                    line.data = (char*)z_xmalloc(line.capacity + 1);
+                                    if (i > 0) memcpy(line.data, self->@MEMBER_TextReader.buf@.data, i);
+                                    line.data[i] = '\0';
                                 }
-                                line.size = i;
-                                line.capacity = i + 1;
-                                line.data = (char*)z_xmalloc(line.capacity + 1);
-                                if (i > 0) memcpy(line.data, self->@MEMBER_TextReader.buf@.data, i);
-                                line.data[i] = '\0';
                                 uint64_t tail = self->@MEMBER_TextReader.buf@.length - (i + 1);
                                 if (tail > 0) {
                                     memmove(self->@MEMBER_TextReader.buf@.data, self->@MEMBER_TextReader.buf@.data + i + 1, tail);
                                 }
                                 self->@MEMBER_TextReader.buf@.length = tail;
+                                if (!valid) return z_io_line_failed(0);
                                 found = true;
                                 break;
                             }
@@ -2694,6 +2696,7 @@ implementation: (
                             }
                             uint64_t size = self->@MEMBER_TextReader.buf@.length;
                             if (!z_io_utf8_is_valid(self->@MEMBER_TextReader.buf@.data, size)) {
+                                self->@MEMBER_TextReader.buf@.length = 0;
                                 return z_io_line_failed(0);
                             }
                             line.size = size;
